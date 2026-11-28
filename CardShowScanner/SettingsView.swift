@@ -26,6 +26,7 @@ struct SettingsView: View {
     @AppStorage("defaultGame") private var game = "Pokémon"
     @AppStorage("sound") private var sound = false
     @AppStorage("haptics") private var haptics = true
+    @AppStorage(CardImageQuality.defaultsKey) private var imageQuality = CardImageQuality.defaultValue.rawValue
     @State private var showingConnection = false
     @State private var returningFromConnection = false
 
@@ -37,6 +38,20 @@ struct SettingsView: View {
                 }.accessibilityIdentifier("settings.defaultGame")
                 Toggle("Sound effects", isOn: $sound).accessibilityIdentifier("settings.sound")
                 Toggle("Haptic feedback", isOn: $haptics).accessibilityIdentifier("settings.haptics")
+            }
+            Section {
+                Picker("Image quality", selection: Binding(
+                    get: { CardImageQuality(rawValue: imageQuality) ?? .defaultValue },
+                    set: { imageQuality = $0.rawValue }
+                )) {
+                    ForEach(CardImageQuality.allCases) { quality in
+                        Text(quality.settingTitle).tag(quality)
+                    }
+                }.pickerStyle(.segmented).accessibilityIdentifier("settings.cardImageQuality")
+            } header: {
+                Text("Card images")
+            } footer: {
+                Text("Automatic uses smaller list images and detailed images when a card is opened. Low saves data and storage; High shows more detail throughout. Your choice is remembered. Scanning and label print quality stay the same.")
             }
             Section {
                 MarketPricingInfo()
@@ -147,6 +162,13 @@ private struct ScannerDatabaseSettingsView: View {
     @State private var clearingCache = false
     @State private var cacheMessage = false
     @State private var error: String?
+    @State private var downloadReview: DatabaseDownloadReview?
+
+    private struct DatabaseDownloadReview: Identifiable {
+        let id = UUID()
+        let game: String
+        let refreshRequested: Bool
+    }
 
     var body: some View {
         Form {
@@ -182,8 +204,13 @@ private struct ScannerDatabaseSettingsView: View {
                 if let date = databaseUpdater.lastAttempt(for: game) {
                     LabeledContent("Last refresh attempt", value: date.formatted(date: .abbreviated, time: .shortened))
                 }
+                Button("Preview Download Size", systemImage: "externaldrive") {
+                    downloadReview = DatabaseDownloadReview(game: game, refreshRequested: false)
+                }.frame(minHeight: 44)
+                    .disabled(databaseUpdater.isRefreshing || clearingCache)
+                    .accessibilityIdentifier("settings.previewDatabaseDownload")
                 Button(databaseUpdater.isRefreshing ? "Refreshing Database…" : "Refresh Database Now", systemImage: "arrow.clockwise") {
-                    databaseUpdater.refreshNow(game: game)
+                    downloadReview = DatabaseDownloadReview(game: game, refreshRequested: true)
                 }.buttonStyle(.borderless).frame(minHeight: 44)
                     .disabled(databaseUpdater.isRefreshing || clearingCache)
                     .accessibilityIdentifier("settings.refreshDatabase")
@@ -207,6 +234,13 @@ private struct ScannerDatabaseSettingsView: View {
             }
         }
         .navigationTitle("Scanner Database").navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $downloadReview) { review in
+            ScannerDatabaseDownloadReviewSheet(game: review.game, refreshRequested: review.refreshRequested) {
+                guard isVisible, scenePhase == .active, game == review.game, !clearingCache,
+                      !databaseUpdater.isRefreshing else { return }
+                databaseUpdater.refreshNow(game: review.game)
+            }
+        }
         .task {
             guard scenePhase == .active else { return }
             await gameCatalog.refreshIfNeeded()
@@ -218,15 +252,17 @@ private struct ScannerDatabaseSettingsView: View {
         }
         .onDisappear {
             isVisible = false
+            downloadReview = nil
             gameCatalog.cancel()
             databaseUpdater.setSettingsVisible(false, game: game)
         }
         .onChange(of: game) { _, game in
+            downloadReview = nil
             if isVisible { databaseUpdater.setSettingsVisible(true, game: game) }
         }
         .onChange(of: scenePhase) { _, phase in
             databaseUpdater.setForeground(phase == .active)
-            if phase != .active { gameCatalog.cancel() }
+            if phase != .active { downloadReview = nil; gameCatalog.cancel() }
             else if isVisible {
                 Task {
                     guard isVisible, scenePhase == .active else { return }
