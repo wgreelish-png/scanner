@@ -271,7 +271,7 @@ import SwiftUI
 
 }
 
-@MainActor private struct RescanTagResultsView: View {
+@MainActor struct RescanTagResultsView: View {
     let store: ShowBudgetStore
     let paperPreferences: LabelPaperPreferences
     @State private var approvals = TagApprovalStore.shared
@@ -284,6 +284,8 @@ import SwiftUI
         let replace: Int
         let review: Int
         let replacement: InventoryLabelRescanBatch.Replacement?
+        let comparisonTag: StickerPrice?
+        let detectedTags: [ShowRescanDetectedTag]
 
         var id: UUID { item.id }
     }
@@ -292,6 +294,11 @@ import SwiftUI
         guard store.isLoaded, let report = store.book.rescanTagReport,
               report.rescanID == store.lastInventoryRescanID else { return nil }
         return report
+    }
+
+    init(store: ShowBudgetStore, paperPreferences: LabelPaperPreferences) {
+        self.store = store
+        self.paperPreferences = paperPreferences
     }
 
     var body: some View {
@@ -351,6 +358,10 @@ import SwiftUI
                               row.item.card.identity.condition, row.item.card.identity.language]
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
+                        if let detectedTags = detectedTagText(for: row, in: count) {
+                            Text("Read at rescan: \(detectedTags)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -371,16 +382,35 @@ import SwiftUI
             guard approvals.isLoaded, let tag = row.approvedTag,
                   item.quantity == row.keep + row.replace + row.review,
                   approvals.record(for: item.id)?.approvedTag == tag else {
-                return Row(item: item, keep: 0, replace: 0, review: item.quantity, replacement: nil)
+                return Row(item: item, keep: 0, replace: 0, review: item.quantity, replacement: nil,
+                    comparisonTag: nil, detectedTags: row.detectedTags ?? [])
             }
             let pending = max(0, row.replace - printed[item.id, default: 0])
             let replacement = pending > 0
                 ? InventoryLabelRescanBatch.Replacement(copies: pending, stockQuantity: item.quantity, tag: tag) : nil
-            return Row(item: item, keep: row.keep, replace: pending, review: row.review, replacement: replacement)
+            return Row(item: item, keep: row.keep, replace: pending, review: row.review, replacement: replacement,
+                comparisonTag: tag, detectedTags: row.detectedTags ?? [])
         }.sorted { left, right in
             let names = left.item.card.name.localizedStandardCompare(right.item.card.name)
             return names == .orderedSame ? left.id.uuidString < right.id.uuidString : names == .orderedAscending
         }
+    }
+
+    private func detectedTagText(for row: Row, in count: KeyPath<Row, Int>) -> String? {
+        let tags: [ShowRescanDetectedTag]
+        if let comparison = row.comparisonTag {
+            if count == \.keep {
+                tags = row.detectedTags.filter { $0.tag == comparison }
+            } else if count == \.replace {
+                tags = row.detectedTags.filter { $0.tag != comparison }
+            } else {
+                tags = []
+            }
+        } else {
+            tags = count == \.review ? row.detectedTags : []
+        }
+        guard !tags.isEmpty else { return nil }
+        return tags.map { "\($0.tag.displayText) × \($0.copies.formatted())" }.joined(separator: ", ")
     }
 }
 

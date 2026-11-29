@@ -122,13 +122,6 @@ private struct ShowHomeRouteCard: View {
     @AppStorage("showInventorySort") private var sortPreference = ShowInventorySort.nameAscending.rawValue
     @State private var gamePreferences = InventoryGamePreferences.shared
     @State private var seedError: String?
-    @AppStorage("defaultGame") private var defaultGame = "Pokémon"
-    @State private var confirmingRescan = false
-    @State private var rescan: ShowInventoryRescanDraft?
-    @State private var rescanError: String?
-    @State private var rescanSaved = false
-    @State private var labelQueue = LabelPrintQueue.shared
-    @State private var printer = NiimbotPrinter.shared
     @State private var showingTransaction = false
     @State private var selectingTransaction = false
     @State private var transactionQuantities: [UUID: Int] = [:]
@@ -157,8 +150,6 @@ private struct ShowHomeRouteCard: View {
         }
         return selectedSort.sorted(matches)
     }
-    private var isPrinting: Bool { labelQueue.isPrinting || printer.isPrinting || printer.isConfiguringPaper }
-
     private var activityState: DiagnosticActivityState {
         .init(selectedCount: transactionQuantities.values.reduce(0, +),
             canProceed: store.isLoaded && !store.isSaving && store.eligibleActiveShow != nil && (!selectingTransaction || selectionIsAvailable),
@@ -189,8 +180,10 @@ private struct ShowHomeRouteCard: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { CardShowInventoryView() } label: { Text("Source") }
-                    .accessibilityLabel("TCGTracking Source Snapshot")
+                NavigationLink {
+                    CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame)
+                } label: { Text("Source") }
+                    .accessibilityLabel("Inventory Source")
                     .accessibilityIdentifier("showInventory.importSnapshot")
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -204,27 +197,11 @@ private struct ShowHomeRouteCard: View {
                     .accessibilityIdentifier("showInventory.keyboardDone")
             }
         }
-        .alert("Clear and rescan local stock?", isPresented: $confirmingRescan) {
-            Button("Cancel", role: .cancel) {}
-            Button("Start Rescan") { startRescan(checkPriceTags: false) }
-            Button("Start with Price Tag Check") { startRescan(checkPriceTags: true) }
-        } message: {
-            Text("Finish replaces local Card Show Inventory and discards unfinished inventory labels. Cancel keeps current stock. Price Tag Check is optional for this show rescan and compares stickers with approved show prices. View the results in Price Tags.")
-        }
-        .fullScreenCover(item: $rescan, onDismiss: cleanRescanLabels) { draft in
-            ShowInventoryRescanScanner(draft: draft) { rows in
-                guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
-                try store.replaceWithOwnedCount(rows, expectedInventory: draft.originalInventory,
-                    expectedRescanID: draft.originalRescanID, tagCheck: draft.tagCheck())
-                rescanSaved = true
-            }
-        }
         .onChange(of: store.lastInventoryRescanID) { _, _ in
             showingTransaction = false
             selectingTransaction = false
             transactionQuantities.removeAll()
         }
-        .failureAlert($rescanError)
         .sheet(isPresented: $showingTransaction) {
             ShowTransactionForm(store: store, initialQuantities: transactionQuantities, confirmingSelection: true,
                                 onSelectionChanged: { transactionQuantities = $0 }) {
@@ -260,8 +237,8 @@ private struct ShowHomeRouteCard: View {
                         Label("No cards in local stock", systemImage: "shippingbox")
                     } description: {
                         Text(store.inventorySourceLocationID == nil
-                             ? "Import your TCGTracking Card Show snapshot to start, or record a purchase."
-                             : "Your available stock is empty. Record a purchase or a trade to add cards. Previous cards stay in transaction history.")
+                             ? "Open Source to scan the cards you own or import your TCGTracking snapshot. You can also record a purchase."
+                             : "Open Source to rescan the cards you own, or record a purchase or trade to add stock.")
                     }
                 }
             } else if store.isLoaded && filtered.isEmpty {
@@ -399,18 +376,6 @@ private struct ShowHomeRouteCard: View {
             .disabled(!store.isLoaded || store.isSaving || store.eligibleActiveShow == nil ||
                       (selectingTransaction && !selectionIsAvailable))
             .accessibilityIdentifier("showInventory.recordTransaction")
-            if !selectingTransaction {
-                Button {
-                    endSearchEditing()
-                    confirmingRescan = true
-                } label: {
-                    Label("Clear and Rescan", systemImage: "viewfinder")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!store.isLoaded || store.isSaving || isPrinting || showingTransaction)
-                .accessibilityIdentifier("showInventory.clearAndRescan")
-            }
             if !store.isLoaded {
                 Text("Load your show data to record transactions.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -474,25 +439,6 @@ private struct ShowHomeRouteCard: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    private func startRescan(checkPriceTags: Bool) {
-        guard store.isLoaded, !store.isSaving, !showingTransaction else { return }
-        do {
-            guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
-            let preferred = selectedInventoryGame.isEmpty ? defaultGame : selectedInventoryGame
-            let game = TCGGameRegistry.scannerKey(for: preferred) == nil ? "Pokémon" : preferred
-            rescan = try ShowInventoryRescanDraft(game: game, store: store, checkPriceTags: checkPriceTags)
-        } catch { rescanError = showViewError(error) }
-    }
-
-    private func cleanRescanLabels() {
-        guard rescanSaved, let id = store.lastInventoryRescanID else { return }
-        rescanSaved = false
-        do { try labelQueue.discardStaleInventoryLabels(currentRescanID: id) }
-        catch {
-            rescanError = "Stock was saved. Outdated inventory labels are blocked from printing. Open the print queue to review them."
-        }
-    }
-
     private func seedInventory() {
         do { try ShowInventoryBridge.seedFromImportedList(context: context, store: store); seedError = nil }
         catch { seedError = showViewError(error) }
@@ -511,6 +457,13 @@ private struct ShowHomeRouteCard: View {
     @ObservationIgnored private var tagReadings: [UUID: ScannerPriceTagReading] = [:]
 
     var isReadingTags: Bool { !pendingTagReads.isEmpty }
+
+    /// A pending read stays attached to its saved physical row. Rows without
+    /// a camera observation still require a visual check.
+    func tagReading(for rowID: UUID) -> ScannerPriceTagReading? {
+        if pendingTagReads[rowID] != nil { return nil }
+        return tagReadings[rowID] ?? .uncertain
+    }
 
     init(game: String, store: ShowBudgetStore, checkPriceTags: Bool = false) throws {
         let schema = Schema(versionedSchema: ScannerSchemaV4.self)
@@ -548,22 +501,6 @@ private struct ShowHomeRouteCard: View {
             ShowIncomingCard(id: $0.id, card: try JSONDecoder().decode(CardCandidate.self, from: $0.data),
                 quantity: $0.quantity)
         }
-    }
-}
-
-@MainActor private struct ShowInventoryRescanScanner: View {
-    let draft: ShowInventoryRescanDraft
-    let onFinish: ([ShowIncomingCard]) throws -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch,
-                purpose: .inventoryRescan, onFinishRescan: { try onFinish(draft.rows()) },
-                rescanTagCheck: draft.checkPriceTags ? draft : nil)
-        }
-        .modelContainer(draft.container)
-        .interactiveDismissDisabled()
-        .onDisappear { draft.cancelTagReads() }
     }
 }
 

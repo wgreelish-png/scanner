@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 
-/// Explicit website refresh reconciles available local stock and retains its history.
+/// Choose a local physical count or a TCGTracking snapshot as the source for show stock.
 @MainActor struct CardShowInventoryView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -11,18 +11,45 @@ import SwiftData
     @State private var showingConnection = false
     @State private var copyMessage: String?
     @State private var removingSnapshot = false
-    @State private var removalError: String?
+    @State private var actionError: String?
+    @AppStorage("showRescanCheckPriceTags") private var checkPriceTags = true
+    @AppStorage("defaultGame") private var defaultGame = "Pokémon"
+    @State private var confirmingRescan = false
+    @State private var rescan: ShowInventoryRescanDraft?
+    @State private var rescanSaved = false
+    private let initialGame: String?
     @State private var importMode: ShowInventoryImportMode = .merge
     @State private var confirmingReplace = false
 
-    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared) {
+    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
+         initialGame: String? = nil) {
+        self.initialGame = initialGame
         _model = State(initialValue: CardShowInventoryModel(provider: provider, workingStore: workingStore))
     }
 
     private var savedList: CardList? { lists.first { $0.isCardShowInventory } }
 
-    var body: some View {
+    private var isPrinting: Bool {
+        LabelPrintQueue.shared.isPrinting || NiimbotPrinter.shared.isPrinting || NiimbotPrinter.shared.isConfiguringPaper
+    }
+    private var canRescan: Bool {
+        model.workingStore.isLoaded && !model.workingStore.isSaving && !model.isRefreshing && !isPrinting
+    }
+
+    private var sourceList: some View {
         List {
+            Section("Scan your show stock") {
+                Toggle("Read price tags during rescan", isOn: $checkPriceTags)
+                    .accessibilityIdentifier("cardShowInventory.checkPriceTags")
+                if model.workingStore.book.rescanTagReport != nil {
+                    NavigationLink {
+                        RescanTagResultsView(store: model.workingStore, paperPreferences: .shared)
+                    } label: {
+                        Label("Latest Rescan Tags", systemImage: "tag")
+                    }
+                    .accessibilityIdentifier("cardShowInventory.rescanTags")
+                }
+            }
             Section {
                 Label("Website inventory", systemImage: "arrow.down.doc.fill")
                     .font(.title3.bold()).foregroundStyle(.indigo)
@@ -41,14 +68,14 @@ import SwiftData
                         Text("Saved on this iPhone · Updated \(link.refreshedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("cardShowInventory.updated")
                     }
-                    NavigationLink { CardListView(list: list) } label: {
+                    NavigationLink { CardListView(list: list, transactionStore: model.workingStore) } label: {
                         Label("Open Imported Snapshot", systemImage: "rectangle.stack")
                     }.accessibilityIdentifier("cardShowInventory.open")
                     Button("Make an Editable Copy", systemImage: "doc.on.doc") { duplicate(list) }
                         .buttonStyle(.borderless).disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.copy")
                     if let copyMessage { Text(copyMessage).font(.caption).foregroundStyle(.secondary) }
                 } else {
-                    Text("Import your TCGTracking Card Show location to start local show stock. This saved snapshot also stays available when reception is poor.")
+                    Text("Import a snapshot of your TCGTracking Card Show location. The saved snapshot stays available offline.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -65,6 +92,10 @@ import SwiftData
                 Text("Merge keeps local cards that are not yet on TCGTracking and reconciles matching website stock. Replace makes available stock match TCGTracking exactly. Transaction history and acquisition costs are retained. Imports do not upload local acquisitions. Saved inventory works offline; artwork and research may need internet.")
             }
         }
+    }
+
+    var body: some View {
+        sourceList
         .navigationTitle("Card Show Inventory").navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) { importActions }
         .toolbar {
@@ -82,7 +113,7 @@ import SwiftData
             Button("Remove Snapshot", role: .destructive) {
                 guard let savedList else { return }
                 do { _ = try ListBulkDeletionService.delete(ids: [savedList.id], context: context) }
-                catch { removalError = error.localizedDescription }
+                catch { actionError = error.localizedDescription }
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Your local working stock, transactions and budget are kept. Website inventory is unchanged.") }
@@ -92,16 +123,30 @@ import SwiftData
         } message: {
             Text("Available quantities will match TCGTracking. Local cards missing from the website will be removed from available stock. Acquisition costs and transaction history stay recorded.")
         }
-        .failureAlert($removalError)
+        .alert("Clear and rescan local stock?", isPresented: $confirmingRescan) {
+            Button("Cancel", role: .cancel) {}
+            Button("Start Rescan") { startRescan() }
+        } message: {
+            Text("Finish replaces local Card Show Inventory with the cards you count and clears unfinished inventory labels. Cancel keeps your current stock.")
+        }
+        .failureAlert($actionError)
+        .fullScreenCover(item: $rescan, onDismiss: finishRescan) { draft in
+            ShowInventoryRescanScanner(draft: draft) { rows in
+                guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
+                try model.workingStore.replaceWithOwnedCount(rows, expectedInventory: draft.originalInventory,
+                    expectedRescanID: draft.originalRescanID, tagCheck: draft.tagCheck())
+                rescanSaved = true
+            }
+        }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: {
             visible = true; model.setActive(scenePhase == .active)
             if scenePhase == .active { requestRefresh() }
         }) {
             TCGTrackingConnectionView(continueTitle: "Return to Inventory") { showingConnection = false }
         }
-        .onAppear { visible = true; model.setActive(scenePhase == .active && !showingConnection) }
+        .onAppear { visible = true; model.setActive(scenePhase == .active && !showingConnection && rescan == nil) }
         .onDisappear { visible = false; model.setActive(false) }
-        .onChange(of: scenePhase) { _, phase in model.setActive(visible && !showingConnection && phase == .active) }
+        .onChange(of: scenePhase) { _, phase in model.setActive(visible && !showingConnection && rescan == nil && phase == .active) }
     }
 
     private var importActions: some View {
@@ -119,6 +164,15 @@ import SwiftData
                     .frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.borderedProminent).tint(importMode == .merge ? Color.indigo : Color.red)
                 .disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.refresh")
+            Button {
+                confirmingRescan = true
+            } label: {
+                Label("Clear and Rescan", systemImage: "viewfinder")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!canRescan)
+            .accessibilityIdentifier("showInventory.clearAndRescan")
             if model.isRefreshing {
                 ProgressView("Downloading complete inventory…").accessibilityIdentifier("cardShowInventory.loading")
             }
@@ -132,6 +186,27 @@ import SwiftData
                 }.disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.retryWorkingSync")
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
+    }
+
+    private func startRescan() {
+        guard canRescan else { return }
+        let selected = initialGame ?? InventoryGamePreferences.shared.selectedGame
+        let preferred = selected.isEmpty ? defaultGame : selected
+        let game = TCGGameRegistry.scannerKey(for: preferred) == nil ? "Pokémon" : preferred
+        do {
+            rescan = try ShowInventoryRescanDraft(game: game, store: model.workingStore, checkPriceTags: checkPriceTags)
+            model.setActive(false)
+        } catch { actionError = error.localizedDescription }
+    }
+
+    private func finishRescan() {
+        model.setActive(visible && scenePhase == .active && !showingConnection)
+        guard rescanSaved, let id = model.workingStore.lastInventoryRescanID else { return }
+        rescanSaved = false
+        do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: id) }
+        catch {
+            actionError = "Stock was saved. Outdated inventory labels are blocked from printing. Open the print queue to review them."
+        }
     }
 
     private func requestRefresh() {
@@ -151,6 +226,22 @@ import SwiftData
         } catch {
             context.rollback(); copyMessage = "The copy could not be saved. Your imported inventory is kept; try again."
         }
+    }
+}
+
+@MainActor private struct ShowInventoryRescanScanner: View {
+    let draft: ShowInventoryRescanDraft
+    let onFinish: ([ShowIncomingCard]) throws -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch,
+                purpose: .inventoryRescan, onFinishRescan: { try onFinish(draft.rows()) },
+                rescanTagCheck: draft.checkPriceTags ? draft : nil)
+        }
+        .modelContainer(draft.container)
+        .interactiveDismissDisabled()
+        .onDisappear { draft.cancelTagReads() }
     }
 }
 

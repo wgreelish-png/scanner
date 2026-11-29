@@ -26,6 +26,45 @@ import XCTest
         assertValue("2", title: "Physical cards", element: app.staticTexts["cardShowInventory.quantity"])
     }
 
+    func testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["-autoDatabaseUpdates", "NO", "--uitest-card-show-inventory"]
+        app.launch(); defer { app.terminate() }
+        XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 10))
+
+        let refresh = app.buttons["cardShowInventory.refresh"]
+        let working = app.staticTexts["cardShowInventory.workingQuantity"]
+        let snapshot = app.staticTexts["cardShowInventory.quantity"]
+        XCTAssertTrue(UITestInteraction.tap(refresh, in: app))
+        reveal(snapshot, in: app)
+        assertValue("2", title: "Physical cards", element: snapshot)
+        reveal(working, in: app)
+        assertValue("2", title: "Available in local stock", element: working)
+
+        let checkTags = app.switches["cardShowInventory.checkPriceTags"].firstMatch
+        XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
+        let rescan = app.buttons["showInventory.clearAndRescan"]
+        XCTAssertTrue(rescan.isHittable, "Local rescan remains reachable from the fixed footer")
+        XCTAssertTrue(UITestInteraction.tap(rescan, in: app))
+        XCTAssertTrue(app.buttons["Start Rescan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["Cancel"], in: app))
+        XCTAssertFalse(app.buttons["scanner.close"].exists)
+
+        reveal(snapshot, in: app, towardTop: true)
+        assertValue("2", title: "Physical cards", element: snapshot)
+        reveal(working, in: app)
+        assertValue("2", title: "Available in local stock", element: working)
+        XCTAssertTrue(UITestInteraction.tap(refresh, in: app))
+        reveal(working, in: app)
+        let merged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label IN %@",
+            ["3", "Available in local stock, 3"]), object: working)
+        XCTAssertEqual(XCTWaiter.wait(for: [merged], timeout: 5), .completed)
+    }
+
     func testExplicitImportAndRefreshKeepOneSavedInventoryRow() async throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -95,9 +134,9 @@ import XCTest
         assertValue("1", title: "Inventory rows", element: app.staticTexts["cardShowInventory.rows"])
     }
 
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication,
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false,
                         file: StaticString = #filePath, line: UInt = #line) {
-        UITestInteraction.reveal(element, in: app, file: file, line: line)
+        UITestInteraction.reveal(element, in: app, towardTopWhenMissing: towardTop, file: file, line: line)
     }
 
     private func assertValue(_ expected: String, title: String, element: XCUIElement,
