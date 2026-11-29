@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import Observation
 import UIKit
 
 /// Show activity uses local working stock; the imported website list remains a source snapshot.
@@ -124,6 +123,7 @@ private struct ShowHomeRouteCard: View {
     @State private var seedError: String?
     @State private var showingTransaction = false
     @State private var selectingTransaction = false
+    @State private var hasSavedScan = false
     @State private var transactionQuantities: [UUID: Int] = [:]
 
     init(store: ShowBudgetStore = .shared, initialGame: String? = nil) {
@@ -210,6 +210,7 @@ private struct ShowHomeRouteCard: View {
         }
         .onAppear {
             visible = true; seedInventory()
+            hasSavedScan = ShowInventoryScanDraft.hasSavedDraft(store: store)
             DiagnosticLog.shared.activity(.screen, screen: .inventory, state: activityState)
         }
         .onChange(of: activityState) { _, state in DiagnosticLog.shared.activity(.state, screen: .inventory, state: state) }
@@ -237,8 +238,8 @@ private struct ShowHomeRouteCard: View {
                         Label("No cards in local stock", systemImage: "shippingbox")
                     } description: {
                         Text(store.inventorySourceLocationID == nil
-                             ? "Open Source to scan the cards you own or import your TCGTracking snapshot. You can also record a purchase."
-                             : "Open Source to rescan the cards you own, or record a purchase or trade to add stock.")
+                             ? "Scan cards you own or open Source to import your TCGTracking snapshot."
+                             : "Scan cards you own, or record a purchase or trade to add stock.")
                     }
                 }
             } else if store.isLoaded && filtered.isEmpty {
@@ -356,6 +357,18 @@ private struct ShowHomeRouteCard: View {
 
     private var transactionAction: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !selectingTransaction {
+                NavigationLink {
+                    CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, openScannerOnAppear: true)
+                } label: {
+                    Label(hasSavedScan ? "Continue Scanning" : "Scan More Cards", systemImage: "viewfinder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.bordered)
+                    .disabled(!store.isLoaded || store.isSaving || LabelPrintQueue.shared.isPrinting ||
+                              NiimbotPrinter.shared.isPrinting || NiimbotPrinter.shared.isConfiguringPaper)
+                    .accessibilityIdentifier("showInventory.scanMore")
+                    .accessibilityHint(hasSavedScan ? "Resume your unfinished inventory scan." : "Scan cards you own to add to local show inventory.")
+            }
             Button {
                 guard store.isLoaded, store.eligibleActiveShow != nil else { return }
                 endSearchEditing()
@@ -442,65 +455,6 @@ private struct ShowHomeRouteCard: View {
     private func seedInventory() {
         do { try ShowInventoryBridge.seedFromImportedList(context: context, store: store); seedError = nil }
         catch { seedError = showViewError(error) }
-    }
-}
-
-/// The regular scanner saves and edits its rows in this disposable context.
-@MainActor @Observable final class ShowInventoryRescanDraft: Identifiable {
-    nonisolated let id = UUID()
-    let container: ModelContainer
-    let batch: ScanBatchDraft
-    let originalInventory: [ShowInventoryItem]
-    let originalRescanID: UUID?
-    let checkPriceTags: Bool
-    private var pendingTagReads: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var tagReadings: [UUID: ScannerPriceTagReading] = [:]
-
-    var isReadingTags: Bool { !pendingTagReads.isEmpty }
-
-    /// A pending read stays attached to its saved physical row. Rows without
-    /// a camera observation still require a visual check.
-    func tagReading(for rowID: UUID) -> ScannerPriceTagReading? {
-        if pendingTagReads[rowID] != nil { return nil }
-        return tagReadings[rowID] ?? .uncertain
-    }
-
-    init(game: String, store: ShowBudgetStore, checkPriceTags: Bool = false) throws {
-        let schema = Schema(versionedSchema: ScannerSchemaV4.self)
-        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        container = try ModelContainer(for: schema, configurations: [config])
-        batch = try SessionService.prepareDraft(game: game, rememberGame: false)
-        originalInventory = store.inventory
-        originalRescanID = store.lastInventoryRescanID
-        self.checkPriceTags = checkPriceTags
-    }
-
-    func readTag(for rowID: UUID, image: Data) {
-        guard checkPriceTags, pendingTagReads[rowID] == nil, pendingTagReads.count < 4 else { return }
-        pendingTagReads[rowID] = Task { [weak self] in
-            let reading = await ScannerPriceTagRecognizer.read(image)
-            guard let self, !Task.isCancelled else { return }
-            self.tagReadings[rowID] = reading
-            self.pendingTagReads.removeValue(forKey: rowID)
-        }
-    }
-
-    func cancelTagReads() {
-        for task in pendingTagReads.values { task.cancel() }
-        pendingTagReads.removeAll()
-    }
-
-    func tagCheck(approvals: TagApprovalStore = .shared) -> ShowRescanTagCheck? {
-        guard checkPriceTags else { return nil }
-        let tags = approvals.isLoaded ? Dictionary(uniqueKeysWithValues: approvals.records.map { ($0.id, $0.approvedTag) }) : [:]
-        return ShowRescanTagCheck(readings: tagReadings, approvedTags: tags)
-    }
-
-    func rows() throws -> [ShowIncomingCard] {
-        try batch.list.orderedCards.map {
-            ShowIncomingCard(id: $0.id, card: try JSONDecoder().decode(CardCandidate.self, from: $0.data),
-                quantity: $0.quantity)
-        }
     }
 }
 

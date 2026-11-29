@@ -227,6 +227,31 @@ import SwiftData
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ScanSession>()), 1)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<InventoryCard>()), 2)
     }
+    func testManualAddUsesTheCurrentGameOfACommittedIsolatedDraft() throws {
+        let stagedContainer = try store(), regularContainer = try store()
+        let context = stagedContainer.mainContext
+        let draft = try SessionService.prepareDraft(game: "Pokémon", rememberGame: false)
+        try SessionService.commitDraft(draft, card: card(99), context: context)
+        let game = "Magic: The Gathering"
+        draft.session.game = game
+        try context.save()
+
+        var magic = card(100)
+        magic.identity.game = game
+        let ordinary = ManualCardAddModel(card: magic, pricing: ExactManualPricing())
+        XCTAssertFalse(ordinary.add(to: draft.list, context: context, draft: draft))
+        XCTAssertEqual(draft.list.quantity, 1)
+
+        let staged = ManualCardAddModel(card: magic, pricing: ExactManualPricing())
+        XCTAssertFalse(staged.add(to: draft.list, context: regularContainer.mainContext,
+            draft: draft, usesIsolatedDraft: true))
+        XCTAssertTrue(staged.add(to: draft.list, context: context, draft: draft, usesIsolatedDraft: true))
+        XCTAssertEqual(draft.list.orderedCards.map { $0.snapshot.identity.game }, ["Pokémon", game])
+        XCTAssertEqual(draft.session.addedQuantity, 2)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<CardList>()), 1)
+        XCTAssertEqual(try regularContainer.mainContext.fetchCount(FetchDescriptor<CardList>()), 0)
+    }
+
     func testFailedFirstManualAddKeepsDraftUnsavedAndSelectionRetryable() async throws {
         let container = try store(), context = container.mainContext
         let draft = try SessionService.prepareDraft(game: "Pokémon")

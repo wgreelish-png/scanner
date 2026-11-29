@@ -19,13 +19,18 @@ enum ShowBudgetStoreFailure: LocalizedError, Equatable, Sendable {
     }
 }
 
-enum ShowInventoryRescanFailure: LocalizedError {
-    case stockChanged, printing
+enum ShowInventoryRescanFailure: LocalizedError, Equatable {
+    case stockChanged, printing, draftExists, draftInUse, draftUnavailable, draftSaveFailed, readingTags
 
     var errorDescription: String? {
         switch self {
-        case .stockChanged: return "Local stock changed during this scan. Cancel and start a new rescan to use the current inventory."
+        case .stockChanged: return "Local stock changed during this scan. Close the scanner and discard the unfinished count in Source before starting a new rescan."
         case .printing: return "Wait for price-tag printing to finish, then try again."
+        case .draftExists: return "Resume or discard the existing inventory scan before starting another."
+        case .draftInUse: return "This inventory scan is already open. Save and close it before resuming or discarding it here."
+        case .draftUnavailable: return "The saved inventory scan could not be opened. You can retry or discard it from Source."
+        case .draftSaveFailed: return "The inventory scan could not be saved. Leave it open and try again."
+        case .readingTags: return "Wait for the price tag check to finish, then try again."
         }
     }
 }
@@ -55,6 +60,7 @@ enum ShowInventoryRescanFailure: LocalizedError {
     var inventoryListAdditions: [ShowOwnedInventoryAddition] { book.inventoryListAdditions }
     var lastInventoryRescanID: UUID? { book.costMutations.last { $0.kind == .rescan }?.operationID }
     var lastInventorySnapshotID: Data? { book.inventoryReconciliations.last?.snapshotID }
+    var rescanDraftDirectory: URL { url.appendingPathExtension("inventory-scan") }
 
     var activeShow: ShowBudgetEvent? {
         guard isLoaded, let id = book.activeShowID else { return nil }
@@ -352,7 +358,8 @@ enum ShowInventoryRescanFailure: LocalizedError {
 
     /// Replace available stock with a physical count while retaining historical lots and receipts.
     func replaceWithOwnedCount(_ rows: [ShowIncomingCard], expectedInventory: [ShowInventoryItem],
-                               expectedRescanID: UUID?, tagCheck: ShowRescanTagCheck? = nil) throws {
+                               expectedRescanID: UUID?, tagCheck: ShowRescanTagCheck? = nil,
+                               operationID: UUID = UUID()) throws {
         try requireWritable()
         guard inventory == expectedInventory, lastInventoryRescanID == expectedRescanID else {
             throw ShowInventoryRescanFailure.stockChanged
@@ -366,7 +373,7 @@ enum ShowInventoryRescanFailure: LocalizedError {
 
         var remaining = Dictionary(grouping: rows, by: { $0.card.showRescanIdentity })
             .mapValues { $0.reduce(0) { $0 + $1.quantity } }
-        let operationID = UUID()
+        guard !hasInventoryRescan(operationID) else { throw ShowBudgetStoreFailure.conflictingEntry }
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         var next = book
         var changedIDs: [UUID] = []
@@ -414,6 +421,10 @@ enum ShowInventoryRescanFailure: LocalizedError {
         }
         try commit(next)
         DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(rows.reduce(0) { $0 + $1.quantity })])
+    }
+
+    func hasInventoryRescan(_ id: UUID) -> Bool {
+        book.costMutations.contains { $0.kind == .rescan && $0.operationID == id }
     }
 
     /// Import a remote inventory mirror once. Keep sold-out lots so a later

@@ -1,21 +1,20 @@
 # Build 112: Photo Scan
 
 Photo Scan is an optional capture mode alongside Live Scan. Choose **Photo Scan**
-in the scanner options, frame one card, then tap **Take Photo**. The selected
-capture mode is remembered for the next scanner session.
+in the scanner options to open the camera preview. Frame one card, then tap
+**Take Photo**. The selected capture mode is remembered for the next session.
 
 The app freezes that camera frame and stops camera capture before recognizing
 it. The existing on-device database remains loaded. Recognition runs on the
 static image rather than continuously scanning new live frames. Review the
 candidate, printing and condition using the existing card-review flow, then add
-the card normally. The camera stays off during processing, review and after
-saving; **Take Another Photo** explicitly opens framing for the next card.
+the card normally. The camera stays off during processing and review. After you
+add or discard the result, the camera returns to framing.
 
-If no usable match is found, retake the image or use manual search. Returning
-from manual search or closing a result does not silently resume continuous
-recognition. Live Scan remains available for the existing continuous workflow.
-Photo Scan works in ordinary scan lists and Leftover Stock counts; it does not
-change inventory, transaction or pricing rules.
+If no usable match is found, choose **Take Another Photo** or search manually.
+Closing manual search returns to framing. Each shot still requires a tap on
+**Take Photo**. Photo Scan is available for ordinary lists, Leftover Stock counts,
+and Show Inventory scans.
 
 ## Recognition and resource behavior
 
@@ -33,10 +32,9 @@ change inventory, transaction or pricing rules.
 - The worker is reused where supported, with the existing main-thread fallback.
   The pinned recognition engine is unchanged. Desktop OCR and network-assisted
   reranking are not enabled for Photo Scan.
-- The camera and continuous recognition are off between photos, reducing
-  sustained work. A captured image still needs a processing burst, and framing
-  still uses the camera. Actual heat and battery improvement require phone
-  measurements.
+- The camera stops while processing and reviewing the shot. Framing uses the
+  camera without running continuous recognition. Actual heat and battery
+  improvement require phone measurements.
 - Apple's critical-heat camera protection remains active. Mode switches,
   backgrounding, manual search and interrupted operations cannot make an old
   photo result enter a later scan session. Repeated photos of identical artwork
@@ -46,12 +44,14 @@ change inventory, transaction or pricing rules.
 ## Phone checks
 
 1. Select Photo Scan, capture one clear card and confirm that camera movement no
-   longer changes the frozen image during recognition or review. Add the card;
-   check that one copy was saved and framing stays off until Take Another Photo.
+   longer changes the frozen image during recognition or review. Add the card
+   and check that one copy was saved and framing reopens with **Take Photo**
+   ready.
 2. Capture the same card again. Confirm that the new shot can add a second copy
    without requiring a different card or an artificial removal boundary.
-3. Capture an empty background or an unreadable card. Verify the no-match state,
-   retake and manual-search routes. Returning must not start continuous scanning.
+3. Capture an empty background or an unreadable card. Verify the no-match state
+   and the retake and manual-search routes. Close manual search and verify that
+   **Take Photo** is ready.
 4. Repeat capture, retake, manual search, recent-card editing and mode switching.
    Verify the database is reused and the next capture is current, without stale
    matches or duplicate saves. Reopen scanning and confirm the mode is remembered.

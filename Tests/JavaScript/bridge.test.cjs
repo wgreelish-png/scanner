@@ -1285,6 +1285,68 @@ test('photo mode scans one bounded frozen frame with camera stopped and retains 
   h.bridge.stop();
 });
 
+test('photo review can queue one camera reframe while hidden and resumes without live recognition', async () => {
+  const h = harness();
+  const nonce = 'photo-review-resume';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  assert.equal(h.cameraRequests, 1);
+
+  h.document.hidden = true;
+  h.events.get('visibilitychange')();
+  assert.equal(await h.bridge.retakePhoto(nonce), true, 'Review dismissal records intent while the document is hidden');
+  assert.equal(await h.bridge.retakePhoto(nonce), true, 'Repeating the intent is harmless');
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(await h.bridge.capturePhoto(nonce), false, 'Reframe does not trigger the shutter');
+
+  h.document.hidden = false;
+  h.events.get('visibilitychange')();
+  await finishCameraWork();
+  assert.equal(h.cameraRequests, 2);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.photoCalls.length, 1);
+  assert.equal(h.scannerStarts, 0);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(h.cameraRequests, 2, 'The ready preview is left mounted');
+  h.bridge.stop();
+});
+
+test('photo mode selected while hidden starts its preview on visibility without a second selection', async () => {
+  const h = harness();
+  const nonce = 'photo-mode-resume';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true });
+  const liveStarts = h.scannerStarts;
+  h.document.hidden = true;
+  h.events.get('visibilitychange')();
+  assert.equal(h.bridge.setCaptureMode('photo', nonce), true);
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(h.activeLoops, 0);
+  h.document.hidden = false;
+  h.events.get('visibilitychange')();
+  await finishCameraWork();
+  assert.equal(h.cameraRequests, 2);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.scannerStarts, liveStarts);
+  assert.equal(h.photoCalls.length, 0);
+  h.bridge.stop();
+});
+
+test('photo review dismissed through manual search reframes after the picker exits', async () => {
+  const h = harness();
+  const nonce = 'photo-picker-resume';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.bridge.suspendForManualSearch(nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(h.cameraRequests, 1, 'The suspended picker still owns the screen');
+  assert.equal(await h.bridge.resumeAfterManualSearch(nonce), true);
+  assert.equal(h.cameraRequests, 2);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.scannerStarts, 0);
+  h.bridge.stop();
+});
+
 test('a missing or weak photo result leaves capture off and offers a retake without fabricating confidence', async () => {
   for (const result of [photoResult({ count: 0 }), photoResult({ accepted: false, score: 49 })]) {
     const h = harness({ scanPhoto: async () => result });

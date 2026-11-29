@@ -4,6 +4,7 @@ import SwiftData
 /// Choose a local physical count or a TCGTracking snapshot as the source for show stock.
 @MainActor struct CardShowInventoryView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Query private var lists: [CardList]
     @State private var model: CardShowInventoryModel
@@ -15,15 +16,21 @@ import SwiftData
     @AppStorage("showRescanCheckPriceTags") private var checkPriceTags = true
     @AppStorage("defaultGame") private var defaultGame = "Pokémon"
     @State private var confirmingRescan = false
-    @State private var rescan: ShowInventoryRescanDraft?
-    @State private var rescanSaved = false
+    @State private var rescan: ShowInventoryScanDraft?
+    @State private var completedReplacement = false
+    @State private var hasPendingScan = false
+    @State private var pendingScanMode: ShowInventoryScanDraft.Mode?
+    @State private var confirmingDiscard = false
+    @State private var handledScannerShortcut = false
     private let initialGame: String?
+    private let openScannerOnAppear: Bool
     @State private var importMode: ShowInventoryImportMode = .merge
     @State private var confirmingReplace = false
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
-         initialGame: String? = nil) {
+         initialGame: String? = nil, openScannerOnAppear: Bool = false) {
         self.initialGame = initialGame
+        self.openScannerOnAppear = openScannerOnAppear
         _model = State(initialValue: CardShowInventoryModel(provider: provider, workingStore: workingStore))
     }
 
@@ -39,8 +46,28 @@ import SwiftData
     private var sourceList: some View {
         List {
             Section("Scan your show stock") {
-                Toggle("Read price tags during rescan", isOn: $checkPriceTags)
-                    .accessibilityIdentifier("cardShowInventory.checkPriceTags")
+                if hasPendingScan {
+                    switch pendingScanMode {
+                    case .replace:
+                        Text("Continue your saved count. Finish Rescan will replace local stock with the cards you count.")
+                    case .add:
+                        Text("Continue your saved scan to add more cards to your local stock.")
+                    case nil:
+                        Text("An unfinished scan is saved on this iPhone.")
+                    }
+                    Button("Discard Unfinished Scan", role: .destructive) { confirmingDiscard = true }
+                        .accessibilityIdentifier("cardShowInventory.discardScan")
+                } else {
+                    Button {
+                        openScan(mode: .add)
+                    } label: {
+                        Label("Scan More Cards", systemImage: "plus.viewfinder")
+                    }
+                    .disabled(!canRescan)
+                    .accessibilityIdentifier("cardShowInventory.scanMore")
+                    Toggle("Read price tags during rescan", isOn: $checkPriceTags)
+                        .accessibilityIdentifier("cardShowInventory.checkPriceTags")
+                }
                 if model.workingStore.book.rescanTagReport != nil {
                     NavigationLink {
                         RescanTagResultsView(store: model.workingStore, paperPreferences: .shared)
@@ -125,17 +152,24 @@ import SwiftData
         }
         .alert("Clear and rescan local stock?", isPresented: $confirmingRescan) {
             Button("Cancel", role: .cancel) {}
-            Button("Start Rescan") { startRescan() }
+            Button("Start Rescan") { openScan(mode: .replace) }
         } message: {
-            Text("Finish replaces local Card Show Inventory with the cards you count and clears unfinished inventory labels. Cancel keeps your current stock.")
+            Text("Finish Rescan replaces local show stock with your count and clears unfinished inventory labels. You can close the scanner and finish counting later.")
         }
+        .confirmationDialog("Discard this unfinished scan?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard Unfinished Scan", role: .destructive) {
+                do { try ShowInventoryScanDraft.discardSavedDraft(store: model.workingStore) }
+                catch { actionError = error.localizedDescription }
+                refreshPendingScan()
+            }
+            Button("Keep Scanning Later", role: .cancel) {}
+        } message: { Text("This deletes the unfinished count. Cards already in show inventory are kept.") }
         .failureAlert($actionError)
         .fullScreenCover(item: $rescan, onDismiss: finishRescan) { draft in
-            ShowInventoryRescanScanner(draft: draft) { rows in
+            ShowInventoryScanScreen(draft: draft) {
                 guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
-                try model.workingStore.replaceWithOwnedCount(rows, expectedInventory: draft.originalInventory,
-                    expectedRescanID: draft.originalRescanID, tagCheck: draft.tagCheck())
-                rescanSaved = true
+                try draft.finish(in: model.workingStore)
+                completedReplacement = draft.mode == .replace
             }
         }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: {
@@ -144,9 +178,13 @@ import SwiftData
         }) {
             TCGTrackingConnectionView(continueTitle: "Return to Inventory") { showingConnection = false }
         }
-        .onAppear { visible = true; model.setActive(scenePhase == .active && !showingConnection && rescan == nil) }
+        .onAppear {
+            visible = true
+            refreshPendingScan()
+            activateSource()
+        }
         .onDisappear { visible = false; model.setActive(false) }
-        .onChange(of: scenePhase) { _, phase in model.setActive(visible && !showingConnection && rescan == nil && phase == .active) }
+        .onChange(of: scenePhase) { _, _ in activateSource() }
     }
 
     private var importActions: some View {
@@ -165,14 +203,15 @@ import SwiftData
             }.buttonStyle(.borderedProminent).tint(importMode == .merge ? Color.indigo : Color.red)
                 .disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.refresh")
             Button {
-                confirmingRescan = true
+                if hasPendingScan { openScan(mode: .add) }
+                else { confirmingRescan = true }
             } label: {
-                Label("Clear and Rescan", systemImage: "viewfinder")
+                Label(hasPendingScan ? "Continue Scanning" : "Clear and Rescan", systemImage: "viewfinder")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
             .disabled(!canRescan)
-            .accessibilityIdentifier("showInventory.clearAndRescan")
+            .accessibilityIdentifier(hasPendingScan ? "cardShowInventory.continueScan" : "showInventory.clearAndRescan")
             if model.isRefreshing {
                 ProgressView("Downloading complete inventory…").accessibilityIdentifier("cardShowInventory.loading")
             }
@@ -188,25 +227,52 @@ import SwiftData
         }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
     }
 
-    private func startRescan() {
+    private func refreshPendingScan() {
+        guard rescan == nil else { return }
+        hasPendingScan = ShowInventoryScanDraft.hasSavedDraft(store: model.workingStore)
+        pendingScanMode = hasPendingScan ? ShowInventoryScanDraft.savedMode(store: model.workingStore) : nil
+    }
+
+    private func activateSource() {
+        let active = visible && scenePhase == .active && !showingConnection && rescan == nil
+        model.setActive(active)
+        if active && openScannerOnAppear && !handledScannerShortcut {
+            handledScannerShortcut = true
+            openScan(mode: .add)
+        }
+    }
+
+    private func openScan(mode: ShowInventoryScanDraft.Mode) {
         guard canRescan else { return }
         let selected = initialGame ?? InventoryGamePreferences.shared.selectedGame
         let preferred = selected.isEmpty ? defaultGame : selected
         let game = TCGGameRegistry.scannerKey(for: preferred) == nil ? "Pokémon" : preferred
         do {
-            rescan = try ShowInventoryRescanDraft(game: game, store: model.workingStore, checkPriceTags: checkPriceTags)
+            if let saved = try ShowInventoryScanDraft.restore(store: model.workingStore) {
+                rescan = saved
+            } else {
+                rescan = try ShowInventoryScanDraft.start(game: game, store: model.workingStore,
+                    checkPriceTags: mode == .replace && checkPriceTags, mode: mode)
+            }
             model.setActive(false)
-        } catch { actionError = error.localizedDescription }
+        } catch {
+            refreshPendingScan()
+            actionError = error.localizedDescription
+        }
     }
 
     private func finishRescan() {
+        refreshPendingScan()
         model.setActive(visible && scenePhase == .active && !showingConnection)
-        guard rescanSaved, let id = model.workingStore.lastInventoryRescanID else { return }
-        rescanSaved = false
-        do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: id) }
-        catch {
-            actionError = "Stock was saved. Outdated inventory labels are blocked from printing. Open the print queue to review them."
+        if completedReplacement, let id = model.workingStore.lastInventoryRescanID {
+            completedReplacement = false
+            do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: id) }
+            catch {
+                actionError = "Stock was saved. Outdated inventory labels are blocked from printing. Open the print queue to review them."
+                return
+            }
         }
+        if openScannerOnAppear { dismiss() }
     }
 
     private func requestRefresh() {
@@ -229,15 +295,16 @@ import SwiftData
     }
 }
 
-@MainActor private struct ShowInventoryRescanScanner: View {
-    let draft: ShowInventoryRescanDraft
-    let onFinish: ([ShowIncomingCard]) throws -> Void
+@MainActor private struct ShowInventoryScanScreen: View {
+    let draft: ShowInventoryScanDraft
+    let onFinish: () throws -> Void
 
     var body: some View {
         NavigationStack {
             ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch,
-                purpose: .inventoryRescan, onFinishRescan: { try onFinish(draft.rows()) },
-                rescanTagCheck: draft.checkPriceTags ? draft : nil)
+                purpose: draft.mode == .replace ? .inventoryRescan : .inventoryAddition, onFinishRescan: onFinish,
+                rescanTagCheck: draft.checkPriceTags ? draft : nil, onSaveAndClose: { try draft.pause() },
+                onBackgroundSave: { try draft.persistPendingChanges() })
         }
         .modelContainer(draft.container)
         .interactiveDismissDisabled()
@@ -255,7 +322,8 @@ import SwiftData
         _container = State(initialValue: try! ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)))
         let file = CardShowInventoryFixtureFile()
-        _workingStore = State(initialValue: ShowBudgetStore(read: { _ in file.data }, write: { data, _ in file.data = data }))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        _workingStore = State(initialValue: ShowBudgetStore(url: url, read: { _ in file.data }, write: { data, _ in file.data = data }))
     }
     var body: some View {
         NavigationStack { CardShowInventoryView(provider: provider, workingStore: workingStore) }.modelContainer(container)

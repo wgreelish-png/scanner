@@ -165,6 +165,7 @@
       // The worker can be stopped; a main-thread synchronous OpenCV pass cannot
       // be preempted, but its result is still fenced. Keep the already-loaded pack.
       const owner = photoOperation;
+      photoOperation = null;
       if (owner && !owner.cancelled) {
         owner.cancelled = true; owner.backend?.dispose();
         if (backend === owner.backend) { backend = null; backendPack = null; }
@@ -451,7 +452,11 @@
     const visibility = () => {
       if (document.hidden) {
         diagnostic('camera_backgrounded'); pending = null;
-        if (captureMode === 'photo') { cancelPhoto(); if (photoState === 'processing') photoRestState = 'failed'; }
+        if (captureMode === 'photo') {
+          cancelPhoto();
+          if (photoState === 'processing') photoRestState = 'failed';
+          if (photoFramingRequested && !startupFailed) resumeRequested = true;
+        }
         stopCamera(); post({ kind: 'hide' });
         if (captureMode === 'photo') emitPhotoState(photoFramingRequested ? 'off' : photoRestState);
 
@@ -490,6 +495,7 @@
       if (starting) { resumeRequested = true; return true; }
       if (stream && beginLoop && backend) {
         stopRecognition(); backend.reset?.(); if (recognitionEligible()) stopLoop = beginLoop(); updateCameraWorkload();
+        if (captureMode === 'photo') emitPhotoState('framing');
       } else await button.onclick();
       return true;
     };
@@ -627,12 +633,23 @@
       }
     };
     retakePhoto = async expectedNonce => {
-      if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || !eligible() || starting || photoOperation) return false;
+      if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || photoOperation || startupFailed) return false;
+      if (photoFramingRequested) return true;
       cancelPhoto(); clearStill(); photoFramingRequested = true;
       held = false; heldRef = removalRef = null; awaitingRemoval = false; pending = null; clearManualAttempt();
       post({ kind: 'hide' }); backend?.reset?.();
+      // Native review dismissal can lead the foreground/visibility event.
+      // Keep the reframe intent while hidden, cooling, or in manual search.
+      if (!eligible() || starting) {
+        resumeRequested = true;
+        emitPhotoState(cooling() ? 'cooling' : 'off');
+        return true;
+      }
       if (stream) { emitPhotoState('framing'); return true; }
-      await button.onclick(); return !!stream && photoState === 'framing';
+      emitPhotoState('off');
+      await button.onclick();
+      // A camera startup error has its own typed failure diagnostic.
+      return true;
     };
     setCaptureMode = (mode, expectedNonce) => {
       if (!running || expectedNonce !== config.nonce || !['live', 'photo'].includes(mode)) return false;
@@ -645,6 +662,8 @@
       if (eligible() && !starting) {
         if (stream && beginLoop && backend) { if (recognitionEligible()) stopLoop = beginLoop(); updateCameraWorkload(); }
         else void button.onclick();
+      } else if (!startupFailed) {
+        resumeRequested = true;
       }
       return true;
     };

@@ -118,12 +118,12 @@ struct PhotoScanActionPanel: View {
                 ScannerCaptureModeSelector(selection: $mode, blocked: state == .processing).pickerStyle(.segmented)
                 if mode == .photo {
                     PhotoScanActionPanel(state: state, enabled: true,
-                        canCapture: state == .framing, canRetake: state == .ready,
+                        canCapture: state == .framing, canRetake: state == .noMatch,
                         onCapture: {
                             state = .processing
                             Task { @MainActor in
                                 try? await Task.sleep(for: .milliseconds(200))
-                                state = .ready
+                                state = .noMatch
                             }
                         }, onRetake: { state = .framing })
                 }

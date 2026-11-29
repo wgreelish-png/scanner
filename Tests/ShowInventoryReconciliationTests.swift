@@ -4,9 +4,11 @@ import XCTest
 
 @MainActor final class ShowInventoryReconciliationTests: XCTestCase {
     private final class Disk {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         var data: Data?
         var writes = 0
         var fail = false
+        var failAfterPersist = false
         var now = Date(timeIntervalSince1970: 1_800_000_000)
     }
 
@@ -20,10 +22,11 @@ import XCTest
     }
 
     private func store(_ disk: Disk) -> ShowBudgetStore {
-        ShowBudgetStore(read: { _ in disk.data }, write: { bytes, _ in
+        ShowBudgetStore(url: disk.directory.appendingPathComponent("budget.json"), read: { _ in disk.data }, write: { bytes, _ in
             disk.writes += 1
             if disk.fail { throw CocoaError(.fileWriteOutOfSpace) }
             disk.data = bytes
+            if disk.failAfterPersist { throw CocoaError(.fileWriteUnknown) }
         }, now: { disk.now })
     }
 
@@ -234,26 +237,123 @@ import XCTest
             .validate(stock: [lot.id: ShowCostStockState(lot)]))
     }
 
-    func testRescanDraftUsesDisposableStorageAndCancelKeepsStock() throws {
+    func testEmptyRescanCanCloseOrRecoverWithoutLeavingSavedDraftOrChangingStock() throws {
         let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
         try ledger.seedInventory([seed(quantity: 2)], sourceLocationID: 9)
         let original = ledger.book, originalBytes = disk.data
         do {
-            let draft = try ShowInventoryRescanDraft(game: "Pokémon", store: ledger)
-            let context = draft.container.mainContext
-            XCTAssertTrue(try context.fetch(FetchDescriptor<CardList>()).isEmpty)
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
             XCTAssertTrue(try draft.rows().isEmpty)
-            XCTAssertThrowsError(try ledger.replaceWithOwnedCount(draft.rows(),
-                expectedInventory: draft.originalInventory, expectedRescanID: draft.originalRescanID))
-            try SessionService.commitDraft(draft.batch, card: card("staged"), context: context)
-            try SessionService.commitDraft(draft.batch, card: card("staged"), context: context)
-            XCTAssertEqual(try draft.rows().map(\.quantity).reduce(0, +), 2)
+            XCTAssertThrowsError(try draft.finish(in: ledger))
+            XCTAssertThrowsError(try ShowInventoryScanDraft.restore(store: ledger)) {
+                XCTAssertEqual($0 as? ShowInventoryRescanFailure, .draftInUse)
+            }
+            XCTAssertThrowsError(try ShowInventoryScanDraft.discardSavedDraft(store: ledger))
+            try draft.pause()
         }
-        let nextDraft = try ShowInventoryRescanDraft(game: "Pokémon", store: ledger)
-        XCTAssertTrue(try nextDraft.container.mainContext.fetch(FetchDescriptor<CardList>()).isEmpty)
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
+        do {
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
+            XCTAssertTrue(try draft.rows().isEmpty)
+        }
+        XCTAssertNil(try ShowInventoryScanDraft.restore(store: ledger))
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
         XCTAssertEqual(ledger.inventory, original.inventory)
         XCTAssertEqual(disk.data, originalBytes)
         XCTAssertNil(ledger.lastInventoryRescanID)
+    }
+
+    func testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        try ledger.seedInventory([seed(quantity: 10)], sourceLocationID: 9)
+        let originalBytes = disk.data
+        let rowID: UUID, operationID: UUID
+        let corrected = card("staged", price: 12, condition: "Lightly Played", language: "Japanese", sku: "890")
+        do {
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, checkPriceTags: true)
+            let context = draft.container.mainContext
+            try SessionService.commitDraft(draft.batch, card: card("staged"), context: context)
+            let row = try XCTUnwrap(draft.batch.list.orderedCards.first)
+            operationID = draft.id
+            rowID = row.id
+            try CardListService.edit(row, card: corrected, quantity: 3,
+                cashOverride: nil, tradeOverride: nil, maximumOverride: nil, context: context)
+            try draft.recordTagReading(.detected(.individual(500)), for: rowID)
+            XCTAssertEqual(total(ledger), 10)
+            XCTAssertEqual(disk.data, originalBytes)
+        }
+        let reopened = store(disk)
+        let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: reopened))
+        XCTAssertEqual(restored.id, operationID)
+        XCTAssertTrue(restored.checkPriceTags)
+        XCTAssertEqual(try restored.rows(), [ShowIncomingCard(id: rowID, card: corrected, quantity: 3)])
+        XCTAssertEqual(restored.tagReading(for: rowID), .detected(.individual(500)))
+        try restored.finish(in: reopened)
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
+        XCTAssertEqual(reopened.lastInventoryRescanID, operationID)
+        XCTAssertEqual(total(reopened), 3)
+        XCTAssertEqual(reopened.book.rescanTagReport?.rows.first?.detectedTags,
+            [.init(tag: .individual(500), copies: 1)])
+    }
+
+    func testResumedReplacementCannotOverwriteWorkingStockUpdatedAfterPause() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        try ledger.seedInventory([seed(quantity: 3)], sourceLocationID: 9)
+        let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
+        try SessionService.commitDraft(draft.batch, card: card("replacement"), context: draft.container.mainContext)
+        try draft.pause()
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Other owned cards", rows: [.init(card: card("other"))])
+
+        let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: store(disk)))
+        XCTAssertFalse(try restored.isCurrent(in: ledger))
+        XCTAssertThrowsError(try restored.finish(in: ledger)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .stockChanged)
+        }
+        XCTAssertEqual(total(ledger), 4)
+        XCTAssertEqual(try restored.rows().map(\.quantity), [1])
+        try restored.pause()
+        try ShowInventoryScanDraft.discardSavedDraft(store: ledger)
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
+    }
+
+    func testCompletedInventoryDraftRecoversWithoutReapplyingAfterFinishInterruption() throws {
+        for mode in [ShowInventoryScanDraft.Mode.add, .replace] {
+            let disk = Disk(), ledger = store(disk)
+            defer { try? FileManager.default.removeItem(at: disk.directory) }
+            try ledger.seedInventory([seed(quantity: 21)], sourceLocationID: 9)
+            let showID = try ledger.create(name: "Show", startingCents: 5_000)
+            let draftID: UUID
+            do {
+                let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: mode)
+                draftID = draft.id
+                try SessionService.commitDraft(draft.batch, card: card("new"), context: draft.container.mainContext)
+                try draft.pause()
+                XCTAssertEqual(ShowInventoryScanDraft.savedMode(store: ledger), mode)
+            }
+            do {
+                let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: store(disk)))
+                XCTAssertEqual(restored.id, draftID)
+                disk.failAfterPersist = true
+                XCTAssertThrowsError(try restored.finish(in: ledger))
+                XCTAssertEqual(total(ledger), 21)
+                disk.failAfterPersist = false
+            }
+
+            let reopened = store(disk)
+            XCTAssertEqual(total(reopened), mode == .add ? 22 : 1)
+            XCTAssertEqual(reopened.activeShow?.id, showID)
+            XCTAssertEqual(reopened.activeShow?.startingCents, 5_000)
+            XCTAssertTrue(reopened.transactions.isEmpty)
+            XCTAssertEqual(reopened.inventoryListAdditions.count, mode == .add ? 1 : 0)
+            XCTAssertEqual(reopened.lastInventoryRescanID, mode == .replace ? draftID : nil)
+            let writes = disk.writes
+            XCTAssertNil(try ShowInventoryScanDraft.restore(store: reopened))
+            XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
+            XCTAssertEqual(disk.writes, writes)
+        }
     }
 
     func testRescanWriteFailureRollsBackAndStaleDraftCannotOverwriteNewStock() throws {

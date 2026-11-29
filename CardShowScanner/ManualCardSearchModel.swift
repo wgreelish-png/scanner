@@ -99,13 +99,21 @@ import SwiftData
         self.pricing = CardEditorPricingModel(card: draft, pricing: pricing, manualPriceAllowed: false); self.saveCard = saveCard
     }
     @discardableResult func add(to list: CardList, context: ModelContext, finishingOtherSession: Bool = false,
-                               draft: ScanBatchDraft? = nil) -> Bool {
+                               draft: ScanBatchDraft? = nil, usesIsolatedDraft: Bool = false) -> Bool {
         guard !isSaving, !isSaved, !pricing.priceLoading else { return false }
         isSaving = true; error = nil
         defer { isSaving = false }
         do {
-            if let draft, !draft.isCommitted {
+            guard !usesIsolatedDraft || draft != nil else { throw BatchFailure.unavailable }
+            if let draft, !draft.isCommitted || usesIsolatedDraft {
                 guard list.id == draft.list.id else { throw BatchFailure.unavailable }
+                if draft.isCommitted {
+                    // Only the staged inventory session may contain multiple
+                    // games. Keep it in its own store and use its current game.
+                    guard draft.list.modelContext === context, draft.session.modelContext === context else {
+                        throw BatchFailure.unavailable
+                    }
+                }
                 try SessionService.commitDraft(draft, card: pricing.card, context: context, saveCard: { card, session, list, context, _ in
                     try self.saveCard(card, session, list, context)
                 })

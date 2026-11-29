@@ -2,7 +2,11 @@ import SwiftUI
 import SwiftData
 import UIKit
 
-enum ScannerPurpose { case standard, leftoverStock, inventoryRescan }
+enum ScannerPurpose {
+    case standard, leftoverStock, inventoryRescan, inventoryAddition
+
+    var updatesShowInventory: Bool { self == .inventoryRescan || self == .inventoryAddition }
+}
 
 /// Counting needs exact identities and copies, not network market-price work.
 struct StockCountPricing: MarketPricing {
@@ -70,7 +74,9 @@ struct StockCountPricing: MarketPricing {
     let draft: ScanBatchDraft?
     let purpose: ScannerPurpose
     private let onFinishRescan: (() throws -> Void)?
-    private let rescanTagCheck: ShowInventoryRescanDraft?
+    private let onSaveAndClose: (() throws -> Void)?
+    private let onBackgroundSave: (() throws -> Void)?
+    private let rescanTagCheck: ShowInventoryScanDraft?
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -93,15 +99,19 @@ struct StockCountPricing: MarketPricing {
     @State private var showingManualSearch = false
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
+    @State private var reopenPhotoPreview = false
     @State private var selectedRecentCard: InventoryCard?
     @State private var manualPromptPolicy = ScannerManualSearchPromptPolicy()
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
          purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil,
-         rescanTagCheck: ShowInventoryRescanDraft? = nil) {
+         rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
+         onBackgroundSave: (() throws -> Void)? = nil) {
         self.session = session; self.list = list; self.draft = draft
         let purpose: ScannerPurpose = LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true ? .leftoverStock : purpose
         self.purpose = purpose
         self.onFinishRescan = onFinishRescan
+        self.onSaveAndClose = onSaveAndClose
+        self.onBackgroundSave = onBackgroundSave
         self.rescanTagCheck = purpose == .inventoryRescan ? rescanTagCheck : nil
         _game = State(initialValue: session.game ?? "Pokémon")
         let scannerModel = model ?? (purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel())
@@ -186,8 +196,8 @@ struct StockCountPricing: MarketPricing {
         .fullScreenCover(isPresented: $showingConnection, onDismiss: finishConnection) { connectionView }
         .sheet(isPresented: $showingManualSearch, onDismiss: finishManualSearch) {
             ManualCardSearchView(list: list, game: session.game ?? game, allowsGameChange: false, draft: draft,
-                                 focusSearchOnAppear: true,
-                                 pricing: scannerPricing)
+                                 focusSearchOnAppear: true, pricing: scannerPricing,
+                                 usesIsolatedDraft: purpose.updatesShowInventory)
         }
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
@@ -205,17 +215,30 @@ struct StockCountPricing: MarketPricing {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { startIfReady() }
-            else if phase == .background { showingManualSearchPrompt = false; model.stop() }
+            else if phase == .background {
+                showingManualSearchPrompt = false
+                model.stop()
+                do { try onBackgroundSave?() }
+                catch { model.error = error.localizedDescription }
+            }
         }
         .onChange(of: game) { _, newGame in
             guard newGame != session.game else { return }
-            if purpose == .inventoryRescan {
+            if purpose.updatesShowInventory {
                 guard !model.saving, !model.selectionInProgress, model.selected == nil else {
                     game = session.game ?? "Pokémon"
                     return
                 }
+                let previousGame = session.game
                 session.game = newGame
-                restart()
+                do {
+                    try onBackgroundSave?()
+                    restart()
+                } catch {
+                    session.game = previousGame
+                    game = previousGame ?? "Pokémon"
+                    model.error = error.localizedDescription
+                }
                 return
             }
             guard purpose == .standard else { game = session.game ?? "Pokémon"; return }
@@ -259,29 +282,47 @@ struct StockCountPricing: MarketPricing {
         }
         .onChange(of: mode) { _, _ in restart() }
         .onChange(of: captureMode) { _, selection in
-            if let live = model.liveProvider, !live.setCaptureMode(selection) { captureMode = live.captureMode }
+            if let live = model.liveProvider, !live.setCaptureMode(selection) {
+                captureMode = live.captureMode
+                return
+            }
+            reopenPhotoPreview = false
+            startIfReady()
         }
         .onChange(of: textRecognitionEnabled) { _, enabled in model.liveProvider?.setTextRecognitionEnabled(enabled) }
         .onChange(of: steadyCardBorder) { _, enabled in model.liveProvider?.setSteadyCardBorder(enabled) }
         .overlay {
             if let live = model.liveProvider {
-                ScannerDownloadPreviewOverlay(provider: live, game: session.game ?? game) {
-                    model.stop()
-                    dismiss()
-                }
+                ScannerDownloadPreviewOverlay(provider: live, game: session.game ?? game, onCancelInitial: closeScanner)
             }
         }
         .failureAlert(Binding(get: { model.selected == nil ? model.error : nil }, set: { model.error = $0 }))
     }
+    private func closeScanner() {
+        do {
+            try onSaveAndClose?()
+            DiagnosticLog.shared.activity(.action, screen: .scanner, action: .close, state: activityState)
+            model.stop()
+            dismiss()
+        } catch { model.error = error.localizedDescription }
+    }
+
+    private var closeScannerLabel: String {
+        if purpose.updatesShowInventory && list.quantity > 0 { return "Save and Close" }
+        return purpose == .inventoryRescan ? "Cancel rescan" : "Close scanner"
+    }
+
     private var cameraHeader: some View {
         HStack(spacing: 4) {
-                Button {
-                    DiagnosticLog.shared.activity(.action, screen: .scanner, action: .close, state: activityState)
-                    model.stop(); dismiss()
-                } label: {
-                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
-                }.accessibilityLabel(purpose == .inventoryRescan ? "Cancel rescan" : "Close scanner")
-                    .accessibilityIdentifier("scanner.close")
+                Button(action: closeScanner) {
+                    if purpose.updatesShowInventory && list.quantity > 0 {
+                        Text("Save & Close").font(.caption.weight(.semibold)).padding(.horizontal, 6).frame(minHeight: 44)
+                    } else {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                    }
+                }
+                .accessibilityLabel(closeScannerLabel)
+                .accessibilityIdentifier("scanner.close")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.game ?? game).font(.subheadline.weight(.semibold)).lineLimit(1)
                         .accessibilityIdentifier("scanner.game")
@@ -423,6 +464,9 @@ struct StockCountPricing: MarketPricing {
         } else if purpose == .inventoryRescan {
             Text("Local stock stays in place until you finish.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        } else if purpose == .inventoryAddition {
+            Text("New cards stay staged until you add them to inventory.")
+                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -439,7 +483,7 @@ struct StockCountPricing: MarketPricing {
                 if rescanTagCheck?.isReadingTags == true {
                     ProgressView().accessibilityLabel("Reading price tags")
                 }
-                Button("Finish Rescan") {
+                Button(purpose == .inventoryAddition ? "Add to Inventory" : "Finish Rescan") {
                     do {
                         try onFinishRescan()
                         DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
@@ -451,7 +495,7 @@ struct StockCountPricing: MarketPricing {
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .disabled(list.quantity == 0 || model.saving || model.selectionInProgress || model.selected != nil ||
                     rescanTagCheck?.isReadingTags == true)
-                .accessibilityIdentifier("scanner.finishRescan")
+                .accessibilityIdentifier(purpose == .inventoryAddition ? "scanner.addToInventory" : "scanner.finishRescan")
             } else {
                 Button {
                     guard !showingListReview else { return }
@@ -533,7 +577,7 @@ struct StockCountPricing: MarketPricing {
                                 .accessibilityIdentifier("scanReview.priceMetadata")
                         }
                         Text(captureMode == .photo
-                             ? "Tap the correct match to add it. The camera stays off until your next photo."
+                             ? "Tap the correct match to add it. The camera reopens after review."
                              : "Tap the correct match to add it, then scan the next card.")
                             .font(.subheadline).foregroundStyle(.secondary)
                         if let message = model.priceMessage {
@@ -661,12 +705,17 @@ struct StockCountPricing: MarketPricing {
     }
     private func finishRecognitionReview() {
         if visible { DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState) }
-        guard pendingManualSearchFromReview else { return }
-        manualSearchTransitionReady = true
-        startIfReady()
+        if pendingManualSearchFromReview {
+            manualSearchTransitionReady = true
+            startIfReady()
+        } else if captureMode == .photo {
+            reopenPhotoPreview = true
+            startIfReady()
+        }
     }
     private func finishManualSearch() {
         if visible { DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState) }
+        if captureMode == .photo { reopenPhotoPreview = true }
         startIfReady()
     }
     private func openRecentCard(_ item: InventoryCard) {
@@ -692,6 +741,13 @@ struct StockCountPricing: MarketPricing {
         guard visible, scenePhase == .active, session.isActive, !showingConnection, !showingListReview,
               !returningFromConnection, !showingManualSearchPrompt, !showingManualSearch,
               !pendingManualSearchFromReview, selectedRecentCard == nil else { return }
+        if reopenPhotoPreview && !model.paused {
+            guard model.selected == nil else { return }
+            // Set the framing intent before releasing a suspended preview or
+            // starting a replacement document after backgrounding.
+            model.liveProvider?.prepareNextPhoto()
+            reopenPhotoPreview = false
+        }
         model.resumeAfterManualSearch()
         guard !model.paused else { return }
         model.liveProvider?.setCaptureMode(captureMode)
@@ -730,7 +786,7 @@ private struct ScannerCompactCameraStatus: View {
 private struct ScannerRecentCards: View {
     let list: CardList
     let onSelect: (InventoryCard) -> Void
-    let rescanTagCheck: ShowInventoryRescanDraft?
+    let rescanTagCheck: ShowInventoryScanDraft?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -777,7 +833,7 @@ private struct ScannerRecentCards: View {
 private struct ScannerRecentCardRow: View {
     let item: InventoryCard
     let newest: Bool
-    let rescanTagCheck: ShowInventoryRescanDraft?
+    let rescanTagCheck: ShowInventoryScanDraft?
 
     var body: some View {
         let card = item.snapshot
@@ -805,7 +861,7 @@ private struct ScannerRecentCardRow: View {
 
 @MainActor private struct ScannerPriceTagFeedback: View {
     let item: InventoryCard
-    let draft: ShowInventoryRescanDraft
+    let draft: ShowInventoryScanDraft
     var includesCardName = false
 
     private var message: String {

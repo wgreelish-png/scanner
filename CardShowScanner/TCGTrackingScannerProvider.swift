@@ -877,13 +877,23 @@ enum ScannerResourceMode: String, Equatable {
     }
 
     func retakePhoto() {
-        guard canRetakePhoto, !textRecognitionBusy else { return }
+        guard canRetakePhoto else { return }
+        prepareNextPhoto()
+    }
+
+    /// Close a still only after its review or manual picker has dismissed.
+    /// Recording intent even before the bridge installs lets a replacement
+    /// page reopen framing after a background transition.
+    func prepareNextPhoto() {
+        guard captureMode == .photo, !documentFailed, photoAwaitingRetake || photoState.isResting else { return }
         invalidateTextRecognition()
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         photoAwaitingRetake = false
         normalizer = TCGBridgeNormalizer(); reviewRelease.discardPending()
-        updatePhotoState(.off)
-        status = "Starting camera for another photo…"
+        if resourceMode != .cooling {
+            updatePhotoState(.off)
+            status = "Starting camera for another photo…"
+        }
         dispatchPhotoCommand("retakePhoto")
     }
 
@@ -1089,6 +1099,7 @@ enum ScannerResourceMode: String, Equatable {
         let requestNonce = nonce
         let installedSuspended = manualSearchSuspended
         let installedCaptureMode = captureMode
+        let installedPhotoReview = captureMode == .photo && photoAwaitingRetake
         let installedPriceTagCapture = priceTagCaptureEnabled
         let installedDeliveryDiagnostics = DiagnosticLog.shared.enabled
         deliveryDiagnosticsEnabled = installedDeliveryDiagnostics
@@ -1120,7 +1131,11 @@ enum ScannerResourceMode: String, Equatable {
                 self.dispatchResourceMode()
                 if self.deliveryDiagnosticsEnabled != installedDeliveryDiagnostics { self.dispatchDeliveryDiagnostics() }
                 if self.priceTagCaptureEnabled != installedPriceTagCapture { self.dispatchPriceTagCapture() }
-                if self.captureMode != installedCaptureMode { self.dispatchPhotoCommand("setCaptureMode", mode: self.captureMode) }
+                if self.captureMode != installedCaptureMode {
+                    self.dispatchPhotoCommand("setCaptureMode", mode: self.captureMode)
+                } else if installedPhotoReview && !self.photoAwaitingRetake {
+                    self.dispatchPhotoCommand("retakePhoto")
+                }
                 // Pause/dismissal may have arrived after config was captured
                 // but before this document installed its bridge callbacks.
                 if self.manualSearchSuspended || installedSuspended {
@@ -1205,6 +1220,36 @@ enum ScannerResourceMode: String, Equatable {
             }
         }
     }
+    /// Apply a validated event after the message handler checks the page origin
+    /// and nonce. Resting states are associated with an outstanding still.
+    func synchronizePhotoState(_ state: PhotoScanState) {
+        guard captureMode == .photo || state == .off else { return }
+        if resourceMode == .cooling { updatePhotoState(captureMode == .photo ? .cooling : .off); return }
+        guard resourceForeground, !manualSearchSuspended else { return }
+        // A retained review may publish its resting state while a
+        // return to framing is already queued (such as during install).
+        if state.isResting, !photoAwaitingRetake, !documentFailed { return }
+        if state == .framing, photoAwaitingRetake { return }
+        if state == .processing {
+            photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
+            normalizer = TCGBridgeNormalizer(); photoAwaitingRetake = true; photoRestingState = .failed
+        } else if state.isResting {
+            photoAwaitingRetake = true; photoRestingState = state
+        }
+        updatePhotoState(state)
+        switch state {
+        case .off: break
+        case .framing:
+            photoTextAttempted = false; textRecognitionMessage = nil
+            status = "Frame one card, then tap Take Photo."
+        case .processing: status = "Scanning photo… Camera is off."
+        case .ready: status = "Photo scanned. Review the card or take another photo."
+        case .noMatch: status = "No card found in this photo. Retake it or search manually."
+        case .failed: status = "Photo could not be scanned. Retake it or search manually."
+        case .cooling: status = Self.coolingStatus
+        }
+        if state == .noMatch && !photoTextAttempted { readCardText() }
+    }
     fileprivate func receive(_ message: WKScriptMessage) {
         guard active, message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.protocol == "http",
@@ -1218,28 +1263,7 @@ enum ScannerResourceMode: String, Equatable {
             guard envelope.nonce == nonce else { return }
             if envelope.kind == "diagnostic" { logDiagnostic(envelope); return }
             if let state = PhotoScanState.validated(envelope) {
-                guard captureMode == .photo || state == .off else { return }
-                if resourceMode == .cooling { updatePhotoState(captureMode == .photo ? .cooling : .off); return }
-                guard resourceForeground, !manualSearchSuspended else { return }
-                if state == .processing {
-                    photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
-                    normalizer = TCGBridgeNormalizer(); photoAwaitingRetake = true; photoRestingState = .failed
-                } else if state.isResting {
-                    photoAwaitingRetake = true; photoRestingState = state
-                }
-                updatePhotoState(state)
-                switch state {
-                case .off: break
-                case .framing:
-                    photoTextAttempted = false; textRecognitionMessage = nil
-                    status = "Frame one card, then tap Take Photo."
-                case .processing: status = "Scanning photo… Camera is off."
-                case .ready: status = "Photo scanned. Review the card or take another photo."
-                case .noMatch: status = "No card found in this photo. Retake it or search manually."
-                case .failed: status = "Photo could not be scanned. Retake it or search manually."
-                case .cooling: status = Self.coolingStatus
-                }
-                if state == .noMatch && !photoTextAttempted { readCardText() }
+                synchronizePhotoState(state)
                 return
             }
             if envelope.kind == "photoState" { return }
