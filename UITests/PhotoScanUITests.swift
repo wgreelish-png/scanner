@@ -1,7 +1,7 @@
 import XCTest
 
 @MainActor final class PhotoScanUITests: XCTestCase {
-    func testPhotoCaptureRequiresRetakeAndRemembersMode() {
+    func testUnmatchedPhotoOffersRetakeAndRemembersMode() {
         continueAfterFailure = false
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
@@ -20,8 +20,8 @@ import XCTest
         UITestInteraction.tap(capture, in: app)
         let retake = app.buttons["photoScan.retake"]
         XCTAssertTrue(retake.waitForExistence(timeout: 5))
-        XCTAssertFalse(capture.exists, "Another capture requires explicitly reopening the camera")
-        XCTAssertTrue(app.staticTexts["Photo scanned · Camera is off"].exists)
+        XCTAssertFalse(capture.exists, "A photo with no match stays available until retaken")
+        XCTAssertTrue(app.staticTexts["No confident match. Retake or search manually."].exists)
         UITestInteraction.tap(retake, in: app)
         XCTAssertTrue(capture.waitForExistence(timeout: 5)); XCTAssertTrue(capture.isEnabled)
         app.terminate(); app.launchArguments = args; app.launch()

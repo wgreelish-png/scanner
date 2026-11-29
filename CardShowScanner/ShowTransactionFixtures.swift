@@ -85,6 +85,11 @@ import SwiftData
                 context.insert(row); list.cards.append(row)
             }
             try! context.save()
+            if ProcessInfo.processInfo.arguments.contains("--show-unfinished-inventory-scan") {
+                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: false, mode: .add)
+                try! SessionService.commitDraft(draft.batch, card: Self.card("Staged Show Card", price: 5),
+                                                context: draft.container.mainContext)
+            }
             // Seed only the prerequisite for a focused UI scenario. The purchase,
             // sale and undo controls each have their own test; every receipt and
             // balance here is produced by the same durable APIs as those controls.

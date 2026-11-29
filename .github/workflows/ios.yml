@@ -245,6 +245,7 @@ jobs:
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowInventoryReconciliationTests \
               CardShowScannerTests/ScannerTextRecognitionTests \
+              CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
               CardShowScannerTests/LabelPrintQueueTests \
               CardShowScannerTests/LabelPrintProgressSessionTests \
@@ -318,6 +319,8 @@ jobs:
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock \
+              CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryOpensAdditiveScanWithOneTap \
+              CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch \
               CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
               CardShowScannerUITests/InventoryLabelsUITests/testCustomPrintingShowsProgressWaitsForFinalAcknowledgementAndReturnsToPriceTags
           elif [ "$SCANNER_TEST_SCOPE" = label_controls ]; then
@@ -339,9 +342,9 @@ jobs:
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \
               CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave \
               CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack \
-              CardShowScannerUITests/PhotoScanUITests/testPhotoCaptureRequiresRetakeAndRemembersMode
+              CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
-            bash scripts/run_ios_tests.sh CardShowScannerUITests/PhotoScanUITests/testPhotoCaptureRequiresRetakeAndRemembersMode
+            bash scripts/run_ios_tests.sh CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
           elif [ "$SCANNER_TEST_SCOPE" = leftover_stock ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory
           elif [ "$SCANNER_TEST_SCOPE" = show_polish ]; then

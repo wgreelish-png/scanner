@@ -363,7 +363,9 @@ struct ScannerManualSearchPromptPolicy {
             priceTask?.cancel(); priceRequestID = UUID()
             result = nil; candidatePrintings = [:]; self.selected = nil; confirmed = false; priceMessage = nil; priceConnectionRequired = false
             waitingForRemoval = true; savedRecognitionRef = recognitionRef; savedRecognitionEpisode = episode; error = nil
-            liveProvider?.releaseReview(recognitionRef: recognitionRef)
+            if let liveProvider, liveProvider.captureMode == .live {
+                liveProvider.releaseReview(recognitionRef: recognitionRef)
+            }
             coolDownQuickActions()
             DiagnosticLog.shared.record("add.saved", ["priced": String(selected.marketPrice != nil)])
             if UserDefaults.standard.object(forKey: "haptics") as? Bool ?? true {
@@ -458,7 +460,7 @@ struct ScannerManualSearchPromptPolicy {
         priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
         printingOptionsTask?.cancel(); printingOptionsTask = nil
         result = nil; candidatePrintings = [:]; selected = nil; confirmed = false; waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; priceMessage = nil; priceConnectionRequired = false; error = nil
-        liveProvider?.resetRecognition()
+        if let liveProvider, liveProvider.captureMode == .live { liveProvider.resetRecognition() }
         DiagnosticLog.shared.record("recognition.rearmed")
     }
 }

@@ -1,6 +1,45 @@
 import XCTest
 
 @MainActor final class ShowTransactionsUITests: XCTestCase {
+    func testShowInventoryOpensAdditiveScanWithOneTap() {
+        continueAfterFailure = false
+        let app = launch()
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        let scan = app.buttons["showInventory.scanMore"]
+        assertContains("Scan More Cards", element: scan)
+        tap(scan, app: app)
+        assertAdditiveScannerOpened(app)
+    }
+
+    func testShowInventoryContinuesStagedScanAfterRelaunch() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-unfinished-inventory-scan"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        let scan = app.buttons["showInventory.scanMore"]
+        assertContains("Continue Scanning", element: scan)
+        tap(scan, app: app)
+        assertAdditiveScannerOpened(app)
+        app.terminate()
+
+        app.launch()
+        tap(app.buttons["show.inventory"], app: app)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("Continue Scanning", element: scan)
+        tap(scan, app: app)
+        assertAdditiveScannerOpened(app)
+    }
+
+    private func assertAdditiveScannerOpened(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        // A fresh simulator may show the scanner's database-download prompt.
+        let cameraOrSetup = app.buttons.matching(NSPredicate(format: "identifier IN %@",
+            ["scanner.addToInventory", "downloadPreview.cancel"])).firstMatch
+        XCTAssertTrue(cameraOrSetup.waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertFalse(app.buttons["scanner.finishRescan"].exists, file: file, line: line)
+        XCTAssertFalse(app.buttons["Start Rescan"].exists, file: file, line: line)
+    }
+
     func testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock() {
         continueAfterFailure = false
         let app = launch()

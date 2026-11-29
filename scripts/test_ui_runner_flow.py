@@ -380,7 +380,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                 "testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",
                 "testCancellingManualConfirmationKeepsSearchAndDoesNotSave",
                 "testManualFiltersAndQuerySurviveConfirmationBack")) + (
-                    "CardShowScannerUITests/PhotoScanUITests/testPhotoCaptureRequiresRetakeAndRemembersMode",)
+                    "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",)
         }
         for name, block in jobs.items():
             self.assertEqual("inputs.job_scope == 'scanner_polish'" in block.splitlines()[0], name in expected)
@@ -416,7 +416,7 @@ class UIRunnerFlowTests(unittest.TestCase):
             "native": tuple("CardShowScannerTests/" + name for name in (
                 "ScannerDiagnosticsTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests",
                 "ScannerPageRecoveryTests", "ScannerManualSearchLifecycleTests")),
-            "ui": ("CardShowScannerUITests/PhotoScanUITests/testPhotoCaptureRequiresRetakeAndRemembersMode",)
+            "ui": ("CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",)
         }
         for name, block in jobs.items():
             self.assertEqual("inputs.job_scope == 'photo_scan'" in block.splitlines()[0], name in expected)
@@ -438,10 +438,23 @@ class UIRunnerFlowTests(unittest.TestCase):
                 self.assertFalse(any(value.startswith("-skip-testing:") for value in test))
                 if name == "ui": self.assert_shutdown(commands)
         source = (root / "UITests/PhotoScanUITests.swift").read_text()
-        self.assertRegex(source, r"\bfunc\s+testPhotoCaptureRequiresRetakeAndRemembersMode\s*\(")
+        self.assertRegex(source, r"\bfunc\s+testUnmatchedPhotoOffersRetakeAndRemembersMode\s*\(")
         for target in ("CardShowScannerTests/PhotoScanStateTestsTypo", expected["ui"][0] + "Typo"):
             rejected, commands, _ = self.run_flow(target=target)
             self.assertEqual(rejected.returncode, 2); self.assertFalse(commands)
+
+    def test_show_readiness_runner_accepts_inventory_scan_ui_cases(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ios.yml").read_text()
+        ui = workflow.split("\n  ui:\n", 1)[1]
+        branch = ui.split('elif [ "$SCANNER_TEST_SCOPE" = show_readiness ]; then', 1)[1].split("elif [", 1)[0]
+        targets = re.findall(r"CardShowScannerUITests/[A-Za-z0-9]+/test[A-Za-z0-9]+", branch)
+        self.assertIn("CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch", targets)
+        result, commands, _ = self.run_flow(target=targets[0], additional_targets=targets[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        invocation = next(row["args"] for row in commands if row["tool"] == "xcodebuild" and row["args"][0] == "test-without-building")
+        self.assertEqual([argument for argument in invocation if argument.startswith("-only-testing:")],
+                         ["-only-testing:" + target for target in targets])
 
     def test_camera_lifecycle_scope_preserves_focused_native_selection(self):
         root = Path(__file__).resolve().parents[1]

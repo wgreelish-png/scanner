@@ -15,8 +15,9 @@ diagnostics are enabled. See [scanner polish and phone checks](docs/ScannerPolis
 
 **Photo Scan** is available in scanner Options → Scan Mode, alongside Live Scan.
 Tap **Take Photo** to capture one card, stop the camera and recognize the static
-image using the saved on-device database. Review and add it normally; the camera
-stays off until **Take Another Photo**. The capture-mode preference is remembered.
+image using the saved on-device database. The camera returns to framing after
+you add or discard a matched card. If there is no match, choose **Take Another
+Photo** or search manually. The capture-mode preference is remembered.
 See [Photo Scan and phone checks](docs/PhotoScan112.md).
 
 Live scanning uses an edge-to-edge camera with floating controls. Matches use a two-column grid with large full-card artwork (one column at accessibility text sizes). A short consistency check filters early guesses before opening a full-height list of possible matches. Tap the correct match to save it and return to the camera; Discard stays pinned. Tentative names and cached prices never flash over the camera. The camera is no longer confined to a small embedded window.

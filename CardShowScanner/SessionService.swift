@@ -107,6 +107,18 @@ enum ScannerUndoFailure: LocalizedError, Equatable {
         return ScanBatchDraft(session: session, list: list)
     }
 
+    /// Reattach a scanner to the already saved session in its isolated staging store.
+    static func restoreStagedDraft(session: ScanSession, list: CardList, context: ModelContext) throws -> ScanBatchDraft {
+        guard session.isActive, session.listID == list.id, !list.isCardShowInventory,
+              session.modelContext === context, list.modelContext === context,
+              let game = session.game, TCGGameRegistry.scannerKey(for: game) != nil else {
+            throw BatchFailure.unavailable
+        }
+        let draft = ScanBatchDraft(session: session, list: list)
+        draft.promote(session: session, list: list)
+        return draft
+    }
+
     /// The templates never enter SwiftData: a failed save can discard its
     /// staged copies without invalidating the live scanner's retry targets.
     static func commitDraft(_ draft: ScanBatchDraft, card: CardCandidate, context: ModelContext,

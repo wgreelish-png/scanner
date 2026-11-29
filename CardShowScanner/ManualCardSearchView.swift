@@ -12,6 +12,7 @@ struct ManualCardSearchView: View {
     let draft: ScanBatchDraft?
     let focusSearchOnAppear: Bool
     private let pricing: any MarketPricing
+    private let usesIsolatedDraft: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: ManualCardSearchModel
@@ -24,10 +25,12 @@ struct ManualCardSearchView: View {
     init(list: CardList, game: String, allowsGameChange: Bool, draft: ScanBatchDraft? = nil,
          focusSearchOnAppear: Bool = false,
          catalog: any CardCatalogSearching = CachedCardCatalog.shared,
-         pricing: any MarketPricing = StandardMarketPricing()) {
+         pricing: any MarketPricing = StandardMarketPricing(),
+         usesIsolatedDraft: Bool = false) {
         self.list = list; self.allowsGameChange = allowsGameChange; self.draft = draft
         self.focusSearchOnAppear = focusSearchOnAppear
         self.pricing = pricing
+        self.usesIsolatedDraft = usesIsolatedDraft
         _model = State(initialValue: ManualCardSearchModel(game: TCGGameRegistry.scannerKey(for: game) != nil ? game : "Pokémon", catalog: catalog))
     }
     private var activityState: DiagnosticActivityState {
@@ -114,6 +117,7 @@ struct ManualCardSearchView: View {
                 }
                 .navigationDestination(item: $selection) { selected in
                     ManualCardConfirmationView(card: selected.card, list: list, draft: draft, pricing: pricing,
+                        usesIsolatedDraft: usesIsolatedDraft,
                         onBack: { selection = nil }) { _ in
                             didAddCard = true; focusedField = nil; closeSearch()
                         }
@@ -189,12 +193,15 @@ private struct ManualCardConfirmationView: View {
     let draft: ScanBatchDraft?
     let onAdded: (CardCandidate) -> Void
     let onBack: () -> Void
+    let usesIsolatedDraft: Bool
     @Environment(\.modelContext) private var context
     @State private var model: ManualCardAddModel
     @State private var hasRequestedPrice = false
     init(card: CardCandidate, list: CardList, draft: ScanBatchDraft?, pricing: any MarketPricing,
+         usesIsolatedDraft: Bool,
          onBack: @escaping () -> Void, onAdded: @escaping (CardCandidate) -> Void) {
         self.list = list; self.draft = draft; self.onAdded = onAdded; self.onBack = onBack
+        self.usesIsolatedDraft = usesIsolatedDraft
         _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing))
     }
     private var validPrinting: Bool {
@@ -270,7 +277,8 @@ private struct ManualCardConfirmationView: View {
     }
     private func add(finishingOtherSession: Bool = false) {
         DiagnosticLog.shared.activity(.action, screen: .manualConfirmation, action: .addCard, state: activityState)
-        if model.add(to: list, context: context, finishingOtherSession: finishingOtherSession, draft: draft) {
+        if model.add(to: list, context: context, finishingOtherSession: finishingOtherSession, draft: draft,
+                     usesIsolatedDraft: usesIsolatedDraft) {
             DiagnosticLog.shared.activity(.outcome, screen: .manualConfirmation, action: .addSucceeded, state: activityState)
             onAdded(model.pricing.card)
         } else if model.error != nil {
