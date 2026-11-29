@@ -182,6 +182,41 @@ import XCTest
         assertFixedScanActions(in: app)
     }
 
+    func testSwipeDeletesOneScannedCopyFromThePreviewAndSavedList() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(duplicateCopy: true)
+        defer { app.terminate() }
+        let survivorID = "20000000-0000-0000-0000-000000000001"
+        let deletingID = "20000000-0000-0000-0000-000000000002"
+        let deleting = app.buttons["scanner.recentCard." + deletingID]
+        let totals = app.staticTexts["scanner.totals"]
+        XCTAssertTrue(totals.waitForExistence(timeout: 5))
+        XCTAssertTrue(totals.label.contains("3 cards"))
+        XCTAssertTrue(deleting.waitForExistence(timeout: 5))
+        XCTAssertTrue(deleting.label.contains("Synthetic scan 1"))
+        XCTAssertTrue(deleting.isHittable)
+        deleting.swipeLeft()
+        let remove = app.buttons["scanner.deleteRecentCard." + deletingID]
+        tapFixedControl(remove, in: app)
+
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "2 cards"), object: totals)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertFalse(deleting.exists)
+        let survivor = app.buttons["scanner.recentCard." + survivorID]
+        XCTAssertTrue(survivor.waitForExistence(timeout: 5))
+        XCTAssertTrue(survivor.label.contains("Synthetic scan 1"))
+        XCTAssertTrue(app.staticTexts["scanner.mode"].label.contains("Paused"))
+        assertFixedScanActions(in: app)
+
+        tapFixedControl(app.buttons["scanner.viewList"], in: app)
+        XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
+        let savedCount = app.staticTexts["list.quantity"]
+        XCTAssertTrue(savedCount.waitForExistence(timeout: 5))
+        XCTAssertEqual(savedCount.label, "2 cards")
+        XCTAssertTrue(app.buttons["list.card." + survivorID].exists)
+        XCTAssertFalse(app.buttons["list.card." + deletingID].exists)
+    }
+
     func testRecentCardDrawerKeepsActionsOnScreenAtAccessibilityTextSize() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture(largeText: true)
@@ -197,12 +232,13 @@ import XCTest
         assertFixedScanActions(in: app)
     }
 
-    private func launchRecentCardsFixture(largeText: Bool = false) -> XCUIApplication {
+    private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
         app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", "NO"]
+        if duplicateCopy { app.launchArguments.append("--scanner-recents-duplicate-copy") }
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }

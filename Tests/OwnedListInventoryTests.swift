@@ -54,6 +54,9 @@ import XCTest
         XCTAssertTrue(ledger.hasOwnedInventory(forListID: listID))
         XCTAssertFalse(ledger.hasOwnedInventory(forListID: UUID()))
         XCTAssertEqual(ledger.inventoryListAdditions.count, 1)
+        XCTAssertTrue(ledger.inventoryListAdditions[0].rows.allSatisfy { $0.tagRead == nil })
+        XCTAssertNil(ledger.inventoryListAdditions[0].source)
+        XCTAssertFalse(store(disk).hasInventoryTagResults)
         XCTAssertTrue(ledger.visibleShows.isEmpty)
         XCTAssertTrue(ledger.transactions.isEmpty)
         XCTAssertNil(ledger.inventorySourceLocationID)
@@ -64,6 +67,111 @@ import XCTest
         XCTAssertEqual(rows, source)
         XCTAssertEqual(disk.writes, 1)
         XCTAssertEqual(store(disk).book, ledger.book)
+    }
+
+    func testTaggedOwnedAddKeepsPriorRescanAndPersistsOnlyPhysicalReadsWithNewLots() throws {
+        let disk = Disk(), ledger = store(disk), listID = UUID(), operationID = UUID()
+        let existing = card("existing")
+        try ledger.seedInventory([.init(sourceInventoryID: 1, card: existing, quantity: 1)], sourceLocationID: 9)
+        _ = try ledger.create(name: "Show", startingCents: 7_000)
+        let existingID = try XCTUnwrap(ledger.inventory.first?.id)
+        let counted = ShowIncomingCard(card: existing)
+        try ledger.replaceWithOwnedCount([counted], expectedInventory: ledger.inventory, expectedRescanID: nil,
+            tagCheck: .init(readings: [counted.id: .detected(.individual(500))], approvedTags: [existingID: .individual(600)]))
+        let priorReport = try XCTUnwrap(ledger.book.rescanTagReport)
+        let priorShows = ledger.visibleShows
+        let tagged = ShowIncomingCard(card: existing, quantity: 2)
+        let unread = ShowIncomingCard(card: card("unread"))
+        let rows = [tagged, unread]
+        let check = ShowRescanTagCheck(readings: [tagged.id: .detected(.individual(300)), UUID(): .detected(.individual(900))],
+            approvedTags: [existingID: .individual(600)])
+        try ledger.addOwnedInventory(listID: listID, listName: "More cards", rows: rows, source: .showScan,
+            tagCheck: check, operationID: operationID)
+
+        let reopened = store(disk)
+        let addition = try XCTUnwrap(reopened.inventoryListAdditions.first)
+        XCTAssertEqual(addition.source, .showScan)
+        XCTAssertEqual(addition.listID, listID)
+        XCTAssertEqual(addition.listName, "More cards")
+        XCTAssertTrue(reopened.hasOwnedInventoryOperation(operationID))
+        XCTAssertEqual(addition.rows.map(\.tagRead), [.detected(.individual(300)), .uncertain])
+        let additionTags = reopened.inventoryAdditionTagRows
+        XCTAssertEqual(additionTags.map(\.inventoryID), addition.rows.map(\.inventoryID))
+        XCTAssertEqual(additionTags.map(\.replace), [1, 0])
+        XCTAssertEqual(additionTags.map(\.review), [1, 1])
+        XCTAssertTrue(additionTags.allSatisfy { $0.approvedTag == nil })
+        XCTAssertEqual(additionTags.first?.replacementStickers, [.init(tag: .individual(300), copies: 1)])
+        XCTAssertEqual(additionTags.first?.replacementMarketPrice, 10)
+        XCTAssertEqual(reopened.inventoryTagResults.map(\.operationID), [priorReport.rescanID, operationID, operationID])
+        XCTAssertEqual(reopened.book.rescanTagReport, priorReport)
+        XCTAssertEqual(reopened.lastInventoryRescanID, priorReport.rescanID)
+        XCTAssertTrue(reopened.hasInventoryTagResults)
+        XCTAssertEqual(total(reopened), 4)
+        XCTAssertEqual(reopened.inventory.dropFirst().map(\.card), rows.map(\.card))
+        XCTAssertEqual(reopened.visibleShows, priorShows)
+        XCTAssertTrue(reopened.transactions.isEmpty)
+
+        let writes = disk.writes
+        let retry = try reopened.addOwnedInventory(listID: listID, listName: "More cards", rows: rows, source: .showScan,
+            tagCheck: check, operationID: operationID)
+        XCTAssertEqual(retry.alreadyAddedQuantity, 3)
+        XCTAssertEqual(reopened.inventoryListAdditions, [addition])
+        XCTAssertEqual(disk.writes, writes)
+
+        let nextOperationID = UUID()
+        let next = ShowIncomingCard(card: card("continued"))
+        XCTAssertFalse(reopened.hasOwnedInventoryOperation(nextOperationID))
+        try reopened.addOwnedInventory(listID: listID, listName: addition.listName, rows: [next], source: .showScan,
+            operationID: nextOperationID)
+        XCTAssertTrue(reopened.hasOwnedInventoryOperation(nextOperationID))
+        XCTAssertEqual(reopened.inventoryListAdditions.map(\.listID), [listID, listID])
+        XCTAssertEqual(reopened.inventoryListAdditions.map(\.listName), [addition.listName, addition.listName])
+        XCTAssertEqual(reopened.inventoryAdditionTagRows.count, 2)
+        XCTAssertEqual(total(reopened), 5)
+    }
+
+    func testTaggedAdditionsHaveResultsWithNoReplacementReport() throws {
+        let disk = Disk(), ledger = store(disk)
+        let first = ShowIncomingCard(card: card("first", price: Decimal(string: "1.50")))
+        try ledger.addOwnedInventory(listID: UUID(), listName: "New show cards", rows: [first], source: .showScan,
+            tagCheck: .init(readings: [first.id: .detected(.twoForOne)], approvedTags: [:]))
+        XCTAssertNil(ledger.book.rescanTagReport)
+        XCTAssertTrue(ledger.hasInventoryTagResults)
+        XCTAssertEqual(ledger.inventoryAdditionTagRows.first?.matchingStickers, [.init(tag: .twoForOne, copies: 1)])
+
+        var legacy = try json(disk.data)
+        var legacyAdditions = try XCTUnwrap(legacy["inventoryListAdditions"] as? [[String: Any]])
+        var legacyRows = try XCTUnwrap(legacyAdditions[0]["rows"] as? [[String: Any]])
+        legacyRows[0].removeValue(forKey: "comparedTagsToMarket")
+        legacyAdditions[0]["rows"] = legacyRows
+        legacy["inventoryListAdditions"] = legacyAdditions
+        let legacyDisk = Disk()
+        legacyDisk.data = try JSONSerialization.data(withJSONObject: legacy)
+        let oldLedger = store(legacyDisk)
+        XCTAssertTrue(oldLedger.isLoaded)
+        XCTAssertNil(oldLedger.inventoryAdditionTagRows.first?.marketReads)
+        XCTAssertEqual(oldLedger.inventoryAdditionTagRows.first?.reviewStickers, [.init(tag: .twoForOne, copies: 1)])
+
+        try ledger.replaceWithOwnedCount([first], expectedInventory: ledger.inventory, expectedRescanID: nil)
+        XCTAssertFalse(ledger.hasInventoryTagResults)
+        XCTAssertTrue(ledger.inventoryAdditionTagRows.isEmpty)
+        XCTAssertEqual(ledger.inventoryListAdditions.first?.rows.first?.tagRead, .detected(.twoForOne))
+
+        let next = ShowIncomingCard(card: card("next"))
+        disk.fail = true
+        XCTAssertThrowsError(try ledger.addOwnedInventory(listID: UUID(), listName: "Added after rescan", rows: [next], source: .showScan,
+            tagCheck: .init(readings: [next.id: .detected(.individual(700))], approvedTags: [:])))
+        XCTAssertFalse(store(disk).hasInventoryTagResults)
+        XCTAssertEqual(total(store(disk)), 1)
+        disk.fail = false
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Added after rescan", rows: [next], source: .showScan,
+            tagCheck: .init(readings: [next.id: .detected(.individual(700))], approvedTags: [:]))
+        let reopened = store(disk)
+        XCTAssertNil(reopened.book.rescanTagReport)
+        XCTAssertTrue(reopened.hasInventoryTagResults)
+        XCTAssertEqual(reopened.inventoryAdditionTagRows.count, 1)
+        XCTAssertEqual(reopened.inventoryAdditionTagRows.first?.detectedTags, [.init(tag: .individual(700), copies: 1)])
+        XCTAssertEqual(total(reopened), 2)
     }
 
     func testRepeatedRowsAreIdempotentAndAppendingANewRowCannotInflatePriorStock() throws {

@@ -1,5 +1,22 @@
 # Card Show inventory
 
+**Show → Inventory → View Scan List** opens an unfinished count. **Save & Close**
+keeps the scanned cards in that list. **Continue Scanning** appends to it.
+**Add to Inventory** transfers the pending copies to local stock. In a **Clear
+and Rescan** count, **Finish Rescan** replaces local stock with the counted cards.
+
+Under **Source → Scan lists**, open a finished list to review it or scan more
+cards for the same source. The camera preview separates previously added cards
+from the ones waiting to be added. Swipe left on a pending row to delete that
+row and its quantity.
+
+With **Read printed price tags** enabled in Source, the scan preview shows the
+holder sticker and the card's market price. After finishing, a sticker within
+$1.00 of the scanned market value counts as that copy's last printed tag. For a
+$5.00 market value, a $4 or $6 sticker stays on the card. A $3 sticker on another
+copy puts just that copy in **Price Tags → Print Price Changed**. An unreadable
+sticker or missing market price appears under **Check Tags**.
+
 Build 64 adds [inline transaction selection and Merge/Replace imports](InventorySelectionAndImportModes.md).
 Merge keeps unmatched local acquisitions and reconciles later matching website
 copies; Replace explicitly makes all available stock match TCGTracking. Origins

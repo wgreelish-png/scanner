@@ -343,6 +343,31 @@ import SwiftData
         XCTAssertEqual(try SessionService.active(context: context)?.id, draft.session.id)
     }
 
+    func testWarmScannerUsesPromotedSessionAfterManualFirstCard() async throws {
+        let container = try store(), context = container.mainContext
+        let draft = try SessionService.prepareDraft(game: "Pokémon")
+        let templateSession = draft.session, templateList = draft.list
+        let model = ScannerViewModel(provider: TestScannerProvider(), pricing: TestMarketPricing(), quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: templateList, context: context, session: templateSession, draft: draft)
+        defer { model.stop() }
+        XCTAssertTrue(model.suspendForManualSearch())
+        let cards = MockScannerProvider.samples(game: "Pokémon", index: 0)
+        try SessionService.commitDraft(draft, card: cards[0], context: context)
+        model.resumeAfterManualSearch()
+        // The capture stream stayed alive while the first Add promoted the pair.
+        model.start(game: "Pokémon", list: draft.list, context: context, session: draft.session, draft: draft)
+        model.receive(ScanResult(id: UUID(), candidates: [cards[1]], accepted: true, same: false))
+        await waitForIdle(model)
+        model.selectAndAdd(cards[1], list: templateList, context: context)
+        await waitForIdle(model)
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.session === draft.session)
+        XCTAssertEqual(draft.list.quantity, 2)
+        XCTAssertEqual(draft.session.addedQuantity, 2)
+        XCTAssertEqual(templateSession.addedQuantity, 0)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<InventoryCard>()), 2)
+    }
+
     func testDraftScannerConfirmationPromotesModelAndUndoKeepsItsSavedList() async throws {
         let container = try store(), context = container.mainContext
         let draft = try SessionService.prepareDraft(game: "Pokémon")

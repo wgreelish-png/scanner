@@ -139,14 +139,104 @@ import XCTest
         XCTAssertEqual(total(store(disk)), 6)
     }
 
+    func testReplacementSourceKeepsItsRowsAfterSaleAndAddsOnlyNewScans() throws {
+        let disk = Disk(), ledger = store(disk)
+        let showID = try ledger.create(name: "Show", startingCents: 10_000)
+        try ledger.seedInventory([seed(quantity: 2)], sourceLocationID: 9)
+        let lot = try XCTUnwrap(ledger.inventory.first)
+        let first = ShowIncomingCard(card: card(sku: nil))
+        let second = ShowIncomingCard(card: card(sku: nil))
+        let sourceID = UUID(), operation = UUID()
+        let check = ShowRescanTagCheck(readings: [first.id: .detected(.individual(200))], approvedTags: [:])
+        try ledger.replaceWithOwnedCount([first, second], expectedInventory: ledger.inventory, expectedRescanID: nil,
+            tagCheck: check, operationID: operation, sourceListID: sourceID, sourceListName: "Saturday scan", sourceGame: "Pokémon")
+        let sale = try ledger.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: lot.id, quantity: 2)], saleReceivedCents: 200), showID: showID)
+        let new = ShowIncomingCard(card: card("new"))
+        let added = try ledger.addOwnedInventory(listID: sourceID, listName: "Saturday scan", rows: [first, second, new],
+            source: .showScan, tagCheck: .init(readings: [new.id: .detected(.individual(500))], approvedTags: [:]))
+
+        XCTAssertEqual(added.addedQuantity, 1)
+        XCTAssertEqual(added.alreadyAddedQuantity, 2)
+        let reopened = store(disk)
+        XCTAssertEqual(total(reopened), 1)
+        XCTAssertEqual(reopened.transactions, [sale])
+        XCTAssertEqual(reopened.scanSources.map(\.id), [sourceID])
+        let source = try XCTUnwrap(reopened.scanSources.first)
+        XCTAssertEqual(source.name, "Saturday scan")
+        XCTAssertEqual(source.quantity, 3)
+        XCTAssertFalse(source.isRecoveredCount)
+        XCTAssertEqual(reopened.scanSourceRows(for: sourceID), [first, second, new])
+        XCTAssertEqual(reopened.scanSourcePrices(for: sourceID), [first.id: .individual(200), new.id: .individual(500)])
+        XCTAssertNil(reopened.scanSourceName(for: lot))
+        let addedLot = try XCTUnwrap(reopened.inventory.first { $0.card.identity == new.card.identity })
+        XCTAssertEqual(reopened.scanSourceName(for: addedLot), "Saturday scan")
+    }
+
+    func testLegacyRescanSourceRecoversHistoricalStockWithoutPersonalListOrLaterImports() throws {
+        let disk = Disk(), ledger = store(disk)
+        let operation = UUID()
+        try ledger.replaceWithOwnedCount([.init(card: card("old"), quantity: 21)], expectedInventory: [],
+            expectedRescanID: nil, operationID: operation)
+        disk.now.addTimeInterval(10)
+        try ledger.seedInventory([seed(1, card: card("later website"), quantity: 5)], sourceLocationID: 9)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Ordinary saved list", rows: [.init(card: card("personal scan"))])
+        let recovered = try XCTUnwrap(ledger.scanSources.first)
+        XCTAssertEqual(ledger.scanSources.count, 1)
+        XCTAssertEqual(recovered.id, operation)
+        XCTAssertTrue(recovered.isRecoveredCount)
+        XCTAssertEqual(recovered.quantity, 21)
+        let original = try XCTUnwrap(ledger.scanSourceRows(for: operation).first)
+        XCTAssertEqual(original.quantity, 21)
+        XCTAssertEqual(original.card.identity.productID, "old")
+        let extra = ShowIncomingCard(card: card("later scan"))
+        try ledger.addOwnedInventory(listID: operation, listName: recovered.name, rows: [extra], source: .showScan)
+        let reopened = store(disk)
+        XCTAssertEqual(reopened.scanSourceRows(for: operation), [original, extra])
+        XCTAssertEqual(reopened.scanSources.first?.quantity, 22)
+        XCTAssertEqual(total(reopened), 28)
+    }
+
+    func testCheckedSourceSurvivesFirstWebsiteSeedAfterCountAtSameClockTime() throws {
+        let disk = Disk(), ledger = store(disk)
+        let row = ShowIncomingCard(card: card("scanned")), sourceID = UUID(), operationID = UUID()
+        try ledger.replaceWithOwnedCount([row], expectedInventory: [], expectedRescanID: nil,
+            tagCheck: .init(readings: [row.id: .detected(.individual(200))], approvedTags: [:]),
+            operationID: operationID, sourceListID: sourceID, sourceListName: "Show scan", sourceGame: "Pokémon")
+        try ledger.seedInventory([seed(3, card: card("website"), quantity: 4)], sourceLocationID: 9)
+        XCTAssertEqual(total(store(disk)), 5)
+        XCTAssertEqual(store(disk).scanSourceRows(for: sourceID), [row])
+
+        var root = try object(disk)
+        var mutations = try XCTUnwrap(root["costMutations"] as? [[String: Any]])
+        var storedSource = try XCTUnwrap(mutations[0]["scanSource"] as? [String: Any])
+        var rows = try XCTUnwrap(storedSource["rows"] as? [[String: Any]])
+        rows[0]["quantity"] = 2
+        storedSource["rows"] = rows
+        mutations[0]["scanSource"] = storedSource
+        root["costMutations"] = mutations
+        try assertRejected(root)
+
+        mutations[0].removeValue(forKey: "scanSource")
+        mutations[0].removeValue(forKey: "baselineCountAtRescan")
+        root["costMutations"] = mutations
+        disk.data = try JSONSerialization.data(withJSONObject: root)
+        let legacy = store(disk)
+        XCTAssertTrue(legacy.isLoaded)
+        let recovered = try XCTUnwrap(legacy.scanSourceRows(for: operationID).first)
+        XCTAssertEqual(legacy.scanSources.first?.quantity, 1)
+        XCTAssertEqual(recovered.card, row.card)
+        XCTAssertEqual(legacy.scanSourcePrices(for: operationID)[recovered.id], .individual(200))
+    }
+
     func testOptionalTagCheckRoutesCopiesAndCommitsWithStock() throws {
         let disk = Disk(), ledger = store(disk)
         try ledger.seedInventory([seed(quantity: 4)], sourceLocationID: 9)
         let lot = try XCTUnwrap(ledger.inventory.first)
-        let keep = ShowIncomingCard(card: card(sku: nil))
-        let replace = ShowIncomingCard(card: card(sku: nil))
+        let keep = ShowIncomingCard(card: card(price: Decimal(string: "2.99"), sku: nil))
+        let replace = ShowIncomingCard(card: card(price: Decimal(string: "6.01"), sku: nil))
         let extraCopies = ShowIncomingCard(card: card(sku: nil), quantity: 2)
-        let new = ShowIncomingCard(card: card("unpriced"))
+        let new = ShowIncomingCard(card: card("unpriced", price: nil))
         let rows = [keep, replace, extraCopies, new]
         let check = ShowRescanTagCheck(readings: [
             keep.id: .detected(.individual(200)),
@@ -159,13 +249,16 @@ import XCTest
         let saved = store(disk)
         let report = try XCTUnwrap(saved.book.rescanTagReport)
         XCTAssertEqual(report.rescanID, saved.lastInventoryRescanID)
-        XCTAssertEqual(report.rows.first { $0.inventoryID == lot.id },
-            ShowRescanTagRow(inventoryID: lot.id, approvedTag: .individual(200), keep: 1, replace: 1, review: 2,
-                detectedTags: [.init(tag: .individual(200), copies: 1), .init(tag: .individual(500), copies: 1)]))
+        let mixed = try XCTUnwrap(report.rows.first { $0.inventoryID == lot.id })
+        XCTAssertEqual([mixed.keep, mixed.replace, mixed.review], [1, 1, 2])
+        XCTAssertEqual(mixed.approvedTag, .individual(200))
+        XCTAssertEqual(mixed.matchingStickers, [.init(tag: .individual(200), copies: 1)])
+        XCTAssertEqual(mixed.replacementStickers, [.init(tag: .individual(500), copies: 1)])
+        XCTAssertEqual(mixed.replacementMarketPrice, Decimal(string: "6.01"))
         let newLot = try XCTUnwrap(saved.inventory.first { $0.card.identity.productID == "unpriced" })
-        XCTAssertEqual(report.rows.first { $0.inventoryID == newLot.id },
-            ShowRescanTagRow(inventoryID: newLot.id, approvedTag: nil, review: 1,
-                detectedTags: [.init(tag: .individual(200), copies: 1)]))
+        let unpriced = try XCTUnwrap(report.rows.first { $0.inventoryID == newLot.id })
+        XCTAssertEqual([unpriced.keep, unpriced.replace, unpriced.review], [0, 0, 1])
+        XCTAssertEqual(unpriced.reviewStickers, [.init(tag: .individual(200), copies: 1)])
 
         let legacyDisk = Disk()
         var legacy = try object(disk)
@@ -174,6 +267,7 @@ import XCTest
         legacyReport["rows"] = savedRows.map { row in
             var row = row
             row.removeValue(forKey: "detectedTags")
+            row.removeValue(forKey: "marketReads")
             return row
         }
         legacy["rescanTagReport"] = legacyReport
@@ -193,48 +287,159 @@ import XCTest
         XCTAssertNil(store(disk).book.rescanTagReport)
     }
 
-    func testTagCheckUsesOneReadingPerPhysicalCopyAndReviewsConflictingApprovals() throws {
+    func testTagCheckUsesOneReadingPerPhysicalCopyEvenWhenPriorApprovalsDiffer() throws {
         let first = ShowInventoryItem(card: card(), quantity: 1)
         let second = ShowInventoryItem(card: card(), quantity: 2)
-        let row = ShowIncomingCard(card: card(), quantity: 3)
+        let row = ShowIncomingCard(card: card(price: Decimal(string: "1.50")), quantity: 3)
         let id = UUID()
         let readings: [UUID: ScannerPriceTagReading] = [row.id: .detected(.twoForOne)]
         let check = ShowRescanTagCheck(readings: readings, approvedTags: [first.id: .twoForOne, second.id: .twoForOne])
         let same = check.report(rescanID: id, scanned: [row], inventory: [first, second])
-        XCTAssertEqual(same.rows, [
-            .init(inventoryID: first.id, approvedTag: .twoForOne, keep: 1,
-                detectedTags: [.init(tag: .twoForOne, copies: 1)]),
-            .init(inventoryID: second.id, approvedTag: .twoForOne, review: 2)
-        ])
+        XCTAssertEqual(same.rows.map(\.keep), [1, 0])
+        XCTAssertEqual(same.rows.map(\.review), [0, 2])
+        XCTAssertEqual(same.rows.first?.matchingStickers, [.init(tag: .twoForOne, copies: 1)])
 
         let conflict = ShowRescanTagCheck(readings: readings,
             approvedTags: [first.id: .twoForOne, second.id: .individual(200)])
-        XCTAssertEqual(conflict.report(rescanID: id, scanned: [row], inventory: [first, second]).rows, [
-            .init(inventoryID: first.id, approvedTag: nil, review: 1,
-                detectedTags: [.init(tag: .twoForOne, copies: 1)]),
-            .init(inventoryID: second.id, approvedTag: nil, review: 2)
-        ])
+        let differingApprovals = conflict.report(rescanID: id, scanned: [row], inventory: [first, second])
+        XCTAssertEqual(differingApprovals.rows.map(\.keep), [1, 0])
+        XCTAssertEqual(differingApprovals.rows.map(\.review), [0, 2])
     }
 
     func testTagCheckGroupsObservedAmountsWithoutApprovingUnpricedStock() throws {
         let lot = ShowInventoryItem(card: card(), quantity: 5)
-        let one = ShowIncomingCard(card: card(), quantity: 2)
-        let two = ShowIncomingCard(card: card())
-        let bulk = ShowIncomingCard(card: card())
+        let one = ShowIncomingCard(card: card(price: nil), quantity: 2)
+        let two = ShowIncomingCard(card: card(price: nil))
+        let bulk = ShowIncomingCard(card: card(price: nil))
         let manual = ShowIncomingCard(card: card())
         let check = ShowRescanTagCheck(readings: [
             one.id: .detected(.individual(200)), two.id: .detected(.individual(200)), bulk.id: .detected(.twoForOne)
         ], approvedTags: [:])
         let report = check.report(rescanID: UUID(), scanned: [one, two, bulk, manual], inventory: [lot])
-        XCTAssertEqual(report.rows, [
-            .init(inventoryID: lot.id, approvedTag: nil, review: 5,
-                detectedTags: [.init(tag: .twoForOne, copies: 1), .init(tag: .individual(200), copies: 2)])
-        ])
+        let result = try XCTUnwrap(report.rows.first)
+        XCTAssertNil(result.approvedTag)
+        XCTAssertEqual(result.review, 5)
+        XCTAssertEqual(result.reviewStickers,
+            [.init(tag: .twoForOne, copies: 1), .init(tag: .individual(200), copies: 2)])
         try report.validate(stock: [lot.id: ShowCostStockState(lot)])
         var excessive = try XCTUnwrap(report.rows.first)
         excessive.detectedTags = [.init(tag: .twoForOne, copies: 3), .init(tag: .individual(200), copies: 3)]
         XCTAssertThrowsError(try ShowRescanTagReport(rescanID: report.rescanID, rows: [excessive])
             .validate(stock: [lot.id: ShowCostStockState(lot)]))
+    }
+
+    func testMarketStickerToleranceUsesRoundedCentsAndDistinguishesZeroFromUnknown() throws {
+        let cases: [(StickerPrice, String?, Int64?, ShowMarketStickerRead.Disposition)] = [
+            (.individual(1_100), "9.995", 1_000, .keep),
+            (.individual(1_100), "9.994", 999, .replace),
+            (.individual(900), "10.00", 1_000, .keep),
+            (.individual(900), "10.01", 1_001, .replace),
+            (.twoForOne, "1.50", 150, .keep),
+            (.twoForOne, "1.51", 151, .replace),
+            (.individual(100), "0", 0, .keep),
+            (.individual(200), "0", 0, .replace),
+            (.individual(100), nil, nil, .review),
+            (.individual(100), "-1", nil, .review)
+        ]
+        for (sticker, market, cents, expected) in cases {
+            let read = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(sticker),
+                marketPrice: market.flatMap { Decimal(string: $0) }))
+            XCTAssertEqual(read.marketCents, cents)
+            XCTAssertEqual(read.disposition, expected)
+        }
+        XCTAssertNil(ShowMarketStickerRead(reading: .uncertain, marketPrice: 10))
+    }
+
+    func testMarketComparisonRetainsActualStickerBelowToleranceAndReplacesStaleApprovedPrice() throws {
+        let lot = ShowInventoryItem(card: card(price: 20), quantity: 4)
+        let keep = ShowIncomingCard(card: card(price: 5))
+        let replace = ShowIncomingCard(card: card(price: 5), quantity: 2)
+        let unknown = ShowIncomingCard(card: card(price: nil))
+        let check = ShowRescanTagCheck(readings: [
+            keep.id: .detected(.individual(400)), replace.id: .detected(.individual(700)),
+            unknown.id: .detected(.individual(400))
+        ], approvedTags: [lot.id: .individual(700)])
+        let report = check.report(rescanID: UUID(), scanned: [keep, replace, unknown], inventory: [lot])
+        let row = try XCTUnwrap(report.rows.first)
+        XCTAssertEqual([row.keep, row.replace, row.review], [1, 1, 2])
+        XCTAssertEqual(row.matchingStickers, [.init(tag: .individual(400), copies: 1)])
+        XCTAssertEqual(row.replacementStickers, [.init(tag: .individual(700), copies: 1)])
+        XCTAssertEqual(row.reviewStickers, [.init(tag: .individual(400), copies: 1)])
+        XCTAssertEqual(row.approvedTag, .individual(700))
+        XCTAssertEqual(row.replacementMarketPrice, 5)
+        try report.validate(stock: [lot.id: ShowCostStockState(lot)])
+    }
+
+    func testUncheckedRecountPreservesMarketStickerEvidenceForUnchangedLotsAcrossReload() throws {
+        let disk = Disk(), ledger = store(disk)
+        let original = card("original", price: 5)
+        try ledger.seedInventory([seed(card: original, quantity: 2)], sourceLocationID: 9)
+        let lotID = try XCTUnwrap(ledger.inventory.first?.id)
+        let matching = ShowIncomingCard(card: original)
+        let mismatched = ShowIncomingCard(card: original)
+        try ledger.replaceWithOwnedCount([matching, mismatched], expectedInventory: ledger.inventory,
+            expectedRescanID: nil, tagCheck: .init(readings: [
+                matching.id: .detected(.individual(400)), mismatched.id: .detected(.individual(200))
+            ], approvedTags: [:]))
+        let extra = ShowIncomingCard(card: card("added after check", price: 7))
+        try ledger.addOwnedInventory(listID: UUID(), listName: "More cards", rows: [extra], source: .showScan,
+            tagCheck: .init(readings: [extra.id: .detected(.individual(600))], approvedTags: [:]))
+        let priorEvidence = ledger.inventoryTagResults
+        XCTAssertEqual(priorEvidence.map(\.row.keep), [1, 1])
+        XCTAssertEqual(priorEvidence.map(\.row.replace), [1, 0])
+        try ledger.setInventoryCost(itemID: lotID, totalCostCents: 123)
+
+        let recount = [ShowIncomingCard(card: original, quantity: 2), ShowIncomingCard(card: extra.card)]
+        try ledger.replaceWithOwnedCount(recount, expectedInventory: ledger.inventory, expectedRescanID: ledger.lastInventoryRescanID)
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertFalse(reopened.hasInventoryTagResults)
+        XCTAssertTrue(reopened.latestInventoryTagResults.isEmpty)
+        XCTAssertEqual(reopened.inventoryTagResults, priorEvidence)
+        XCTAssertEqual(reopened.inventory.first?.remainingCostCents, 123)
+        try reopened.replaceWithOwnedCount(recount, expectedInventory: reopened.inventory, expectedRescanID: reopened.lastInventoryRescanID)
+        let reloaded = store(disk)
+        XCTAssertEqual(reloaded.inventoryTagResults, priorEvidence)
+
+        let partial = ShowRescanTagCheck(readings: [recount[1].id: .detected(.individual(300))],
+            approvedTags: [:], reviewUnobservedRows: false)
+        try reloaded.replaceWithOwnedCount(recount, expectedInventory: reloaded.inventory,
+            expectedRescanID: reloaded.lastInventoryRescanID, tagCheck: partial)
+        let partiallyChecked = store(disk)
+        XCTAssertEqual(partiallyChecked.latestInventoryTagResults.count, 1)
+        XCTAssertEqual(partiallyChecked.latestInventoryTagResults.first?.row.replacementStickers,
+            [.init(tag: .individual(300), copies: 1)])
+        XCTAssertEqual(partiallyChecked.inventoryTagResults.first { $0.row.id == lotID }, priorEvidence.first)
+
+        try partiallyChecked.replaceWithOwnedCount(recount, expectedInventory: partiallyChecked.inventory,
+            expectedRescanID: partiallyChecked.lastInventoryRescanID, tagCheck: .init(readings: [:], approvedTags: [:]))
+        let rechecked = store(disk)
+        XCTAssertNil(rechecked.book.retainedInventoryTagResults)
+        XCTAssertEqual(rechecked.inventoryTagResults, rechecked.latestInventoryTagResults)
+        XCTAssertEqual(rechecked.inventoryTagResults.map(\.row.review).sorted(), [1, 2])
+        XCTAssertTrue(rechecked.inventoryTagResults.allSatisfy { $0.row.matchingStickers.isEmpty })
+    }
+
+    func testUncheckedRecountDoesNotReviveEvidenceAfterAnInterveningQuantityChange() throws {
+        let disk = Disk(), ledger = store(disk)
+        let original = card("stock", price: 5)
+        try ledger.seedInventory([seed(card: original, quantity: 2)], sourceLocationID: 9)
+        let id = try XCTUnwrap(ledger.inventory.first?.id)
+        let showID = try ledger.create(name: "Show", startingCents: 10_000)
+        let first = ShowIncomingCard(card: original)
+        let second = ShowIncomingCard(card: original)
+        try ledger.replaceWithOwnedCount([first, second], expectedInventory: ledger.inventory, expectedRescanID: nil,
+            tagCheck: .init(readings: [first.id: .detected(.individual(500)), second.id: .detected(.individual(500))],
+                approvedTags: [:]))
+        let sale = try ledger.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: id, quantity: 1)], saleReceivedCents: 500), showID: showID)
+        try ledger.undoTransaction(sale.id)
+        XCTAssertEqual(ledger.inventory.first?.quantity, 2)
+        try ledger.replaceWithOwnedCount([first, second], expectedInventory: ledger.inventory,
+            expectedRescanID: ledger.lastInventoryRescanID)
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertTrue(reopened.inventoryTagResults.isEmpty)
     }
 
     func testEmptyRescanCanCloseOrRecoverWithoutLeavingSavedDraftOrChangingStock() throws {
@@ -257,6 +462,8 @@ import XCTest
             let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
             XCTAssertTrue(try draft.rows().isEmpty)
         }
+        XCTAssertNil(try ShowInventoryScanDraft.savedPreview(store: ledger))
+        XCTAssertTrue(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
         XCTAssertNil(try ShowInventoryScanDraft.restore(store: ledger))
         XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
         XCTAssertEqual(ledger.inventory, original.inventory)
@@ -296,6 +503,176 @@ import XCTest
         XCTAssertEqual(total(reopened), 3)
         XCTAssertEqual(reopened.book.rescanTagReport?.rows.first?.detectedTags,
             [.init(tag: .individual(500), copies: 1)])
+    }
+
+    func testLegacyAdditiveScanInheritsPreferenceAndAppendsToTheSameSourceAfterRestore() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        try ledger.seedInventory([seed(quantity: 21)], sourceLocationID: 9)
+        let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: .add)
+        try SessionService.commitDraft(draft.batch, card: card("before pause"), context: draft.container.mainContext)
+        let first = try XCTUnwrap(draft.rows().first)
+        let listID = draft.batch.list.id, sessionID = draft.batch.session.id
+        try draft.pause()
+
+        // Emulate a saved document from the version that hardcoded additive checking off.
+        let url = ledger.rescanDraftDirectory.appendingPathComponent("draft.json")
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        legacy["version"] = 1
+        try JSONSerialization.data(withJSONObject: legacy).write(to: url, options: .atomic)
+        XCTAssertNil(ShowInventoryScanDraft.savedPriceTagPreference(store: ledger))
+
+        let resumed = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger, legacyAdditivePriceTagPreference: true))
+        XCTAssertTrue(resumed.checkPriceTags)
+        XCTAssertEqual(ShowInventoryScanDraft.savedPriceTagPreference(store: ledger), true)
+        XCTAssertEqual(resumed.batch.list.id, listID)
+        XCTAssertEqual(resumed.batch.session.id, sessionID)
+        XCTAssertEqual(try resumed.rows(), [first])
+        try SessionService.commitDraft(resumed.batch, card: card("after pause"), context: resumed.container.mainContext)
+        let rows = try resumed.rows()
+        let second = try XCTUnwrap(rows.last)
+        XCTAssertNotEqual(second.id, first.id)
+        try resumed.recordTagReading(.detected(.individual(200)), for: second.id)
+        XCTAssertEqual(resumed.tagCheck()?.readings, [second.id: .detected(.individual(200))])
+        XCTAssertEqual(total(ledger), 21)
+
+        try resumed.finish(in: ledger)
+        let addition = try XCTUnwrap(ledger.inventoryListAdditions.last)
+        XCTAssertEqual(total(ledger), 23)
+        XCTAssertEqual(addition.listID, listID)
+        XCTAssertEqual(addition.rows.map(\.sourceRowID), [first.id, second.id])
+        XCTAssertNil(addition.rows.first?.tagRead, "Enabling does not classify an earlier unchecked copy")
+        XCTAssertEqual(addition.rows.last?.tagRead, .detected(.individual(200)))
+        XCTAssertNil(try ShowInventoryScanDraft.restore(store: ledger))
+    }
+
+    func testSavedScanTagSettingChangesOnlyOnExplicitToggleAndRetainsReadingsForCurrentRows() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, checkPriceTags: false, mode: .add)
+        try SessionService.commitDraft(draft.batch, card: card("keep"), context: draft.container.mainContext)
+        try draft.pause()
+        let disabled = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger, legacyAdditivePriceTagPreference: true))
+        XCTAssertFalse(disabled.checkPriceTags)
+        XCTAssertThrowsError(try ShowInventoryScanDraft.setSavedPriceTagPreference(true, store: ledger)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .draftInUse)
+        }
+        try disabled.pause()
+
+        try ShowInventoryScanDraft.setSavedPriceTagPreference(true, store: ledger)
+        let enabled = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger, legacyAdditivePriceTagPreference: false))
+        XCTAssertTrue(enabled.checkPriceTags)
+        let context = enabled.container.mainContext
+        try SessionService.commitDraft(enabled.batch, card: card("remove"), context: context)
+        let first = try XCTUnwrap(enabled.batch.list.orderedCards.first)
+        let last = try XCTUnwrap(enabled.batch.list.orderedCards.last)
+        let keptID = first.id, removedID = last.id
+        try enabled.recordTagReading(.detected(.individual(200)), for: keptID)
+        try enabled.recordTagReading(.detected(.individual(900)), for: removedID)
+        try SessionService.removeScannedRow(last, from: enabled.batch.list, session: enabled.batch.session, context: context, store: ledger)
+        XCTAssertFalse(enabled.hasRecordedTag(for: removedID))
+        enabled.forgetTag(for: removedID)
+        try enabled.pause()
+
+        try ShowInventoryScanDraft.setSavedPriceTagPreference(false, store: ledger)
+        let checked = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger, legacyAdditivePriceTagPreference: true))
+        XCTAssertFalse(checked.checkPriceTags)
+        XCTAssertTrue(checked.hasRecordedTag(for: keptID))
+        XCTAssertEqual(checked.tagReading(for: keptID), .detected(.individual(200)))
+        XCTAssertFalse(checked.hasRecordedTag(for: removedID))
+        XCTAssertEqual(checked.tagCheck()?.readings, [keptID: .detected(.individual(200))])
+
+        try SessionService.commitDraft(checked.batch, card: card("unchecked"), context: checked.container.mainContext)
+        try checked.finish(in: ledger)
+        let completion = try XCTUnwrap(ledger.inventoryListAdditions.last)
+        XCTAssertEqual(completion.rows.first?.tagRead, .detected(.individual(200)))
+        XCTAssertNil(completion.rows.last?.tagRead, "An unobserved copy must not enter Check Tags with capture disabled")
+        XCTAssertEqual(ledger.inventoryTagResults.count, 1)
+    }
+
+    func testReplacementTagTogglesPreserveChecksWithoutClassifyingUncheckedCopies() throws {
+        for enableAgain in [false, true] {
+            let disk = Disk(), ledger = store(disk)
+            defer { try? FileManager.default.removeItem(at: disk.directory) }
+            let matching = card("matching", price: 5)
+            try ledger.seedInventory([seed(card: matching, quantity: 4)], sourceLocationID: 9)
+            let lotID = try XCTUnwrap(ledger.inventory.first).id
+
+            let enabled = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, checkPriceTags: true)
+            try SessionService.commitDraft(enabled.batch, card: matching, context: enabled.container.mainContext)
+            let photographed = try XCTUnwrap(enabled.rows().first)
+            try enabled.recordTagReading(.detected(.individual(200)), for: photographed.id)
+            try SessionService.commitDraft(enabled.batch, card: matching, context: enabled.container.mainContext)
+            try enabled.pause()
+
+            try ShowInventoryScanDraft.setSavedPriceTagPreference(false, store: ledger)
+            let disabled = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+            try SessionService.commitDraft(disabled.batch, card: matching, context: disabled.container.mainContext)
+            try SessionService.commitDraft(disabled.batch, card: card("only unchecked"), context: disabled.container.mainContext)
+            if enableAgain {
+                try disabled.pause()
+                try ShowInventoryScanDraft.setSavedPriceTagPreference(true, store: ledger)
+                let resumed = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+                try SessionService.commitDraft(resumed.batch, card: matching, context: resumed.container.mainContext)
+                let latest = try XCTUnwrap(resumed.rows().last)
+                try resumed.recordTagReading(.detected(.individual(500)), for: latest.id)
+                try resumed.finish(in: ledger)
+            } else {
+                try disabled.finish(in: ledger)
+            }
+
+            let reopened = store(disk)
+            let report = try XCTUnwrap(reopened.book.rescanTagReport)
+            let mixed = try XCTUnwrap(report.rows.first { $0.inventoryID == lotID })
+            let unchecked = try XCTUnwrap(report.rows.first { $0.inventoryID != lotID })
+            XCTAssertEqual(mixed.keep, enableAgain ? 1 : 0)
+            XCTAssertEqual(mixed.replace, 1)
+            XCTAssertEqual(mixed.review, 1, "The unphotographed copy added while checking was enabled remains in review")
+            XCTAssertEqual(mixed.uncheckedCopies, 1)
+            XCTAssertEqual(mixed.stockQuantity, enableAgain ? 4 : 3)
+            XCTAssertEqual(unchecked.checkedQuantity, 0)
+            XCTAssertEqual(unchecked.stockQuantity, 1)
+            XCTAssertEqual(total(reopened), enableAgain ? 5 : 4)
+        }
+    }
+
+    func testContinuingFinishedShowScanRetainsSourceAndDoesNotReapplyAfterRecovery() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let initial = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: .add)
+        try SessionService.commitDraft(initial.batch, card: card("first"), context: initial.container.mainContext)
+        let firstRowID = try XCTUnwrap(initial.rows().first).id
+        try initial.finish(in: ledger)
+        let source = try XCTUnwrap(ledger.scanSources.first)
+        XCTAssertEqual(source.id, initial.batch.list.id)
+
+        let continued = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: .add, continuing: source)
+        XCTAssertEqual(continued.continuedSourceID, source.id)
+        XCTAssertEqual(continued.batch.list.id, source.id)
+        XCTAssertEqual(continued.batch.list.name, source.name)
+        XCTAssertTrue(try continued.rows().isEmpty)
+        try SessionService.commitDraft(continued.batch, card: card("second"), context: continued.container.mainContext)
+        let secondRowID = try XCTUnwrap(continued.rows().first).id
+        try continued.pause()
+
+        do {
+            let resumed = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+            XCTAssertEqual(resumed.id, continued.id)
+            XCTAssertEqual(resumed.continuedSourceID, source.id)
+            XCTAssertEqual(try resumed.rows().map(\.id), [secondRowID])
+            disk.failAfterPersist = true
+            XCTAssertThrowsError(try resumed.finish(in: ledger))
+            disk.failAfterPersist = false
+        }
+
+        let reopened = store(disk)
+        XCTAssertEqual(total(reopened), 2)
+        XCTAssertEqual(reopened.scanSources.map(\.id), [source.id])
+        XCTAssertEqual(reopened.inventoryListAdditions.map(\.listID), [source.id, source.id])
+        XCTAssertEqual(reopened.inventoryListAdditions.flatMap(\.rows).map(\.sourceRowID), [firstRowID, secondRowID])
+        XCTAssertTrue(reopened.hasOwnedInventoryOperation(continued.id))
+        XCTAssertNil(try ShowInventoryScanDraft.restore(store: reopened))
+        XCTAssertEqual(total(reopened), 2)
     }
 
     func testResumedReplacementCannotOverwriteWorkingStockUpdatedAfterPause() throws {
@@ -354,6 +731,81 @@ import XCTest
             XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
             XCTAssertEqual(disk.writes, writes)
         }
+    }
+
+    func testReopenedShowScannerConfirmsNewPhotosIntoTheSameDurableStagedList() async throws {
+        let disk = Disk(), ledger = store(disk)
+        try ledger.seedInventory([seed(quantity: 21)], sourceLocationID: 9)
+        let batchID: UUID, listID: UUID, originalRowID: UUID
+        let opening = card("p:142"), repeated = card("p:255")
+        do {
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: .add)
+            let provider = ResumedShowScannerProvider()
+            let model = ScannerViewModel(provider: provider, pricing: StockCountPricing())
+            let context = draft.container.mainContext
+            batchID = draft.batch.session.id
+            listID = draft.batch.list.id
+            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session, draft: draft.batch)
+            try await confirmShowPhoto(opening, provider: provider, model: model, draft: draft)
+            originalRowID = try XCTUnwrap(draft.rows().first?.id)
+            model.stop()
+            try draft.pause()
+        }
+        XCTAssertEqual(total(ledger), 21)
+        let appendedIDs: [UUID]
+        do {
+            let draft = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+            let provider = ResumedShowScannerProvider()
+            let model = ScannerViewModel(provider: provider, pricing: StockCountPricing())
+            let context = draft.container.mainContext
+            XCTAssertEqual(draft.batch.session.id, batchID)
+            XCTAssertEqual(draft.batch.list.id, listID)
+            XCTAssertEqual(try draft.rows().map(\.id), [originalRowID])
+            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session, draft: draft.batch)
+            try await confirmShowPhoto(repeated, provider: provider, model: model, draft: draft)
+            try await confirmShowPhoto(repeated, provider: provider, model: model, draft: draft)
+            model.stop() // Backgrounding retires capture without changing the staging store.
+            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session, draft: draft.batch)
+            try await confirmShowPhoto(opening, provider: provider, model: model, draft: draft)
+            model.stop()
+            XCTAssertEqual(draft.batch.session.addedQuantity, 4)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<CardList>()), 1)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<ScanSession>()), 1)
+            appendedIDs = try draft.rows().map(\.id)
+            XCTAssertEqual(Set(appendedIDs).count, 4, "Separate photos count distinct physical copies")
+            try draft.pause()
+        }
+        XCTAssertEqual(total(ledger), 21, "A staged source updates only when explicitly committed")
+        let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+        let rows = try restored.rows()
+        XCTAssertEqual(rows.map(\.id), appendedIDs)
+        XCTAssertEqual(rows.map(\.quantity), [1, 1, 1, 1])
+        XCTAssertEqual(rows.map(\.card.identity.productID),
+                       [opening.identity.productID, repeated.identity.productID, repeated.identity.productID, opening.identity.productID])
+        try restored.finish(in: ledger)
+        XCTAssertEqual(total(ledger), 25)
+    }
+
+    private func confirmShowPhoto(_ card: CardCandidate, provider: ResumedShowScannerProvider,
+                                  model: ScannerViewModel, draft: ShowInventoryScanDraft) async throws {
+        let before = draft.batch.list.quantity
+        let photo = ScanResult(id: UUID(), candidates: [card], accepted: true, same: false)
+        provider.send(photo)
+        try await waitForScanner { model.result?.id == photo.id && !model.priceLoading }
+        XCTAssertEqual(draft.batch.list.quantity, before)
+        model.selectAndAdd(card, list: draft.batch.list, context: draft.container.mainContext)
+        try await waitForScanner { !model.selectionInProgress }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(draft.batch.list.quantity, before + 1)
+        XCTAssertNil(model.selected)
+    }
+
+    private func waitForScanner(_ ready: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw URLError(.timedOut)
     }
 
     func testRescanWriteFailureRollsBackAndStaleDraftCannotOverwriteNewStock() throws {
@@ -1402,4 +1854,57 @@ import XCTest
         XCTAssertEqual(ledger.transactions, [sold])
         XCTAssertEqual(store(disk).book, ledger.book)
     }
+
+    func testPendingPreviewShowsOnlyNewRowsWithinTheSameSourceAndKeepsTheDraftResumable() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let initial = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: .add)
+        try SessionService.commitDraft(initial.batch, card: card("original"), context: initial.container.mainContext)
+        try initial.finish(in: ledger)
+        let source = try XCTUnwrap(ledger.scanSources.first)
+        let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger,
+            checkPriceTags: true, mode: .add, continuing: source)
+        let added = card("new")
+        try SessionService.commitDraft(draft.batch, card: added, context: draft.container.mainContext)
+        let row = try XCTUnwrap(draft.batch.list.orderedCards.first)
+        let rowID = row.id
+        try draft.recordTagReading(.detected(.individual(200)), for: rowID)
+        XCTAssertThrowsError(try ShowInventoryScanDraft.savedPreview(store: ledger)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .draftInUse)
+        }
+        try draft.pause()
+
+        let manifest = ledger.rescanDraftDirectory.appendingPathComponent("draft.json")
+        let savedDocument = try Data(contentsOf: manifest)
+        let stock = ledger.book
+        let preview = try XCTUnwrap(ShowInventoryScanDraft.savedPreview(store: ledger))
+        XCTAssertEqual(preview.draftID, draft.id)
+        XCTAssertEqual(preview.sourceID, source.id)
+        XCTAssertEqual(preview.name, source.name)
+        XCTAssertTrue(preview.isContinuation)
+        XCTAssertEqual(preview.newQuantity, 1)
+        XCTAssertEqual(preview.totalQuantity, 2)
+        XCTAssertEqual(preview.rows, [ShowIncomingCard(id: rowID, card: added, quantity: 1)])
+        XCTAssertEqual(preview.printedTags, [rowID: .individual(200)])
+        XCTAssertEqual(try Data(contentsOf: manifest), savedDocument)
+        XCTAssertEqual(ledger.book, stock)
+        let reopened = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+        XCTAssertEqual(reopened.id, preview.draftID)
+        XCTAssertEqual(try reopened.rows(), preview.rows)
+    }
+}
+
+@MainActor private final class ResumedShowScannerProvider: ScannerProvider {
+    let label = "Show scanner fixture"
+    private var channel = AsyncStream<ScanResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    var results: AsyncStream<ScanResult> { channel.stream }
+
+    func start(game: String) {
+        channel.continuation.finish()
+        channel = AsyncStream<ScanResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    }
+
+    func send(_ scan: ScanResult) { channel.continuation.yield(scan) }
+    func stop() { channel.continuation.finish() }
+    func clearCache() async throws {}
 }

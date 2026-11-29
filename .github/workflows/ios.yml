@@ -244,6 +244,11 @@ jobs:
               CardShowScannerTests/ShowCostLedgerTests \
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ScannerQuickActionTests \
+              CardShowScannerTests/ScannerUndoTests \
+              CardShowScannerTests/CardShowScannerTests/testWarmScannerUsesPromotedSessionAfterManualFirstCard \
+              CardShowScannerTests/TagApprovalStoreTests \
+              CardShowScannerTests/InventoryLabelBatchTests \
               CardShowScannerTests/ScannerTextRecognitionTests \
               CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
@@ -321,6 +326,9 @@ jobs:
               CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryOpensAdditiveScanWithOneTap \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch \
+              CardShowScannerUITests/ShowTransactionsUITests/testShowSourceRestoresPrintedPriceAndAppendsCardsToTheSameList \
+              CardShowScannerUITests/ScanConfirmationUITests/testSwipeDeletesOneScannedCopyFromThePreviewAndSavedList \
+              CardShowScannerUITests/InventoryLabelsUITests/testPriceChangedShowsOnlyMismatchedScannedCopiesAndKeepsPrintedPriceAtBoundary \
               CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
               CardShowScannerUITests/InventoryLabelsUITests/testCustomPrintingShowsProgressWaitsForFinalAcknowledgementAndReturnsToPriceTags
           elif [ "$SCANNER_TEST_SCOPE" = label_controls ]; then

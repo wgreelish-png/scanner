@@ -618,7 +618,14 @@ struct ListDeletionConfirmationView: View {
                 }.frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
             }.accessibilityIdentifier("list.card." + item.id.uuidString)
             .swipeActions {
-                if !list.isCardShowInventory { Button("Remove", role: .destructive) { context.delete(item); save() } }
+                if !list.isCardShowInventory {
+                    Button("Remove", role: .destructive) {
+                        do {
+                            try SessionService.removeScannedRow(item, from: list, session: reviewSession,
+                                context: context, store: transactionStore)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
             }
         }
     }

@@ -2,9 +2,9 @@ import XCTest
 @testable import CardShowScanner
 
 @MainActor final class InventoryLabelBatchTests: XCTestCase {
-    private func store() -> TagApprovalStore {
+    private func store(now: @escaping TagApprovalStore.Clock = Date.init) -> TagApprovalStore {
         TagApprovalStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
-                         read: { _ in nil }, write: { _, _ in })
+                         read: { _ in nil }, write: { _, _ in }, now: now)
     }
 
     private func item(_ index: Int, name: String = "Card", market: Decimal? = 10,
@@ -118,6 +118,125 @@ import XCTest
             XCTAssertEqual(InventoryLabelBatch.draft(for: card, mode: mode, store: store).priceCents, 1_100)
         }
         XCTAssertEqual(store.records, records)
+    }
+
+    func testPriceChangedReplacesOnlyOutOfRangeCopiesAndUsesTheScannedMarketQuote() throws {
+        let approvals = store(), kept = item(1), mixed = item(2, market: 90, quantity: 4)
+        try approve(mixed, in: approvals, tag: .individual(700), manual: true)
+        let scanTime = Date().addingTimeInterval(60), scanID = UUID()
+        let withinOne = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(.individual(400)), marketPrice: 5))
+        let mismatch = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(.individual(700)), marketPrice: 5))
+        let keptRow = ShowRescanTagRow.marketResult(inventoryID: kept.id, quantity: 1, reads: [withinOne])
+        let mixedRow = ShowRescanTagRow.marketResult(inventoryID: mixed.id, quantity: 4, reads: [withinOne, mismatch, mismatch])
+        let results = [keptRow, mixedRow].map { ShowInventoryTagResult(operationID: scanID, recordedAt: scanTime, row: $0) }
+        let plan = InventoryLabelBatch.scannedLabels(inventory: [kept, mixed], results: results,
+            approvals: approvals, queueEntries: [])
+        let drafts = InventoryLabelBatch.drafts(mode: .priceChanged, inventory: [kept, mixed], store: approvals, scannedLabels: plan)
+        XCTAssertEqual(drafts.map(\.id), [mixed.id])
+        XCTAssertEqual(drafts.map(\.copies), [2])
+        XCTAssertEqual(drafts[0].tag, .individual(500), "Neither the old market quote nor the known inaccurate override sets the default")
+        XCTAssertEqual(approvals.record(for: mixed.id)?.approvedTag, .individual(700), "Preview does not approve a price")
+        XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: kept, scan: results[0], replacement: nil, approval: nil), "$4")
+        XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: mixed, scan: results[1], replacement: nil, approval: nil), "$4 × 1")
+        XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: mixed, scan: results[1],
+            replacement: .init(tag: .individual(500), copies: 1, totalCopies: 1, stockQuantity: mixed.quantity),
+            approval: nil), "$4 × 1, $5 × 1")
+        XCTAssertNil(approvals.record(for: kept.id), "Sticker observations must not create synthetic approvals")
+    }
+
+    func testPartialSaleKeepsUniformStickerEvidenceAndMovesAmbiguousSurvivorsToReview() throws {
+        let approvals = store(), kept = item(1, market: 5, quantity: 2)
+        let wrong = item(2, market: 5, quantity: 2), mixed = item(3, market: 5, quantity: 2)
+        let scanTime = Date(), operationID = UUID()
+        let match = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(.individual(400)), marketPrice: 5))
+        let mismatch = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(.individual(700)), marketPrice: 5))
+        let results = [
+            ShowRescanTagRow.marketResult(inventoryID: kept.id, quantity: 3, reads: [match, match, match]),
+            .marketResult(inventoryID: wrong.id, quantity: 3, reads: [mismatch, mismatch, mismatch]),
+            .marketResult(inventoryID: mixed.id, quantity: 3, reads: [match, mismatch, mismatch])
+        ].map { ShowInventoryTagResult(operationID: operationID, recordedAt: scanTime, row: $0) }
+        let inventory = [kept, wrong, mixed]
+        let plan = InventoryLabelBatch.scannedLabels(inventory: inventory, results: results, approvals: approvals, queueEntries: [])
+        let drafts = InventoryLabelBatch.drafts(mode: .priceChanged, inventory: inventory, store: approvals, scannedLabels: plan)
+        XCTAssertEqual(drafts.map(\.id), [wrong.id])
+        XCTAssertEqual(drafts.map(\.copies), [2])
+        XCTAssertEqual(plan[kept.id]?.keepCopies, 2)
+        XCTAssertEqual(plan[mixed.id]?.reviewCopies, 2)
+        XCTAssertEqual(plan[mixed.id]?.comparisonAvailable, false)
+        XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: kept, scan: results[0], replacement: nil, approval: nil), "$4")
+        XCTAssertNil(InventoryLabelBatch.lastPrintedText(item: mixed, scan: results[2], replacement: nil, approval: nil))
+    }
+
+    func testPartialPrinterOutputOnlyReducesPendingCopiesWhenItCoveredTheRemainingStock() throws {
+        let approvals = store(), lot = item(1, market: 5, quantity: 2), operationID = UUID()
+        let mismatch = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(.individual(700)), marketPrice: 5))
+        let result = ShowInventoryTagResult(operationID: operationID, recordedAt: Date(),
+            row: .marketResult(inventoryID: lot.id, quantity: 3, reads: [mismatch, mismatch, mismatch]))
+        try approvals.prepareForPrinting([.init(id: lot.id, approvedTag: .individual(500), currentMarket: 5,
+            scanOperationID: operationID)])
+        let revision = try XCTUnwrap(approvals.record(for: lot.id)?.priceRevisionID)
+        var draft = InventoryLabelDraft(item: lot, approval: approvals.record(for: lot.id))
+        draft.copies = 2
+        let raster = LabelRaster(width: draft.paperSize.headDots, height: draft.paperSize.feedDots,
+            data: Data(repeating: 0x80, count: 12 * draft.paperSize.feedDots))
+        var beforeSale = try LabelQueueEntry(draft: draft, raster: raster, copyNumber: 1, pricingRevisionID: revision,
+            showScanOperationID: operationID)
+        beforeSale.state = .completed
+        XCTAssertTrue(beforeSale.matchesScannedStock(result, quantity: 3))
+        XCTAssertFalse(beforeSale.matchesScannedStock(result, quantity: 2))
+        let ambiguous = InventoryLabelBatch.scannedLabels(inventory: [lot], results: [result], approvals: approvals,
+            queueEntries: [beforeSale])
+        XCTAssertEqual(ambiguous[lot.id]?.reviewCopies, 2)
+        XCTAssertEqual(ambiguous[lot.id]?.pendingCopies, 0)
+
+        var afterSale = try LabelQueueEntry(draft: draft, raster: raster, copyNumber: 1, pricingRevisionID: revision,
+            showScanOperationID: operationID, showScanStockQuantity: lot.quantity)
+        afterSale.state = .completed
+        XCTAssertTrue(afterSale.matchesScannedStock(result, quantity: 2))
+        XCTAssertFalse(afterSale.matchesScannedStock(result, quantity: 1))
+        try approvals.observeCompletedQueue([afterSale])
+        let partial = InventoryLabelBatch.scannedLabels(inventory: [lot], results: [result], approvals: approvals,
+            queueEntries: [afterSale])
+        XCTAssertEqual(partial[lot.id]?.pendingCopies, 1, "The durable receipt and live queue refer to one physical tag")
+        let sameCountAfterUndo = InventoryLabelBatch.scannedLabels(inventory: [lot], results: [result], approvals: approvals,
+            queueEntries: [afterSale], restockedLots: [lot.id])
+        XCTAssertEqual(sameCountAfterUndo[lot.id]?.pendingCopies, 0)
+        XCTAssertEqual(sameCountAfterUndo[lot.id]?.reviewCopies, 2)
+
+        var lastCopy = try LabelQueueEntry(draft: draft, raster: raster, copyNumber: 2, pricingRevisionID: revision,
+            showScanOperationID: operationID, showScanStockQuantity: lot.quantity)
+        lastCopy.state = .completed
+        try approvals.observeCompletedQueue([lastCopy])
+        var lastSurviving = lot
+        lastSurviving.quantity = 1
+        let finished = InventoryLabelBatch.scannedLabels(inventory: [lastSurviving], results: [result], approvals: approvals,
+            queueEntries: [])
+        XCTAssertEqual(finished[lot.id]?.pendingCopies, 0)
+        XCTAssertEqual(finished[lot.id]?.keepCopies, 1)
+        let printed = approvals.lastScannedReplacementTags(operationIDs: [operationID], queueEntries: [])[operationID]?[lot.id]
+        XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: lastSurviving, scan: result, replacement: printed,
+            approval: approvals.record(for: lot.id)), "$5")
+    }
+
+    func testIndependentLaterPriceApprovalCanRetagAnOtherwiseKeptLot() throws {
+        let scanTime = Date(timeIntervalSince1970: 1_700_000_000)
+        let approvals = store(now: { scanTime.addingTimeInterval(60) })
+        let kept = item(1, market: 5)
+        let observation = try XCTUnwrap(ShowMarketStickerRead(reading: .detected(.individual(400)), marketPrice: 5))
+        let result = ShowInventoryTagResult(operationID: UUID(), recordedAt: scanTime,
+            row: .marketResult(inventoryID: kept.id, quantity: 1, reads: [observation]))
+        try approve(kept, in: approvals, tag: .individual(400), labeled: false)
+        let oldPlan = InventoryLabelBatch.scannedLabels(inventory: [kept], results: [result], approvals: approvals, queueEntries: [])
+        XCTAssertTrue(InventoryLabelBatch.drafts(mode: .priceChanged, inventory: [kept], store: approvals, scannedLabels: oldPlan).isEmpty)
+
+        try approvals.approve([.init(id: kept.id, approvedTag: .individual(600), currentMarket: 5, isManualOverride: true)])
+        let newPlan = InventoryLabelBatch.scannedLabels(inventory: [kept], results: [result], approvals: approvals, queueEntries: [])
+        let draft = try XCTUnwrap(InventoryLabelBatch.drafts(mode: .priceChanged, inventory: [kept], store: approvals,
+            scannedLabels: newPlan).first)
+        XCTAssertEqual(draft.tag, .individual(600))
+        XCTAssertEqual(draft.copies, 1)
+        XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: kept, scan: result, replacement: nil,
+            approval: approvals.record(for: kept.id)), "$4")
     }
 
     func testExternalQuotesDoNotChangePrintSelectionOrFallbackFromSavedInventory() throws {

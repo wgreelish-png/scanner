@@ -181,6 +181,44 @@ struct ShowRescanDetectedTag: Codable, Equatable, Sendable {
     }
 }
 
+/// Evidence from one physical sticker and the market quote for that scan.
+/// An unread sticker never supplies printed-tag evidence.
+struct ShowMarketStickerRead: Codable, Equatable, Sendable {
+    enum Disposition: Equatable, Sendable { case keep, replace, review }
+
+    let sticker: StickerPrice
+    let marketCents: Int64?
+
+    init?(reading: ScannerPriceTagReading?, marketPrice: Decimal?) {
+        guard case let .detected(sticker)? = reading, ShowRescanDetectedTag.supports(sticker) else { return nil }
+        self.sticker = sticker
+        if let marketPrice, !marketPrice.isNaN, marketPrice >= 0 {
+            let cents = OfferCalculator.cents(marketPrice) * 100
+            marketCents = !cents.isNaN && cents <= Decimal(ShowBudgetMoney.maximumCents)
+                ? NSDecimalNumber(decimal: cents).int64Value : nil
+        } else {
+            marketCents = nil
+        }
+    }
+
+    fileprivate var isValid: Bool {
+        ShowRescanDetectedTag.supports(sticker) && (marketCents.map(ShowBudgetMoney.isValid) ?? true)
+    }
+
+    var disposition: Disposition {
+        guard isValid, let marketCents else { return .review }
+        // A 2 for $1 label represents 50 cents per physical copy.
+        return abs((sticker.integerPriceCents ?? 50) - marketCents) <= 100 ? .keep : .replace
+    }
+
+    fileprivate static func groups(_ reads: [ShowMarketStickerRead]) -> [ShowRescanDetectedTag] {
+        let counts = reads.reduce(into: [Int64?: Int]()) { $0[$1.sticker.integerPriceCents, default: 0] += 1 }
+        return counts.map { cents, copies in
+            ShowRescanDetectedTag(tag: cents.map(StickerPrice.individual) ?? .twoForOne, copies: copies)
+        }.sorted { ($0.tag.integerPriceCents ?? 0) < ($1.tag.integerPriceCents ?? 0) }
+    }
+}
+
 struct ShowRescanTagRow: Codable, Equatable, Identifiable, Sendable {
     var id: UUID { inventoryID }
     let inventoryID: UUID
@@ -190,8 +228,57 @@ struct ShowRescanTagRow: Codable, Equatable, Identifiable, Sendable {
     var review = 0
     // Optional so reports saved before detected amounts were recorded still open.
     var detectedTags: [ShowRescanDetectedTag]? = nil
+    // Absent on older reports whose comparison was to the approved tag.
+    var marketReads: [ShowMarketStickerRead]? = nil
+    // Copies counted with checking off still contribute to inventory.
+    var uncheckedCopies: Int? = nil
+
+    var checkedQuantity: Int { keep + replace + review }
+    var stockQuantity: Int { checkedQuantity + (uncheckedCopies ?? 0) }
+
+    var matchingStickers: [ShowRescanDetectedTag] {
+        if let marketReads { return ShowMarketStickerRead.groups(marketReads.filter { $0.disposition == .keep }) }
+        guard keep > 0, let approvedTag else { return [] }
+        return (detectedTags ?? []).filter { $0.tag == approvedTag }
+    }
+
+    var replacementStickers: [ShowRescanDetectedTag] {
+        if let marketReads { return ShowMarketStickerRead.groups(marketReads.filter { $0.disposition == .replace }) }
+        guard replace > 0, let approvedTag else { return [] }
+        return (detectedTags ?? []).filter { $0.tag != approvedTag }
+    }
+
+    var reviewStickers: [ShowRescanDetectedTag] {
+        if let marketReads { return ShowMarketStickerRead.groups(marketReads.filter { $0.disposition == .review }) }
+        return approvedTag == nil ? detectedTags ?? [] : []
+    }
+
+    var replacementMarketPrice: Decimal? {
+        guard let cents = marketReads?.last(where: { $0.disposition == .replace })?.marketCents else { return nil }
+        return ShowBudgetMoney.decimal(cents)
+    }
+
+    static func marketResult(inventoryID: UUID, quantity: Int, approvedTag: StickerPrice? = nil,
+                             uncheckedCopies: Int = 0,
+                             reads: [ShowMarketStickerRead]) -> Self {
+        let keep = reads.lazy.filter { $0.disposition == .keep }.count
+        let replace = reads.lazy.filter { $0.disposition == .replace }.count
+        let detected = ShowMarketStickerRead.groups(reads)
+        return Self(inventoryID: inventoryID, approvedTag: approvedTag, keep: keep, replace: replace,
+            review: quantity - uncheckedCopies - keep - replace,
+            detectedTags: detected.isEmpty ? nil : detected, marketReads: reads,
+            uncheckedCopies: uncheckedCopies == 0 ? nil : uncheckedCopies)
+    }
 
     fileprivate func validateDetectedTags(quantity: Int) throws {
+        if let marketReads {
+            guard marketReads.count <= min(checkedQuantity, ShowBudgetBook.maximumInventoryItems),
+                  marketReads.allSatisfy(\.isValid) else { throw ShowBudgetFailure.invalidBook }
+            let expected = Self.marketResult(inventoryID: inventoryID, quantity: quantity, approvedTag: approvedTag,
+                uncheckedCopies: uncheckedCopies ?? 0, reads: marketReads)
+            guard self == expected else { throw ShowBudgetFailure.invalidBook }
+            return
+        }
         guard let detectedTags else { return }
         let limit = min(quantity, ShowBudgetBook.maximumInventoryItems)
         guard !detectedTags.isEmpty, detectedTags.count <= limit,
@@ -221,17 +308,30 @@ struct ShowRescanTagReport: Codable, Equatable, Sendable {
             let limit = 0...ShowBudgetBook.maximumQuantity
             let validPrice = row.approvedTag.map(ShowRescanDetectedTag.supports) ?? true
             guard limit.contains(row.keep), limit.contains(row.replace), limit.contains(row.review),
-                  row.approvedTag != nil || (row.keep == 0 && row.replace == 0),
+                  limit.contains(row.uncheckedCopies ?? 0), row.uncheckedCopies == nil || row.marketReads != nil,
+                  row.marketReads != nil || row.approvedTag != nil || (row.keep == 0 && row.replace == 0),
                   validPrice, let state = stock[row.inventoryID], state.quantity > 0,
-                  row.keep + row.replace + row.review == state.quantity else { throw ShowBudgetFailure.invalidBook }
+                  row.stockQuantity == state.quantity else { throw ShowBudgetFailure.invalidBook }
             try row.validateDetectedTags(quantity: state.quantity)
         }
     }
 }
 
+struct ShowInventoryTagResult: Codable, Equatable, Sendable {
+    let operationID: UUID
+    let recordedAt: Date
+    let row: ShowRescanTagRow
+}
+
 struct ShowRescanTagCheck {
     let readings: [UUID: ScannerPriceTagReading]
     let approvedTags: [UUID: StickerPrice]
+    var reviewUnobservedRows = true
+    var uncheckedRowIDs: Set<UUID> = []
+
+    func reviewsUnobservedRow(_ id: UUID) -> Bool {
+        reviewUnobservedRows && !uncheckedRowIDs.contains(id)
+    }
 
     /// Assign scan rows to the same variant lots in the order used to retain
     /// inventory. Each camera read describes only the first copy on its row.
@@ -241,32 +341,20 @@ struct ShowRescanTagCheck {
         var byLot: [UUID: ShowRescanTagRow] = [:]
         for (identity, lots) in lotsByIdentity {
             let scans = scansByIdentity[identity] ?? []
-            let targets = lots.compactMap { target(for: $0.id) }
-            // More than one asking price for indistinguishable copies cannot
-            // be assigned from scan order with confidence.
-            let conflictingPrices = targets.first.map { first in targets.contains { $0 != first } } ?? false
             var scanIndex = 0
             var used = 0
             for lot in lots {
-                let target = conflictingPrices ? nil : target(for: lot.id)
-                var row = ShowRescanTagRow(inventoryID: lot.id, approvedTag: target)
-                var detectedByPrice: [Int64?: Int] = [:]
+                var reads: [ShowMarketStickerRead] = []
+                var unchecked = 0
                 var remaining = lot.quantity
                 while remaining > 0 && scanIndex < scans.count {
                     let scan = scans[scanIndex]
                     let quantity = min(remaining, scan.quantity - used)
-                    if used == 0, case let .detected(sticker)? = readings[scan.id], ShowRescanDetectedTag.supports(sticker) {
-                        detectedByPrice[sticker.integerPriceCents, default: 0] += 1
-                        if let target {
-                            if sticker == target { row.keep += 1 }
-                            else { row.replace += 1 }
-                            row.review += quantity - 1
-                        } else {
-                            row.review += quantity
-                        }
-                    } else {
-                        row.review += quantity
+                    let reading = used == 0 ? readings[scan.id] : nil
+                    if let read = ShowMarketStickerRead(reading: reading, marketPrice: scan.card.marketPrice) {
+                        reads.append(read)
                     }
+                    if !reviewsUnobservedRow(scan.id) { unchecked += quantity - (reading == nil ? 0 : 1) }
                     remaining -= quantity
                     used += quantity
                     if used == scan.quantity {
@@ -274,13 +362,9 @@ struct ShowRescanTagCheck {
                         used = 0
                     }
                 }
-                row.review += remaining
-                if !detectedByPrice.isEmpty {
-                    row.detectedTags = detectedByPrice.map { cents, copies in
-                        ShowRescanDetectedTag(tag: cents.map(StickerPrice.individual) ?? .twoForOne, copies: copies)
-                    }.sorted { ($0.tag.integerPriceCents ?? 0) < ($1.tag.integerPriceCents ?? 0) }
-                }
-                byLot[lot.id] = row
+                if !reviewUnobservedRows { unchecked += remaining }
+                byLot[lot.id] = .marketResult(inventoryID: lot.id, quantity: lot.quantity,
+                    approvedTag: target(for: lot.id), uncheckedCopies: unchecked, reads: reads)
             }
         }
         return ShowRescanTagReport(rescanID: rescanID, rows: inventory.compactMap { byLot[$0.id] })
@@ -302,17 +386,60 @@ struct ShowInventorySeed: Codable, Equatable, Sendable {
 /// One atomic addition of previously owned cards. Source row IDs are retained
 /// after sale/import adoption so retrying a list cannot recreate physical stock.
 struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
+    enum Source: String, Codable, Equatable, Sendable { case showScan }
+
+    enum TagRead: Codable, Equatable, Sendable {
+        case detected(StickerPrice)
+        case uncertain
+
+        init(_ reading: ScannerPriceTagReading?) {
+            if case let .detected(tag)? = reading, ShowRescanDetectedTag.supports(tag) { self = .detected(tag) }
+            else { self = .uncertain }
+        }
+
+        var isValid: Bool {
+            if case let .detected(tag) = self { return ShowRescanDetectedTag.supports(tag) }
+            return true
+        }
+
+        var detectedTags: [ShowRescanDetectedTag]? {
+            // A photograph checks one physical copy even when the row's
+            // quantity was edited or additional copies were entered manually.
+            if case let .detected(tag) = self { return [.init(tag: tag, copies: 1)] }
+            return nil
+        }
+
+        var reading: ScannerPriceTagReading {
+            if case let .detected(tag) = self { return .detected(tag) }
+            return .uncertain
+        }
+    }
+
     struct Row: Codable, Equatable, Sendable {
         let sourceRowID: UUID
         let inventoryID: UUID
         let card: CardCandidate
         let quantity: Int
+        // A legacy or unchecked addition has no read associated with it.
+        var tagRead: TagRead? = nil
+        var comparedTagsToMarket: Bool? = nil
+
+        var tagResult: ShowRescanTagRow? {
+            guard let tagRead else { return nil }
+            if comparedTagsToMarket == true {
+                let reads = ShowMarketStickerRead(reading: tagRead.reading, marketPrice: card.marketPrice).map { [$0] } ?? []
+                return .marketResult(inventoryID: inventoryID, quantity: quantity, reads: reads)
+            }
+            return ShowRescanTagRow(inventoryID: inventoryID, approvedTag: nil, review: quantity,
+                detectedTags: tagRead.detectedTags)
+        }
     }
     let id: UUID
     let listID: UUID
     let listName: String
     let recordedAt: Date
     let rows: [Row]
+    var source: Source? = nil
 
     func validate() throws {
         guard !listName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, listName.count <= 500,
@@ -320,7 +447,8 @@ struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
               !rows.isEmpty, rows.count <= ShowBudgetBook.maximumTransactionCards,
               Set(rows.map(\.sourceRowID)).count == rows.count,
               Set(rows.map(\.inventoryID)).count == rows.count,
-              rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) }) else {
+              rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) &&
+                  ($0.tagRead?.isValid ?? true) && ($0.comparedTagsToMarket != true || $0.tagRead != nil) }) else {
             throw ShowTransactionFailure.invalidInventory
         }
     }
@@ -719,6 +847,8 @@ struct ShowCostStockState: Codable, Equatable, Identifiable, Sendable {
 struct ShowCostStockChange: Codable, Equatable, Sendable {
     let before: ShowCostStockState?
     let after: ShowCostStockState
+
+    var changesQuantity: Bool { before?.quantity != after.quantity }
 }
 
 /// Each stock/cost command has one checked before/after mutation. This allows
@@ -730,6 +860,8 @@ struct ShowCostLedgerMutation: Codable, Equatable, Sendable {
     let operationID: UUID
     let recordedAt: Date
     let changes: [ShowCostStockChange]
+    var scanSource: ShowInventoryScanSnapshot? = nil
+    var baselineCountAtRescan: Int? = nil
 
     static func capturing(kind: Kind, operationID: UUID, recordedAt: Date, itemIDs: [UUID],
                           before: [ShowInventoryItem], after: [ShowInventoryItem]) throws -> Self {
@@ -776,7 +908,8 @@ extension ShowBudgetBook {
                   item.acquiredByTransactionID.map({ legacy.contains($0) }) ?? true else { throw ShowBudgetFailure.invalidBook }
             states[state.id] = state
         }
-        let baselineIDs = Set(costLedgerBaseline.map(\.id))
+        let baselinePositions = Dictionary(uniqueKeysWithValues: costLedgerBaseline.enumerated().map { ($0.element.id, $0.offset) })
+        let baselineIDs = Set(baselinePositions.keys)
         guard inventory.allSatisfy({ item in
             let needsBaseline = item.acquiredByReconciliationID == nil && item.acquiredByListAdditionID == nil && item.acquiredByRescanID == nil &&
                 (item.acquiredByTransactionID.map({ legacy.contains($0) }) ?? true)
@@ -794,11 +927,14 @@ extension ShowBudgetBook {
         let latestRescanID = costMutations.last { $0.kind == .rescan }?.operationID
         guard rescanTagReport.map({ $0.rescanID == latestRescanID }) ?? true else { throw ShowBudgetFailure.invalidBook }
         var rescans = Set<UUID>()
+        var rescanListIDs = Set<UUID>()
         var lastRescanPosition = -1
         var activeReceipts = legacy.subtracting(legacyReversed)
         for (mutationIndex, mutation) in costMutations.enumerated() {
             let maximumChanges = (mutation.kind == .reconciliation || mutation.kind == .rescan) ? Self.maximumInventoryItems : Self.maximumTransactionCards * 2
             guard mutation.recordedAt.timeIntervalSince1970.isFinite,
+                  mutation.kind == .rescan || (mutation.scanSource == nil && mutation.baselineCountAtRescan == nil),
+                  mutation.baselineCountAtRescan.map({ (0...costLedgerBaseline.count).contains($0) }) ?? true,
                   mutation.changes.count <= maximumChanges,
                   Set(mutation.changes.map { $0.after.id }).count == mutation.changes.count else {
                 throw ShowBudgetFailure.invalidBook
@@ -906,7 +1042,11 @@ extension ShowBudgetBook {
                 expected = [.init(before: before, after: .init(id: adjustment.inventoryID,
                     quantity: before.quantity, remainingCostCents: adjustment.totalCostCents))]
             case .rescan:
-                guard rescans.insert(mutation.operationID).inserted else { throw ShowBudgetFailure.invalidBook }
+                guard rescans.insert(mutation.operationID).inserted,
+                      rescanListIDs.insert(mutation.scanSource?.listID ?? mutation.operationID).inserted else {
+                    throw ShowBudgetFailure.invalidBook
+                }
+                try mutation.scanSource?.validate()
                 var availableLots = states.values.filter { $0.quantity > 0 }.count
                 expected = try mutation.changes.map { change in
                     guard let item = stock[change.after.id] else { throw ShowBudgetFailure.invalidBook }
@@ -966,8 +1106,22 @@ extension ShowBudgetBook {
             }
             guard mutation.changes == expected else { throw ShowBudgetFailure.invalidBook }
             for change in mutation.changes { states[change.after.id] = change.after }
-            if mutation.kind == .rescan, let report = rescanTagReport, report.rescanID == mutation.operationID {
-                try report.validate(stock: states)
+            if mutation.kind == .rescan {
+                let report = rescanTagReport.flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
+                if report != nil || mutation.scanSource != nil {
+                    let reportedIDs = Set(report?.rows.map(\.inventoryID) ?? [])
+                    let countedStates = states.filter { id, _ in
+                        guard let index = baselinePositions[id] else { return true }
+                        if let cutoff = mutation.baselineCountAtRescan { return index < cutoff }
+                        // Old journals can receive a later append-only website seed.
+                        // The report identifies counted lots when clock values tie.
+                        guard let item = stock[id], item.sourceInventoryID != nil else { return true }
+                        if item.acquiredAt == mutation.recordedAt, report != nil { return reportedIDs.contains(id) }
+                        return item.acquiredAt <= mutation.recordedAt
+                    }
+                    try report?.validate(stock: countedStates)
+                    try mutation.scanSource?.validateQuantities(stock: countedStates, lots: stock)
+                }
             }
         }
         let expectedRecorded = Set(transactions.map(\.id)).subtracting(legacy)
@@ -977,6 +1131,66 @@ extension ShowBudgetBook {
               addedLists == Set(listAdditions.keys), additionOrder == inventoryListAdditions.map(\.id),
               states.count == inventory.count,
               inventory.allSatisfy({ states[$0.id] == ShowCostStockState($0) }) else { throw ShowBudgetFailure.invalidBook }
+        try validateRetainedTagResults()
+    }
+
+    private func validateRetainedTagResults() throws {
+        guard let results = retainedInventoryTagResults else { return }
+        let lotIDs = Set(results.map(\.row.inventoryID))
+        guard !results.isEmpty, results.count <= Self.maximumInventoryItems, lotIDs.count == results.count,
+              let latestRescan = costMutations.lastIndex(where: { $0.kind == .rescan })
+        else { throw ShowBudgetFailure.invalidBook }
+
+        let rechecked = Set((rescanTagReport?.rows ?? []).lazy.filter { $0.checkedQuantity > 0 }.map(\.inventoryID))
+        guard lotIDs.isDisjoint(with: rechecked) else { throw ShowBudgetFailure.invalidBook }
+
+        let operationIDs = Set(results.map(\.operationID))
+        var origins: [UUID: Int] = [:]
+        var lastChanges: [UUID: (position: Int, quantity: Int)] = [:]
+        for (index, mutation) in costMutations.prefix(latestRescan + 1).enumerated() {
+            if operationIDs.contains(mutation.operationID), mutation.kind == .rescan || mutation.kind == .listAddition {
+                guard origins.updateValue(index, forKey: mutation.operationID) == nil else {
+                    throw ShowBudgetFailure.invalidBook
+                }
+            }
+            for change in mutation.changes where change.changesQuantity && lotIDs.contains(change.after.id) {
+                lastChanges[change.after.id] = (index, change.after.quantity)
+            }
+        }
+        let baselines = Dictionary(uniqueKeysWithValues: costLedgerBaseline.enumerated().map { ($0.element.id, $0.offset) })
+        let recordedLots = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
+        let additions = Dictionary(uniqueKeysWithValues: inventoryListAdditions.filter { operationIDs.contains($0.id) }
+            .flatMap { $0.rows.map { ($0.inventoryID, $0) } })
+        for result in results {
+            let row = result.row
+            let counts = 0...Self.maximumQuantity
+            guard let originIndex = origins[result.operationID], originIndex < latestRescan,
+                  counts.contains(row.keep), counts.contains(row.replace), counts.contains(row.review),
+                  counts.contains(row.uncheckedCopies ?? 0), row.checkedQuantity > 0, row.marketReads != nil,
+                  row.approvedTag.map(ShowRescanDetectedTag.supports) ?? true,
+                  let item = recordedLots[row.inventoryID] else { throw ShowBudgetFailure.invalidBook }
+            let origin = costMutations[originIndex]
+            guard origin.recordedAt == result.recordedAt else { throw ShowBudgetFailure.invalidBook }
+            let quantity: Int
+            if let movement = lastChanges[row.inventoryID] {
+                guard movement.position <= originIndex else { throw ShowBudgetFailure.invalidBook }
+                quantity = movement.quantity
+            } else if let baseline = baselines[row.inventoryID] {
+                guard origin.baselineCountAtRescan.map({ baseline < $0 }) ?? (item.acquiredAt <= origin.recordedAt) else {
+                    throw ShowBudgetFailure.invalidBook
+                }
+                quantity = costLedgerBaseline[baseline].quantity
+            } else {
+                throw ShowBudgetFailure.invalidBook
+            }
+            guard quantity > 0, quantity == row.stockQuantity else { throw ShowBudgetFailure.invalidBook }
+            if origin.kind == .listAddition {
+                guard item.acquiredByListAdditionID == origin.operationID, additions[row.inventoryID]?.tagResult == row else {
+                    throw ShowBudgetFailure.invalidBook
+                }
+            }
+            try row.validateDetectedTags(quantity: quantity)
+        }
     }
 
 }

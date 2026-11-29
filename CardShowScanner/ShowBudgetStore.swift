@@ -46,7 +46,10 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     static let shared = ShowBudgetStore()
     static let maximumBytes = 32 * 1_024 * 1_024
 
-    private(set) var book = ShowBudgetBook()
+    private(set) var book = ShowBudgetBook() {
+        didSet { scanNamesByLot = nil }
+    }
+    @ObservationIgnored private var scanNamesByLot: [UUID: String]?
     private(set) var error: String?
     private(set) var isLoaded = false
     private(set) var isSaving = false
@@ -58,9 +61,84 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     var costAdjustments: [ShowInventoryCostAdjustment] { book.costAdjustments }
     var inventoryReconciliations: [ShowInventoryReconciliation] { book.inventoryReconciliations }
     var inventoryListAdditions: [ShowOwnedInventoryAddition] { book.inventoryListAdditions }
+
+    /// Retained lots keep their original acquisition source when they are
+    /// counted again. Only a newly acquired scan lot gets the list's name.
+    func scanSourceName(for item: ShowInventoryItem) -> String? {
+        guard isLoaded, item.acquiredByListAdditionID != nil || item.acquiredByRescanID != nil else { return nil }
+        if let scanNamesByLot { return scanNamesByLot[item.id] }
+        var names: [UUID: String] = [:]
+        for addition in inventoryListAdditions where addition.source == .showScan {
+            for row in addition.rows { names[row.inventoryID] = addition.listName }
+        }
+        for mutation in book.costMutations where mutation.kind == .rescan {
+            let name = mutation.scanSource?.name ?? "Show inventory rescan"
+            for change in mutation.changes where change.before == nil { names[change.after.id] = name }
+        }
+        scanNamesByLot = names
+        return names[item.id]
+    }
     var lastInventoryRescanID: UUID? { book.costMutations.last { $0.kind == .rescan }?.operationID }
+    var hasInventoryTagResults: Bool {
+        isLoaded && (book.rescanTagReport?.rows.contains { $0.checkedQuantity > 0 } == true || additionsSinceRescan.contains { addition in
+            addition.rows.contains { $0.tagRead != nil }
+        })
+    }
+    var inventoryAdditionTagRows: [ShowRescanTagRow] {
+        inventoryAdditionTagResults.map(\.row)
+    }
+    var inventoryTagResults: [ShowInventoryTagResult] {
+        let latest = latestInventoryTagResults
+        guard isLoaded, let retained = book.retainedInventoryTagResults,
+              let checkpoint = book.costMutations.lastIndex(where: { $0.kind == .rescan }) else { return latest }
+        let changed = Set(book.costMutations.dropFirst(checkpoint + 1).lazy.flatMap(\.changes)
+            .filter(\.changesQuantity).map { $0.after.id })
+        return latest + retained.filter { !changed.contains($0.row.inventoryID) }
+    }
+    var latestInventoryTagResults: [ShowInventoryTagResult] {
+        let additions = inventoryAdditionTagResults
+        guard isLoaded, let report = book.rescanTagReport,
+              let rescan = book.costMutations.last(where: { $0.kind == .rescan && $0.operationID == report.rescanID })
+        else { return additions }
+        return report.rows.filter { $0.checkedQuantity > 0 }.map {
+            ShowInventoryTagResult(operationID: rescan.operationID, recordedAt: rescan.recordedAt, row: $0)
+        } + additions
+    }
+
+    var restockedLotsAfterTagCheck: Set<UUID> {
+        let origins = Dictionary(uniqueKeysWithValues: inventoryTagResults.map { ($0.row.inventoryID, $0.operationID) })
+        guard !origins.isEmpty else { return [] }
+        var observedOperations = Set<UUID>()
+        var restocked = Set<UUID>()
+        for mutation in book.costMutations {
+            for change in mutation.changes where (change.before?.quantity ?? 0) < change.after.quantity {
+                let lot = change.after.id
+                if let origin = origins[lot], observedOperations.contains(origin) { restocked.insert(lot) }
+            }
+            if mutation.kind == .rescan || mutation.kind == .listAddition { observedOperations.insert(mutation.operationID) }
+        }
+        return restocked
+    }
+
+    private var inventoryAdditionTagResults: [ShowInventoryTagResult] {
+        guard isLoaded else { return [] }
+        return additionsSinceRescan.flatMap { addition in
+            addition.rows.compactMap { row in
+                row.tagResult.map { ShowInventoryTagResult(operationID: addition.id, recordedAt: addition.recordedAt, row: $0) }
+            }
+        }
+    }
     var lastInventorySnapshotID: Data? { book.inventoryReconciliations.last?.snapshotID }
     var rescanDraftDirectory: URL { url.appendingPathExtension("inventory-scan") }
+
+    private var additionsSinceRescan: [ShowOwnedInventoryAddition] {
+        guard let lastRescan = book.costMutations.lastIndex(where: { $0.kind == .rescan }) else {
+            return book.inventoryListAdditions
+        }
+        let recentIDs = Set(book.costMutations.dropFirst(lastRescan + 1).lazy
+            .filter { $0.kind == .listAddition }.map(\.operationID))
+        return book.inventoryListAdditions.filter { recentIDs.contains($0.id) }
+    }
 
     var activeShow: ShowBudgetEvent? {
         guard isLoaded, let id = book.activeShowID else { return nil }
@@ -301,11 +379,17 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         book.inventoryListAdditions.contains { $0.listID == listID }
     }
 
+    func hasOwnedInventoryOperation(_ operationID: UUID) -> Bool {
+        book.inventoryListAdditions.contains { $0.id == operationID }
+    }
+
     /// Already-owned physical cards add stock without a purchase or show cash.
     /// Exact source row proof survives sales and source adoption; appended rows
     /// can be added later, while edits to a previously transferred row conflict.
     @discardableResult
-    func addOwnedInventory(listID: UUID, listName: String, rows: [ShowIncomingCard]) throws -> ShowOwnedInventoryAdditionSummary {
+    func addOwnedInventory(listID: UUID, listName: String, rows: [ShowIncomingCard],
+                           source: ShowOwnedInventoryAddition.Source? = nil, tagCheck: ShowRescanTagCheck? = nil,
+                           operationID: UUID? = nil) throws -> ShowOwnedInventoryAdditionSummary {
         try requireWritable()
         let name = listName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 500, !rows.isEmpty,
@@ -325,23 +409,38 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         guard !legacyCash, !legacyOutcome else { throw ShowTransactionFailure.legacyListOutcomeExists }
         let prior = Dictionary(uniqueKeysWithValues: book.inventoryListAdditions.filter { $0.listID == listID }
             .flatMap(\.rows).map { ($0.sourceRowID, $0) })
+        let countedRows = source == .showScan ? replacementScanRows(for: listID) : []
+        let previouslyCounted = Dictionary(uniqueKeysWithValues: countedRows.map { ($0.id, $0) })
         var newRows: [ShowIncomingCard] = [], alreadyAdded = 0
         for row in rows {
             if let original = prior[row.id] {
                 guard original.card == row.card, original.quantity == row.quantity else { throw ShowBudgetStoreFailure.conflictingEntry }
                 alreadyAdded += row.quantity
+            } else if let original = previouslyCounted[row.id] {
+                guard original.card.identity == row.card.identity, original.quantity == row.quantity else {
+                    throw ShowBudgetStoreFailure.conflictingEntry
+                }
+                alreadyAdded += row.quantity
             } else { newRows.append(row) }
         }
         guard !newRows.isEmpty else { return .init(addedQuantity: 0, addedLots: 0, alreadyAddedQuantity: alreadyAdded) }
+        let additionID = operationID ?? UUID()
+        guard !hasOwnedInventoryOperation(additionID) else { throw ShowBudgetStoreFailure.conflictingEntry }
         guard newRows.count <= ShowBudgetBook.maximumInventoryItems - book.inventory.count,
               book.inventoryListAdditions.count < ShowBudgetBook.maximumInventoryListAdditions else {
             throw ShowBudgetFailure.capacityExceeded
         }
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
-        let addition = ShowOwnedInventoryAddition(id: UUID(), listID: listID, listName: name,
-            recordedAt: timestamp, rows: newRows.map {
-                .init(sourceRowID: $0.id, inventoryID: UUID(), card: $0.card, quantity: $0.quantity)
-            })
+        let addition = ShowOwnedInventoryAddition(id: additionID, listID: listID, listName: name,
+            recordedAt: timestamp, rows: newRows.map { row in
+                let tagRead: ShowOwnedInventoryAddition.TagRead? = tagCheck.flatMap { check in
+                    let reading = check.readings[row.id]
+                    guard reading != nil || check.reviewsUnobservedRow(row.id) else { return nil }
+                    return ShowOwnedInventoryAddition.TagRead(reading)
+                }
+                return .init(sourceRowID: row.id, inventoryID: UUID(), card: row.card, quantity: row.quantity,
+                    tagRead: tagRead, comparedTagsToMarket: tagRead.map { _ in true })
+            }, source: source)
         try addition.validate()
         var next = book
         let stock = addition.rows.map { ShowInventoryItem(id: $0.inventoryID, card: $0.card, quantity: $0.quantity,
@@ -359,7 +458,8 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     /// Replace available stock with a physical count while retaining historical lots and receipts.
     func replaceWithOwnedCount(_ rows: [ShowIncomingCard], expectedInventory: [ShowInventoryItem],
                                expectedRescanID: UUID?, tagCheck: ShowRescanTagCheck? = nil,
-                               operationID: UUID = UUID()) throws {
+                               operationID: UUID = UUID(), sourceListID: UUID? = nil,
+                               sourceListName: String? = nil, sourceGame: String? = nil) throws {
         try requireWritable()
         guard inventory == expectedInventory, lastInventoryRescanID == expectedRescanID else {
             throw ShowInventoryRescanFailure.stockChanged
@@ -409,8 +509,21 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             next.inventory.append(item)
             changedIDs.append(item.id)
         }
-        next.costMutations.append(try .capturing(kind: .rescan, operationID: operationID,
-            recordedAt: timestamp, itemIDs: changedIDs, before: inventory, after: next.inventory))
+        var mutation = try ShowCostLedgerMutation.capturing(kind: .rescan, operationID: operationID,
+            recordedAt: timestamp, itemIDs: changedIDs, before: inventory, after: next.inventory)
+        mutation.baselineCountAtRescan = book.costLedgerBaseline.count
+        if let sourceListID, let sourceListName {
+            var printedPrices: [UUID: StickerPrice] = [:]
+            if let tagCheck {
+                for row in rows {
+                    if case let .detected(price)? = tagCheck.readings[row.id],
+                       ShowOwnedInventoryAddition.TagRead.detected(price).isValid { printedPrices[row.id] = price }
+                }
+            }
+            mutation.scanSource = ShowInventoryScanSnapshot(listID: sourceListID, name: sourceListName,
+                game: sourceGame, rows: rows, printedPrices: printedPrices.isEmpty ? nil : printedPrices)
+        }
+        next.costMutations.append(mutation)
         if let tagCheck {
             let retained = lotOrder.map { next.inventory[$0] }
             let added = next.inventory.dropFirst(inventory.count)
@@ -419,12 +532,41 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         } else {
             next.rescanTagReport = nil
         }
+        let retainedTags = carryingTagResults(into: next)
+        next.retainedInventoryTagResults = retainedTags.isEmpty ? nil : retainedTags
         try commit(next)
         DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(rows.reduce(0) { $0 + $1.quantity })])
     }
 
     func hasInventoryRescan(_ id: UUID) -> Bool {
         book.costMutations.contains { $0.kind == .rescan && $0.operationID == id }
+    }
+
+    private func carryingTagResults(into next: ShowBudgetBook) -> [ShowInventoryTagResult] {
+        let checkedLots = Set((next.rescanTagReport?.rows ?? []).lazy
+            .filter { $0.checkedQuantity > 0 }.map(\.inventoryID))
+        let quantities = Dictionary(uniqueKeysWithValues: next.inventory.map { ($0.id, $0.quantity) })
+        let candidates = inventoryTagResults.filter {
+            $0.row.marketReads != nil && !checkedLots.contains($0.row.inventoryID) &&
+                quantities[$0.row.inventoryID] == $0.row.stockQuantity
+        }
+        guard !candidates.isEmpty else { return [] }
+        let relevantLots = Set(candidates.map(\.row.inventoryID))
+        let originIDs = Set(candidates.map(\.operationID))
+        var originPositions: [UUID: Int] = [:]
+        var lastChanges: [UUID: Int] = [:]
+        for (index, mutation) in book.costMutations.enumerated() {
+            if originIDs.contains(mutation.operationID), mutation.kind == .rescan || mutation.kind == .listAddition {
+                originPositions[mutation.operationID] = index
+            }
+            for change in mutation.changes where change.changesQuantity && relevantLots.contains(change.after.id) {
+                lastChanges[change.after.id] = index
+            }
+        }
+        return candidates.filter { result in
+            guard let origin = originPositions[result.operationID] else { return false }
+            return (lastChanges[result.row.inventoryID] ?? -1) <= origin
+        }
     }
 
     /// Import a remote inventory mirror once. Keep sold-out lots so a later

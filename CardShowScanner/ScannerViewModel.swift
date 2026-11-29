@@ -175,7 +175,7 @@ struct ScannerManualSearchPromptPolicy {
         refreshPrice(forceRefresh: false)
     }
     func selectAndAdd(_ candidate: CardCandidate, list: CardList, context: ModelContext) {
-        guard !selectionInProgress, !saving, session?.isActive == true,
+        guard !selectionInProgress, !saving, (scanDraft?.session ?? session)?.isActive == true,
               let candidates = result?.candidates,
               let index = candidates.firstIndex(where: { $0.identity.productID == candidate.identity.productID }) else { return }
         let condition = selected?.identity.condition ?? "Near Mint"
@@ -337,7 +337,8 @@ struct ScannerManualSearchPromptPolicy {
     }
     func addSelected(list: CardList, context: ModelContext) {
         let list = scanDraft?.list ?? list
-        guard confirmed, !saving, !priceLoading, let selected, let session else { return }
+        guard confirmed, !saving, !priceLoading, let selected,
+              let session = scanDraft?.session ?? self.session else { return }
         saving = true
         defer { saving = false }
         let recognitionRef = result?.candidates.first?.identity.productID ?? selected.identity.productID
@@ -346,7 +347,7 @@ struct ScannerManualSearchPromptPolicy {
         let review = result, printingChoices = candidatePrintings
         do {
             let savedSession: ScanSession, savedList: CardList
-            if let draft = scanDraft, !draft.isCommitted {
+            if let draft = scanDraft {
                 try SessionService.commitDraft(draft, card: selected, context: context,
                     recognitionRef: self.result?.candidates.first?.identity.productID, saveCard: saveCard)
                 savedSession = draft.session; savedList = draft.list
@@ -426,6 +427,30 @@ struct ScannerManualSearchPromptPolicy {
             DiagnosticLog.shared.failure("persistence.undo_failed", error)
         }
     }
+
+    @discardableResult
+    func deleteScannedRow(_ item: InventoryCard, session: ScanSession, list: CardList, context: ModelContext) -> Bool {
+        let session = scanDraft?.session ?? session
+        let list = scanDraft?.list ?? list
+        guard session.isActive, !saving, !selectionInProgress, selected == nil else { return false }
+        let rowID = item.id
+        saving = true
+        defer { saving = false }
+        do {
+            try SessionService.removeScannedRow(item, from: list, session: session, context: context)
+            // Older quick actions rely on a contiguous chain of saved additions.
+            // Newer rows keep their own Undo and Add Another Copy actions.
+            if let index = additions.firstIndex(where: { $0.receipt.inventoryID == rowID }) {
+                additions.removeSubrange(...index)
+            }
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     private func rememberAddition(previousIDs: Set<UUID>, previousRef: String?, list: CardList,
                                   session: ScanSession, review: ScanResult?, printings: [String: [String]]) {
         actionList = list

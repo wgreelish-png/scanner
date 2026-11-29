@@ -6,6 +6,14 @@ import SwiftData
 @MainActor struct ShowTransactionFixtureScreen: View {
     @State private var fixture: ShowTransactionFixtureStore
     init() { _fixture = State(initialValue: ShowTransactionFixtureStore()) }
+
+    static func inventorySourceScannerModel(draft: ShowInventoryScanDraft) -> ScannerViewModel? {
+        guard ProcessInfo.processInfo.arguments.contains("--show-inventory-source-price-fixture") else { return nil }
+        let name = draft.continuedSourceID == nil ? "Appended Show Card" : "Continued Show Card"
+        let card = ShowTransactionFixtureStore.card(name, price: 8)
+        return ScannerViewModel(provider: ShowInventorySourceFixtureProvider(card: card), pricing: ShowInventorySourceFixturePricing())
+    }
+
     var body: some View {
         NavigationStack {
             ShowHomeView(store: fixture.store)
@@ -85,10 +93,36 @@ import SwiftData
                 context.insert(row); list.cards.append(row)
             }
             try! context.save()
-            if ProcessInfo.processInfo.arguments.contains("--show-unfinished-inventory-scan") {
-                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: false, mode: .add)
+            if ProcessInfo.processInfo.arguments.contains("--show-market-sticker-fixture") {
+                // Both A copies belong to the same stock lot. Its older $35
+                // inventory quote differs from the $5 quote on this scan.
+                let lowerBoundary = ShowIncomingCard(card: Self.card("Stock A", price: 5))
+                let changed = ShowIncomingCard(card: Self.card("Stock A", price: 5))
+                let upperBoundary = ShowIncomingCard(card: Self.card("Stock B", price: 5))
+                let keptID = store.inventory.first { $0.card.identity == upperBoundary.card.identity }!.id
+                let oldPrice = StickerPrice.individual(800)
+                try! TagApprovalStore.shared.approve([.init(id: keptID, approvedTag: oldPrice, currentMarket: 8)],
+                                                     keepingExistingStickerIDs: [keptID])
+                let check = ShowRescanTagCheck(readings: [
+                    lowerBoundary.id: .detected(.individual(400)),
+                    changed.id: .detected(.individual(300)),
+                    upperBoundary.id: .detected(.individual(600))
+                ], approvedTags: [keptID: oldPrice])
+                try! store.replaceWithOwnedCount([lowerBoundary, changed, upperBoundary], expectedInventory: store.inventory,
+                    expectedRescanID: store.lastInventoryRescanID, tagCheck: check)
+            }
+            let sourcePriceFixture = ProcessInfo.processInfo.arguments.contains("--show-inventory-source-price-fixture")
+            if sourcePriceFixture || ProcessInfo.processInfo.arguments.contains("--show-unfinished-inventory-scan") {
+                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: sourcePriceFixture, mode: .add)
                 try! SessionService.commitDraft(draft.batch, card: Self.card("Staged Show Card", price: 5),
                                                 context: draft.container.mainContext)
+                if sourcePriceFixture {
+                    draft.batch.list.name = "Fixture Show Scan"
+                    draft.batch.session.listName = draft.batch.list.name
+                    let row = draft.batch.list.orderedCards[0]
+                    try! draft.recordTagReading(.detected(.individual(200)), for: row.id)
+                    try! draft.pause()
+                }
             }
             // Seed only the prerequisite for a focused UI scenario. The purchase,
             // sale and undo controls each have their own test; every receipt and
@@ -112,10 +146,44 @@ import SwiftData
             }
         }
     }
-    private static func card(_ name: String, price: Decimal?, game: String = "Pokémon") -> CardCandidate {
+    fileprivate static func card(_ name: String, price: Decimal?, game: String = "Pokémon") -> CardCandidate {
         CardCandidate(identity: .init(game: game, productID: "mock:" + name, printing: "Normal"),
             name: name, set: "Synthetic set", number: "1", marketPrice: price,
             confidence: 100, printings: ["Normal"])
+    }
+}
+
+/// Emits one known match per opening of the real inventory scanner.
+@MainActor private final class ShowInventorySourceFixtureProvider: ScannerProvider {
+    let label = "Show inventory source fixture"
+    private let card: CardCandidate
+    private(set) var results: AsyncStream<ScanResult>
+    private var continuation: AsyncStream<ScanResult>.Continuation
+
+    init(card: CardCandidate) {
+        self.card = card
+        let pair = AsyncStream<ScanResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        results = pair.stream
+        continuation = pair.continuation
+    }
+
+    func start(game: String) {
+        stop()
+        let pair = AsyncStream<ScanResult>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        results = pair.stream
+        continuation = pair.continuation
+        var candidate = card
+        candidate.identity.game = game
+        continuation.yield(ScanResult(id: UUID(), candidates: [candidate], accepted: true, same: false))
+    }
+
+    func stop() { continuation.finish() }
+    func clearCache() async throws {}
+}
+
+private struct ShowInventorySourceFixturePricing: MarketPricing {
+    func quote(for card: CardCandidate) async throws -> MarketQuote? {
+        MarketQuote(marketPrice: 8, skuID: nil)
     }
 }
 #endif

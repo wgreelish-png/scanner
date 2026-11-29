@@ -40,14 +40,20 @@ import Observation
     }
 
     private struct Document: Codable {
-        var version = 1
+        static let currentVersion = 2
+
+        var version = Self.currentVersion
         let id: UUID
         let mode: Mode
         let sessionID: UUID
         let listID: UUID
         let baseline: Baseline?
-        let checkPriceTags: Bool
+        var checkPriceTags: Bool
+        let continuationOf: UUID?
         var reads: [UUID: StoredRead] = [:]
+        var uncheckedRowIDs: Set<UUID>? = nil
+
+        var hasLegacyAdditivePreference: Bool { version == 1 && mode == .add }
     }
 
     private final class Lease {
@@ -72,6 +78,7 @@ import Observation
     @ObservationIgnored private var needsReadingSave = false
 
     var isReadingTags: Bool { !pendingTagReads.isEmpty }
+    var continuedSourceID: UUID? { document.continuationOf }
 
     private init(directory: URL, container: ModelContainer, batch: ScanBatchDraft, document: Document) {
         self.directory = directory
@@ -88,14 +95,26 @@ import Observation
     }
 
     static func start(game: String, store: ShowBudgetStore, checkPriceTags: Bool = false,
-                      mode: Mode = .replace) throws -> ShowInventoryScanDraft {
+                      mode: Mode = .replace, continuing source: ShowInventoryScanSource? = nil) throws -> ShowInventoryScanDraft {
         guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
         guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
         let directory = store.rescanDraftDirectory
         guard !FileManager.default.fileExists(atPath: directory.path) else { throw ShowInventoryRescanFailure.draftExists }
         let template = try SessionService.prepareDraft(game: game, rememberGame: false)
+        if let source {
+            guard mode == .add, let current = store.scanSources.first(where: { $0.id == source.id }) else {
+                throw ShowInventoryRescanFailure.draftUnavailable
+            }
+            // Preserve the completed source identity without importing its
+            // previous rows into the staging store a second time.
+            template.list.id = current.id
+            template.list.name = current.name
+            template.session.listID = current.id
+            template.session.listName = current.name
+        }
         let document = Document(id: UUID(), mode: mode, sessionID: template.session.id, listID: template.list.id,
-            baseline: mode == .replace ? try Baseline(store: store) : nil, checkPriceTags: mode == .replace && checkPriceTags)
+            baseline: mode == .replace ? try Baseline(store: store) : nil, checkPriceTags: checkPriceTags,
+            continuationOf: source?.id)
 
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -113,33 +132,28 @@ import Observation
         }
     }
 
-    static func restore(store: ShowBudgetStore) throws -> ShowInventoryScanDraft? {
+    static func restore(store: ShowBudgetStore,
+                        legacyAdditivePriceTagPreference: Bool? = nil) throws -> ShowInventoryScanDraft? {
         let directory = store.rescanDraftDirectory
         guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
         guard leases[directory]?.draft == nil else { throw ShowInventoryRescanFailure.draftInUse }
         do {
-            let document = try load(in: directory)
+            var document = try load(in: directory)
             if store.isLoaded, isFinished(document, in: store) {
                 try retire(at: directory)
                 return nil
             }
-            let scanURL = scanURL(in: directory)
-            guard FileManager.default.fileExists(atPath: scanURL.path) else { throw ShowInventoryRescanFailure.draftUnavailable }
-            let container = try AppPersistence.open(url: scanURL)
-            let context = container.mainContext
-            let sessions = try context.fetch(FetchDescriptor<ScanSession>())
-            let lists = try context.fetch(FetchDescriptor<CardList>())
-            guard sessions.count == 1, lists.count == 1, let session = sessions.first, let list = lists.first,
-                  session.id == document.sessionID, list.id == document.listID,
-                  list.cards.count <= ShowBudgetBook.maximumInventoryItems,
-                  list.cards.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) }) else {
-                throw ShowInventoryRescanFailure.draftUnavailable
-            }
-            if list.cards.isEmpty {
+            let (container, batch) = try openStaging(in: directory, document: document, allowsSave: true)
+            if batch.list.cards.isEmpty {
                 try retire(at: directory)
                 return nil
             }
-            let batch = try SessionService.restoreStagedDraft(session: session, list: list, context: context)
+            if document.hasLegacyAdditivePreference, let preference = legacyAdditivePriceTagPreference {
+                // Version 1 hardcoded false for additive scans. It could not
+                // express an explicit choice to leave checking off.
+                updatePriceTagPreference(preference, document: &document, rowIDs: Set(batch.list.cards.map(\.id)))
+                try save(document, in: directory)
+            }
             return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document)
         } catch {
             throw ShowInventoryRescanFailure.draftUnavailable
@@ -152,6 +166,44 @@ import Observation
 
     static func savedMode(store: ShowBudgetStore) -> Mode? {
         (try? load(in: store.rescanDraftDirectory))?.mode
+    }
+
+    static func savedPriceTagPreference(store: ShowBudgetStore) -> Bool? {
+        guard let document = try? load(in: store.rescanDraftDirectory),
+              !document.hasLegacyAdditivePreference else { return nil }
+        return document.checkPriceTags
+    }
+
+    static func setSavedPriceTagPreference(_ enabled: Bool, store: ShowBudgetStore) throws {
+        let directory = store.rescanDraftDirectory
+        guard leases[directory]?.draft == nil else { throw ShowInventoryRescanFailure.draftInUse }
+        guard var document = try? load(in: directory) else { throw ShowInventoryRescanFailure.draftUnavailable }
+        guard document.hasLegacyAdditivePreference || document.checkPriceTags != enabled else { return }
+        let rowIDs: Set<UUID>
+        do {
+            let (container, batch) = try openStaging(in: directory, document: document, allowsSave: false)
+            rowIDs = withExtendedLifetime(container) { Set(batch.list.cards.map(\.id)) }
+        } catch { throw ShowInventoryRescanFailure.draftUnavailable }
+        updatePriceTagPreference(enabled, document: &document, rowIDs: rowIDs)
+        do { try save(document, in: directory) }
+        catch { throw ShowInventoryRescanFailure.draftSaveFailed }
+    }
+
+    private static func updatePriceTagPreference(_ enabled: Bool, document: inout Document, rowIDs: Set<UUID>) {
+        var unchecked = (document.uncheckedRowIDs ?? []).intersection(rowIDs)
+        document.reads = document.reads.filter { rowIDs.contains($0.key) }
+        if enabled, !document.checkPriceTags {
+            // Scanning before opt-in cannot create a tag review.
+            unchecked.formUnion(rowIDs.subtracting(document.reads.keys))
+        } else if !enabled, document.checkPriceTags {
+            // Preserve the need to check earlier manual or no-image adds.
+            for id in rowIDs.subtracting(unchecked) where document.reads[id] == nil {
+                document.reads[id] = StoredRead(.uncertain)
+            }
+        }
+        document.uncheckedRowIDs = unchecked.isEmpty ? nil : unchecked
+        document.version = Document.currentVersion
+        document.checkPriceTags = enabled
     }
 
     static func discardSavedDraft(store: ShowBudgetStore) throws {
@@ -171,11 +223,19 @@ import Observation
         do {
             let context = container.mainContext
             if context.hasChanges { try context.save() }
-            if needsReadingSave {
-                try verifyCurrentDraft()
+            if needsReadingSave || !document.reads.isEmpty || document.uncheckedRowIDs != nil {
                 let rowIDs = Set(batch.list.cards.map(\.id))
-                document.reads = tagReadings.filter { rowIDs.contains($0.key) }.mapValues(StoredRead.init)
-                try Self.save(document, in: directory)
+                let currentReads = tagReadings.filter { rowIDs.contains($0.key) }
+                let unchecked = (document.uncheckedRowIDs ?? []).intersection(rowIDs)
+                guard needsReadingSave || currentReads.count != document.reads.count ||
+                    unchecked.count != (document.uncheckedRowIDs?.count ?? 0) else { return }
+                try verifyCurrentDraft()
+                var updated = document
+                updated.reads = currentReads.mapValues(StoredRead.init)
+                updated.uncheckedRowIDs = unchecked.isEmpty ? nil : unchecked
+                try Self.save(updated, in: directory)
+                document = updated
+                tagReadings = currentReads
                 needsReadingSave = false
             }
         } catch { throw ShowInventoryRescanFailure.draftSaveFailed }
@@ -210,12 +270,15 @@ import Observation
         try persistPendingChanges()
         guard try isCurrent(in: store) else { throw ShowInventoryRescanFailure.stockChanged }
         let stagedRows = try rows()
+        let tagCheck = tagCheck(approvals: approvals)
         switch mode {
         case .replace:
             try store.replaceWithOwnedCount(stagedRows, expectedInventory: store.inventory,
-                expectedRescanID: document.baseline?.rescanID, tagCheck: tagCheck(approvals: approvals), operationID: id)
+                expectedRescanID: document.baseline?.rescanID, tagCheck: tagCheck, operationID: id,
+                sourceListID: batch.list.id, sourceListName: batch.list.name, sourceGame: batch.session.game)
         case .add:
-            try store.addOwnedInventory(listID: batch.list.id, listName: batch.list.name, rows: stagedRows)
+            try store.addOwnedInventory(listID: batch.list.id, listName: batch.list.name,
+                rows: stagedRows, source: .showScan, tagCheck: tagCheck, operationID: id)
         }
         retireAfterFinish()
     }
@@ -223,8 +286,13 @@ import Observation
     /// A pending read stays attached to its saved physical row. Rows without
     /// a camera observation still require a visual check.
     func tagReading(for rowID: UUID) -> ScannerPriceTagReading? {
+        guard batch.list.cards.contains(where: { $0.id == rowID }) else { return .uncertain }
         if pendingTagReads[rowID] != nil { return nil }
         return tagReadings[rowID] ?? .uncertain
+    }
+
+    func hasRecordedTag(for rowID: UUID) -> Bool {
+        tagReadings[rowID] != nil && batch.list.cards.contains { $0.id == rowID }
     }
 
     func readTag(for rowID: UUID, image: Data) {
@@ -251,14 +319,37 @@ import Observation
         pendingTagReads.removeAll()
     }
 
+    func forgetTag(for rowID: UUID) {
+        pendingTagReads.removeValue(forKey: rowID)?.cancel()
+        guard !retired, !paused else { return }
+        let removed = tagReadings.removeValue(forKey: rowID)
+        guard removed != nil || document.reads[rowID] != nil ||
+            document.uncheckedRowIDs?.contains(rowID) == true else { return }
+        needsReadingSave = true
+        do { try persistPendingChanges() }
+        catch { DiagnosticLog.shared.record("show_inventory.draft_tag_save_failed") }
+    }
+
     func tagCheck(approvals: TagApprovalStore = .shared) -> ShowRescanTagCheck? {
-        guard checkPriceTags else { return nil }
+        let readings = readingsForCurrentRows()
+        guard checkPriceTags || !readings.isEmpty else { return nil }
         let tags = approvals.isLoaded ? Dictionary(uniqueKeysWithValues: approvals.records.map { ($0.id, $0.approvedTag) }) : [:]
-        return ShowRescanTagCheck(readings: tagReadings, approvedTags: tags)
+        return ShowRescanTagCheck(readings: readings, approvedTags: tags, reviewUnobservedRows: checkPriceTags,
+            uncheckedRowIDs: document.uncheckedRowIDs ?? [])
+    }
+
+    private func readingsForCurrentRows() -> [UUID: ScannerPriceTagReading] {
+        guard !tagReadings.isEmpty else { return [:] }
+        let rowIDs = Set(batch.list.cards.map(\.id))
+        return tagReadings.filter { rowIDs.contains($0.key) }
     }
 
     func rows() throws -> [ShowIncomingCard] {
-        try batch.list.orderedCards.map {
+        try Self.incomingRows(in: batch.list)
+    }
+
+    private static func incomingRows(in list: CardList) throws -> [ShowIncomingCard] {
+        try list.orderedCards.map {
             ShowIncomingCard(id: $0.id, card: try JSONDecoder().decode(CardCandidate.self, from: $0.data),
                 quantity: $0.quantity)
         }
@@ -267,7 +358,11 @@ import Observation
     private static func isFinished(_ document: Document, in store: ShowBudgetStore) -> Bool {
         switch document.mode {
         case .replace: return store.hasInventoryRescan(document.id)
-        case .add: return store.hasOwnedInventory(forListID: document.listID)
+        case .add:
+            if store.hasOwnedInventoryOperation(document.id) { return true }
+            // Initial drafts from older builds used the list ID to identify
+            // their first transfer. A continuation already has that receipt.
+            return document.continuationOf == nil && store.hasOwnedInventory(forListID: document.listID)
         }
     }
 
@@ -297,6 +392,26 @@ import Observation
     private static func scanURL(in directory: URL) -> URL { directory.appendingPathComponent("scan.store") }
     private static func documentURL(in directory: URL) -> URL { directory.appendingPathComponent("draft.json") }
 
+    private static func openStaging(in directory: URL, document: Document, allowsSave: Bool) throws -> (ModelContainer, ScanBatchDraft) {
+        let url = scanURL(in: directory)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw ShowInventoryRescanFailure.draftUnavailable }
+        let container = try AppPersistence.open(url: url, allowsSave: allowsSave)
+        let context = container.mainContext
+        var sessionQuery = FetchDescriptor<ScanSession>()
+        sessionQuery.fetchLimit = 2
+        var listQuery = FetchDescriptor<CardList>()
+        listQuery.fetchLimit = 2
+        let sessions = try context.fetch(sessionQuery)
+        let lists = try context.fetch(listQuery)
+        guard sessions.count == 1, lists.count == 1, let session = sessions.first, let list = lists.first,
+              session.id == document.sessionID, list.id == document.listID,
+              list.cards.count <= ShowBudgetBook.maximumInventoryItems,
+              list.cards.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) }) else {
+            throw ShowInventoryRescanFailure.draftUnavailable
+        }
+        return (container, try SessionService.restoreStagedDraft(session: session, list: list, context: context))
+    }
+
     private static func load(in directory: URL) throws -> Document {
         let url = documentURL(in: directory)
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -306,10 +421,15 @@ import Observation
         let bytes = try Data(contentsOf: url)
         guard bytes.count <= ShowBudgetStore.maximumBytes else { throw ShowInventoryRescanFailure.draftUnavailable }
         let document = try JSONDecoder().decode(Document.self, from: bytes)
-        guard document.version == 1, document.reads.count <= ShowBudgetBook.maximumInventoryItems,
+        guard (1...Document.currentVersion).contains(document.version),
+              document.reads.count <= ShowBudgetBook.maximumInventoryItems,
+              (document.uncheckedRowIDs?.count ?? 0) <= ShowBudgetBook.maximumInventoryItems,
+              document.version != 1 || document.uncheckedRowIDs == nil,
               document.mode == .replace ? document.baseline?.inventoryHash.count == 32
-                  : document.baseline == nil && !document.checkPriceTags,
-              document.checkPriceTags || document.reads.isEmpty,
+                  : document.baseline == nil,
+              document.continuationOf.map({ document.version != 1 && document.mode == .add && $0 == document.listID }) ?? true,
+              !document.hasLegacyAdditivePreference || !document.checkPriceTags,
+              document.version != 1 || document.checkPriceTags || document.reads.isEmpty,
               document.reads.values.allSatisfy(\.isValid) else {
             throw ShowInventoryRescanFailure.draftUnavailable
         }
@@ -329,5 +449,54 @@ import Observation
         try FileManager.default.moveItem(at: directory, to: removed)
         do { try FileManager.default.removeItem(at: removed) }
         catch { DiagnosticLog.shared.record("show_inventory.draft_cleanup_failed") }
+    }
+}
+
+struct ShowInventoryPendingScanPreview {
+    let draftID: UUID
+    let sourceID: UUID
+    let name: String
+    let mode: ShowInventoryScanDraft.Mode
+    let isContinuation: Bool
+    let rows: [ShowIncomingCard]
+    let printedTags: [UUID: StickerPrice]
+    let newQuantity: Int
+    let totalQuantity: Int
+}
+
+extension ShowInventoryScanDraft {
+    /// Reading Source does not acquire the scanner lease or acknowledge a completed draft.
+    static func savedPreview(store: ShowBudgetStore) throws -> ShowInventoryPendingScanPreview? {
+        let directory = store.rescanDraftDirectory
+        guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
+        guard leases[directory]?.draft == nil else { throw ShowInventoryRescanFailure.draftInUse }
+        guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+        do {
+            let document = try load(in: directory)
+            guard !isFinished(document, in: store) else { return nil }
+            let (container, batch) = try openStaging(in: directory, document: document, allowsSave: false)
+            return try withExtendedLifetime(container) {
+                let rows = try incomingRows(in: batch.list)
+                guard !rows.isEmpty else { return nil }
+                let sourceID = document.continuationOf ?? document.listID
+                var previousQuantity = 0
+                if document.continuationOf != nil {
+                    guard let source = store.scanSources.first(where: { $0.id == sourceID }) else {
+                        throw ShowInventoryRescanFailure.draftUnavailable
+                    }
+                    previousQuantity = source.quantity
+                }
+                let newQuantity = rows.reduce(0) { $0 + $1.quantity }
+                var tags: [UUID: StickerPrice] = [:]
+                for row in rows {
+                    if let tag = document.reads[row.id]?.tag { tags[row.id] = tag }
+                }
+                return ShowInventoryPendingScanPreview(draftID: document.id, sourceID: sourceID,
+                    name: batch.list.name, mode: document.mode, isContinuation: document.continuationOf != nil,
+                    rows: rows, printedTags: tags, newQuantity: newQuantity, totalQuantity: previousQuantity + newQuantity)
+            }
+        } catch {
+            throw ShowInventoryRescanFailure.draftUnavailable
+        }
     }
 }
