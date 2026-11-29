@@ -19,6 +19,17 @@ enum ShowBudgetStoreFailure: LocalizedError, Equatable, Sendable {
     }
 }
 
+enum ShowInventoryRescanFailure: LocalizedError {
+    case stockChanged, printing
+
+    var errorDescription: String? {
+        switch self {
+        case .stockChanged: return "Local stock changed during this scan. Cancel and start a new rescan to use the current inventory."
+        case .printing: return "Wait for price-tag printing to finish, then try again."
+        }
+    }
+}
+
 /// Independent, versioned financial records. Changes are published only after
 /// an atomic file write. List-outcome commands coordinate their recoverable
 /// SwiftData projection without a second financial charge.
@@ -42,6 +53,7 @@ enum ShowBudgetStoreFailure: LocalizedError, Equatable, Sendable {
     var costAdjustments: [ShowInventoryCostAdjustment] { book.costAdjustments }
     var inventoryReconciliations: [ShowInventoryReconciliation] { book.inventoryReconciliations }
     var inventoryListAdditions: [ShowOwnedInventoryAddition] { book.inventoryListAdditions }
+    var lastInventoryRescanID: UUID? { book.costMutations.last { $0.kind == .rescan }?.operationID }
     var lastInventorySnapshotID: Data? { book.inventoryReconciliations.last?.snapshotID }
 
     var activeShow: ShowBudgetEvent? {
@@ -338,6 +350,70 @@ enum ShowBudgetStoreFailure: LocalizedError, Equatable, Sendable {
         return .init(addedQuantity: quantity, addedLots: stock.count, alreadyAddedQuantity: alreadyAdded)
     }
 
+    /// Replace available stock with a physical count while retaining historical lots and receipts.
+    func replaceWithOwnedCount(_ rows: [ShowIncomingCard], expectedInventory: [ShowInventoryItem],
+                               expectedRescanID: UUID?) throws {
+        try requireWritable()
+        guard inventory == expectedInventory, lastInventoryRescanID == expectedRescanID else {
+            throw ShowInventoryRescanFailure.stockChanged
+        }
+        guard !rows.isEmpty, rows.count <= ShowBudgetBook.maximumInventoryItems,
+              rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
+                  ShowTransactionMath.validCard($0.card) }) else {
+            throw ShowTransactionFailure.invalidInventory
+        }
+
+        func identity(_ card: CardCandidate) -> CardIdentity {
+            var key = card.identity
+            // A manual or offline scan may lack the SKU for the same variant.
+            key.skuID = nil
+            return key
+        }
+
+        var remaining = Dictionary(grouping: rows, by: { identity($0.card) })
+            .mapValues { $0.reduce(0) { $0 + $1.quantity } }
+        let operationID = UUID()
+        let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
+        var next = book
+        var changedIDs: [UUID] = []
+        let lotOrder = inventory.indices.filter { inventory[$0].quantity > 0 }.sorted {
+            let lhs = inventory[$0], rhs = inventory[$1]
+            if (lhs.remainingCostCents == nil) != (rhs.remainingCostCents == nil) { return lhs.remainingCostCents != nil }
+            if lhs.acquiredAt != rhs.acquiredAt { return lhs.acquiredAt < rhs.acquiredAt }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        for index in lotOrder {
+            let item = inventory[index], key = identity(item.card)
+            let quantity = min(item.quantity, remaining[key, default: 0])
+            remaining[key] = remaining[key, default: 0] - quantity
+            guard quantity < item.quantity else { continue }
+            let removedCost = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
+                quantity: item.quantity, consumedQuantity: item.quantity - quantity)
+            next.inventory[index].quantity = quantity
+            next.inventory[index].remainingCostCents = item.remainingCostCents.flatMap { original in
+                removedCost.map { original - $0 }
+            }
+            changedIDs.append(item.id)
+        }
+        for row in rows {
+            let key = identity(row.card)
+            let quantity = min(row.quantity, remaining[key, default: 0])
+            guard quantity > 0 else { continue }
+            guard next.inventory.count < ShowBudgetBook.maximumInventoryItems else {
+                throw ShowBudgetFailure.capacityExceeded
+            }
+            remaining[key] = remaining[key, default: 0] - quantity
+            var item = ShowInventoryItem(card: row.card, quantity: quantity, acquiredAt: timestamp)
+            item.acquiredByRescanID = operationID
+            next.inventory.append(item)
+            changedIDs.append(item.id)
+        }
+        next.costMutations.append(try .capturing(kind: .rescan, operationID: operationID,
+            recordedAt: timestamp, itemIDs: changedIDs, before: inventory, after: next.inventory))
+        try commit(next)
+        DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(rows.reduce(0) { $0 + $1.quantity })])
+    }
+
     /// Import a remote inventory mirror once. Keep sold-out lots so a later
     /// screen refresh cannot resurrect stock or overwrite local transactions.
     func seedInventory(_ seeds: [ShowInventorySeed], sourceLocationID: Int) throws {
@@ -573,6 +649,10 @@ enum ShowBudgetStoreFailure: LocalizedError, Equatable, Sendable {
         }
         let receipt = book.transactions[index]
         guard receipt.reversedAt == nil else { return }
+        if let rescanIndex = book.costMutations.lastIndex(where: { $0.kind == .rescan }),
+           !book.costMutations.dropFirst(rescanIndex + 1).contains(where: { $0.kind == .record && $0.operationID == id }) {
+            throw ShowTransactionFailure.inventoryRescanned
+        }
         guard !book.reconciliationPreventsUndo(of: receipt) else { throw ShowTransactionFailure.inventoryReconciled }
         let acquired = Set(receipt.incoming.map(\.inventoryID))
         guard !book.transactions.contains(where: { $0.id != id && $0.reversedAt == nil &&

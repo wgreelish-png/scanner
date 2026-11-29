@@ -177,6 +177,7 @@ import UIKit
             }
             .onChange(of: activity) { _, state in DiagnosticLog.shared.activity(.state, screen: .transaction, state: state) }
             .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .transaction) }
+            .onChange(of: store.lastInventoryRescanID) { _, _ in dismiss() }
             .onChange(of: incomingListID) { _, _ in loadIncoming() }
             .onChange(of: kind) { previous, next in
                 makeEven = false

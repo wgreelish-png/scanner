@@ -10,7 +10,7 @@ import XCTest
 
     private func labels(copies: Int = 3, name: String = "Fixture card",
                         paperSize: InventoryLabelSize = .small30x14,
-                        style: InventoryLabelStyle = .cardDetails) throws -> [LabelQueueEntry] {
+                        style: InventoryLabelStyle = .cardDetails, rescanID: UUID? = nil) throws -> [LabelQueueEntry] {
         let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Holofoil"),
             name: name, set: "Fixture set", number: "42", marketPrice: 12,
             confidence: 100, printings: ["Holofoil"])
@@ -21,7 +21,7 @@ import XCTest
         draft.style = style
         let raster = LabelRaster(width: paperSize.headDots, height: paperSize.feedDots,
                                  data: Data(repeating: 0x80, count: 12 * paperSize.feedDots))
-        return try (1...copies).map { try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0) }
+        return try (1...copies).map { try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0, inventoryRescanID: rescanID) }
     }
 
     private func queue(_ storage: LabelQueueTestStorage) -> LabelPrintQueue {
@@ -37,6 +37,24 @@ import XCTest
         let raster = LabelRaster(width: draft.paperSize.headDots, height: draft.paperSize.feedDots,
                                  data: Data(repeating: marker, count: 12 * draft.paperSize.feedDots))
         return try (1...copies).map { try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0) }
+    }
+
+    func testRescanDiscardsStaleInventoryDraftsAndPreservesCustomLabels() throws {
+        let rescanID = UUID()
+        let stale = try labels(copies: 1)[0]
+        let current = try labels(copies: 1, rescanID: rescanID)[0]
+        let custom = try LabelQueueEntry(customPriceCents: 500, raster: stale.raster,
+            copyNumber: 1, paperSize: stale.paperSize)
+        var receipt = try labels(copies: 1)[0]
+        receipt.state = .completed
+        let storage = LabelQueueTestStorage(entries: [stale, custom, current, receipt])
+        let queue = queue(storage)
+
+        XCTAssertTrue(stale.isStaleInventoryLabel(currentRescanID: rescanID))
+        XCTAssertFalse(custom.isStaleInventoryLabel(currentRescanID: rescanID))
+        try queue.discardStaleInventoryLabels(currentRescanID: rescanID)
+        XCTAssertEqual(queue.entries, [custom, current, receipt])
+        XCTAssertEqual(self.queue(storage).entries, [custom, current, receipt])
     }
 
     func testReorderPendingPersistsOnlyPendingPositionsAndPrinterUsesThatExactSavedOrder() async throws {
