@@ -400,19 +400,30 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityIdentifier("scanner.detailsToggle")
             }
             if !detailsCollapsed {
-                ScannerRecentCards(list: list, onSelect: openRecentCard)
+                ScannerRecentCards(list: list, onSelect: openRecentCard, rescanTagCheck: rescanTagCheck)
                     .disabled(model.selectionInProgress || model.saving || model.selected != nil || !session.isActive)
                     .layoutPriority(-1)
             }
             if model.lastAddedCard != nil { scannerQuickActions }
-            if purpose == .inventoryRescan {
-                Text(rescanTagCheck == nil ? "Local stock stays in place until you finish."
-                    : "Include the whole holder in the frame to check its price tag.")
-                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            rescanTagStatus
             footerNavigationActions
         }.foregroundStyle(.white).tint(.white).padding(detailsCollapsed ? 12 : 16)
             .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    @ViewBuilder private var rescanTagStatus: some View {
+        if let rescanTagCheck {
+            if detailsCollapsed, let latest = list.orderedCards.last {
+                ScannerPriceTagFeedback(item: latest, draft: rescanTagCheck, includesCardName: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text("Include the whole holder in the frame to check its price tag.")
+                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else if purpose == .inventoryRescan {
+            Text("Local stock stays in place until you finish.")
+                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var footerNavigationActions: some View {
@@ -719,6 +730,7 @@ private struct ScannerCompactCameraStatus: View {
 private struct ScannerRecentCards: View {
     let list: CardList
     let onSelect: (InventoryCard) -> Void
+    let rescanTagCheck: ShowInventoryRescanDraft?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -740,7 +752,8 @@ private struct ScannerRecentCards: View {
                         LazyVStack(spacing: 0) {
                             ForEach(cards) { item in
                                 Button { onSelect(item) } label: {
-                                    ScannerRecentCardRow(item: item, newest: item.id == cards.first?.id)
+                                    ScannerRecentCardRow(item: item, newest: item.id == cards.first?.id,
+                                        rescanTagCheck: rescanTagCheck)
                                 }.buttonStyle(.plain).id(item.id)
                                     .accessibilityElement(children: .combine)
                                     .accessibilityHint("Review or edit this scanned card.")
@@ -764,6 +777,7 @@ private struct ScannerRecentCards: View {
 private struct ScannerRecentCardRow: View {
     let item: InventoryCard
     let newest: Bool
+    let rescanTagCheck: ShowInventoryRescanDraft?
 
     var body: some View {
         let card = item.snapshot
@@ -779,10 +793,34 @@ private struct ScannerRecentCardRow: View {
                     .font(.caption2).lineLimit(1).foregroundStyle(.white.opacity(0.75))
                 Text("\(card.identity.printing) • \(card.identity.condition) • Qty \(item.quantity)")
                     .font(.caption2).lineLimit(1).foregroundStyle(.white.opacity(0.75))
+                if let rescanTagCheck {
+                    ScannerPriceTagFeedback(item: item, draft: rescanTagCheck)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Text(card.marketPrice?.money ?? "Unpriced").font(.subheadline.weight(.semibold)).monospacedDigit()
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.white.opacity(0.65))
         }.frame(minHeight: 68).contentShape(Rectangle())
+    }
+}
+
+@MainActor private struct ScannerPriceTagFeedback: View {
+    let item: InventoryCard
+    let draft: ShowInventoryRescanDraft
+    var includesCardName = false
+
+    private var message: String {
+        switch draft.tagReading(for: item.id) {
+        case let .detected(tag)?:
+            return item.quantity > 1 ? "First copy’s tag reads \(tag.displayText)" : "Tag reads \(tag.displayText)"
+        case .uncertain?: return item.quantity > 1 ? "Check tags" : "Check tag"
+        case nil: return item.quantity > 1 ? "Reading first copy’s tag…" : "Reading tag…"
+        }
+    }
+
+    var body: some View {
+        Text(includesCardName ? "\(item.snapshot.name) · \(message)" : message)
+            .font(.caption)
+            .accessibilityIdentifier("scanner.priceTagFeedback." + item.id.uuidString)
     }
 }
 

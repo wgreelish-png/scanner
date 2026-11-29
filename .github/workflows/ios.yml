@@ -244,6 +244,7 @@ jobs:
               CardShowScannerTests/ShowCostLedgerTests \
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ScannerTextRecognitionTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
               CardShowScannerTests/LabelPrintQueueTests \
               CardShowScannerTests/LabelPrintProgressSessionTests \
@@ -316,6 +317,8 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
+              CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock \
+              CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
               CardShowScannerUITests/InventoryLabelsUITests/testCustomPrintingShowsProgressWaitsForFinalAcknowledgementAndReturnsToPriceTags
           elif [ "$SCANNER_TEST_SCOPE" = label_controls ]; then
             bash scripts/run_ios_tests.sh \

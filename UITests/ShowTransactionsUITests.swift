@@ -1,6 +1,58 @@
 import XCTest
 
 @MainActor final class ShowTransactionsUITests: XCTestCase {
+    func testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock() {
+        continueAfterFailure = false
+        let app = launch()
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        let stock = app.staticTexts["showInventory.quantity"]
+        assertContains("3 cards available", element: stock)
+        let rescan = app.buttons["showInventory.clearAndRescan"]
+        XCTAssertFalse(rescan.exists, "Clear and Rescan is reached through Source")
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.buttons["showInventory.importSnapshot"], in: app))
+        XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5))
+
+        let checkTags = app.switches["cardShowInventory.checkPriceTags"].firstMatch
+        XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
+        XCTAssertEqual(checkTags.value as? String, "1", "Tag checking starts enabled")
+        tap(checkTags, app: app)
+        let optedOut = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: checkTags)
+        XCTAssertEqual(XCTWaiter.wait(for: [optedOut], timeout: 5), .completed)
+
+        tap(rescan, app: app)
+        let start = app.buttons["Start Rescan"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        tap(start, app: app)
+
+        // The download-size gate can cover the scanner on a fresh install.
+        // Cancel it without starting a database download or accessing a camera.
+        let downloadCancel = app.buttons["downloadPreview.cancel"]
+        if downloadCancel.waitForExistence(timeout: 3) {
+            tap(downloadCancel, app: app)
+        } else {
+            let close = app.buttons["scanner.close"]
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            if downloadCancel.isHittable {
+                tap(downloadCancel, app: app)
+            } else {
+                XCTAssertEqual(close.label, "Cancel rescan")
+                XCTAssertFalse(app.buttons["scanner.finishRescan"].isEnabled, "An empty count can only be cancelled")
+                tap(close, app: app)
+            }
+        }
+
+        XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
+        XCTAssertEqual(checkTags.value as? String, "0", "Cancelling the rescan keeps the chosen preference")
+        tap(checkTags, app: app)
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: checkTags)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Card Show Inventory"].buttons.element(boundBy: 0),
+                                                    in: app, identifier: "navigation.back"))
+        assertContains("3 cards available", element: stock)
+    }
+
     func testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-offer-checkout-fixture", "--inventory-games-fixture"])

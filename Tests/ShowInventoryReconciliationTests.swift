@@ -157,10 +157,29 @@ import XCTest
         let report = try XCTUnwrap(saved.book.rescanTagReport)
         XCTAssertEqual(report.rescanID, saved.lastInventoryRescanID)
         XCTAssertEqual(report.rows.first { $0.inventoryID == lot.id },
-            ShowRescanTagRow(inventoryID: lot.id, approvedTag: .individual(200), keep: 1, replace: 1, review: 2))
+            ShowRescanTagRow(inventoryID: lot.id, approvedTag: .individual(200), keep: 1, replace: 1, review: 2,
+                detectedTags: [.init(tag: .individual(200), copies: 1), .init(tag: .individual(500), copies: 1)]))
         let newLot = try XCTUnwrap(saved.inventory.first { $0.card.identity.productID == "unpriced" })
         XCTAssertEqual(report.rows.first { $0.inventoryID == newLot.id },
-            ShowRescanTagRow(inventoryID: newLot.id, approvedTag: nil, review: 1))
+            ShowRescanTagRow(inventoryID: newLot.id, approvedTag: nil, review: 1,
+                detectedTags: [.init(tag: .individual(200), copies: 1)]))
+
+        let legacyDisk = Disk()
+        var legacy = try object(disk)
+        var legacyReport = try XCTUnwrap(legacy["rescanTagReport"] as? [String: Any])
+        let savedRows = try XCTUnwrap(legacyReport["rows"] as? [[String: Any]])
+        legacyReport["rows"] = savedRows.map { row in
+            var row = row
+            row.removeValue(forKey: "detectedTags")
+            return row
+        }
+        legacy["rescanTagReport"] = legacyReport
+        legacyDisk.data = try JSONSerialization.data(withJSONObject: legacy)
+        let legacyStore = store(legacyDisk)
+        XCTAssertTrue(legacyStore.isLoaded)
+        let legacyRows = try XCTUnwrap(legacyStore.book.rescanTagReport?.rows)
+        XCTAssertEqual(legacyRows.map(\.review), report.rows.map(\.review))
+        XCTAssertTrue(legacyRows.allSatisfy { $0.detectedTags == nil })
 
         disk.fail = true
         XCTAssertThrowsError(try saved.replaceWithOwnedCount(rows, expectedInventory: saved.inventory,
@@ -180,16 +199,39 @@ import XCTest
         let check = ShowRescanTagCheck(readings: readings, approvedTags: [first.id: .twoForOne, second.id: .twoForOne])
         let same = check.report(rescanID: id, scanned: [row], inventory: [first, second])
         XCTAssertEqual(same.rows, [
-            .init(inventoryID: first.id, approvedTag: .twoForOne, keep: 1),
+            .init(inventoryID: first.id, approvedTag: .twoForOne, keep: 1,
+                detectedTags: [.init(tag: .twoForOne, copies: 1)]),
             .init(inventoryID: second.id, approvedTag: .twoForOne, review: 2)
         ])
 
         let conflict = ShowRescanTagCheck(readings: readings,
             approvedTags: [first.id: .twoForOne, second.id: .individual(200)])
         XCTAssertEqual(conflict.report(rescanID: id, scanned: [row], inventory: [first, second]).rows, [
-            .init(inventoryID: first.id, approvedTag: nil, review: 1),
+            .init(inventoryID: first.id, approvedTag: nil, review: 1,
+                detectedTags: [.init(tag: .twoForOne, copies: 1)]),
             .init(inventoryID: second.id, approvedTag: nil, review: 2)
         ])
+    }
+
+    func testTagCheckGroupsObservedAmountsWithoutApprovingUnpricedStock() throws {
+        let lot = ShowInventoryItem(card: card(), quantity: 5)
+        let one = ShowIncomingCard(card: card(), quantity: 2)
+        let two = ShowIncomingCard(card: card())
+        let bulk = ShowIncomingCard(card: card())
+        let manual = ShowIncomingCard(card: card())
+        let check = ShowRescanTagCheck(readings: [
+            one.id: .detected(.individual(200)), two.id: .detected(.individual(200)), bulk.id: .detected(.twoForOne)
+        ], approvedTags: [:])
+        let report = check.report(rescanID: UUID(), scanned: [one, two, bulk, manual], inventory: [lot])
+        XCTAssertEqual(report.rows, [
+            .init(inventoryID: lot.id, approvedTag: nil, review: 5,
+                detectedTags: [.init(tag: .twoForOne, copies: 1), .init(tag: .individual(200), copies: 2)])
+        ])
+        try report.validate(stock: [lot.id: ShowCostStockState(lot)])
+        var excessive = try XCTUnwrap(report.rows.first)
+        excessive.detectedTags = [.init(tag: .twoForOne, copies: 3), .init(tag: .individual(200), copies: 3)]
+        XCTAssertThrowsError(try ShowRescanTagReport(rescanID: report.rescanID, rows: [excessive])
+            .validate(stock: [lot.id: ShowCostStockState(lot)]))
     }
 
     func testRescanDraftUsesDisposableStorageAndCancelKeepsStock() throws {

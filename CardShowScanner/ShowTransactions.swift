@@ -171,6 +171,16 @@ extension CardCandidate {
     }
 }
 
+struct ShowRescanDetectedTag: Codable, Equatable, Sendable {
+    let tag: StickerPrice
+    let copies: Int
+
+    fileprivate static func supports(_ tag: StickerPrice) -> Bool {
+        guard let cents = tag.integerPriceCents else { return true }
+        return cents > 0 && cents % 100 == 0 && ShowBudgetMoney.isValid(cents)
+    }
+}
+
 struct ShowRescanTagRow: Codable, Equatable, Identifiable, Sendable {
     var id: UUID { inventoryID }
     let inventoryID: UUID
@@ -178,6 +188,23 @@ struct ShowRescanTagRow: Codable, Equatable, Identifiable, Sendable {
     var keep = 0
     var replace = 0
     var review = 0
+    // Optional so reports saved before detected amounts were recorded still open.
+    var detectedTags: [ShowRescanDetectedTag]? = nil
+
+    fileprivate func validateDetectedTags(quantity: Int) throws {
+        guard let detectedTags else { return }
+        let limit = min(quantity, ShowBudgetBook.maximumInventoryItems)
+        guard !detectedTags.isEmpty, detectedTags.count <= limit,
+              Set(detectedTags.map { $0.tag.integerPriceCents }).count == detectedTags.count,
+              detectedTags.allSatisfy({ (1...quantity).contains($0.copies) && ShowRescanDetectedTag.supports($0.tag) })
+        else { throw ShowBudgetFailure.invalidBook }
+        let total = detectedTags.reduce(0) { $0 + $1.copies }
+        guard total <= quantity else { throw ShowBudgetFailure.invalidBook }
+        if let approvedTag {
+            let matching = detectedTags.first { $0.tag == approvedTag }?.copies ?? 0
+            guard keep == matching, replace == total - matching else { throw ShowBudgetFailure.invalidBook }
+        }
+    }
 }
 
 struct ShowRescanTagReport: Codable, Equatable, Sendable {
@@ -192,13 +219,12 @@ struct ShowRescanTagReport: Codable, Equatable, Sendable {
               rows.count == stock.values.filter({ $0.quantity > 0 }).count else { throw ShowBudgetFailure.invalidBook }
         for row in rows {
             let limit = 0...ShowBudgetBook.maximumQuantity
-            let validPrice = row.approvedTag?.integerPriceCents.map {
-                $0 > 0 && $0 % 100 == 0 && ShowBudgetMoney.isValid($0)
-            } ?? true
+            let validPrice = row.approvedTag.map(ShowRescanDetectedTag.supports) ?? true
             guard limit.contains(row.keep), limit.contains(row.replace), limit.contains(row.review),
                   row.approvedTag != nil || (row.keep == 0 && row.replace == 0),
                   validPrice, let state = stock[row.inventoryID], state.quantity > 0,
                   row.keep + row.replace + row.review == state.quantity else { throw ShowBudgetFailure.invalidBook }
+            try row.validateDetectedTags(quantity: state.quantity)
         }
     }
 }
@@ -224,14 +250,20 @@ struct ShowRescanTagCheck {
             for lot in lots {
                 let target = conflictingPrices ? nil : target(for: lot.id)
                 var row = ShowRescanTagRow(inventoryID: lot.id, approvedTag: target)
+                var detectedByPrice: [Int64?: Int] = [:]
                 var remaining = lot.quantity
                 while remaining > 0 && scanIndex < scans.count {
                     let scan = scans[scanIndex]
                     let quantity = min(remaining, scan.quantity - used)
-                    if used == 0, let target, case let .detected(sticker)? = readings[scan.id] {
-                        if sticker == target { row.keep += 1 }
-                        else { row.replace += 1 }
-                        row.review += quantity - 1
+                    if used == 0, case let .detected(sticker)? = readings[scan.id], ShowRescanDetectedTag.supports(sticker) {
+                        detectedByPrice[sticker.integerPriceCents, default: 0] += 1
+                        if let target {
+                            if sticker == target { row.keep += 1 }
+                            else { row.replace += 1 }
+                            row.review += quantity - 1
+                        } else {
+                            row.review += quantity
+                        }
                     } else {
                         row.review += quantity
                     }
@@ -243,6 +275,11 @@ struct ShowRescanTagCheck {
                     }
                 }
                 row.review += remaining
+                if !detectedByPrice.isEmpty {
+                    row.detectedTags = detectedByPrice.map { cents, copies in
+                        ShowRescanDetectedTag(tag: cents.map(StickerPrice.individual) ?? .twoForOne, copies: copies)
+                    }.sorted { ($0.tag.integerPriceCents ?? 0) < ($1.tag.integerPriceCents ?? 0) }
+                }
                 byLot[lot.id] = row
             }
         }

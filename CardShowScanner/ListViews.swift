@@ -558,7 +558,7 @@ struct ListDeletionConfirmationView: View {
             }
             .sheet(isPresented: $showingInventoryImport) {
                 NavigationStack {
-                    CardShowInventoryView()
+                    CardShowInventoryView(workingStore: transactionStore)
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showingInventoryImport = false } } }
                 }
             }
@@ -720,10 +720,11 @@ struct ListDeletionConfirmationView: View {
     @ViewBuilder private var reviewActions: some View {
         if list.isCardShowInventory {
             Button { showingInventoryImport = true } label: {
-                Label("Refresh or Make Editable Copy", systemImage: "arrow.triangle.2.circlepath")
+                Label("Inventory Source", systemImage: "shippingbox")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("list.manageCardShowInventory")
+                .accessibilityHint("Rescan your show stock, refresh the imported snapshot, or make an editable copy.")
                 .padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
         } else {
             VStack(spacing: 8) {
