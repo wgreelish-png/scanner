@@ -70,6 +70,7 @@ struct StockCountPricing: MarketPricing {
     let draft: ScanBatchDraft?
     let purpose: ScannerPurpose
     private let onFinishRescan: (() throws -> Void)?
+    private let rescanTagCheck: ShowInventoryRescanDraft?
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -95,11 +96,13 @@ struct StockCountPricing: MarketPricing {
     @State private var selectedRecentCard: InventoryCard?
     @State private var manualPromptPolicy = ScannerManualSearchPromptPolicy()
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
-         purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil) {
+         purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil,
+         rescanTagCheck: ShowInventoryRescanDraft? = nil) {
         self.session = session; self.list = list; self.draft = draft
         let purpose: ScannerPurpose = LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true ? .leftoverStock : purpose
         self.purpose = purpose
         self.onFinishRescan = onFinishRescan
+        self.rescanTagCheck = purpose == .inventoryRescan ? rescanTagCheck : nil
         _game = State(initialValue: session.game ?? "Pokémon")
         let scannerModel = model ?? (purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel())
         _model = State(initialValue: scannerModel)
@@ -403,7 +406,8 @@ struct StockCountPricing: MarketPricing {
             }
             if model.lastAddedCard != nil { scannerQuickActions }
             if purpose == .inventoryRescan {
-                Text("Local stock stays in place until you finish.")
+                Text(rescanTagCheck == nil ? "Local stock stays in place until you finish."
+                    : "Include the whole holder in the frame to check its price tag.")
                     .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
             }
             footerNavigationActions
@@ -421,6 +425,9 @@ struct StockCountPricing: MarketPricing {
                 .accessibilityLabel("Search Manually")
                 .accessibilityIdentifier("scanner.manualSearch")
             if let onFinishRescan {
+                if rescanTagCheck?.isReadingTags == true {
+                    ProgressView().accessibilityLabel("Reading price tags")
+                }
                 Button("Finish Rescan") {
                     do {
                         try onFinishRescan()
@@ -431,7 +438,8 @@ struct StockCountPricing: MarketPricing {
                 }
                 .buttonStyle(.borderedProminent)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .disabled(list.quantity == 0 || model.saving || model.selectionInProgress || model.selected != nil)
+                .disabled(list.quantity == 0 || model.saving || model.selectionInProgress || model.selected != nil ||
+                    rescanTagCheck?.isReadingTags == true)
                 .accessibilityIdentifier("scanner.finishRescan")
             } else {
                 Button {
@@ -677,6 +685,14 @@ struct StockCountPricing: MarketPricing {
         guard !model.paused else { return }
         model.liveProvider?.setCaptureMode(captureMode)
         model.liveProvider?.setTextRecognitionEnabled(textRecognitionEnabled)
+        if let rescanTagCheck {
+            model.onPriceTagCapture = { [weak rescanTagCheck] id, image in
+                rescanTagCheck?.readTag(for: id, image: image)
+            }
+        } else {
+            model.onPriceTagCapture = nil
+        }
+        model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck != nil)
         model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft)
     }
 

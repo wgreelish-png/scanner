@@ -139,7 +139,7 @@ export function createGrabber(video, { longSide = 1280, smallSide = 320, ring = 
   }
 
   return {
-    grab() {
+    grab(retainFrame = false) {
       const dims = ensure();
       if (!dims) return null;
       const [w, h, s] = dims;
@@ -147,7 +147,7 @@ export function createGrabber(video, { longSide = 1280, smallSide = 320, ring = 
       if (!mat) return null;
       ctx.drawImage(video, 0, 0, w, h);
       mat.data.set(ctx.getImageData(0, 0, w, h).data);
-      const f = { mat, w, h, t: now(), scale: 1 / s };
+      const f = { mat, w, h, t: now(), scale: 1 / s, ...(retainFrame ? { frameSource: canvas } : {}) };
       owner.set(f, pool);
       return f;
     },

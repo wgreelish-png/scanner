@@ -23,8 +23,10 @@
     {
       "path": "/newscanplus/assets/js/core/frame.js",
       "url": "https://tcgtracking.com/newscanplus/assets/js/core/frame.js?v=1791239278",
-      "sha256": "ba2c3f5f1938cc07bd52278e330a688c7816b2de253655d0c1a7a3e03bb1ce65",
-      "bytes": 8340
+      "sha256": "be2c1adf106b5a08757f4b5e954ed3bfef563b57fb4b8ff82d7b081b67623157",
+      "bytes": 8408,
+      "upstream_sha256": "ba2c3f5f1938cc07bd52278e330a688c7816b2de253655d0c1a7a3e03bb1ce65",
+      "adaptation": "Retain the current review frame for optional show price-tag reading."
     },
     {
       "path": "/newscanplus/assets/js/core/geom.js",
@@ -183,10 +185,10 @@
     {
       "path": "/newscanplus/assets/js/app/quickscan.js",
       "url": "https://tcgtracking.com/newscanplus/assets/js/app/quickscan.js?v=1792447586",
-      "sha256": "4c3fc6688d4f1ea7b3bfd3f87d2edd172ac8f23a9e8cd3cd37238193239356c2",
-      "bytes": 18927,
+      "sha256": "f0068f64f765b49dc58e1d0a21f1f37876d2c3b8b02cc3b02d3b069ec0168977",
+      "bytes": 19294,
       "upstream_sha256": "2ced8f09522bb1d22949ad4b420191f56b12a0ef8bec6433fc9a338713f52cc6",
-      "adaptation": "App adaptation: optional resolveCandidates=false retains on-device candidates; bounded scalar diagnostics. Optional retainAcceptedBorder retries a recent accepted inner-card pose for at most 650ms after motion, renders searching rather than stale green, rejects incompatible movement and requires a fresh accepted scan; default-disabled upstream behavior preserved."
+      "adaptation": "App adaptation: optional resolveCandidates=false retains on-device candidates; bounded scalar diagnostics. Optional retainAcceptedBorder retries a recent accepted inner-card pose for at most 650ms after motion, renders searching rather than stale green, rejects incompatible movement and requires a fresh accepted scan; default-disabled upstream behavior preserved. Retain the current review frame for optional show price-tag reading."
     },
     {
       "path": "/newscanplus/assets/js/app/reprint-rerank.js",
@@ -197,10 +199,10 @@
     {
       "path": "/newscanplus/assets/js/app/scan-backends.js",
       "url": "https://tcgtracking.com/newscanplus/assets/js/app/scan-backends.js?v=1792678406",
-      "sha256": "0955ad695aa58268e0cc3430793d219dd84258eeb595f9c8f77d4a7a46a39d83",
-      "bytes": 12508,
+      "sha256": "9f57c16af3d6c8379bf1dde9173080eeb6556d66bca38a7f16685caafe7a06db",
+      "bytes": 13577,
       "upstream_sha256": "53743874a9ad9744b4c7cc06e838746de3501b32d07f921a56253b74ece2a5d5",
-      "adaptation": "App adaptation: forward the opt-in accepted-border motion-reset flag through main-thread, RGBA-worker and bitmap-worker scan transports without changing capture sizes or worker fallback behavior."
+      "adaptation": "App adaptation: forward the opt-in accepted-border motion-reset flag through main-thread, RGBA-worker and bitmap-worker scan transports without changing capture sizes or worker fallback behavior. Retain the current review frame for optional show price-tag reading."
     },
     {
       "path": "/newscanplus/assets/js/app/scan-engine.js",
@@ -219,8 +221,10 @@
     {
       "path": "/newscanplus/assets/js/app/video-frames.js",
       "url": "https://tcgtracking.com/newscanplus/assets/js/app/video-frames.js?v=1791240136",
-      "sha256": "aabe1a5a5b38b0d6e7c1d3daada612f867888a3359f0caf5601ac7c27e6c16ec",
-      "bytes": 1227
+      "sha256": "6ce3c60b391f67ab646b2b3ddd8f5baca088463fd9c2ffbc12c79d304b222977",
+      "bytes": 1297,
+      "upstream_sha256": "aabe1a5a5b38b0d6e7c1d3daada612f867888a3359f0caf5601ac7c27e6c16ec",
+      "adaptation": "Retain the current review frame for optional show price-tag reading."
     },
     {
       "path": "/newscanplus/assets/js/app/variants/common.js",

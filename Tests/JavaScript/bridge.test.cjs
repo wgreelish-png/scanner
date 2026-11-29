@@ -11,7 +11,7 @@ function deferred() {
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
   cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, scanPhoto, createPhotoBitmap, videoSize,
-  videoFrameCallbacks = false, monotonicClock = true } = {}) {
+  videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
   const packOptions = [], cameraTracks = [], cameraConstraintCalls = [], photoCalls = [], bitmaps = [], photoDraws = [];
@@ -22,6 +22,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
       remove() { this.removed = true; }, async play() { await playVideo?.(); },
       videoWidth: videoSize?.[0] ?? 1920, videoHeight: videoSize?.[1] ?? 1080,
       getContext() { return { drawImage(...args) { photoDraws.push({ args, tracksLive: cameraTracks.some(track => track.readyState === 'live') }); } }; } };
+    if (tag === 'canvas' && canvasJPEG) e.toDataURL = canvasJPEG;
     if (tag === 'video' && videoFrameCallbacks) {
       e.requestVideoFrameCallback = fn => { const id = ++scheduleID; videoFrames.set(id, fn); return id; };
       e.cancelVideoFrameCallback = id => videoFrames.delete(id);
@@ -1206,6 +1207,55 @@ test('cooling or terminal stop during unsupported camera acquisition cannot trig
 
 
 const photoStates = h => h.messages.filter(message => message.kind === 'photoState').map(message => message.photoState);
+
+test('price tag capture is opt-in and crops only the frame that settles live review', async () => {
+  const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
+  const nonce = 'price-tag-live';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true });
+  const loop = h.scannerOptions;
+  const source = { width: 1200, height: 900 };
+  const frame = { source, quad: [[300, 200], [870, 200], [870, 950], [300, 950]], w: 1200, h: 1200 };
+  assert.equal(loop.shouldRetainFrame(), false);
+  assert.equal(h.bridge.setPriceTagCapture(true, 'old-page'), false);
+  assert.equal(h.bridge.setPriceTagCapture(true, nonce), true);
+  loop.onShow({ ref: tuple(), accepted: true, confidence: 96 });
+  h.advance(400); loop.onShow({ same: true, accepted: true, confidence: 96 });
+  assert.equal(loop.shouldRetainFrame(), true);
+  assert.equal(h.photoDraws.length, 0);
+  h.advance(400); loop.onShow({ same: true, accepted: true, confidence: 96 }, frame);
+  assert.equal(h.photoDraws.length, 1);
+  const [image, x, y, w, height] = h.photoDraws[0].args;
+  assert.equal(image, source);
+  assert.ok(x > 300 && y < 150 && x + w > 870 && height < 400,
+    'Crop covers the holder overhang around the upper-right card corner');
+  assert.equal(h.messages.find(message => message.kind === 'scan').priceTagImageBase64, '/9j/2Q==');
+  assert.ok(h.messages.filter(message => message.kind === 'diagnostic').every(message => !('priceTagImageBase64' in message)));
+  h.bridge.stop();
+});
+
+test('photo price tag crop uses the same frozen photo and disabling capture omits it', async () => {
+  const quad = [[225, 140], [1010, 140], [1010, 915], [225, 915]];
+  const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==',
+    scanPhoto: async () => {
+      const result = photoResult();
+      result.cards[0].quad = quad;
+      return { ...result, w: 1920, h: 1080 };
+    } });
+  const nonce = 'price-tag-photo';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', priceTagCaptureEnabled: true });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.photoDraws.length, 2);
+  assert.equal(h.photoDraws[1].args[0].tag, 'canvas');
+  assert.equal(h.photoDraws[1].tracksLive, false);
+  assert.equal(h.messages.filter(message => message.kind === 'scan').at(-1).priceTagImageBase64, '/9j/2Q==');
+
+  assert.equal(h.bridge.setPriceTagCapture(false, nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.photoDraws.length, 3, 'Disabled photo capture draws only the ordinary still');
+  assert.equal(h.messages.filter(message => message.kind === 'scan').at(-1).priceTagImageBase64, undefined);
+  h.bridge.stop();
+});
 
 test('photo mode scans one bounded frozen frame with camera stopped and retains a warm backend for the next photo', async () => {
   const h = harness({ cameraConstraintsSupported: true, videoSize: [4000, 3000] });

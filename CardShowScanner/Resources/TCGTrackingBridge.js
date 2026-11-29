@@ -43,6 +43,33 @@
     for (const tuple of view?.siblings || []) add(tuple, 0, 'ambiguous');
     return { kind: 'scan', same: false, accepted: view?.accepted === true, confidence: confidence(view?.confidence), candidates: rows };
   }
+  // Crop the holder around the card’s upper-right corner. The card quad is
+  // ordered TL/TR/BR/BL in recognition pixels, which may be downsampled.
+  function priceTagImage({ source, quad, w, h } = {}) {
+    const width = source?.width, height = source?.height;
+    if (![width, height, w, h].every(v => Number.isFinite(v) && v > 0) ||
+        quad?.length !== 4 || !quad.every(p => p?.length === 2 && p.every(Number.isFinite))) return null;
+    const points = [[0.42, -0.16], [1.18, -0.16], [1.18, 0.26], [0.42, 0.26]].map(([u, v]) =>
+      [0, 1].map(i => (1 - v) * ((1 - u) * quad[0][i] + u * quad[1][i]) +
+        v * ((1 - u) * quad[3][i] + u * quad[2][i])));
+    const x = Math.max(0, Math.floor(Math.min(...points.map(p => p[0])) * width / w));
+    const y = Math.max(0, Math.floor(Math.min(...points.map(p => p[1])) * height / h));
+    const sw = Math.min(width, Math.ceil(Math.max(...points.map(p => p[0])) * width / w)) - x;
+    const sh = Math.min(height, Math.ceil(Math.max(...points.map(p => p[1])) * height / h)) - y;
+    if (sw < 32 || sh < 32) return null;
+    const canvas = document.createElement('canvas');
+    try {
+      const scale = Math.min(1, 768 / Math.max(sw, sh));
+      canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context) return null;
+      context.drawImage(source, x, y, sw, sh, 0, 0, canvas.width, canvas.height);
+      const encoded = canvas.toDataURL('image/jpeg', 0.88), prefix = 'data:image/jpeg;base64,';
+      return encoded.startsWith(prefix) && encoded.length <= 170_000 + prefix.length ? encoded.slice(prefix.length) : null;
+    } catch (_) { return null; }
+    finally { canvas.width = canvas.height = 1; canvas.remove(); }
+  }
+
   // Diagnostic metadata is a separate scalar-only channel. Never forward an
   // arbitrary backend object, image, card tuple or free-form error text.
   function scanMetadata(value) {
@@ -84,6 +111,7 @@
   let setSteadyCardBorder = () => {};
   let setResourceMode = () => false;
   let setDeliveryDiagnostics = () => false;
+  let setPriceTagCapture = () => false;
   let setCaptureMode = () => false;
   let capturePhoto = async () => false;
   let retakePhoto = async () => false;
@@ -98,6 +126,12 @@
     let manualAttempt = null, manualPromptPending = false;
     let manualSearchSuspended = config.manualSearchSuspended === true;
     let captureMode = config.captureMode === 'photo' ? 'photo' : 'live';
+    let priceTagCaptureEnabled = config.priceTagCaptureEnabled === true;
+    setPriceTagCapture = (enabled, expectedNonce) => {
+      if (!running || expectedNonce !== config.nonce || typeof enabled !== 'boolean') return false;
+      priceTagCaptureEnabled = enabled;
+      return true;
+    };
     let photoRestState = ['ready', 'noMatch', 'failed'].includes(config.photoReviewState) ? config.photoReviewState : 'failed';
     let photoFramingRequested = captureMode === 'photo' && !['ready', 'noMatch', 'failed'].includes(config.photoReviewState);
     let photoGeneration = 0, photoOperation = null, photoState = 'off', imageCandidates = null;
@@ -564,7 +598,8 @@
         // The backend owns/closes the submitted bitmap. close() below is also
         // safe on a detached bitmap and covers a backend throwing before transfer.
         if (!photoCurrent(token, sourcePack)) return false;
-        const match = result?.cards?.[0]?.result;
+        const detected = result?.cards?.[0];
+        const match = detected?.result;
         const cands = match?.best ? imageCandidates(sourcePack, match, 5) : [];
         const winner = cands[0];
         const update = winner ? normalizeView({ ref: winner.tuple, cands,
@@ -577,6 +612,10 @@
         // repeated live frames or raise acceptance/confidence from a single image.
         held = true; heldRef = update.candidates[0].ref;
         heldScan = { at: clock(), fields: scanMetadata({ matchDistance: match.best.d, matchGap: match.gap }) };
+        if (priceTagCaptureEnabled) {
+          const jpeg = priceTagImage({ source: still, quad: detected.quad, w: result.w, h: result.h });
+          if (jpeg) update.priceTagImageBase64 = jpeg;
+        }
         diagnostic('recognition_snapshot', issueFields());
         emitPhotoState('ready'); post(update); report('Photo ready for review.'); return true;
       } catch (_) {
@@ -720,7 +759,10 @@
           };
           return quick.startQuickScan({ video, overlay: liveOverlay, backend, pack, fetchDetails: null, resolveCandidates: false, retainAcceptedBorder: steadyCardBorder,
           ...(resourceMode === 'reduced' ? { frame: reducedFrame } : {}),
-          onShow: view => {
+          // Retain camera pixels only once registration is close to settling.
+          // The JPEG is made only for the frame that actually opens review.
+          shouldRetainFrame: () => priceTagCaptureEnabled && (pending?.observations ?? 0) >= 2,
+          onShow: (view, reviewFrame) => {
             if (!current() || held || manualPromptPending) return;
             const update = normalizeView(view);
             if (!update.same && !update.candidates?.length) return;
@@ -758,6 +800,10 @@
             held = true;
             heldRef = pending.ref;
             heldScan = latestScan ? { at: latestScan.at, fields: { ...latestScan.fields } } : null;
+            if (priceTagCaptureEnabled) {
+              const jpeg = priceTagImage(reviewFrame);
+              if (jpeg) pending.result.priceTagImageBase64 = jpeg;
+            }
             stopRecognition(); updateCameraWorkload();
             diagnostic('recognition_settled', { elapsedMS: now - pending.since, frames: pending.observations });
             diagnostic('recognition_snapshot', issueFields());
@@ -867,5 +913,5 @@
     if (captureMode === 'photo') emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
     if (config.autoStart) await button.onclick();
   }
-  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
+  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
 })();

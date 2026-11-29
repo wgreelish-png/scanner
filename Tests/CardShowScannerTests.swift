@@ -126,6 +126,21 @@ import SwiftData
         wire.same = true; wire.candidates = nil
         XCTAssertNil(try normalizer.receive(wire, game: "Pokémon"))
     }
+    func testBridgeDeliversOnlyBoundedPriceTagJPEGWhenEnabled() throws {
+        let candidate = TCGBridgeCandidate(ref: "p:123", name: "Demo", number: "1", set: "Demo", confidence: 96,
+            printing: "Normal", printings: [], requiresPrintingSelection: false)
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
+        var normalizer = TCGBridgeNormalizer()
+        var wire = TCGBridgeEnvelope(nonce: "n", kind: "scan", same: false, accepted: true, confidence: 96,
+            candidates: [candidate], priceTagImageBase64: jpeg.base64EncodedString())
+        XCTAssertNil(try normalizer.receive(wire, game: "Pokémon")?.priceTagImageData)
+        XCTAssertEqual(try normalizer.receive(wire, game: "Pokémon", priceTagCaptureEnabled: true)?.priceTagImageData, jpeg)
+        wire.priceTagImageBase64 = String(repeating: "A", count: 170_004)
+        XCTAssertNil(try normalizer.receive(wire, game: "Pokémon", priceTagCaptureEnabled: true)?.priceTagImageData)
+        wire.priceTagImageBase64 = Data([0, 1, 2, 3]).base64EncodedString()
+        XCTAssertNil(try normalizer.receive(wire, game: "Pokémon", priceTagCaptureEnabled: true)?.priceTagImageData)
+    }
+
     func testBridgeRejectsInvalidReferencesAndTooManyCandidates() async throws {
         var normalizer = TCGBridgeNormalizer()
         var candidate = TCGBridgeCandidate(ref: "bad", name: "Demo", number: "", set: "", confidence: 95,

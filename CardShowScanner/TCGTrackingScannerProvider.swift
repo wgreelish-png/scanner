@@ -13,6 +13,7 @@ struct TCGBridgeEnvelope: Decodable {
     var candidates: [TCGBridgeCandidate]?
     var message: String?
     var capturedImageBase64: String?
+    var priceTagImageBase64: String?
     var event: String?
     var stage: String?
     var errorKind: String?
@@ -240,7 +241,7 @@ enum BridgeFailure: LocalizedError {
 
 struct TCGBridgeNormalizer {
     private var current: ScanResult?
-    mutating func receive(_ envelope: TCGBridgeEnvelope, game: String) throws -> ScanResult? {
+    mutating func receive(_ envelope: TCGBridgeEnvelope, game: String, priceTagCaptureEnabled: Bool = false) throws -> ScanResult? {
         if envelope.kind == "hide" {
             current = nil
             return ScanResult(id: UUID(), candidates: [], accepted: false, same: true, visible: false)
@@ -254,6 +255,7 @@ struct TCGBridgeNormalizer {
             guard var result = current else { return nil }
             result.same = true; result.accepted = accepted
             result.candidates[0].confidence = confidence
+            if !priceTagCaptureEnabled { result.priceTagImageData = nil }
             current = result; return result
         }
         guard let candidates = envelope.candidates, !candidates.isEmpty, candidates.count <= 5 else { throw BridgeFailure.invalidPayload }
@@ -267,6 +269,10 @@ struct TCGBridgeNormalizer {
         var result = ScanResult(id: episode, candidates: normalized, accepted: accepted, same: false)
         if let encoded = envelope.capturedImageBase64, encoded.count <= 1_000_000 {
             result.capturedImageData = Data(base64Encoded: encoded)
+        }
+        if priceTagCaptureEnabled, let encoded = envelope.priceTagImageBase64, encoded.count <= 170_000,
+           let jpeg = Data(base64Encoded: encoded), jpeg.starts(with: [0xff, 0xd8]) {
+            result.priceTagImageData = jpeg
         }
         result.candidates[0].confidence = confidence
         current = result; return result
@@ -438,6 +444,7 @@ enum ScannerResourceMode: String, Equatable {
     private var resourceMode = ScannerResourceMode.normal
     private var resourceForeground = true
     private var deliveryDiagnosticsEnabled = true
+    private var priceTagCaptureEnabled = false
     private var resourceObservers: [NSObjectProtocol] = []
     private var resourceRequestID = UUID()
     private var resourcePauseDeadline: Task<Void, Never>?
@@ -832,6 +839,18 @@ enum ScannerResourceMode: String, Equatable {
         status = "Scanner paused. Tap Retry Live Scanner."
     }
 
+    func setPriceTagCaptureEnabled(_ enabled: Bool) {
+        guard priceTagCaptureEnabled != enabled else { return }
+        priceTagCaptureEnabled = enabled
+        dispatchPriceTagCapture()
+    }
+
+    private func dispatchPriceTagCapture() {
+        guard active, bridgeInstalled, !documentFailed, Self.allowed(webView.url) else { return }
+        webView.callAsyncJavaScript("return window.CardShowBridge?.setPriceTagCapture(enabled, expectedNonce);",
+            arguments: ["enabled": priceTagCaptureEnabled, "expectedNonce": nonce], in: nil, in: .page) { _ in }
+    }
+
     @discardableResult func setCaptureMode(_ mode: ScannerCaptureMode) -> Bool {
         guard mode != captureMode else { return true }
         guard photoState != .processing, !textRecognitionBusy else { return false }
@@ -1070,6 +1089,7 @@ enum ScannerResourceMode: String, Equatable {
         let requestNonce = nonce
         let installedSuspended = manualSearchSuspended
         let installedCaptureMode = captureMode
+        let installedPriceTagCapture = priceTagCaptureEnabled
         let installedDeliveryDiagnostics = DiagnosticLog.shared.enabled
         deliveryDiagnosticsEnabled = installedDeliveryDiagnostics
         if recoveryAttempts > 0 { DiagnosticLog.shared.record("scanner.local_recovered", ["quantity": String(recoveryAttempts)]) }
@@ -1081,6 +1101,7 @@ enum ScannerResourceMode: String, Equatable {
                   "steadyCardBorder": UserDefaults.standard.object(forKey: "steadyCardBorder") as? Bool ?? true,
                   "manualSearchSuspended": manualSearchSuspended, "resourceMode": resourceMode.rawValue, "foreground": resourceForeground,
                   "captureMode": captureMode.rawValue,
+                  "priceTagCaptureEnabled": installedPriceTagCapture,
                   "diagnosticsEnabled": installedDeliveryDiagnostics,
                   "photoReviewState": photoReviewConfiguration]),
               let config = String(data: data, encoding: .utf8) else {
@@ -1098,6 +1119,7 @@ enum ScannerResourceMode: String, Equatable {
                 self.bridgeInstalled = true
                 self.dispatchResourceMode()
                 if self.deliveryDiagnosticsEnabled != installedDeliveryDiagnostics { self.dispatchDeliveryDiagnostics() }
+                if self.priceTagCaptureEnabled != installedPriceTagCapture { self.dispatchPriceTagCapture() }
                 if self.captureMode != installedCaptureMode { self.dispatchPhotoCommand("setCaptureMode", mode: self.captureMode) }
                 // Pause/dismissal may have arrived after config was captured
                 // but before this document installed its bridge callbacks.
@@ -1245,7 +1267,7 @@ enum ScannerResourceMode: String, Equatable {
             // The popup owns this unresolved attempt. A late recognition/hide
             // message must not present another screen while the user decides.
             if manualSearchSuggested && (envelope.kind == "scan" || envelope.kind == "hide") { return }
-            if let result = try normalizer.receive(envelope, game: game) {
+            if let result = try normalizer.receive(envelope, game: game, priceTagCaptureEnabled: priceTagCaptureEnabled) {
                 recognitionReviewHeld = result.visible && !result.candidates.isEmpty
                 continuation.yield(result)
             }

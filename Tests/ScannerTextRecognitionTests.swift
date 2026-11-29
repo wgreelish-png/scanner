@@ -2,9 +2,42 @@ import XCTest
 @testable import CardShowScanner
 
 final class ScannerTextRecognitionTests: XCTestCase {
-    private func row(_ text: String, x: Double = 0.1, y: Double = 0.8, width: Double = 0.5,
+    private func row(_ text: String, x: Double = 0.1, y: Double = 0.8, width: Double = 0.5, height: Double = 0.03,
                      confidence: Float = 0.95) -> ScannerTextObservation {
-        ScannerTextObservation(text: text, confidence: confidence, x: x, y: y, width: width, height: 0.03)
+        ScannerTextObservation(text: text, confidence: confidence, x: x, y: y, width: width, height: height)
+    }
+
+    func testPriceTagReadsWholeDollarsAndBrandOnEitherSide() {
+        let sticker = row("$2", x: 0.22, y: 0.53, width: 0.20, height: 0.16, confidence: 0.76)
+        let logo = row("PokéDen", x: 0.49, y: 0.56, width: 0.29, height: 0.10)
+        XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [sticker, logo, row("130", y: 0.20)]), .detected(.individual(200)))
+        XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [row("PokéDen | $27.00")]), .detected(.individual(2_700)))
+        XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [row("$2 PokéDen COLLECTIBLES")]), .detected(.individual(200)))
+        XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [row("$350", height: 0.16)]), .detected(.individual(35_000)))
+        XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [sticker, row("PokéDen", x: 0.49, y: 0.12)]), .uncertain)
+    }
+
+    func testPriceTagReadsOnlyExplicitBulkAmounts() {
+        for value in ["2 for $1", "2/$1", "2 / $ 1.00"] {
+            XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [row(value, height: 0.16)]), .detected(.twoForOne))
+        }
+        XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: [row("2 FOR"), row("$1", y: 0.6, height: 0.16)]), .uncertain)
+    }
+
+    func testPriceTagNeverGuessesFromClippedConflictingOrUnreadableText() {
+        for rows in [[], [row("2")], [row("HP 230")], [row("PokéDen")], [row("$2.50", height: 0.16)],
+                     [row("$2", confidence: 0.5)], [row("$2", x: 0.001, height: 0.16)],
+                     [row("$2", height: 0.16), row("$12", y: 0.65, height: 0.14)],
+                     [row("$1 OR $2", height: 0.16)], [row("$0 PokéDen")]] {
+            XCTAssertEqual(ScannerPriceTagRecognizer.reading(from: rows), .uncertain)
+        }
+    }
+
+    func testPriceTagOCRTreatsMissingOrInvalidJPEGAsUncertain() async {
+        for image in [nil, Data(), Data("not-a-jpeg".utf8)] {
+            let result = await ScannerPriceTagRecognizer.read(image)
+            XCTAssertEqual(result, .uncertain)
+        }
     }
 
     func testKrookodileTitleAndCollectorSurviveStickerDamageAndNeighboringCard() {

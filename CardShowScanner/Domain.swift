@@ -39,6 +39,7 @@ struct ScanResult: Identifiable {
     var same: Bool
     var visible: Bool = true
     var capturedImageData: Data? = nil
+    var priceTagImageData: Data? = nil
     // Text search suggestions are reviewed explicitly, never visual matches.
     var source: ScannerRecognitionSource = .visual
 }

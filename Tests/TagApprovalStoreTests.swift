@@ -28,7 +28,7 @@ import XCTest
     }
 
     private func labels(for id: UUID, cents: Int64 = 1_000, copies: Int = 2,
-                        pricingRevisionID: UUID? = nil) throws -> [LabelQueueEntry] {
+                        pricingRevisionID: UUID? = nil, rescanID: UUID? = nil) throws -> [LabelQueueEntry] {
         var draft = InventoryLabelDraft(item: item(id: id))
         draft.askingPriceText = InventoryLabelDraft.inputText(cents)
         draft.copies = copies
@@ -36,8 +36,44 @@ import XCTest
                                  data: Data(repeating: 0x80, count: 12 * draft.paperSize.feedDots))
         return try (1...copies).map {
             try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0,
-                                pricingRevisionID: pricingRevisionID)
+                                pricingRevisionID: pricingRevisionID, inventoryRescanID: rescanID,
+                                isRescanReplacement: rescanID == nil ? nil : true)
         }
+    }
+
+    func testRescanReplacementHistoryCountsEachCopyOnceAcrossReloadAndQueueClear() throws {
+        let storage = TagApprovalTestStorage(), store = store(storage), id = UUID(), rescanID = UUID()
+        try store.approve([request(id)])
+        let revision = try XCTUnwrap(store.record(for: id)?.priceRevisionID)
+        var entries = try labels(for: id, pricingRevisionID: revision, rescanID: rescanID)
+        entries[0].state = .completed
+        try store.observeCompletedQueue(entries, currentRescanID: rescanID)
+        XCTAssertEqual(store.completedRescanReplacements(rescanID: rescanID, queueEntries: entries), [id: 1])
+        XCTAssertEqual(storage.writes, 2)
+        try store.observeCompletedQueue(entries, currentRescanID: rescanID)
+        XCTAssertEqual(storage.writes, 2)
+        XCTAssertEqual(self.store(storage).completedRescanReplacements(rescanID: rescanID), [id: 1])
+
+        entries[1].state = .completed
+        try store.observeCompletedQueue(entries, currentRescanID: rescanID)
+        XCTAssertTrue(try XCTUnwrap(store.record(for: id)).needsLabels)
+        XCTAssertNil(store.record(for: id)?.lastPrintedTag)
+        let reopened = self.store(storage)
+        XCTAssertEqual(reopened.completedRescanReplacements(rescanID: rescanID), [id: 2])
+        try reopened.observeCompletedQueue(entries, currentRescanID: rescanID)
+        XCTAssertEqual(storage.writes, 3)
+        XCTAssertTrue(reopened.completedRescanReplacements(rescanID: UUID()).isEmpty)
+
+        // Old receipts cannot replace the current rescan's copy history.
+        let nextRescanID = UUID()
+        var next = try labels(for: id, copies: 1, pricingRevisionID: revision, rescanID: nextRescanID)
+        next[0].state = .completed
+        try reopened.observeCompletedQueue(next, currentRescanID: nextRescanID)
+        try reopened.observeCompletedQueue(entries, currentRescanID: nextRescanID)
+        XCTAssertTrue(reopened.completedRescanReplacements(rescanID: rescanID).isEmpty)
+        XCTAssertEqual(reopened.completedRescanReplacements(rescanID: nextRescanID), [id: 1])
+        try reopened.approve([request(id, cents: 1_100)])
+        XCTAssertTrue(reopened.completedRescanReplacements(rescanID: nextRescanID).isEmpty)
     }
 
     func testMissingFileDoesNotCreateApprovalOrInferPrintedBaselineFromOldQueue() throws {
@@ -416,7 +452,14 @@ import XCTest
         var preferences = try XCTUnwrap(document["preferences"] as? [String: Any])
         preferences["percentagePaymentFee"] = 1
         invalidPreferences["preferences"] = preferences
-        let invalidData = try [unsupported, duplicates, negativeMarket, invalidDate, invalidPreferences]
+        var duplicateProof = document
+        let proof = [
+            "queueEntryID": UUID().uuidString,
+            "inventoryID": id.uuidString,
+            "pricingRevisionID": try XCTUnwrap(valid.record(for: id)).priceRevisionID.uuidString
+        ]
+        duplicateProof["rescanReplacementHistory"] = ["rescanID": UUID().uuidString, "copies": [proof, proof]]
+        let invalidData = try [unsupported, duplicates, negativeMarket, invalidDate, invalidPreferences, duplicateProof]
             .map { try JSONSerialization.data(withJSONObject: $0) }
             + [Data("broken".utf8), Data(repeating: 0, count: TagApprovalStore.maximumBytes + 1)]
         for bytes in invalidData {

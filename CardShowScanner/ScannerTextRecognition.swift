@@ -11,6 +11,13 @@ struct ScannerTextObservation: Sendable, Equatable {
     var y: Double
     var width: Double
     var height: Double
+
+    fileprivate var isUsable: Bool {
+        confidence.isFinite && (0.25...1).contains(confidence) &&
+            !text.isEmpty && text.count <= 200 &&
+            [x, y, width, height].allSatisfy { $0.isFinite && (0...1).contains($0) } &&
+            width > 0 && height > 0 && x + width <= 1.001 && y + height <= 1.001
+    }
 }
 
 protocol ScannerTextRecognizing: Sendable {
@@ -109,6 +116,67 @@ private final class ScannerTextVisionOperation: @unchecked Sendable {
     }
 }
 
+enum ScannerPriceTagReading: Equatable, Sendable {
+    case detected(StickerPrice)
+    case uncertain
+}
+
+/// Reads the dedicated corner crop from one accepted card. A blank, clipped or
+/// ambiguous read cannot prove a missing sticker.
+enum ScannerPriceTagRecognizer {
+    static func read(_ image: Data?, using recognizer: any ScannerTextRecognizing = ScannerTextRecognizer()) async -> ScannerPriceTagReading {
+        guard let image, !image.isEmpty, !Task.isCancelled,
+              let observations = try? await recognizer.recognize(image), !Task.isCancelled else { return .uncertain }
+        return reading(from: observations)
+    }
+
+    static func reading(from observations: [ScannerTextObservation]) -> ScannerPriceTagReading {
+        let rows = observations.prefix(128).filter(\.isUsable)
+        let currencyRows = rows.filter { $0.text.contains("$") }
+        guard currencyRows.count == 1, let priceRow = currencyRows.first,
+              priceRow.x > 0.01, priceRow.x + priceRow.width < 0.99,
+              priceRow.y > 0.01, priceRow.y + priceRow.height < 0.99 else { return .uncertain }
+
+        let brand = #"poke\s*den(?:\s+collectibles)?"#
+        let label = normalized(priceRow.text)
+        let amount = label.replacingOccurrences(of: #"^(?:"# + brand + #")\s*\|?\s*|\s*\|?\s*(?:"# + brand + #")$"#,
+            with: "", options: .regularExpression)
+        let hasBrand = amount != label || rows.contains { row in
+            guard row.confidence >= 0.60,
+                  normalized(row.text).range(of: "^" + brand + "$", options: .regularExpression) != nil else { return false }
+            let distance = abs((row.y + row.height / 2) - (priceRow.y + priceRow.height / 2))
+            let gap = max(row.x - (priceRow.x + priceRow.width), priceRow.x - (row.x + row.width))
+            return distance <= max(row.height, priceRow.height) / 2 && gap <= 0.14
+        }
+        // An explicit currency marker separates a sticker amount from card
+        // numbers. Without the brand, require a large, high-confidence read.
+        guard (hasBrand && priceRow.confidence >= 0.65) ||
+              (priceRow.confidence >= 0.88 && priceRow.height >= 0.10),
+              let value = price(in: amount) else { return .uncertain }
+        if value == .individual(100), rows.contains(where: {
+            normalized($0.text).range(of: #"^2\s*(?:for|/)$"#, options: .regularExpression) != nil
+        }) { return .uncertain }
+        return .detected(value)
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func price(in text: String) -> StickerPrice? {
+        if text.range(of: #"^2(?:\s+for\s+|\s*/\s*)\$\s*1(?:\.00)?$"#, options: .regularExpression) != nil {
+            return .twoForOne
+        }
+        guard text.range(of: #"^\$\s*[1-9][0-9]{0,8}(?:\.00)?$"#, options: .regularExpression) != nil,
+              let whole = text.dropFirst().split(separator: ".").first,
+              let dollars = Int64(whole.trimmingCharacters(in: .whitespaces)),
+              dollars <= TagPricing.maximumCents / 100 else { return nil }
+        return .individual(dollars * 100)
+    }
+}
+
 struct ScannerTextHint: Equatable, Sendable {
     var name: String
     var number: String
@@ -120,7 +188,7 @@ struct ScannerTextHint: Equatable, Sendable {
 /// a verified identity. Bare damage/HP numbers are deliberately not collected.
 enum ScannerTextHintParser {
     static func hints(from observations: [ScannerTextObservation]) -> [ScannerTextHint] {
-        let rows = observations.prefix(128).filter(valid)
+        let rows = observations.prefix(128).filter(\.isUsable)
         let names = rows.compactMap { row -> (ScannerTextObservation, String)? in
             guard row.y >= 0.52,
                   let name = title(row.text) else { return nil }
@@ -155,14 +223,6 @@ enum ScannerTextHintParser {
             }
         }
         return hints
-    }
-
-    private static func valid(_ row: ScannerTextObservation) -> Bool {
-        guard row.confidence.isFinite, (0.25...1).contains(row.confidence),
-              !row.text.isEmpty, row.text.count <= 200,
-              [row.x, row.y, row.width, row.height].allSatisfy({ $0.isFinite && (0...1).contains($0) }),
-              row.width > 0, row.height > 0, row.x + row.width <= 1.001, row.y + row.height <= 1.001 else { return false }
-        return true
     }
 
     private static func title(_ raw: String) -> String? {

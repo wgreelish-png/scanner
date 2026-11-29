@@ -89,7 +89,7 @@ function defaultFrame(video, fn) {
 
 export function startQuickScan({
     video, overlay, backend, pack, onShow, onHide, onHint, onStats, fetchDetails = null, resolveCandidates = true,
-    retainAcceptedBorder = false,
+    retainAcceptedBorder = false, shouldRetainFrame,
     reader = createFrameReader(), frame = defaultFrame, now = () => performance.now(),
 }) {
     const gate = createMotionGate(GATE);
@@ -214,7 +214,8 @@ export function startQuickScan({
         dirty = false;
         let s = null;
         try {
-            s = await backend.scan(video, { reset, retainAcceptedBorder: keepBorder });
+            const retainFrame = shouldRetainFrame?.() === true;
+            s = await backend.scan(video, { reset, retainAcceptedBorder: keepBorder, ...(retainFrame ? { retainFrame } : {}) });
         } finally {
             inFlight = false;
         }
@@ -245,7 +246,8 @@ export function startQuickScan({
         tracker.update(s.quad, t, s.w, s.h);
         nextScanAt = t + (r.accepted ? ACCEPTED_REPEAT_MS : 0);
         const thumb = showsNew(r) ? quadJpeg(video, s.quad, s.w, s.h) : '';
-        decide(r, s.frames, t, thumb);
+        const reviewFrame = s.frameSource ? { source: s.frameSource, quad: s.quad, w: s.w, h: s.h } : undefined;
+        decide(r, s.frames, t, thumb, reviewFrame);
     }
 
     // True when decide() will open a new card, not refresh one already on the panel.
@@ -276,7 +278,7 @@ export function startQuickScan({
         return { ...base, same: false, ref: pack.refs[order[0]], siblings: order.slice(1).map((j) => pack.refs[j]), printing, thumb: thumb || '', matches, cands };
     }
 
-    function emitSame(v) {
+    function emitSame(v, reviewFrame) {
         if (shown?.resolving && shown.pendingView) {
             Object.assign(shown.pendingView, {
                 confidence: v.confidence,
@@ -288,15 +290,15 @@ export function startQuickScan({
             });
             return;
         }
-        onShow?.(v);
+        onShow?.(v, reviewFrame);
     }
 
-    function emitNew(r, frames, thumb, slot) {
+    function emitNew(r, frames, thumb, slot, reviewFrame) {
         const v = view(r, frames, false, thumb);
         // App adaptation: local hash candidates are enough for manual confirmation.
         // Bypass image/CDN-assisted reranking when recognition must stay on-device.
         if (!resolveCandidates || (!thumb && !fetchDetails)) {
-            onShow?.(v);
+            onShow?.(v, reviewFrame);
             return;
         }
         slot.resolving = true;
@@ -321,23 +323,23 @@ export function startQuickScan({
         });
     }
 
-    function decide(r, frames, t, thumb) {
+    function decide(r, frames, t, thumb, reviewFrame) {
         const i = r.best.i;
         const same = !!shown && sameArt(shown.i, i);
         if (r.accepted) {
             pending = null;
             if (same && shown.accepted) {
                 shown.at = t;
-                emitSame(view(r, frames, true));
+                emitSame(view(r, frames, true), reviewFrame);
             } else {
                 shown = { i, accepted: true, at: t };
-                emitNew(r, frames, thumb, shown);
+                emitNew(r, frames, thumb, shown, reviewFrame);
             }
             return;
         }
         if (same) {
             shown.at = t;
-            if (!shown.accepted) emitSame(view(r, frames, true));
+            if (!shown.accepted) emitSame(view(r, frames, true), reviewFrame);
             return;
         }
         if (shown?.accepted) return;
@@ -345,7 +347,7 @@ export function startQuickScan({
         if (pending.n < GUESS_CONFIRM) return;
         pending = null;
         shown = { i, accepted: false, at: t };
-        emitNew(r, frames, thumb, shown);
+        emitNew(r, frames, thumb, shown, reviewFrame);
     }
 
     // compact on-card chip: the info panel carries number, set, printings and confidence
