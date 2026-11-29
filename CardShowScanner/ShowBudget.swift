@@ -511,7 +511,12 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
                   item.remainingCostCents.map(ShowBudgetMoney.isValid) ?? true,
                   item.quantity != 0 || item.remainingCostCents == nil || item.remainingCostCents == 0,
                   item.acquiredAt.timeIntervalSince1970.isFinite else { throw ShowTransactionFailure.invalidInventory }
-            if let transaction = item.acquiredByTransactionID {
+            if item.acquiredByRescanID != nil {
+                guard item.sourceInventoryID == nil, item.sourceLocationID == nil, item.acquiredByTransactionID == nil,
+                      item.acquiredByReconciliationID == nil, item.acquiredByListAdditionID == nil else {
+                    throw ShowTransactionFailure.invalidInventory
+                }
+            } else if let transaction = item.acquiredByTransactionID {
                 guard item.sourceInventoryID == nil, item.sourceLocationID == nil, item.acquiredByReconciliationID == nil,
                       item.acquiredByListAdditionID == nil, let receipt = receipts[transaction], item.acquiredAt == receipt.recordedAt,
                       receipt.incoming.contains(where: { $0.inventoryID == item.id && $0.card == item.card }) else {
@@ -590,7 +595,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             }
         }
         var reconciledQuantities: [UUID: Int] = [:]
-        for mutation in costMutations where mutation.kind == .reconciliation {
+        for mutation in costMutations where mutation.kind == .reconciliation || mutation.kind == .rescan {
             for change in mutation.changes {
                 // Decoded journal quantities are untrusted until replay. Check
                 // them before calculating deltas so damage cannot trap Int.

@@ -121,6 +121,13 @@ private struct ShowHomeRouteCard: View {
     @AppStorage("showInventorySort") private var sortPreference = ShowInventorySort.nameAscending.rawValue
     @State private var gamePreferences = InventoryGamePreferences.shared
     @State private var seedError: String?
+    @AppStorage("defaultGame") private var defaultGame = "Pokémon"
+    @State private var confirmingRescan = false
+    @State private var rescan: ShowInventoryRescanDraft?
+    @State private var rescanError: String?
+    @State private var rescanSaved = false
+    @State private var labelQueue = LabelPrintQueue.shared
+    @State private var printer = NiimbotPrinter.shared
     @State private var showingTransaction = false
     @State private var selectingTransaction = false
     @State private var transactionQuantities: [UUID: Int] = [:]
@@ -149,6 +156,8 @@ private struct ShowHomeRouteCard: View {
         }
         return selectedSort.sorted(matches)
     }
+    private var isPrinting: Bool { labelQueue.isPrinting || printer.isPrinting || printer.isConfiguringPaper }
+
     private var activityState: DiagnosticActivityState {
         .init(selectedCount: transactionQuantities.values.reduce(0, +),
             canProceed: store.isLoaded && !store.isSaving && store.eligibleActiveShow != nil && (!selectingTransaction || selectionIsAvailable),
@@ -158,6 +167,77 @@ private struct ShowHomeRouteCard: View {
     }
 
     var body: some View {
+        inventoryList
+        .accessibilityIdentifier("showInventory.screen")
+        .navigationTitle("Show Inventory").navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) { inventorySummary }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in
+                transactionAction
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if selectingTransaction {
+                    Button("Cancel") {
+                        DiagnosticLog.shared.activity(.action, screen: .inventory, action: .cancel, state: activityState)
+                        transactionQuantities.removeAll(); selectingTransaction = false
+                    }
+                        .accessibilityIdentifier("showInventory.cancelSelection")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { CardShowInventoryView() } label: { Text("Source") }
+                    .accessibilityLabel("TCGTracking Source Snapshot")
+                    .accessibilityIdentifier("showInventory.importSnapshot")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { PriceTagsView(store: store) } label: {
+                    Label("Price Tags", systemImage: "printer")
+                }.accessibilityIdentifier("showInventory.priceTags")
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { endSearchEditing() }.fixedSize().frame(minWidth: 64, minHeight: 44)
+                    .accessibilityIdentifier("showInventory.keyboardDone")
+            }
+        }
+        .alert("Clear and rescan local stock?", isPresented: $confirmingRescan) {
+            Button("Cancel", role: .cancel) {}
+            Button("Start Rescan") { startRescan() }
+        } message: {
+            Text("Scan the cards you’re bringing across all games. Finish replaces local Card Show Inventory with your count. Cancel keeps your current stock. Finishing discards unfinished inventory labels. Saved lists, buying funds, transaction history and TCGTracking stay as they are.")
+        }
+        .fullScreenCover(item: $rescan, onDismiss: cleanRescanLabels) { draft in
+            ShowInventoryRescanScanner(draft: draft) { rows in
+                guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
+                try store.replaceWithOwnedCount(rows, expectedInventory: draft.originalInventory,
+                    expectedRescanID: draft.originalRescanID)
+                rescanSaved = true
+            }
+        }
+        .onChange(of: store.lastInventoryRescanID) { _, _ in
+            showingTransaction = false
+            selectingTransaction = false
+            transactionQuantities.removeAll()
+        }
+        .failureAlert($rescanError)
+        .sheet(isPresented: $showingTransaction) {
+            ShowTransactionForm(store: store, initialQuantities: transactionQuantities, confirmingSelection: true,
+                                onSelectionChanged: { transactionQuantities = $0 }) {
+                transactionQuantities.removeAll(); selectingTransaction = false
+            }
+        }
+        .onAppear {
+            visible = true; seedInventory()
+            DiagnosticLog.shared.activity(.screen, screen: .inventory, state: activityState)
+        }
+        .onChange(of: activityState) { _, state in DiagnosticLog.shared.activity(.state, screen: .inventory, state: state) }
+        .onDisappear { visible = false; DiagnosticLog.shared.activity(.exit, screen: .inventory) }
+    }
+
+    private var inventoryList: some View {
         List {
             if !store.isLoaded {
                 Section {
@@ -226,53 +306,6 @@ private struct ShowHomeRouteCard: View {
                 }
             }
         }
-        .accessibilityIdentifier("showInventory.screen")
-        .navigationTitle("Show Inventory").navigationBarTitleDisplayMode(.inline)
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) { inventorySummary }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in
-                transactionAction
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if selectingTransaction {
-                    Button("Cancel") {
-                        DiagnosticLog.shared.activity(.action, screen: .inventory, action: .cancel, state: activityState)
-                        transactionQuantities.removeAll(); selectingTransaction = false
-                    }
-                        .accessibilityIdentifier("showInventory.cancelSelection")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { CardShowInventoryView() } label: { Text("Source") }
-                    .accessibilityLabel("TCGTracking Source Snapshot")
-                    .accessibilityIdentifier("showInventory.importSnapshot")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { PriceTagsView(store: store) } label: {
-                    Label("Price Tags", systemImage: "printer")
-                }.accessibilityIdentifier("showInventory.priceTags")
-            }
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") { endSearchEditing() }.fixedSize().frame(minWidth: 64, minHeight: 44)
-                    .accessibilityIdentifier("showInventory.keyboardDone")
-            }
-        }
-        .sheet(isPresented: $showingTransaction) {
-            ShowTransactionForm(store: store, initialQuantities: transactionQuantities, confirmingSelection: true,
-                                onSelectionChanged: { transactionQuantities = $0 }) {
-                transactionQuantities.removeAll(); selectingTransaction = false
-            }
-        }
-        .onAppear {
-            visible = true; seedInventory()
-            DiagnosticLog.shared.activity(.screen, screen: .inventory, state: activityState)
-        }
-        .onChange(of: activityState) { _, state in DiagnosticLog.shared.activity(.state, screen: .inventory, state: state) }
-        .onDisappear { visible = false; DiagnosticLog.shared.activity(.exit, screen: .inventory) }
     }
 
     private var inventorySummary: some View {
@@ -364,6 +397,18 @@ private struct ShowHomeRouteCard: View {
             .disabled(!store.isLoaded || store.isSaving || store.eligibleActiveShow == nil ||
                       (selectingTransaction && !selectionIsAvailable))
             .accessibilityIdentifier("showInventory.recordTransaction")
+            if !selectingTransaction {
+                Button {
+                    endSearchEditing()
+                    confirmingRescan = true
+                } label: {
+                    Label("Clear and Rescan", systemImage: "viewfinder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!store.isLoaded || store.isSaving || isPrinting || showingTransaction)
+                .accessibilityIdentifier("showInventory.clearAndRescan")
+            }
             if !store.isLoaded {
                 Text("Load your show data to record transactions.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -427,9 +472,67 @@ private struct ShowHomeRouteCard: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func startRescan() {
+        guard store.isLoaded, !store.isSaving, !showingTransaction else { return }
+        do {
+            guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
+            let preferred = selectedInventoryGame.isEmpty ? defaultGame : selectedInventoryGame
+            let game = TCGGameRegistry.scannerKey(for: preferred) == nil ? "Pokémon" : preferred
+            rescan = try ShowInventoryRescanDraft(game: game, store: store)
+        } catch { rescanError = showViewError(error) }
+    }
+
+    private func cleanRescanLabels() {
+        guard rescanSaved, let id = store.lastInventoryRescanID else { return }
+        rescanSaved = false
+        do { try labelQueue.discardStaleInventoryLabels(currentRescanID: id) }
+        catch {
+            rescanError = "Stock was saved. Outdated inventory labels are blocked from printing. Open the print queue to review them."
+        }
+    }
+
     private func seedInventory() {
         do { try ShowInventoryBridge.seedFromImportedList(context: context, store: store); seedError = nil }
         catch { seedError = showViewError(error) }
+    }
+}
+
+/// The regular scanner saves and edits its rows in this disposable context.
+@MainActor final class ShowInventoryRescanDraft: Identifiable {
+    nonisolated let id = UUID()
+    let container: ModelContainer
+    let batch: ScanBatchDraft
+    let originalInventory: [ShowInventoryItem]
+    let originalRescanID: UUID?
+
+    init(game: String, store: ShowBudgetStore) throws {
+        let schema = Schema(versionedSchema: ScannerSchemaV4.self)
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        container = try ModelContainer(for: schema, configurations: [config])
+        batch = try SessionService.prepareDraft(game: game, rememberGame: false)
+        originalInventory = store.inventory
+        originalRescanID = store.lastInventoryRescanID
+    }
+
+    func rows() throws -> [ShowIncomingCard] {
+        try batch.list.orderedCards.map {
+            ShowIncomingCard(id: $0.id, card: try JSONDecoder().decode(CardCandidate.self, from: $0.data),
+                quantity: $0.quantity)
+        }
+    }
+}
+
+@MainActor private struct ShowInventoryRescanScanner: View {
+    let draft: ShowInventoryRescanDraft
+    let onFinish: ([ShowIncomingCard]) throws -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch,
+                purpose: .inventoryRescan, onFinishRescan: { try onFinish(draft.rows()) })
+        }
+        .modelContainer(draft.container)
+        .interactiveDismissDisabled()
     }
 }
 

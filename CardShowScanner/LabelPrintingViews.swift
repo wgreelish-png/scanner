@@ -433,6 +433,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [InventoryLabelStep]
     @State private var search = ""
+    @State private var inventoryRescanID = ShowBudgetStore.shared.lastInventoryRescanID
     @State private var selectedIDs: Set<UUID>
     @State private var draftState: InventoryLabelFlowDrafts
     @State private var style: InventoryLabelStyle = .priceOnly
@@ -522,6 +523,9 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private var labelCount: Int { printableDrafts.reduce(0) { $0 + $1.copies } }
     private var bulkCount: Int { printableDrafts.filter(\.isBulk).reduce(0) { $0 + $1.copies } }
     private var validation: String? {
+        guard inventoryRescanID == ShowBudgetStore.shared.lastInventoryRescanID else {
+            return "Local stock was rescanned. Reopen Price Tags to select cards from current stock."
+        }
         guard !drafts.isEmpty else { return "Select at least one card." }
         guard approvals.isLoaded else { return approvals.error ?? "Reload saved label data before continuing." }
         if let draft = drafts.first(where: { !$0.isBulk && !$0.isBlankPrice && $0.tag == nil }) {
@@ -1171,7 +1175,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 } else { raster = try metrics.measure(.render) { try InventoryLabelRenderer.renderRaster(draft) } }
                 for copy in 1...draft.copies {
                     entries.append(try LabelQueueEntry(draft: draft, raster: raster, copyNumber: copy,
-                        pricingRevisionID: draft.isBlankPrice ? nil : approvals.record(for: draft.id)?.priceRevisionID))
+                        pricingRevisionID: draft.isBlankPrice ? nil : approvals.record(for: draft.id)?.priceRevisionID,
+                        inventoryRescanID: inventoryRescanID))
                     if reused || copy > 1 { metrics.reusedRaster() }
                 }
             }

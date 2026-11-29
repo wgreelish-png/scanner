@@ -46,8 +46,13 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     /// New write-in labels contain no printed price. Missing/false preserves
     /// the price and exact artwork of legacy zero-dollar queue snapshots.
     let blankPrice: Bool?
+    let inventoryRescanID: UUID?
     var state: LabelQueueState
     var lastIssue: LabelPrinterIssue?
+
+    func isStaleInventoryLabel(currentRescanID: UUID?) -> Bool {
+        source != .custom && inventoryRescanID != currentRescanID
+    }
 
     var priceText: String {
         if blankPrice == true { return InventoryLabelDraft.blankPriceDescription }
@@ -60,7 +65,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         return isDeal ? .twoForOne : .individual(priceCents)
     }
 
-    init(draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int, pricingRevisionID: UUID? = nil) throws {
+    init(draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int, pricingRevisionID: UUID? = nil,
+         inventoryRescanID: UUID? = nil) throws {
         try draft.validate()
         try raster.validate()
         guard draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
@@ -79,6 +85,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.customBulk = nil
         self.inventoryBulk = draft.isBulk ? true : nil
         self.blankPrice = draft.isBlankPrice ? true : nil
+        self.inventoryRescanID = inventoryRescanID
         self.state = .pending
         self.lastIssue = nil
         try validate()
@@ -99,6 +106,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.customBulk = isBulk ? true : nil
         self.inventoryBulk = nil
         self.blankPrice = !isBulk && customPriceCents == 0 ? true : nil
+        self.inventoryRescanID = nil
         self.state = .pending
         self.lastIssue = nil
         try validate()
@@ -175,7 +183,12 @@ private struct LabelQueueFile: Codable {
     static let shared = LabelPrintQueue(onChanged: { entries in
         do { try TagApprovalStore.shared.observeCompletedQueue(entries) }
         catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
-    }, approvalIssue: { TagPricingContext.printingIssue(for: $0) })
+    }, approvalIssue: { entry in
+        if entry.isStaleInventoryLabel(currentRescanID: ShowBudgetStore.shared.lastInventoryRescanID) {
+            return "Local stock was rescanned. Prepare a new label from inventory."
+        }
+        return TagPricingContext.printingIssue(for: entry)
+    })
     static let maximumLabels = 250
     static let maximumBytes = 8 * 1_024 * 1_024
     private static let maximumContinuousGroup = 8
@@ -646,6 +659,12 @@ private struct LabelQueueFile: Codable {
         }
         try commit(entries.filter { !ids.contains($0.id) })
         DiagnosticLog.shared.record("label.queue_cleanup", ["source": "custom", "quantity": String(ids.count)])
+    }
+
+    func discardStaleInventoryLabels(currentRescanID: UUID) throws {
+        try requireWritable()
+        let next = entries.filter { $0.state == .completed || !$0.isStaleInventoryLabel(currentRescanID: currentRescanID) }
+        if next.count != entries.count { try commit(next) }
     }
 
     func clear() throws {
