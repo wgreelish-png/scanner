@@ -1,6 +1,8 @@
 import SwiftUI
 import SwiftData
 
+enum ShowInventorySourceEntry { case sources, scanner, pendingList }
+
 /// Choose a local physical count or a TCGTracking snapshot as the source for show stock.
 @MainActor struct CardShowInventoryView: View {
     @Environment(\.modelContext) private var context
@@ -17,20 +19,27 @@ import SwiftData
     @AppStorage("defaultGame") private var defaultGame = "Pokémon"
     @State private var confirmingRescan = false
     @State private var rescan: ShowInventoryScanDraft?
+    @State private var previousSourceRows: [ShowIncomingCard] = []
+    @State private var previousSourcePrices: [UUID: StickerPrice] = [:]
     @State private var completedReplacement = false
     @State private var hasPendingScan = false
     @State private var pendingScanMode: ShowInventoryScanDraft.Mode?
+    @State private var pendingPriceTagPreference: Bool?
+    @State private var pendingList: ShowInventoryPendingScanPreview?
+    @State private var savedSources: [ShowInventoryScanSource] = []
+    @State private var viewedList: SourceListSelection?
+    @State private var continueAfterPreview: SourceListSelection?
     @State private var confirmingDiscard = false
     @State private var handledScannerShortcut = false
     private let initialGame: String?
-    private let openScannerOnAppear: Bool
+    private let entry: ShowInventorySourceEntry
     @State private var importMode: ShowInventoryImportMode = .merge
     @State private var confirmingReplace = false
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
-         initialGame: String? = nil, openScannerOnAppear: Bool = false) {
+         initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources) {
         self.initialGame = initialGame
-        self.openScannerOnAppear = openScannerOnAppear
+        self.entry = entry
         _model = State(initialValue: CardShowInventoryModel(provider: provider, workingStore: workingStore))
     }
 
@@ -43,8 +52,44 @@ import SwiftData
         model.workingStore.isLoaded && !model.workingStore.isSaving && !model.isRefreshing && !isPrinting
     }
 
+    private struct SourceListSelection: Identifiable {
+        let id: UUID
+        let title: String
+        let saved: ShowInventoryScanSource?
+        let pending: ShowInventoryPendingScanPreview?
+    }
+
+    @ViewBuilder private var scanLists: some View {
+        if pendingList != nil || !savedSources.isEmpty {
+            Section("Scan lists") {
+                if let pendingList {
+                    Button { showPendingList(pendingList) } label: {
+                        LabeledContent(pendingList.name, value: "\(pendingList.newQuantity.formatted()) pending")
+                    }
+                    .accessibilityIdentifier("cardShowInventory.pendingList")
+                }
+                ForEach(savedSources.filter { $0.id != pendingList?.sourceID }) { source in
+                    Button {
+                        viewedList = SourceListSelection(id: source.id, title: source.name, saved: source, pending: nil)
+                    } label: {
+                        LabeledContent {
+                            Text("\(source.quantity.formatted()) scanned")
+                        } label: {
+                            Text(source.name)
+                            if source.isRecoveredCount {
+                                Text(source.recordedAt.formatted(date: .abbreviated, time: .shortened))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("cardShowInventory.scanSource." + source.id.uuidString)
+                }
+            }
+        }
+    }
+
     private var sourceList: some View {
         List {
+            scanLists
             Section("Scan your show stock") {
                 if hasPendingScan {
                     switch pendingScanMode {
@@ -61,18 +106,19 @@ import SwiftData
                     Button {
                         openScan(mode: .add)
                     } label: {
-                        Label("Scan More Cards", systemImage: "plus.viewfinder")
+                        Label(savedSources.isEmpty ? "Scan More Cards" : "Start New Scan List", systemImage: "plus.viewfinder")
                     }
                     .disabled(!canRescan)
                     .accessibilityIdentifier("cardShowInventory.scanMore")
-                    Toggle("Read price tags during rescan", isOn: $checkPriceTags)
-                        .accessibilityIdentifier("cardShowInventory.checkPriceTags")
                 }
-                if model.workingStore.book.rescanTagReport != nil {
+                Toggle("Read printed price tags", isOn: priceTagPreference)
+                    .accessibilityIdentifier("cardShowInventory.checkPriceTags")
+                if model.workingStore.hasInventoryTagResults {
                     NavigationLink {
                         RescanTagResultsView(store: model.workingStore, paperPreferences: .shared)
                     } label: {
-                        Label("Latest Rescan Tags", systemImage: "tag")
+                        Label(model.workingStore.book.rescanTagReport == nil ? "Scanned Price Tags" : "Latest Rescan Tags",
+                              systemImage: "tag")
                     }
                     .accessibilityIdentifier("cardShowInventory.rescanTags")
                 }
@@ -165,11 +211,12 @@ import SwiftData
             Button("Keep Scanning Later", role: .cancel) {}
         } message: { Text("This deletes the unfinished count. Cards already in show inventory are kept.") }
         .failureAlert($actionError)
+        .sheet(item: $viewedList, onDismiss: sourceListClosed) { selection in
+            scanListDetail(selection)
+        }
         .fullScreenCover(item: $rescan, onDismiss: finishRescan) { draft in
-            ShowInventoryScanScreen(draft: draft) {
-                guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
-                try draft.finish(in: model.workingStore)
-                completedReplacement = draft.mode == .replace
+            ShowInventoryScanScreen(draft: draft, previousSourceRows: previousSourceRows, previousSourcePrices: previousSourcePrices) {
+                try commitScan(draft)
             }
         }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: {
@@ -229,36 +276,115 @@ import SwiftData
 
     private func refreshPendingScan() {
         guard rescan == nil else { return }
+        savedSources = model.workingStore.scanSources
         hasPendingScan = ShowInventoryScanDraft.hasSavedDraft(store: model.workingStore)
+        pendingList = nil
+        if hasPendingScan {
+            do {
+                pendingList = try ShowInventoryScanDraft.savedPreview(store: model.workingStore)
+                hasPendingScan = pendingList != nil
+            }
+            catch { actionError = error.localizedDescription }
+        }
         pendingScanMode = hasPendingScan ? ShowInventoryScanDraft.savedMode(store: model.workingStore) : nil
+        pendingPriceTagPreference = hasPendingScan ? ShowInventoryScanDraft.savedPriceTagPreference(store: model.workingStore) : nil
+    }
+
+    private var priceTagPreference: Binding<Bool> {
+        Binding(get: { pendingPriceTagPreference ?? checkPriceTags }, set: { enabled in
+            if hasPendingScan {
+                do {
+                    try ShowInventoryScanDraft.setSavedPriceTagPreference(enabled, store: model.workingStore)
+                    pendingPriceTagPreference = enabled
+                } catch {
+                    actionError = error.localizedDescription
+                    return
+                }
+            }
+            checkPriceTags = enabled
+        })
     }
 
     private func activateSource() {
         let active = visible && scenePhase == .active && !showingConnection && rescan == nil
         model.setActive(active)
-        if active && openScannerOnAppear && !handledScannerShortcut {
+        if active && !handledScannerShortcut {
             handledScannerShortcut = true
-            openScan(mode: .add)
+            switch entry {
+            case .scanner: openScan(mode: .add, continuing: hasPendingScan ? nil : savedSources.first)
+            case .pendingList:
+                if let pendingList { showPendingList(pendingList) }
+            case .sources: break
+            }
         }
     }
 
-    private func openScan(mode: ShowInventoryScanDraft.Mode) {
+    private func showPendingList(_ pending: ShowInventoryPendingScanPreview) {
+        viewedList = SourceListSelection(id: pending.sourceID, title: pending.name,
+            saved: savedSources.first { $0.id == pending.sourceID }, pending: pending)
+    }
+
+    private func scanListDetail(_ selection: SourceListSelection) -> some View {
+        let stock = model.workingStore
+        let savedRows = selection.saved.map { stock.scanSourceRows(for: $0.id) } ?? []
+        let tags = stock.scanSourcePrices(for: selection.id).merging(selection.pending?.printedTags ?? [:]) { _, pending in pending }
+        return ShowInventoryScanSourceView(title: selection.title, savedRows: savedRows, pendingRows: selection.pending?.rows ?? [],
+            printedTags: tags, pendingMode: selection.pending?.mode,
+            canContinue: canRescan && (!hasPendingScan || selection.pending != nil), onContinue: {
+                continueAfterPreview = selection
+                viewedList = nil
+            }, onFinish: {
+                guard let pending = selection.pending,
+                      let draft = try ShowInventoryScanDraft.restore(store: stock, legacyAdditivePriceTagPreference: checkPriceTags),
+                      draft.id == pending.draftID, try draft.rows() == pending.rows else {
+                    throw ShowInventoryRescanFailure.draftUnavailable
+                }
+                try commitScan(draft)
+                viewedList = nil
+            })
+    }
+
+    private func sourceListClosed() {
+        if let next = continueAfterPreview {
+            continueAfterPreview = nil
+            openScan(mode: .add, continuing: next.saved, expectedDraftID: next.pending?.draftID)
+        } else {
+            finishRescan()
+        }
+    }
+
+    private func openScan(mode: ShowInventoryScanDraft.Mode, continuing source: ShowInventoryScanSource? = nil,
+                          expectedDraftID: UUID? = nil) {
         guard canRescan else { return }
-        let selected = initialGame ?? InventoryGamePreferences.shared.selectedGame
+        let selected = source?.game ?? initialGame ?? InventoryGamePreferences.shared.selectedGame
         let preferred = selected.isEmpty ? defaultGame : selected
         let game = TCGGameRegistry.scannerKey(for: preferred) == nil ? "Pokémon" : preferred
         do {
-            if let saved = try ShowInventoryScanDraft.restore(store: model.workingStore) {
-                rescan = saved
+            let draft: ShowInventoryScanDraft
+            if let saved = try ShowInventoryScanDraft.restore(store: model.workingStore, legacyAdditivePriceTagPreference: checkPriceTags) {
+                guard expectedDraftID == nil || saved.id == expectedDraftID,
+                      source == nil || saved.batch.list.id == source?.id else { throw ShowInventoryRescanFailure.draftExists }
+                draft = saved
             } else {
-                rescan = try ShowInventoryScanDraft.start(game: game, store: model.workingStore,
-                    checkPriceTags: mode == .replace && checkPriceTags, mode: mode)
+                guard expectedDraftID == nil else { throw ShowInventoryRescanFailure.draftUnavailable }
+                draft = try ShowInventoryScanDraft.start(game: game, store: model.workingStore,
+                    checkPriceTags: checkPriceTags, mode: mode, continuing: source)
             }
+            previousSourceRows = draft.continuedSourceID.map { model.workingStore.scanSourceRows(for: $0) } ?? []
+            previousSourcePrices = draft.continuedSourceID.map { model.workingStore.scanSourcePrices(for: $0) } ?? [:]
+            rescan = draft
             model.setActive(false)
         } catch {
             refreshPendingScan()
             actionError = error.localizedDescription
         }
+    }
+
+    private func commitScan(_ draft: ShowInventoryScanDraft) throws {
+        guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
+        guard !model.isRefreshing else { throw ShowBudgetStoreFailure.saving }
+        try draft.finish(in: model.workingStore)
+        completedReplacement = draft.mode == .replace
     }
 
     private func finishRescan() {
@@ -272,7 +398,7 @@ import SwiftData
                 return
             }
         }
-        if openScannerOnAppear { dismiss() }
+        if entry != .sources { dismiss() }
     }
 
     private func requestRefresh() {
@@ -297,14 +423,26 @@ import SwiftData
 
 @MainActor private struct ShowInventoryScanScreen: View {
     let draft: ShowInventoryScanDraft
+    let previousSourceRows: [ShowIncomingCard]
+    let previousSourcePrices: [UUID: StickerPrice]
     let onFinish: () throws -> Void
+
+    private var fixtureModel: ScannerViewModel? {
+        #if DEBUG
+        ShowTransactionFixtureScreen.inventorySourceScannerModel(draft: draft)
+        #else
+        nil
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
-            ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch,
+            ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch, model: fixtureModel,
                 purpose: draft.mode == .replace ? .inventoryRescan : .inventoryAddition, onFinishRescan: onFinish,
-                rescanTagCheck: draft.checkPriceTags ? draft : nil, onSaveAndClose: { try draft.pause() },
-                onBackgroundSave: { try draft.persistPendingChanges() })
+                rescanTagCheck: draft, onSaveAndClose: { try draft.pause() },
+                onBackgroundSave: { try draft.persistPendingChanges() }, previousSourceRows: previousSourceRows,
+                previousSourcePrices: previousSourcePrices)
+                .environment(\.modelContext, draft.container.mainContext)
         }
         .modelContainer(draft.container)
         .interactiveDismissDisabled()

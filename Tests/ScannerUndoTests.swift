@@ -66,6 +66,62 @@ import SwiftData
         XCTAssertEqual(session.unpricedQuantity, 0); XCTAssertEqual(list.unpricedQuantity, 0)
     }
 
+    func testSwipingOneMultiCopyRowKeepsHistoricalOfferAndRollsBackFailedSave() throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let first = try add(card("priced", price: 3), session: session, list: list, context: context)
+        let second = try add(card("unpriced", price: nil), session: session, list: list, context: context)
+        let multiple = try XCTUnwrap(list.cards.first { $0.id == first.inventoryID })
+        multiple.quantity = 4
+        try SessionService.saveOffer(session, list: list, context: context)
+        let offer = session.savedOffersData
+        XCTAssertThrowsError(try SessionService.removeScannedRow(multiple, from: list, session: session, context: context,
+            save: { _ in throw InjectedFailure.saveRefused }))
+        XCTAssertEqual(list.quantity, 5)
+        XCTAssertEqual(session.addedQuantity, 2)
+        XCTAssertEqual(multiple.list?.id, list.id)
+        try SessionService.removeScannedRow(multiple, from: list, session: session, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.id), [second.inventoryID])
+        XCTAssertEqual(session.addedQuantity, 1)
+        XCTAssertEqual(session.unpricedQuantity, 1)
+        XCTAssertEqual(session.knownValue, 0)
+        XCTAssertEqual(session.savedOffersData, offer)
+    }
+
+    func testSwipeKeepsOwnedInventoryRowsAndAllowsRemovingAnUnpostedRow() throws {
+        let container = try store(), context = container.mainContext
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let (session, list) = try batch(context)
+        let first = try add(card("owned", price: 2), session: session, list: list, context: context)
+        let owned = try XCTUnwrap(list.cards.first { $0.id == first.inventoryID })
+        _ = try ShowOwnedInventoryListService.add(list, context: context, store: ledger)
+        try add(card("new", price: 1), session: session, list: list, context: context)
+        let extra = try XCTUnwrap(list.orderedCards.last)
+        XCTAssertThrowsError(try SessionService.removeScannedRow(owned, from: list, session: session, context: context, store: ledger))
+        XCTAssertEqual(list.quantity, 2)
+        try SessionService.removeScannedRow(extra, from: list, session: session, context: context, store: ledger)
+        XCTAssertEqual(list.orderedCards.map(\.id), [first.inventoryID])
+        XCTAssertEqual(ledger.inventory.map(\.quantity), [1])
+    }
+
+    func testRemovingScanFromContinuedPersonalListKeepsPreSessionCardsOutOfBatchTotals() throws {
+        let container = try store(), context = container.mainContext
+        let list = CardList(name: "Existing list")
+        context.insert(list)
+        try CardListService.add(card("older", price: 9), to: list, context: context)
+        let original = try XCTUnwrap(list.cards.first)
+        original.addedAt = .distantPast
+        let originalID = original.id
+        try context.save()
+        let session = try SessionService.continueList(list, game: "Pokémon", context: context)
+        try add(card("new", price: 4), session: session, list: list, context: context)
+        try SessionService.removeScannedRow(XCTUnwrap(list.orderedCards.last), from: list, session: session, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.id), [originalID])
+        XCTAssertEqual(list.knownValue, 9)
+        XCTAssertEqual(session.addedQuantity, 0)
+        XCTAssertEqual(session.knownValue, 0)
+    }
+
     func testUndoUnpricedRowRestoresOnlyUnpricedCounter() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)

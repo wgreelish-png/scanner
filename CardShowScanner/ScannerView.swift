@@ -76,6 +76,9 @@ struct StockCountPricing: MarketPricing {
     private let onFinishRescan: (() throws -> Void)?
     private let onSaveAndClose: (() throws -> Void)?
     private let onBackgroundSave: (() throws -> Void)?
+    private let previousSourceRows: [ShowIncomingCard]
+    private let previousSourcePrices: [UUID: StickerPrice]
+    private let previousSourceQuantity: Int
     private let rescanTagCheck: ShowInventoryScanDraft?
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -105,14 +108,18 @@ struct StockCountPricing: MarketPricing {
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
          purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil,
          rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
-         onBackgroundSave: (() throws -> Void)? = nil) {
+         onBackgroundSave: (() throws -> Void)? = nil,
+         previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:]) {
         self.session = session; self.list = list; self.draft = draft
         let purpose: ScannerPurpose = LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true ? .leftoverStock : purpose
         self.purpose = purpose
         self.onFinishRescan = onFinishRescan
         self.onSaveAndClose = onSaveAndClose
         self.onBackgroundSave = onBackgroundSave
-        self.rescanTagCheck = purpose == .inventoryRescan ? rescanTagCheck : nil
+        self.previousSourceRows = previousSourceRows
+        self.previousSourcePrices = previousSourcePrices
+        self.previousSourceQuantity = previousSourceRows.reduce(0) { $0 + $1.quantity }
+        self.rescanTagCheck = purpose.updatesShowInventory ? rescanTagCheck : nil
         _game = State(initialValue: session.game ?? "Pokémon")
         let scannerModel = model ?? (purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel())
         _model = State(initialValue: scannerModel)
@@ -403,7 +410,7 @@ struct StockCountPricing: MarketPricing {
     }
 
     private var cameraFooter: some View {
-        let totals = OfferCalculator.calculate(list.cards.map(\.offerLine), rates: session.rates)
+        let totals = purpose == .standard ? OfferCalculator.calculate(list.cards.map(\.offerLine), rates: session.rates) : nil
         return VStack(spacing: detailsCollapsed ? 6 : 10) {
             if textRecognitionEnabled, let live = model.liveProvider {
                 ScannerTextRecognitionControls(provider: live,
@@ -418,12 +425,10 @@ struct StockCountPricing: MarketPricing {
             }
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(purpose != .standard ? "\(list.quantity) cards counted" : totals.quantity > 0 && totals.unpricedQuantity == totals.quantity
-                         ? "\(totals.quantity) cards • unpriced"
-                         : "\(totals.quantity) cards • \(totals.market.money) \(totals.unpricedQuantity > 0 ? "known" : "market")")
+                    Text(scannerTotal(totals))
                         .font(.subheadline.bold())
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("scanner.totals")
-                    if purpose == .standard && totals.unpricedQuantity > 0 {
+                    if let totals, totals.unpricedQuantity > 0 {
                         Text(totals.unpricedQuantity == totals.quantity ? "Market prices unavailable" : "\(totals.unpricedQuantity) unpriced • partial total")
                             .font(.caption).foregroundStyle(.orange)
                             .accessibilityIdentifier("scanner.unpriced")
@@ -441,7 +446,8 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityIdentifier("scanner.detailsToggle")
             }
             if !detailsCollapsed {
-                ScannerRecentCards(list: list, onSelect: openRecentCard, rescanTagCheck: rescanTagCheck)
+                ScannerRecentCards(list: list, onSelect: openRecentCard, onDelete: deleteRecentCard,
+                    rescanTagCheck: rescanTagCheck, previousRows: previousSourceRows, previousPrices: previousSourcePrices)
                     .disabled(model.selectionInProgress || model.saving || model.selected != nil || !session.isActive)
                     .layoutPriority(-1)
             }
@@ -452,15 +458,29 @@ struct StockCountPricing: MarketPricing {
             .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
     }
 
+    private func scannerTotal(_ totals: OfferTotals?) -> String {
+        if !previousSourceRows.isEmpty {
+            let pending = list.quantity
+            let total = previousSourceQuantity + pending
+            return "\(total.formatted()) \(total == 1 ? "card" : "cards") in this source · \(pending.formatted()) waiting to add"
+        }
+        guard let totals else { return "\(list.quantity) cards counted" }
+        if totals.quantity > 0 && totals.unpricedQuantity == totals.quantity { return "\(totals.quantity) cards • unpriced" }
+        return "\(totals.quantity) cards • \(totals.market.money) \(totals.unpricedQuantity > 0 ? "known" : "market")"
+    }
+
     @ViewBuilder private var rescanTagStatus: some View {
-        if let rescanTagCheck {
-            if detailsCollapsed, let latest = list.orderedCards.last {
-                ScannerPriceTagFeedback(item: latest, draft: rescanTagCheck, includesCardName: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text("Include the whole holder in the frame to check its price tag.")
-                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
-            }
+        if let rescanTagCheck, detailsCollapsed, let latest = list.orderedCards.last,
+           rescanTagCheck.checkPriceTags || rescanTagCheck.hasRecordedTag(for: latest.id) {
+            ScannerPriceTagFeedback(item: latest, draft: rescanTagCheck, includesCardName: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if detailsCollapsed, list.cards.isEmpty, let latest = previousSourceRows.last,
+                  let price = previousSourcePrices[latest.id] {
+            Text("\(latest.card.name) · Tag read \(price.displayText)")
+                .font(.caption.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+        } else if rescanTagCheck?.checkPriceTags == true {
+            Text("Include the whole holder in the frame to check its price tag.")
+                .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryRescan {
             Text("Local stock stays in place until you finish.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
@@ -724,6 +744,15 @@ struct StockCountPricing: MarketPricing {
         DiagnosticLog.shared.activity(.action, screen: .scanner, action: .openCard, state: activityState)
         selectedRecentCard = item
     }
+    private func deleteRecentCard(_ item: InventoryCard) {
+        guard session.isActive, model.selected == nil, !model.selectionInProgress, !model.saving,
+              selectedRecentCard == nil, !showingManualSearch, !pendingManualSearchFromReview else { return }
+        DiagnosticLog.shared.activity(.action, screen: .scanner, action: .removeCard, state: activityState)
+        let rowID = item.id
+        if model.deleteScannedRow(item, session: draft?.session ?? session, list: draft?.list ?? list, context: context) {
+            rescanTagCheck?.forgetTag(for: rowID)
+        }
+    }
     private func finishRecentCard() {
         if visible { DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState) }
         startIfReady()
@@ -752,14 +781,14 @@ struct StockCountPricing: MarketPricing {
         guard !model.paused else { return }
         model.liveProvider?.setCaptureMode(captureMode)
         model.liveProvider?.setTextRecognitionEnabled(textRecognitionEnabled)
-        if let rescanTagCheck {
+        if let rescanTagCheck, rescanTagCheck.checkPriceTags {
             model.onPriceTagCapture = { [weak rescanTagCheck] id, image in
                 rescanTagCheck?.readTag(for: id, image: image)
             }
         } else {
             model.onPriceTagCapture = nil
         }
-        model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck != nil)
+        model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck?.checkPriceTags == true)
         model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft)
     }
 
@@ -786,7 +815,10 @@ private struct ScannerCompactCameraStatus: View {
 private struct ScannerRecentCards: View {
     let list: CardList
     let onSelect: (InventoryCard) -> Void
+    let onDelete: (InventoryCard) -> Void
     let rescanTagCheck: ShowInventoryScanDraft?
+    let previousRows: [ShowIncomingCard]
+    let previousPrices: [UUID: StickerPrice]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -797,36 +829,81 @@ private struct ScannerRecentCards: View {
                 Spacer()
                 Text("Newest first").font(.caption2)
             }.foregroundStyle(.white.opacity(0.8))
-            if cards.isEmpty {
+            if cards.isEmpty && previousRows.isEmpty {
                 Text("Cards you add appear here. Tap a card to review or edit it.")
                     .font(.caption).foregroundStyle(.white.opacity(0.8))
                     .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                     .accessibilityIdentifier("scanner.recentCards.empty")
             } else {
                 ScrollViewReader { reader in
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(cards) { item in
-                                Button { onSelect(item) } label: {
-                                    ScannerRecentCardRow(item: item, newest: item.id == cards.first?.id,
-                                        rescanTagCheck: rescanTagCheck)
-                                }.buttonStyle(.plain).id(item.id)
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityHint("Review or edit this scanned card.")
-                                    .accessibilityIdentifier("scanner.recentCard." + item.id.uuidString)
-                                if item.id != cards.last?.id { Divider().overlay(.white.opacity(0.15)) }
+                    List {
+                        if previousRows.isEmpty {
+                            pendingRows(cards)
+                        } else {
+                            if !cards.isEmpty {
+                                Section { pendingRows(cards) } header: { sectionTitle("Waiting to add") }
                             }
+                            Section {
+                                ForEach(previousRows.reversed()) { row in previousRow(row) }
+                            } header: { sectionTitle("Previously added") }
                         }
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .contentMargins(.vertical, 0, for: .scrollContent)
                     .onChange(of: cards.first?.id) { _, id in
                         if let id { reader.scrollTo(id, anchor: .top) }
                     }
                 }
-                .frame(minHeight: 0, maxHeight: dynamicTypeSize.isAccessibilitySize ? 220 : 190)
+                .frame(maxHeight: dynamicTypeSize.isAccessibilitySize ? 220 :
+                    min(190, 68 * CGFloat(cards.count + previousRows.count) + (previousRows.isEmpty ? 0 : 32)))
                 .layoutPriority(-1)
                 .accessibilityIdentifier("scanner.recentCards")
             }
         }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.caption.weight(.semibold)).foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4).background(.black.opacity(0.8))
+            .textCase(nil).listRowInsets(EdgeInsets())
+    }
+
+    private func pendingRows(_ cards: [InventoryCard]) -> some View {
+        ForEach(cards) { item in
+            Button { onSelect(item) } label: {
+                ScannerRecentCardRow(item: item, newest: item.id == cards.first?.id, rescanTagCheck: rescanTagCheck)
+            }.buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Review or edit this scanned card.")
+                .accessibilityIdentifier("scanner.recentCard." + item.id.uuidString)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Delete", systemImage: "trash", role: .destructive) { onDelete(item) }
+                        .accessibilityLabel("Delete " + item.snapshot.name)
+                        .accessibilityIdentifier("scanner.deleteRecentCard." + item.id.uuidString)
+                }
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                .listRowSeparatorTint(.white.opacity(0.15))
+                .id(item.id)
+        }
+    }
+
+    private func previousRow(_ row: ShowIncomingCard) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(row.card.name).font(.subheadline.weight(.semibold))
+            Text([row.card.set, row.card.number, row.card.identity.printing, row.card.identity.condition, row.card.identity.language]
+                .filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption2)
+            Text("Qty \(row.quantity.formatted())").font(.caption2)
+            if let price = previousPrices[row.id] {
+                Text(row.quantity == 1 ? "Tag read \(price.displayText)" : "First copy’s tag read \(price.displayText)")
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .accessibilityElement(children: .combine).accessibilityIdentifier("scanner.previousSourceRow." + row.id.uuidString)
+        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        .listRowSeparatorTint(.white.opacity(0.15))
     }
 }
 
@@ -849,11 +926,16 @@ private struct ScannerRecentCardRow: View {
                     .font(.caption2).lineLimit(1).foregroundStyle(.white.opacity(0.75))
                 Text("\(card.identity.printing) • \(card.identity.condition) • Qty \(item.quantity)")
                     .font(.caption2).lineLimit(1).foregroundStyle(.white.opacity(0.75))
-                if let rescanTagCheck {
+                if let rescanTagCheck, rescanTagCheck.checkPriceTags || rescanTagCheck.hasRecordedTag(for: item.id) {
                     ScannerPriceTagFeedback(item: item, draft: rescanTagCheck)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Text(card.marketPrice?.money ?? "Unpriced").font(.subheadline.weight(.semibold)).monospacedDigit()
+            VStack(alignment: .trailing, spacing: 2) {
+                if rescanTagCheck != nil {
+                    Text("Market").font(.caption2).foregroundStyle(.white.opacity(0.75))
+                }
+                Text(card.marketPrice?.money ?? "Unpriced").font(.subheadline.weight(.semibold)).monospacedDigit()
+            }
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.white.opacity(0.65))
         }.frame(minHeight: 68).contentShape(Rectangle())
     }
@@ -867,15 +949,21 @@ private struct ScannerRecentCardRow: View {
     private var message: String {
         switch draft.tagReading(for: item.id) {
         case let .detected(tag)?:
-            return item.quantity > 1 ? "First copy’s tag reads \(tag.displayText)" : "Tag reads \(tag.displayText)"
-        case .uncertain?: return item.quantity > 1 ? "Check tags" : "Check tag"
+            let price = item.quantity > 1 ? "First copy’s tag reads \(tag.displayText)" : "Tag reads \(tag.displayText)"
+            switch ShowMarketStickerRead(reading: .detected(tag), marketPrice: item.snapshot.marketPrice)?.disposition {
+            case .keep: return price + " · Keep tag"
+            case .replace: return price + " · Replace tag"
+            case .review, nil: return price + " · Check market price"
+            }
+        case .uncertain?:
+            return draft.hasRecordedTag(for: item.id) ? "Check printed tag" : "No printed price recorded"
         case nil: return item.quantity > 1 ? "Reading first copy’s tag…" : "Reading tag…"
         }
     }
 
     var body: some View {
         Text(includesCardName ? "\(item.snapshot.name) · \(message)" : message)
-            .font(.caption)
+            .font(.caption.weight(.semibold))
             .accessibilityIdentifier("scanner.priceTagFeedback." + item.id.uuidString)
     }
 }

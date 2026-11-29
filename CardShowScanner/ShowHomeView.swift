@@ -124,6 +124,7 @@ private struct ShowHomeRouteCard: View {
     @State private var showingTransaction = false
     @State private var selectingTransaction = false
     @State private var hasSavedScan = false
+    @State private var pendingQuantity = 0
     @State private var transactionQuantities: [UUID: Int] = [:]
 
     init(store: ShowBudgetStore = .shared, initialGame: String? = nil) {
@@ -210,7 +211,14 @@ private struct ShowHomeRouteCard: View {
         }
         .onAppear {
             visible = true; seedInventory()
-            hasSavedScan = ShowInventoryScanDraft.hasSavedDraft(store: store)
+            do {
+                let pending = try ShowInventoryScanDraft.savedPreview(store: store)
+                hasSavedScan = pending != nil
+                pendingQuantity = pending?.newQuantity ?? 0
+            } catch {
+                hasSavedScan = ShowInventoryScanDraft.hasSavedDraft(store: store)
+                pendingQuantity = 0
+            }
             DiagnosticLog.shared.activity(.screen, screen: .inventory, state: activityState)
         }
         .onChange(of: activityState) { _, state in DiagnosticLog.shared.activity(.state, screen: .inventory, state: state) }
@@ -218,7 +226,23 @@ private struct ShowHomeRouteCard: View {
     }
 
     private var inventoryList: some View {
-        List {
+        let approvals = TagApprovalStore.shared
+        let observations = store.inventoryTagResults
+        let byLot = Dictionary(uniqueKeysWithValues: observations.map { ($0.row.inventoryID, $0) })
+        let restockedLots = store.restockedLotsAfterTagCheck
+        let printed = approvals.lastScannedReplacementTags(operationIDs: Set(observations.map(\.operationID)),
+            queueEntries: LabelPrintQueue.shared.entries)
+        return List {
+            if hasSavedScan && pendingQuantity > 0 {
+                Section("Unfinished scan") {
+                    NavigationLink {
+                        CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, entry: .pendingList)
+                    } label: {
+                        LabeledContent("View Scan List", value: "\(pendingQuantity.formatted()) pending")
+                    }
+                    .accessibilityIdentifier("showInventory.pendingList")
+                }
+            }
             if !store.isLoaded {
                 Section {
                     Text(store.error ?? "Your saved show data could not be opened.").foregroundStyle(.orange)
@@ -252,14 +276,20 @@ private struct ShowHomeRouteCard: View {
             } else if store.isLoaded {
                 Section {
                     ForEach(filtered) { item in
+                        let scan = byLot[item.id]
+                        let replacement = scan.flatMap { printed[$0.operationID]?[item.id] }
+                        let lastPrinted = InventoryLabelBatch.lastPrintedText(item: item, scan: scan,
+                            replacement: replacement, approval: approvals.record(for: item.id),
+                            wasRestocked: restockedLots.contains(item.id))
                         if selectingTransaction {
-                            transactionSelectionRow(item)
+                            transactionSelectionRow(item, lastPrinted: lastPrinted)
                         } else {
                             NavigationLink {
                                 CardResearchView(card: item.card, initialSection: .market,
                                     context: .showInventory(item.id, store))
                             } label: {
-                                ShowWorkingInventoryRow(item: item)
+                                ShowWorkingInventoryRow(item: item, origin: store.scanSourceName(for: item) ?? item.originTitle,
+                                    lastPrinted: lastPrinted)
                             }.accessibilityIdentifier("showInventory.item." + item.id.uuidString)
                         }
                     }
@@ -359,7 +389,7 @@ private struct ShowHomeRouteCard: View {
         VStack(alignment: .leading, spacing: 6) {
             if !selectingTransaction {
                 NavigationLink {
-                    CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, openScannerOnAppear: true)
+                    CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, entry: .scanner)
                 } label: {
                     Label(hasSavedScan ? "Continue Scanning" : "Scan More Cards", systemImage: "viewfinder")
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -416,7 +446,7 @@ private struct ShowHomeRouteCard: View {
         }
     }
 
-    private func transactionSelectionRow(_ item: ShowInventoryItem) -> some View {
+    private func transactionSelectionRow(_ item: ShowInventoryItem, lastPrinted: String?) -> some View {
         let selected = transactionQuantities[item.id] ?? 0
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -425,7 +455,8 @@ private struct ShowHomeRouteCard: View {
                 DiagnosticLog.shared.activity(.action, screen: .inventory, action: .selectCard, state: activityState)
             } label: {
                 HStack(spacing: 12) {
-                    ShowWorkingInventoryRow(item: item)
+                    ShowWorkingInventoryRow(item: item, origin: store.scanSourceName(for: item) ?? item.originTitle,
+                        lastPrinted: lastPrinted)
                     Image(systemName: selected > 0 ? "checkmark.circle.fill" : "circle")
                         .font(.title2).foregroundStyle(.indigo).accessibilityHidden(true)
                         .contentTransition(.identity)
@@ -464,7 +495,8 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
 
 @MainActor private struct ShowWorkingInventoryRow: View {
     let item: ShowInventoryItem
-    @State private var tagApprovals = TagApprovalStore.shared
+    let origin: String
+    let lastPrinted: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -474,7 +506,7 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
                 Text(showCardSetLabel(item.card)).font(.caption).foregroundStyle(.secondary)
                 Text([item.card.identity.printing, item.card.identity.condition, item.card.identity.language].joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary)
-                Text(item.originTitle)
+                Text(origin)
                     .font(.caption2.weight(.medium)).foregroundStyle(.indigo)
                     .accessibilityIdentifier("showInventory.origin." + item.id.uuidString)
                 HStack {
@@ -483,8 +515,8 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
                     Text("Qty \(item.quantity.formatted())").font(.caption.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(.indigo)
                 }
-                if let tag = tagApprovals.record(for: item.id)?.lastPrintedTag {
-                    Label("Last printed: \(tag.displayText)", systemImage: "tag")
+                if let lastPrinted {
+                    Label("Last printed: \(lastPrinted)", systemImage: "tag")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                         .accessibilityIdentifier("showInventory.lastPrintedTag." + item.id.uuidString)
                 }
@@ -504,6 +536,17 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
     @State private var showingPriceTagsAfterPrinting = false
     private var item: ShowInventoryItem? { store.inventory.first { $0.id == itemID } }
 
+    private func lastPrinted(for item: ShowInventoryItem) -> String? {
+        let scan = store.inventoryTagResults.first { $0.row.inventoryID == item.id }
+        let replacement = scan.flatMap {
+            tagApprovals.lastScannedReplacementTags(operationIDs: [$0.operationID],
+                queueEntries: LabelPrintQueue.shared.entries)[$0.operationID]?[item.id]
+        }
+        return InventoryLabelBatch.lastPrintedText(item: item, scan: scan,
+            replacement: replacement, approval: tagApprovals.record(for: item.id),
+            wasRestocked: store.restockedLotsAfterTagCheck.contains(item.id))
+    }
+
     var body: some View {
         List {
             if let item {
@@ -518,13 +561,14 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
                         }
                     }.padding(.vertical, 5)
                     LabeledContent("Available quantity", value: item.quantity.formatted())
-                    if let tag = tagApprovals.record(for: item.id)?.lastPrintedTag {
-                        LabeledContent("Last printed tag", value: tag.displayText)
+                    if let printed = lastPrinted(for: item) {
+                        LabeledContent("Last printed tag", value: printed)
                             .monospacedDigit().accessibilityIdentifier("inventory.lastPrintedTag")
                     }
                 }
                 Section("Cost & acquisition") {
-                    LabeledContent("Source", value: item.originTitle).accessibilityIdentifier("inventory.origin")
+                    LabeledContent("Source", value: store.scanSourceName(for: item) ?? item.originTitle)
+                        .accessibilityIdentifier("inventory.origin")
                     LabeledContent("Cost of remaining lot", value: item.remainingCostCents.map { ShowBudgetMoney.decimal($0).money } ?? "Cost unknown")
                         .monospacedDigit().accessibilityIdentifier("inventory.cost")
                     Text("Total cost for \(item.quantity.formatted()) remaining \(item.quantity == 1 ? "copy" : "copies") · USD")

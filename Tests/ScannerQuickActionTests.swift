@@ -167,6 +167,37 @@ import SwiftData
         XCTAssertTrue(model.canUndoLastAdd)
     }
 
+    func testSwipeDeletesOnlyRequestedCopyAndKeepsCurrentCameraEpisodeConsumed() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(),
+                                     pricing: QuickActionPricing(quote: MarketQuote(marketPrice: 2, skuID: "sku")),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        let candidate = card(101), episode = UUID()
+        let first = try await confirm(candidate, model: model, list: list, context: context, episode: episode)
+        model.addAnotherCopy(list: list, context: context)
+        let copy = try XCTUnwrap(list.orderedCards.last), keptID = copy.id
+
+        XCTAssertTrue(model.deleteScannedRow(first, session: session, list: list, context: context))
+        XCTAssertEqual(list.orderedCards.map(\.id), [keptID])
+        XCTAssertEqual(session.addedQuantity, 1)
+        XCTAssertEqual(session.knownValue, 2)
+        XCTAssertTrue(model.canUndoLastAdd)
+        XCTAssertTrue(model.deleteScannedRow(copy, session: session, list: list, context: context))
+        XCTAssertEqual(session.addedQuantity, 0)
+        XCTAssertEqual(session.knownValue, 0)
+        XCTAssertTrue(list.cards.isEmpty)
+        XCTAssertFalse(model.canUndoLastAdd)
+        XCTAssertFalse(model.canAddAnotherCopy)
+        model.receive(ScanResult(id: episode, candidates: [candidate], accepted: true, same: false))
+        XCTAssertNil(model.selected)
+        XCTAssertEqual(session.lastConsumedRecognitionRef, candidate.identity.productID)
+        try await confirm(candidate, model: model, list: list, context: context, episode: UUID())
+        XCTAssertEqual(list.quantity, 1)
+    }
+
     func testRapidRepeatedCopyTapAddsOneCopyAndLaterExplicitTapAddsAnother() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)

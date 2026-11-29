@@ -143,10 +143,12 @@ private struct ManualAddFixturePricing: MarketPricing {
         session.listID = list.id; session.game = "Pokémon"; session.statusRaw = "active"
         let context = container.mainContext
         context.insert(list); context.insert(session)
+        let duplicateCopy = ProcessInfo.processInfo.arguments.contains("--scanner-recents-duplicate-copy")
         for index in 1...3 {
-            let card = CardCandidate(identity: CardIdentity(game: "Pokémon", productID: "mock:scanner-recent:\(index)", printing: "Normal"),
-                name: "Synthetic scan \(index)", set: "Synthetic scan set", number: String(index),
-                marketPrice: Decimal(index * 10), confidence: 100, printings: ["Normal"])
+            let cardIndex = duplicateCopy && index == 2 ? 1 : index
+            let card = CardCandidate(identity: CardIdentity(game: "Pokémon", productID: "mock:scanner-recent:\(cardIndex)", printing: "Normal"),
+                name: "Synthetic scan \(cardIndex)", set: "Synthetic scan set", number: String(cardIndex),
+                marketPrice: Decimal(cardIndex * 10), confidence: 100, printings: ["Normal"])
             let row = try! InventoryCard(card: card)
             row.id = UUID(uuidString: "20000000-0000-0000-0000-00000000000\(index)")!
             row.addedAt = Date(timeIntervalSince1970: 1_800_000_000 + Double(index))

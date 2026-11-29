@@ -3,6 +3,40 @@ import XCTest
 /// Automatic printer discovery is disabled for these offline UI fixtures.
 /// Queue files use the same isolated token as inventory and financial records.
 @MainActor final class InventoryLabelsUITests: XCTestCase {
+    func testPriceChangedShowsOnlyMismatchedScannedCopiesAndKeepsPrintedPriceAtBoundary() {
+        continueAfterFailure = false
+        let app = launch(extraArguments: ["--show-market-sticker-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        let mixed = inventory("Stock A", app: app)
+        let kept = inventory("Stock B", app: app)
+        let mixedID = inventoryID(of: mixed), keptID = inventoryID(of: kept)
+        assertContains("Qty 2", element: mixed)
+        assertContains("Last printed: $6", element: kept)
+        tap(kept, app: app)
+        tapVisibleLabelControl(app.descendants(matching: .any).matching(identifier: "cardResearch.options").firstMatch,
+                               screen: "Card Research", app: app)
+        tapVisibleLabelControl(app.buttons["cardResearch.inventoryDetails"], screen: "Card Research", app: app)
+        XCTAssertTrue(app.navigationBars["Card Details"].waitForExistence(timeout: 5))
+        let printed = app.descendants(matching: .any)["inventory.lastPrintedTag"].firstMatch
+        XCTAssertTrue(printed.waitForExistence(timeout: 5))
+        let displayed = [printed.label, printed.value as? String ?? ""] + printed.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(displayed.joined(separator: " ").contains("$6"), "Detail must show the scanned sticker over the older $8 record")
+        backFromPrintScreen("Card Details", app: app)
+        backFromPrintScreen("Card Research", app: app)
+        backFromPrintScreen("Show Inventory", app: app)
+
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.changed"], app: app)
+        assertInventoryReadyWithoutInteraction(price: "$5", labels: 1, app: app)
+        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Label Details", app: app)
+        assertContains("$5", element: app.descendants(matching: .any)["labels.review.price." + mixedID])
+        assertContains("1", element: app.descendants(matching: .any)["labels.review.copies." + mixedID])
+        XCTAssertFalse(app.descendants(matching: .any)["labels.review.price." + keptID].exists)
+        assertNoBluetoothPrompt(app: app)
+    }
+
     func testGameFilterCarriesFromInventoryIntoPrintedLabelBatch() {
         continueAfterFailure = false
         let app = launch(mixedGames: true)

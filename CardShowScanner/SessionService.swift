@@ -70,6 +70,17 @@ enum ScannerUndoFailure: LocalizedError, Equatable {
     }
 }
 
+enum ScannerRowRemovalFailure: LocalizedError {
+    case missingRow, usedInShowInventory
+
+    var errorDescription: String? {
+        switch self {
+        case .missingRow: return "This scanned row is no longer available in this list."
+        case .usedInShowInventory: return "This row is part of a recorded transaction or was already added to show inventory."
+        }
+    }
+}
+
 @MainActor enum SessionService {
     static func list(for session: ScanSession, context: ModelContext) throws -> CardList? {
         guard let id = session.listID else { return nil }
@@ -127,6 +138,9 @@ enum ScannerUndoFailure: LocalizedError, Equatable {
                                 try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4)
                             }) throws {
         if draft.isCommitted {
+            guard draft.session.modelContext === context, draft.list.modelContext === context else {
+                throw BatchFailure.unavailable
+            }
             try withScanSave(session: draft.session, list: draft.list, context: context) {
                 try saveCard(card, draft.session, draft.list, context, recognitionRef)
             }
@@ -281,18 +295,11 @@ enum ScannerUndoFailure: LocalizedError, Equatable {
                                context: ModelContext,
                                save: @MainActor (ModelContext) throws -> Void = { try $0.save() }) throws {
         guard canUndoScannerAdd(receipt, session: session, list: list),
-              let item = list.cards.first(where: { $0.id == receipt.inventoryID }),
-              !context.deletedModelsArray.contains(where: { ObjectIdentifier($0) == ObjectIdentifier(item) }) else {
+              let item = list.cards.first(where: { $0.id == receipt.inventoryID }) else {
             throw ScannerUndoFailure.noLongerAvailable
         }
-        // If this baseline save fails, nothing has been removed or rolled back.
-        if context.hasChanges { try context.save() }
-        let cards = list.cards
-        let quantity = session.addedQuantity, value = session.knownValueText
-        let unpriced = session.unpricedQuantity, recognitionRef = session.lastConsumedRecognitionRef
-        do {
-            list.cards.removeAll { $0.id == receipt.inventoryID }
-            context.delete(item)
+        try deleteRow(item, list: list, session: session, context: context, store: .shared,
+                      failureEvent: "inventory.undo_failed", save: save) {
             session.addedQuantity -= 1
             if let price = receipt.card.marketPrice {
                 session.knownValueText = CSVExportService.number(session.knownValue - price)
@@ -302,18 +309,75 @@ enum ScannerUndoFailure: LocalizedError, Equatable {
             if session.lastConsumedRecognitionRef == receipt.consumedRecognitionRef {
                 session.lastConsumedRecognitionRef = receipt.previousRecognitionRef
             }
+        }
+        DiagnosticLog.shared.record("inventory.undo_saved")
+    }
+
+    /// A swipe removes the selected row (including all its copies) and leaves
+    /// the recognition gate armed until a new physical card is presented.
+    static func removeScannedRow(_ item: InventoryCard, from list: CardList, session: ScanSession?,
+                                 context: ModelContext, store: ShowBudgetStore = .shared,
+                                 save: @MainActor (ModelContext) throws -> Void = { try $0.save() }) throws {
+        try deleteRow(item, list: list, session: session, context: context, store: store,
+                      failureEvent: "inventory.remove_failed", save: save) {
+            if let session {
+                // A batch can begin on a personal list that already has cards.
+                // Its historical counters cover the copies scanned during the batch.
+                var quantity = 0, unpriced = 0
+                var known = Decimal.zero
+                for row in list.cards where row.addedAt >= session.startedAt {
+                    quantity += row.quantity
+                    if let price = row.snapshot.marketPrice { known += price * Decimal(row.quantity) }
+                    else { unpriced += row.quantity }
+                }
+                session.addedQuantity = quantity
+                session.knownValueText = CSVExportService.number(known)
+                session.unpricedQuantity = unpriced
+            }
+        }
+        DiagnosticLog.shared.record("inventory.row_removed")
+    }
+
+    private static func deleteRow(_ item: InventoryCard, list: CardList, session: ScanSession?, context: ModelContext,
+                                  store: ShowBudgetStore, failureEvent: String, save: @MainActor (ModelContext) throws -> Void,
+                                  updateCounters: () -> Void) throws {
+        guard list.modelContext === context, item.modelContext === context, item.list === list,
+              list.cards.contains(where: { $0 === item }),
+              !context.deletedModelsArray.contains(where: { ObjectIdentifier($0) == ObjectIdentifier(item) }) else {
+            throw ScannerRowRemovalFailure.missingRow
+        }
+        guard !list.isCardShowInventory, item.sourceInventoryID == nil else { throw CardShowInventoryFailure.readOnlyList }
+        if let session, session.listID != list.id || session.modelContext !== context { throw BatchFailure.unavailable }
+        guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+        let alreadyAdded = store.inventoryListAdditions.contains { addition in
+            addition.listID == list.id && addition.rows.contains { $0.sourceRowID == item.id }
+        }
+        let inReceipt = store.transaction(forListID: list.id)?.draft.incoming.contains { $0.id == item.id } ?? false
+        guard !alreadyAdded, !inReceipt,
+              list.transactionOutcomeData == nil || list.outcomeRecord?.kind == .nothingHappened else {
+            throw ScannerRowRemovalFailure.usedInShowInventory
+        }
+        // Saving the baseline first preserves unrelated edits on rollback.
+        if context.hasChanges { try context.save() }
+        let cards = list.cards
+        let counters = session.map { ($0.addedQuantity, $0.knownValueText, $0.unpricedQuantity, $0.lastConsumedRecognitionRef) }
+        do {
+            list.cards.removeAll { $0 === item }
+            context.delete(item)
+            updateCounters()
             try save(context)
-            DiagnosticLog.shared.record("inventory.undo_saved")
         } catch {
             context.rollback()
             // SwiftData may retain a mutated relationship in a live view even
             // after rollback. Restore its cached state alongside the counters.
             list.cards = cards
             if item.list?.id != list.id { item.list = list }
-            session.addedQuantity = quantity; session.knownValueText = value
-            session.unpricedQuantity = unpriced; session.lastConsumedRecognitionRef = recognitionRef
+            if let session, let (quantity, value, unpriced, recognitionRef) = counters {
+                session.addedQuantity = quantity; session.knownValueText = value
+                session.unpricedQuantity = unpriced; session.lastConsumedRecognitionRef = recognitionRef
+            }
             context.processPendingChanges()
-            DiagnosticLog.shared.failure("inventory.undo_failed", error)
+            DiagnosticLog.shared.failure(failureEvent, error)
             throw error
         }
     }

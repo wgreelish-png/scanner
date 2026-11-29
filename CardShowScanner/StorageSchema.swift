@@ -146,16 +146,18 @@ enum ScannerMigrationPlan: SchemaMigrationPlan {
 }
 
 @MainActor enum AppPersistence {
-    static func open(url: URL? = nil) throws -> ModelContainer {
+    static func open(url: URL? = nil, allowsSave: Bool = true) throws -> ModelContainer {
         let store: URL
         if let url { store = url }
         else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             store = support.appendingPathComponent("default.store")
         }
-        try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if allowsSave {
+            try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
         let schema = Schema(versionedSchema: ScannerSchemaV4.self)
-        let configuration = ModelConfiguration("default", schema: schema, url: store, cloudKitDatabase: .none)
+        let configuration = ModelConfiguration("default", schema: schema, url: store, allowsSave: allowsSave, cloudKitDatabase: .none)
         // Never delete a store or substitute an in-memory database on migration failure.
         return try ModelContainer(for: schema, migrationPlan: ScannerMigrationPlan.self, configurations: [configuration])
     }

@@ -1,0 +1,149 @@
+import Foundation
+
+/// The original list that a user can reopen from Show Inventory. Quantity is
+/// the historical physical count for the source, including subsequent scans.
+struct ShowInventoryScanSource: Identifiable, Equatable {
+    let id: UUID
+    let name: String
+    var game: String?
+    var recordedAt: Date
+    var quantity: Int
+    let isRecoveredCount: Bool
+}
+
+/// Replacement counts can retain existing lots. The cost ledger alone cannot
+/// reconstruct their original camera row identities, order or sticker reads.
+struct ShowInventoryScanSnapshot: Codable, Equatable, Sendable {
+    let listID: UUID
+    let name: String
+    let game: String?
+    let rows: [ShowIncomingCard]
+    let printedPrices: [UUID: StickerPrice]?
+
+    func validate() throws {
+        let rowIDs = Set(rows.map(\.id))
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 500,
+              game.map({ !$0.isEmpty && $0.count <= 100 }) ?? true,
+              !rows.isEmpty, rows.count <= ShowBudgetBook.maximumInventoryItems,
+              rowIDs.count == rows.count,
+              rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
+                  ShowTransactionMath.validCard($0.card) && $0.costWeightCents == nil && $0.allocatedCostCents == nil }),
+              printedPrices?.allSatisfy({ rowIDs.contains($0.key) &&
+                  ShowOwnedInventoryAddition.TagRead.detected($0.value).isValid }) ?? true
+        else { throw ShowBudgetFailure.invalidBook }
+    }
+
+    func validateQuantities(stock: [UUID: ShowCostStockState], lots: [UUID: ShowInventoryItem]) throws {
+        var available: [CardIdentity: Int] = [:]
+        for state in stock.values where state.quantity > 0 {
+            guard let lot = lots[state.id] else { throw ShowBudgetFailure.invalidBook }
+            available[lot.card.showRescanIdentity, default: 0] += state.quantity
+        }
+        let scanned = Dictionary(grouping: rows, by: { $0.card.showRescanIdentity })
+            .mapValues { $0.reduce(0) { $0 + $1.quantity } }
+        guard scanned == available else { throw ShowBudgetFailure.invalidBook }
+    }
+}
+
+extension ShowBudgetStore {
+    var scanSources: [ShowInventoryScanSource] {
+        guard isLoaded else { return [] }
+        var sources: [UUID: ShowInventoryScanSource] = [:]
+        // A website seed can be appended to the financial baseline after an
+        // earlier physical count. Include it only from its acquisition date.
+        let lots = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
+        let baseline = book.costLedgerBaseline.compactMap { state -> (Date, Int)? in
+            lots[state.id].map { ($0.acquiredAt, state.quantity) }
+        }.sorted { $0.0 < $1.0 }
+        var baselineTotals = [0]
+        for state in book.costLedgerBaseline { baselineTotals.append((baselineTotals.last ?? 0) + state.quantity) }
+        var baselineIndex = 0
+        var datedBaselineTotal = 0
+        var quantityChange = 0
+        for mutation in book.costMutations {
+            while baselineIndex < baseline.count && baseline[baselineIndex].0 <= mutation.recordedAt {
+                datedBaselineTotal += baseline[baselineIndex].1
+                baselineIndex += 1
+            }
+            for change in mutation.changes { quantityChange += change.after.quantity - (change.before?.quantity ?? 0) }
+            guard mutation.kind == .rescan else { continue }
+            let snapshot = mutation.scanSource
+            let id = snapshot?.listID ?? mutation.operationID
+            let baselineQuantity = mutation.baselineCountAtRescan.map { baselineTotals[$0] } ?? datedBaselineTotal
+            let report = book.rescanTagReport.flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
+            let quantity = snapshot?.rows.reduce(0) { $0 + $1.quantity }
+                ?? report?.rows.reduce(0) { $0 + $1.stockQuantity }
+                ?? baselineQuantity + quantityChange
+            sources[id] = ShowInventoryScanSource(id: id, name: snapshot?.name ?? "Show inventory rescan",
+                game: snapshot?.game, recordedAt: mutation.recordedAt,
+                quantity: quantity, isRecoveredCount: snapshot == nil)
+        }
+        for addition in inventoryListAdditions where addition.source == .showScan {
+            let id = addition.listID
+            var source = sources[id] ?? ShowInventoryScanSource(id: id, name: addition.listName, game: nil,
+                recordedAt: addition.recordedAt, quantity: 0, isRecoveredCount: false)
+            source.quantity += addition.rows.reduce(0) { $0 + $1.quantity }
+            source.recordedAt = max(source.recordedAt, addition.recordedAt)
+            source.game = addition.rows.last?.card.identity.game ?? source.game
+            sources[id] = source
+        }
+        return sources.values.sorted {
+            $0.recordedAt == $1.recordedAt ? $0.id.uuidString < $1.id.uuidString : $0.recordedAt > $1.recordedAt
+        }
+    }
+
+    func scanSourceRows(for listID: UUID) -> [ShowIncomingCard] {
+        var rows = replacementScanRows(for: listID)
+        for addition in inventoryListAdditions where addition.listID == listID && addition.source == .showScan {
+            rows += addition.rows.map { ShowIncomingCard(id: $0.sourceRowID, card: $0.card, quantity: $0.quantity) }
+        }
+        return rows
+    }
+
+    func scanSourcePrices(for listID: UUID) -> [UUID: StickerPrice] {
+        let count = replacementScan(for: listID)
+        var prices = count?.scanSource?.printedPrices ?? [:]
+        if let count, count.scanSource == nil, let report = book.rescanTagReport, report.rescanID == count.operationID {
+            // A single physical copy has an unambiguous stored sticker even
+            // in the older lot-based report.
+            for row in report.rows where row.stockQuantity == 1 {
+                if let read = row.detectedTags?.first { prices[row.inventoryID] = read.tag }
+            }
+        }
+        for addition in inventoryListAdditions where addition.listID == listID && addition.source == .showScan {
+            for row in addition.rows {
+                if case let .detected(price)? = row.tagRead { prices[row.sourceRowID] = price }
+            }
+        }
+        return prices
+    }
+
+    func replacementScanRows(for listID: UUID) -> [ShowIncomingCard] {
+        guard let count = replacementScan(for: listID) else { return [] }
+        if let snapshot = count.scanSource { return snapshot.rows }
+        if let report = book.rescanTagReport, report.rescanID == count.operationID {
+            let lots = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
+            return report.rows.compactMap { row in
+                lots[row.inventoryID].map { ShowIncomingCard(id: $0.id, card: $0.card,
+                    quantity: row.stockQuantity) }
+            }
+        }
+        // Older counts only recorded reconciled lots. Replay the quantities at
+        // this exact operation so later sales, imports and additions stay out.
+        let baseline = book.costLedgerBaseline.prefix(count.baselineCountAtRescan ?? book.costLedgerBaseline.count)
+        var quantities = Dictionary(uniqueKeysWithValues: baseline.map { ($0.id, $0.quantity) })
+        for mutation in book.costMutations {
+            for change in mutation.changes { quantities[change.after.id] = change.after.quantity }
+            if mutation.kind == .rescan && mutation.operationID == count.operationID { break }
+        }
+        return inventory.compactMap { lot in
+            guard count.baselineCountAtRescan != nil || lot.acquiredAt <= count.recordedAt,
+                  let quantity = quantities[lot.id], quantity > 0 else { return nil }
+            return ShowIncomingCard(id: lot.id, card: lot.card, quantity: quantity)
+        }
+    }
+
+    private func replacementScan(for listID: UUID) -> ShowCostLedgerMutation? {
+        book.costMutations.first { $0.kind == .rescan && ($0.scanSource?.listID ?? $0.operationID) == listID }
+    }
+}

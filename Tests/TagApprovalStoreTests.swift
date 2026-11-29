@@ -28,7 +28,8 @@ import XCTest
     }
 
     private func labels(for id: UUID, cents: Int64 = 1_000, copies: Int = 2,
-                        pricingRevisionID: UUID? = nil, rescanID: UUID? = nil) throws -> [LabelQueueEntry] {
+                        pricingRevisionID: UUID? = nil, rescanID: UUID? = nil,
+                        scanOperationID: UUID? = nil, scanStockQuantity: Int? = nil) throws -> [LabelQueueEntry] {
         var draft = InventoryLabelDraft(item: item(id: id))
         draft.askingPriceText = InventoryLabelDraft.inputText(cents)
         draft.copies = copies
@@ -37,7 +38,8 @@ import XCTest
         return try (1...copies).map {
             try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0,
                                 pricingRevisionID: pricingRevisionID, inventoryRescanID: rescanID,
-                                isRescanReplacement: rescanID == nil ? nil : true)
+                                isRescanReplacement: rescanID == nil ? nil : true, showScanOperationID: scanOperationID,
+                                showScanStockQuantity: scanStockQuantity)
         }
     }
 
@@ -74,6 +76,67 @@ import XCTest
         XCTAssertEqual(reopened.completedRescanReplacements(rescanID: nextRescanID), [id: 1])
         try reopened.approve([request(id, cents: 1_100)])
         XCTAssertTrue(reopened.completedRescanReplacements(rescanID: nextRescanID).isEmpty)
+    }
+
+    func testScanReplacementArchiveSurvivesFailedWriteAndIsolatedOperationRevisions() throws {
+        let storage = TagApprovalTestStorage(), approvals = store(storage), inventoryID = UUID()
+        let firstScan = UUID(), secondScan = UUID()
+        try approvals.prepareForPrinting([.init(id: inventoryID, approvedTag: .individual(1_000),
+            currentMarket: 10, scanOperationID: firstScan)])
+        let approval = try XCTUnwrap(approvals.record(for: inventoryID))
+        var first = try labels(for: inventoryID, pricingRevisionID: approval.priceRevisionID, scanOperationID: firstScan,
+            scanStockQuantity: 2)
+        first[0].state = .completed
+        // Inject an already durable queue snapshot containing a confirmed page.
+        let queueBytes = try JSONSerialization.data(withJSONObject: [
+            "version": 1, "entries": JSONSerialization.jsonObject(with: JSONEncoder().encode(first))
+        ])
+        let reopenedQueue = LabelPrintQueue(read: { _ in queueBytes }, write: { _, _ in },
+            archiveCompletedScanCopies: { try approvals.observeCompletedQueue($0) })
+        storage.failWrite = true
+        XCTAssertThrowsError(try reopenedQueue.clearCompleted())
+        XCTAssertEqual(reopenedQueue.entries, first)
+        XCTAssertEqual(self.store(storage).completedScanReplacements(operationIDs: [firstScan, secondScan],
+            queueEntries: first), [firstScan: [inventoryID: 1]])
+
+        storage.failWrite = false
+        approvals.reload()
+        try reopenedQueue.clearCompleted()
+        XCTAssertEqual(reopenedQueue.entries.map(\.state), [.pending])
+        var second = try labels(for: inventoryID, copies: 1, pricingRevisionID: approval.priceRevisionID,
+            scanOperationID: secondScan)
+        second[0].state = .completed
+        try approvals.observeCompletedQueue(second)
+        let restored = self.store(storage)
+        XCTAssertEqual(restored.completedScanReplacements(operationIDs: [firstScan, secondScan], queueEntries: first + second),
+            [firstScan: [inventoryID: 1], secondScan: [inventoryID: 1]])
+        XCTAssertNil(restored.record(for: inventoryID)?.lastPrintedTag, "Scoped completion does not mark the entire lot")
+        try restored.approve([request(inventoryID, cents: 1_100)])
+        XCTAssertTrue(restored.completedScanReplacements(operationIDs: [firstScan, secondScan]).isEmpty)
+        XCTAssertEqual(restored.lastScannedReplacementTags(operationIDs: [firstScan], queueEntries: [])[firstScan]?[inventoryID],
+            ScannedReplacementPrint(tag: .individual(1_000), copies: 1, totalCopies: 1, stockQuantity: 2),
+            "The prior physical output still displays after a new price approval")
+    }
+
+    func testLaterFullLotPrintSupersedesScannedStickerWithoutChangingApproval() throws {
+        let storage = TagApprovalTestStorage(), clock = TagApprovalTestClock(), approvals = store(storage, clock: clock)
+        let id = UUID()
+        try approvals.approve([request(id)])
+        try approvals.markLabeled(ids: [id])
+        let record = try XCTUnwrap(approvals.record(for: id))
+        let scanTime = clock.date.addingTimeInterval(60)
+        clock.date.addTimeInterval(120)
+        var entries = try labels(for: id, pricingRevisionID: record.priceRevisionID)
+        entries[0].state = .completed
+        try approvals.observeCompletedQueue(entries, scannedStock: [id: (scanTime, 2)])
+        XCTAssertEqual(approvals.record(for: id), record, "An incomplete batch cannot supersede a scan")
+        entries[1].state = .completed
+        try approvals.observeCompletedQueue(entries, scannedStock: [id: (scanTime, 2)])
+        let printed = try XCTUnwrap(approvals.record(for: id))
+        XCTAssertEqual(printed.priceRevisionID, record.priceRevisionID)
+        XCTAssertEqual(printed.approvedTag, record.approvedTag)
+        XCTAssertEqual(printed.lastPrintedAt, clock.date)
+        XCTAssertEqual(self.store(storage).record(for: id), printed)
     }
 
     func testMissingFileDoesNotCreateApprovalOrInferPrintedBaselineFromOldQueue() throws {

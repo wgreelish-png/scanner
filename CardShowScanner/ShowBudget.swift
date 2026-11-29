@@ -312,6 +312,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     var inventoryReconciliations: [ShowInventoryReconciliation]
     var inventoryListAdditions: [ShowOwnedInventoryAddition]
     var rescanTagReport: ShowRescanTagReport? = nil
+    var retainedInventoryTagResults: [ShowInventoryTagResult]? = nil
 
     init(version: Int = 6, shows: [ShowBudgetEvent] = [], activeShowID: UUID? = nil,
          listOutcomeUpdates: [BudgetListOutcomeUpdate]? = nil, inventory: [ShowInventoryItem] = [],
@@ -370,14 +371,17 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
              costLedgerBaseline, costMutations, legacyTransactionIDs, legacyReversedTransactionIDs, inventoryReconciliations, inventoryListAdditions,
-             rescanTagReport
+             rescanTagReport, retainedInventoryTagResults
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
         guard (1...6).contains(storedVersion) else { throw ShowBudgetFailure.invalidVersion }
         rescanTagReport = try values.decodeIfPresent(ShowRescanTagReport.self, forKey: .rescanTagReport)
-        guard storedVersion == 6 || rescanTagReport == nil else { throw ShowBudgetFailure.invalidVersion }
+        retainedInventoryTagResults = try values.decodeIfPresent([ShowInventoryTagResult].self, forKey: .retainedInventoryTagResults)
+        guard storedVersion == 6 || (rescanTagReport == nil && retainedInventoryTagResults == nil) else {
+            throw ShowBudgetFailure.invalidVersion
+        }
         shows = try values.decode([ShowBudgetEvent].self, forKey: .shows)
         activeShowID = try values.decodeIfPresent(UUID.self, forKey: .activeShowID)
         listOutcomeUpdates = try values.decodeIfPresent([BudgetListOutcomeUpdate].self, forKey: .listOutcomeUpdates)
@@ -462,6 +466,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         try values.encode(inventoryReconciliations, forKey: .inventoryReconciliations)
         try values.encode(inventoryListAdditions, forKey: .inventoryListAdditions)
         try values.encodeIfPresent(rescanTagReport, forKey: .rescanTagReport)
+        try values.encodeIfPresent(retainedInventoryTagResults, forKey: .retainedInventoryTagResults)
     }
 
     private func validateTransactions() throws {

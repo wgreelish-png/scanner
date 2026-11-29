@@ -31,6 +31,102 @@ import XCTest
         assertAdditiveScannerOpened(app)
     }
 
+    func testShowSourceRestoresPrintedPriceAndAppendsCardsToTheSameList() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-inventory-source-price-fixture",
+                                     "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        tap(app.buttons["showInventory.pendingList"], app: app)
+        let first = scanSourceRow("Staged Show Card", app: app)
+        assertContains("Tag read $2", element: first)
+        assertContains("Quantity 1", element: first)
+        let firstID = first.identifier
+        tap(app.buttons["scanSource.close"], app: app)
+
+        openInventorySource(app)
+        tap(app.buttons["cardShowInventory.pendingList"], app: app)
+        XCTAssertTrue(app.descendants(matching: .any)["scanSource.detail"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.identifier, firstID)
+        tap(app.buttons["scanSource.continue"], app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
+        let restored = app.buttons["scanner.recentCard." + String(firstID.dropFirst("scanSource.row.".count))]
+        assertContains("$5.00", element: restored)
+        assertContains("Tag reads $2", element: restored)
+        tap(app.buttons["scanner.close"], app: app)
+        XCTAssertTrue(app.buttons["cardShowInventory.pendingList"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        tap(app.buttons["show.inventory"], app: app)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        openInventorySource(app)
+        tap(app.buttons["cardShowInventory.pendingList"], app: app)
+        assertContains("Tag read $2", element: first)
+        assertContains("Quantity 1", element: scanSourceRow("Appended Show Card", app: app))
+        tap(app.buttons["scanSource.finish"], app: app)
+
+        let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "cardShowInventory.scanSource.")).firstMatch
+        assertContains("Fixture Show Scan", element: saved)
+        let sourceID = saved.identifier
+        tap(saved, app: app)
+        assertContains("Tag read $2", element: first)
+        XCTAssertEqual(first.identifier, firstID)
+        assertContains("Quantity 1", element: scanSourceRow("Appended Show Card", app: app))
+        XCTAssertFalse(app.buttons["scanSource.finish"].exists)
+
+        tap(app.buttons["scanSource.continue"], app: app)
+        confirmFixtureScan("Continued Show Card", expectedTotal: "3 cards in this source · 1 waiting to add", app: app)
+        let pending = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+            "scanner.recentCard.", "Continued Show Card")).firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        let originalID = String(firstID.dropFirst("scanSource.row.".count))
+        let drawer = app.descendants(matching: .any)["scanner.recentCards"].firstMatch
+        let historical = app.descendants(matching: .any)["scanner.previousSourceRow." + originalID].firstMatch
+        for _ in 0..<3 where !historical.isHittable { drawer.swipeUp() }
+        XCTAssertTrue(historical.isHittable)
+        assertContains("Staged Show Card", element: historical)
+        assertContains("Tag read $2", element: historical)
+        historical.swipeLeft()
+        XCTAssertFalse(app.buttons["scanner.deleteRecentCard." + originalID].exists)
+        XCTAssertFalse(app.buttons["scanner.recentCard." + originalID].exists)
+        tap(app.buttons["scanner.addToInventory"], app: app)
+        tap(app.buttons[sourceID], app: app)
+        assertContains("Tag read $2", element: first)
+        assertContains("Quantity 1", element: scanSourceRow("Appended Show Card", app: app))
+        assertContains("Quantity 1", element: scanSourceRow("Continued Show Card", app: app))
+        tap(app.buttons["scanSource.close"], app: app)
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Card Show Inventory"].buttons.element(boundBy: 0),
+                                                    in: app, identifier: "navigation.back"))
+        assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
+    }
+
+    private func openInventorySource(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.buttons["showInventory.importSnapshot"], in: app,
+                                                    file: file, line: line), file: file, line: line)
+        XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5), file: file, line: line)
+    }
+
+    private func scanSourceRow(_ name: String, app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "scanSource.row.", name)).firstMatch
+    }
+
+    private func confirmFixtureScan(_ name: String, expectedTotal: String, app: XCUIApplication,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        // A download preview cannot satisfy this assertion. Continue must reach
+        // the actual scanner and confirm its deterministic mock recognition.
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10), file: file, line: line)
+        XCTAssertFalse(app.buttons["downloadPreview.cancel"].exists, file: file, line: line)
+        tap(app.buttons["scanReview.add.mock:" + name], app: app, file: file, line: line)
+        let total = app.staticTexts["scanner.totals"]
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label CONTAINS %@", expectedTotal),
+                                                object: total)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 8), .completed, file: file, line: line)
+    }
+
     private func assertAdditiveScannerOpened(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         // A fresh simulator may show the scanner's database-download prompt.
         let cameraOrSetup = app.buttons.matching(NSPredicate(format: "identifier IN %@",
