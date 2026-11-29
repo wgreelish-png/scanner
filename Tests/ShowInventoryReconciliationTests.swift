@@ -136,6 +136,62 @@ import XCTest
         XCTAssertEqual(total(store(disk)), 6)
     }
 
+    func testOptionalTagCheckRoutesCopiesAndCommitsWithStock() throws {
+        let disk = Disk(), ledger = store(disk)
+        try ledger.seedInventory([seed(quantity: 4)], sourceLocationID: 9)
+        let lot = try XCTUnwrap(ledger.inventory.first)
+        let keep = ShowIncomingCard(card: card(sku: nil))
+        let replace = ShowIncomingCard(card: card(sku: nil))
+        let extraCopies = ShowIncomingCard(card: card(sku: nil), quantity: 2)
+        let new = ShowIncomingCard(card: card("unpriced"))
+        let rows = [keep, replace, extraCopies, new]
+        let check = ShowRescanTagCheck(readings: [
+            keep.id: .detected(.individual(200)),
+            replace.id: .detected(.individual(500)),
+            extraCopies.id: .uncertain,
+            new.id: .detected(.individual(200))
+        ], approvedTags: [lot.id: .individual(200)])
+
+        try ledger.replaceWithOwnedCount(rows, expectedInventory: ledger.inventory, expectedRescanID: nil, tagCheck: check)
+        let saved = store(disk)
+        let report = try XCTUnwrap(saved.book.rescanTagReport)
+        XCTAssertEqual(report.rescanID, saved.lastInventoryRescanID)
+        XCTAssertEqual(report.rows.first { $0.inventoryID == lot.id },
+            ShowRescanTagRow(inventoryID: lot.id, approvedTag: .individual(200), keep: 1, replace: 1, review: 2))
+        let newLot = try XCTUnwrap(saved.inventory.first { $0.card.identity.productID == "unpriced" })
+        XCTAssertEqual(report.rows.first { $0.inventoryID == newLot.id },
+            ShowRescanTagRow(inventoryID: newLot.id, approvedTag: nil, review: 1))
+
+        disk.fail = true
+        XCTAssertThrowsError(try saved.replaceWithOwnedCount(rows, expectedInventory: saved.inventory,
+            expectedRescanID: report.rescanID))
+        XCTAssertEqual(store(disk).book.rescanTagReport, report)
+        disk.fail = false
+        try saved.replaceWithOwnedCount(rows, expectedInventory: saved.inventory, expectedRescanID: report.rescanID)
+        XCTAssertNil(store(disk).book.rescanTagReport)
+    }
+
+    func testTagCheckUsesOneReadingPerPhysicalCopyAndReviewsConflictingApprovals() throws {
+        let first = ShowInventoryItem(card: card(), quantity: 1)
+        let second = ShowInventoryItem(card: card(), quantity: 2)
+        let row = ShowIncomingCard(card: card(), quantity: 3)
+        let id = UUID()
+        let readings: [UUID: ScannerPriceTagReading] = [row.id: .detected(.twoForOne)]
+        let check = ShowRescanTagCheck(readings: readings, approvedTags: [first.id: .twoForOne, second.id: .twoForOne])
+        let same = check.report(rescanID: id, scanned: [row], inventory: [first, second])
+        XCTAssertEqual(same.rows, [
+            .init(inventoryID: first.id, approvedTag: .twoForOne, keep: 1),
+            .init(inventoryID: second.id, approvedTag: .twoForOne, review: 2)
+        ])
+
+        let conflict = ShowRescanTagCheck(readings: readings,
+            approvedTags: [first.id: .twoForOne, second.id: .individual(200)])
+        XCTAssertEqual(conflict.report(rescanID: id, scanned: [row], inventory: [first, second]).rows, [
+            .init(inventoryID: first.id, approvedTag: nil, review: 1),
+            .init(inventoryID: second.id, approvedTag: nil, review: 2)
+        ])
+    }
+
     func testRescanDraftUsesDisposableStorageAndCancelKeepsStock() throws {
         let disk = Disk(), ledger = store(disk)
         try ledger.seedInventory([seed(quantity: 2)], sourceLocationID: 9)

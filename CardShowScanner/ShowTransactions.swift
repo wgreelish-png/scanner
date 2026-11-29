@@ -162,6 +162,100 @@ struct ShowInventoryItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+extension CardCandidate {
+    var showRescanIdentity: CardIdentity {
+        var key = identity
+        // A manual or offline scan may lack the SKU for the same variant.
+        key.skuID = nil
+        return key
+    }
+}
+
+struct ShowRescanTagRow: Codable, Equatable, Identifiable, Sendable {
+    var id: UUID { inventoryID }
+    let inventoryID: UUID
+    let approvedTag: StickerPrice?
+    var keep = 0
+    var replace = 0
+    var review = 0
+}
+
+struct ShowRescanTagReport: Codable, Equatable, Sendable {
+    let rescanID: UUID
+    let rows: [ShowRescanTagRow]
+
+    /// Check the snapshot at the rescan ledger position, before later sales,
+    /// acquisitions and imports change the available stock.
+    func validate(stock: [UUID: ShowCostStockState]) throws {
+        guard rows.count <= ShowBudgetBook.maximumInventoryItems,
+              Set(rows.map(\.inventoryID)).count == rows.count,
+              rows.count == stock.values.filter({ $0.quantity > 0 }).count else { throw ShowBudgetFailure.invalidBook }
+        for row in rows {
+            let limit = 0...ShowBudgetBook.maximumQuantity
+            let validPrice = row.approvedTag?.integerPriceCents.map {
+                $0 > 0 && $0 % 100 == 0 && ShowBudgetMoney.isValid($0)
+            } ?? true
+            guard limit.contains(row.keep), limit.contains(row.replace), limit.contains(row.review),
+                  row.approvedTag != nil || (row.keep == 0 && row.replace == 0),
+                  validPrice, let state = stock[row.inventoryID], state.quantity > 0,
+                  row.keep + row.replace + row.review == state.quantity else { throw ShowBudgetFailure.invalidBook }
+        }
+    }
+}
+
+struct ShowRescanTagCheck {
+    let readings: [UUID: ScannerPriceTagReading]
+    let approvedTags: [UUID: StickerPrice]
+
+    /// Assign scan rows to the same variant lots in the order used to retain
+    /// inventory. Each camera read describes only the first copy on its row.
+    func report(rescanID: UUID, scanned: [ShowIncomingCard], inventory: [ShowInventoryItem]) -> ShowRescanTagReport {
+        let scansByIdentity = Dictionary(grouping: scanned, by: { $0.card.showRescanIdentity })
+        let lotsByIdentity = Dictionary(grouping: inventory, by: { $0.card.showRescanIdentity })
+        var byLot: [UUID: ShowRescanTagRow] = [:]
+        for (identity, lots) in lotsByIdentity {
+            let scans = scansByIdentity[identity] ?? []
+            let targets = lots.compactMap { target(for: $0.id) }
+            // More than one asking price for indistinguishable copies cannot
+            // be assigned from scan order with confidence.
+            let conflictingPrices = targets.first.map { first in targets.contains { $0 != first } } ?? false
+            var scanIndex = 0
+            var used = 0
+            for lot in lots {
+                let target = conflictingPrices ? nil : target(for: lot.id)
+                var row = ShowRescanTagRow(inventoryID: lot.id, approvedTag: target)
+                var remaining = lot.quantity
+                while remaining > 0 && scanIndex < scans.count {
+                    let scan = scans[scanIndex]
+                    let quantity = min(remaining, scan.quantity - used)
+                    if used == 0, let target, case let .detected(sticker)? = readings[scan.id] {
+                        if sticker == target { row.keep += 1 }
+                        else { row.replace += 1 }
+                        row.review += quantity - 1
+                    } else {
+                        row.review += quantity
+                    }
+                    remaining -= quantity
+                    used += quantity
+                    if used == scan.quantity {
+                        scanIndex += 1
+                        used = 0
+                    }
+                }
+                row.review += remaining
+                byLot[lot.id] = row
+            }
+        }
+        return ShowRescanTagReport(rescanID: rescanID, rows: inventory.compactMap { byLot[$0.id] })
+    }
+
+    private func target(for id: UUID) -> StickerPrice? {
+        guard let tag = approvedTags[id] else { return nil }
+        // A $0 saved asking price produces a write-in sticker.
+        return tag == .individual(0) ? nil : tag
+    }
+}
+
 struct ShowInventorySeed: Codable, Equatable, Sendable {
     var sourceInventoryID: Int
     var card: CardCandidate
@@ -660,6 +754,8 @@ extension ShowBudgetBook {
         var lastDirectReconciliationPositions: [UUID: Int] = [:]
         var previousSourceRows = try initialWebsiteSourceRows()
         var legacyLocalOverlap: [UUID: Int] = [:]
+        let latestRescanID = costMutations.last { $0.kind == .rescan }?.operationID
+        guard rescanTagReport.map({ $0.rescanID == latestRescanID }) ?? true else { throw ShowBudgetFailure.invalidBook }
         var rescans = Set<UUID>()
         var lastRescanPosition = -1
         var activeReceipts = legacy.subtracting(legacyReversed)
@@ -833,6 +929,9 @@ extension ShowBudgetBook {
             }
             guard mutation.changes == expected else { throw ShowBudgetFailure.invalidBook }
             for change in mutation.changes { states[change.after.id] = change.after }
+            if mutation.kind == .rescan, let report = rescanTagReport, report.rescanID == mutation.operationID {
+                try report.validate(stock: states)
+            }
         }
         let expectedRecorded = Set(transactions.map(\.id)).subtracting(legacy)
         let expectedUndone = Set(transactions.filter { $0.reversedAt != nil }.map(\.id)).subtracting(legacyReversed)

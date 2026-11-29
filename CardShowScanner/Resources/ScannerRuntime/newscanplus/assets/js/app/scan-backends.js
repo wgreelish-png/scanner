@@ -125,24 +125,27 @@ function workerBackend() {
                 const buf = a ? a.slice().buffer : null;
                 w.postMessage({ type: 'allow', allow: buf }, buf ? [buf] : []);
             },
-            async scan(video, { reset = false, retainAcceptedBorder = false } = {}) {
+            async scan(video, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
                 if (dead || !video.videoWidth || video.readyState < 2) return null;
                 const t0 = performance.now();
                 let msg;
-                let transfer;
+                let transfer, frameSource;
                 if (bitmapOK) {
                     const bitmap = await videoBitmap(video);
+                    if (retainFrame) frameSource = copyScanFrame(bitmap);
                     msg = { type: 'scan', bitmap, longSide: LONG, reset, retainAcceptedBorder };
                     transfer = [bitmap];
                 } else {
-                    const image = reader.read(video, LONG);
-                    if (!image) return null;
+                    const frame = reader.read(video, LONG, retainFrame);
+                    if (!frame) return null;
+                    const { frameSource: retained, ...image } = frame;
+                    frameSource = retained;
                     msg = { type: 'scan', image, reset, retainAcceptedBorder };
                     transfer = [image.data.buffer];
                 }
                 const capture = performance.now() - t0;
                 const r = await request(msg, transfer);
-                return r ? { ...r.scan, ms: { ...r.scan.ms, capture } } : null;
+                return r ? { ...r.scan, ms: { ...r.scan.ms, capture }, ...(frameSource ? { frameSource } : {}) } : null;
             },
             async quad(img) {
                 const r = await request({ type: 'quad', image: img }, [img.data.buffer]);
@@ -216,7 +219,7 @@ async function mainBackend() {
                 return null;
             }
         },
-        async scan(video, { reset = false, retainAcceptedBorder = false } = {}) {
+        async scan(video, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
             if (!video.videoWidth || video.readyState < 2) return null;
             if (grabVideo !== video) {
                 grabber?.dispose();
@@ -225,12 +228,13 @@ async function mainBackend() {
             }
             await new Promise((r) => setTimeout(r, 0));
             const t0 = performance.now();
-            const f = grabber.grab();
+            const f = grabber.grab(retainFrame);
             if (!f) return null;
             const capture = performance.now() - t0;
             try {
                 const out = engine.scanMat(f.mat, { reset, retainAcceptedBorder });
                 out.ms.capture = capture;
+                if (f.frameSource) out.frameSource = f.frameSource;
                 return out;
             } catch (err) {
                 console.warn('[quickscan] scan failed:', err);
@@ -273,6 +277,23 @@ async function videoBitmap(video) {
         }
     }
     return createImageBitmap(video);
+}
+
+// Keep a bounded snapshot of the same bitmap transferred to recognition.
+// Taking a second picture after the worker responds could read another card.
+function copyScanFrame(bitmap) {
+    try {
+        const scale = Math.min(1, LONG / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+        const context = canvas.getContext('2d', { alpha: false });
+        if (!context) return null;
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        return canvas;
+    } catch (_) {
+        return null;
+    }
 }
 
 function bitmapRGBA(bitmap) {

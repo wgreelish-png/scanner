@@ -109,6 +109,20 @@ private struct TagApprovalFile: Codable {
     var version = 1
     var records: [TagApprovalRecord] = []
     var preferences = TagPricingPreferences()
+    var rescanReplacementHistory: RescanReplacementHistory? = nil
+}
+
+/// Keep only the latest rescan's completed physical copies. Queue entry IDs
+/// make observing an incremental print or reopening the saved queue idempotent.
+private struct RescanReplacementHistory: Codable {
+    struct Copy: Codable {
+        let queueEntryID: UUID
+        let inventoryID: UUID
+        let pricingRevisionID: UUID
+    }
+
+    let rescanID: UUID
+    var copies: [Copy]
 }
 
 /// Only explicit approval changes the market baseline. Loading a quote or an old
@@ -126,6 +140,7 @@ private struct TagApprovalFile: Codable {
     private(set) var preferences = TagPricingPreferences()
     private(set) var isLoaded = false
     private(set) var error: String?
+    private var rescanReplacementHistory: RescanReplacementHistory?
     @ObservationIgnored private var recordsByID: [UUID: TagApprovalRecord] = [:]
 
     private let url: URL
@@ -155,10 +170,9 @@ private struct TagApprovalFile: Codable {
                 guard data.count <= Self.maximumBytes else { throw TagApprovalStoreFailure.fileTooLarge }
                 saved = try JSONDecoder().decode(TagApprovalFile.self, from: data)
                 guard saved.version == 1 else { throw TagApprovalStoreFailure.invalidVersion }
-                try Self.validate(saved.records, preferences: saved.preferences)
+                try Self.validate(saved)
             }
-            publishRecords(saved.records)
-            preferences = saved.preferences
+            publish(saved)
             isLoaded = true
             error = nil
         } catch {
@@ -280,11 +294,13 @@ private struct TagApprovalFile: Codable {
     /// A lot is labeled after every queued copy at its current approved price
     /// completes in its current price cycle. Legacy queues and older cycles
     /// cannot acknowledge a newer approval, even at the same numeric price.
-    func observeCompletedQueue(_ entries: [LabelQueueEntry]) throws {
-        let inventoryEntries = entries.filter { $0.source != .custom && $0.stickerTag != nil }
-        // Standalone and write-in labels carry no priced-sticker proof. They
-        // also work when the unrelated approval file is unavailable.
-        guard !inventoryEntries.isEmpty else { return }
+    func observeCompletedQueue(_ entries: [LabelQueueEntry], currentRescanID: UUID? = nil) throws {
+        let inventoryEntries = entries.filter {
+            $0.source != .custom && $0.stickerTag != nil && $0.isRescanReplacement != true
+        }
+        let proofs = currentRescanID.map { replacementProofs(rescanID: $0, from: entries) } ?? []
+        // Standalone and write-in labels carry no priced-sticker proof.
+        guard !inventoryEntries.isEmpty || !proofs.isEmpty else { return }
         try requireWritable()
         var grouped: [UUID: [LabelQueueEntry]] = [:]
         for entry in inventoryEntries {
@@ -294,17 +310,57 @@ private struct TagApprovalFile: Codable {
         var next = records
         let timestamp = now()
         var changed = false
-        for index in next.indices where next[index].needsLabels {
-            guard let lotEntries = grouped[next[index].id] else { continue }
-            let matching = lotEntries.filter {
-                $0.stickerTag == next[index].approvedTag && $0.pricingRevisionID == next[index].priceRevisionID
+        if !grouped.isEmpty {
+            for index in next.indices where next[index].needsLabels {
+                guard let lotEntries = grouped[next[index].id] else { continue }
+                let matching = lotEntries.filter {
+                    $0.stickerTag == next[index].approvedTag && $0.pricingRevisionID == next[index].priceRevisionID
+                }
+                guard !matching.isEmpty, matching.allSatisfy({ $0.state == .completed }) else { continue }
+                next[index].lastPrintedTag = next[index].approvedTag
+                next[index].lastPrintedAt = timestamp
+                changed = true
             }
-            guard !matching.isEmpty, matching.allSatisfy({ $0.state == .completed }) else { continue }
-            next[index].lastPrintedTag = next[index].approvedTag
-            next[index].lastPrintedAt = timestamp
-            changed = true
         }
-        if changed { try commit(next, preferences: preferences) }
+        var history = rescanReplacementHistory
+        if let currentRescanID, !proofs.isEmpty {
+            var current = history.flatMap { $0.rescanID == currentRescanID ? $0.copies : nil } ?? []
+            var seen = Set(current.map(\.queueEntryID))
+            let additions = proofs.filter { seen.insert($0.queueEntryID).inserted }
+            if !additions.isEmpty {
+                current.append(contentsOf: additions)
+                history = RescanReplacementHistory(rescanID: currentRescanID, copies: current)
+                changed = true
+            }
+        }
+        if changed {
+            try commit(TagApprovalFile(records: next, preferences: preferences, rescanReplacementHistory: history))
+        }
+    }
+
+    func completedRescanReplacements(rescanID: UUID, queueEntries: [LabelQueueEntry] = []) -> [UUID: Int] {
+        let saved = rescanReplacementHistory.flatMap { $0.rescanID == rescanID ? $0.copies : nil } ?? []
+        var seen: Set<UUID> = []
+        var counts: [UUID: Int] = [:]
+        // Include the saved queue if an approval-file write needs a retry.
+        // A copy present in both files still counts once.
+        for copy in saved + replacementProofs(rescanID: rescanID, from: queueEntries) {
+            guard record(for: copy.inventoryID)?.priceRevisionID == copy.pricingRevisionID,
+                  seen.insert(copy.queueEntryID).inserted else { continue }
+            counts[copy.inventoryID, default: 0] += 1
+        }
+        return counts
+    }
+
+    private func replacementProofs(rescanID: UUID, from entries: [LabelQueueEntry]) -> [RescanReplacementHistory.Copy] {
+        entries.compactMap { entry in
+            guard entry.source == .inventory, entry.isRescanReplacement == true,
+                  entry.inventoryRescanID == rescanID, entry.state == .completed,
+                  let id = entry.inventoryID, let approval = record(for: id),
+                  let revision = entry.pricingRevisionID, revision == approval.priceRevisionID,
+                  entry.stickerTag == approval.approvedTag else { return nil }
+            return RescanReplacementHistory.Copy(queueEntryID: entry.id, inventoryID: id, pricingRevisionID: revision)
+        }
     }
 
     /// An explicit physical-label confirmation for cards labeled outside the queue.
@@ -330,13 +386,16 @@ private struct TagApprovalFile: Codable {
     }
 
     private func commit(_ next: [TagApprovalRecord], preferences: TagPricingPreferences) throws {
-        try Self.validate(next, preferences: preferences)
-        let data = try JSONEncoder().encode(TagApprovalFile(records: next, preferences: preferences))
+        try commit(TagApprovalFile(records: next, preferences: preferences, rescanReplacementHistory: rescanReplacementHistory))
+    }
+
+    private func commit(_ next: TagApprovalFile) throws {
+        try Self.validate(next)
+        let data = try JSONEncoder().encode(next)
         guard data.count <= Self.maximumBytes else { throw TagApprovalStoreFailure.fileTooLarge }
         do {
             try write(data, url)
-            publishRecords(next)
-            self.preferences = preferences
+            publish(next)
             error = nil
         } catch {
             isLoaded = false
@@ -345,15 +404,28 @@ private struct TagApprovalFile: Codable {
         }
     }
 
-    private func publishRecords(_ next: [TagApprovalRecord]) {
-        records = next
-        recordsByID = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
+    private func publish(_ next: TagApprovalFile) {
+        records = next.records
+        recordsByID = Dictionary(uniqueKeysWithValues: next.records.map { ($0.id, $0) })
+        preferences = next.preferences
+        rescanReplacementHistory = next.rescanReplacementHistory
     }
 
-    private static func validate(_ records: [TagApprovalRecord], preferences: TagPricingPreferences) throws {
+    private static func validate(_ saved: TagApprovalFile) throws {
+        let records = saved.records
         guard records.count <= maximumRecords else { throw TagApprovalStoreFailure.tooManyRecords }
-        guard Set(records.map(\.id)).count == records.count else { throw TagApprovalStoreFailure.duplicateIdentity }
-        try preferences.validate()
+        let recordIDs = Set(records.map(\.id))
+        guard recordIDs.count == records.count else { throw TagApprovalStoreFailure.duplicateIdentity }
+        if let history = saved.rescanReplacementHistory {
+            guard history.copies.count <= maximumRecords else { throw TagApprovalStoreFailure.tooManyRecords }
+            guard Set(history.copies.map(\.queueEntryID)).count == history.copies.count else {
+                throw TagApprovalStoreFailure.duplicateIdentity
+            }
+            guard !history.copies.isEmpty, history.copies.allSatisfy({ recordIDs.contains($0.inventoryID) }) else {
+                throw TagApprovalStoreFailure.invalidApproval
+            }
+        }
+        try saved.preferences.validate()
         for record in records {
             try validate(tag: record.approvedTag)
             try validate(market: record.marketAtLastApproval)

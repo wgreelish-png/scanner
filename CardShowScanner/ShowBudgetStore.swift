@@ -352,25 +352,19 @@ enum ShowInventoryRescanFailure: LocalizedError {
 
     /// Replace available stock with a physical count while retaining historical lots and receipts.
     func replaceWithOwnedCount(_ rows: [ShowIncomingCard], expectedInventory: [ShowInventoryItem],
-                               expectedRescanID: UUID?) throws {
+                               expectedRescanID: UUID?, tagCheck: ShowRescanTagCheck? = nil) throws {
         try requireWritable()
         guard inventory == expectedInventory, lastInventoryRescanID == expectedRescanID else {
             throw ShowInventoryRescanFailure.stockChanged
         }
         guard !rows.isEmpty, rows.count <= ShowBudgetBook.maximumInventoryItems,
+              Set(rows.map(\.id)).count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
                   ShowTransactionMath.validCard($0.card) }) else {
             throw ShowTransactionFailure.invalidInventory
         }
 
-        func identity(_ card: CardCandidate) -> CardIdentity {
-            var key = card.identity
-            // A manual or offline scan may lack the SKU for the same variant.
-            key.skuID = nil
-            return key
-        }
-
-        var remaining = Dictionary(grouping: rows, by: { identity($0.card) })
+        var remaining = Dictionary(grouping: rows, by: { $0.card.showRescanIdentity })
             .mapValues { $0.reduce(0) { $0 + $1.quantity } }
         let operationID = UUID()
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
@@ -383,7 +377,7 @@ enum ShowInventoryRescanFailure: LocalizedError {
             return lhs.id.uuidString < rhs.id.uuidString
         }
         for index in lotOrder {
-            let item = inventory[index], key = identity(item.card)
+            let item = inventory[index], key = item.card.showRescanIdentity
             let quantity = min(item.quantity, remaining[key, default: 0])
             remaining[key] = remaining[key, default: 0] - quantity
             guard quantity < item.quantity else { continue }
@@ -396,7 +390,7 @@ enum ShowInventoryRescanFailure: LocalizedError {
             changedIDs.append(item.id)
         }
         for row in rows {
-            let key = identity(row.card)
+            let key = row.card.showRescanIdentity
             let quantity = min(row.quantity, remaining[key, default: 0])
             guard quantity > 0 else { continue }
             guard next.inventory.count < ShowBudgetBook.maximumInventoryItems else {
@@ -410,6 +404,14 @@ enum ShowInventoryRescanFailure: LocalizedError {
         }
         next.costMutations.append(try .capturing(kind: .rescan, operationID: operationID,
             recordedAt: timestamp, itemIDs: changedIDs, before: inventory, after: next.inventory))
+        if let tagCheck {
+            let retained = lotOrder.map { next.inventory[$0] }
+            let added = next.inventory.dropFirst(inventory.count)
+            next.rescanTagReport = tagCheck.report(rescanID: operationID, scanned: rows,
+                inventory: (retained + Array(added)).filter { $0.quantity > 0 })
+        } else {
+            next.rescanTagReport = nil
+        }
         try commit(next)
         DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(rows.reduce(0) { $0 + $1.quantity })])
     }

@@ -47,6 +47,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     /// the price and exact artwork of legacy zero-dollar queue snapshots.
     let blankPrice: Bool?
     let inventoryRescanID: UUID?
+    let isRescanReplacement: Bool?
     var state: LabelQueueState
     var lastIssue: LabelPrinterIssue?
 
@@ -66,7 +67,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     init(draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int, pricingRevisionID: UUID? = nil,
-         inventoryRescanID: UUID? = nil) throws {
+         inventoryRescanID: UUID? = nil, isRescanReplacement: Bool? = nil) throws {
         try draft.validate()
         try raster.validate()
         guard draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
@@ -86,6 +87,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.inventoryBulk = draft.isBulk ? true : nil
         self.blankPrice = draft.isBlankPrice ? true : nil
         self.inventoryRescanID = inventoryRescanID
+        self.isRescanReplacement = isRescanReplacement
         self.state = .pending
         self.lastIssue = nil
         try validate()
@@ -107,6 +109,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.inventoryBulk = nil
         self.blankPrice = !isBulk && customPriceCents == 0 ? true : nil
         self.inventoryRescanID = nil
+        self.isRescanReplacement = nil
         self.state = .pending
         self.lastIssue = nil
         try validate()
@@ -121,6 +124,9 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
               raster.height == paperSize.feedDots else { throw LabelPrintQueueFailure.invalidEntry }
         guard blankPrice != true || (source != nil && priceCents == 0 && pricingRevisionID == nil
             && customBulk != true && inventoryBulk != true) else { throw LabelPrintQueueFailure.invalidEntry }
+        guard isRescanReplacement != true || (source == .inventory && inventoryRescanID != nil) else {
+            throw LabelPrintQueueFailure.invalidEntry
+        }
         if source == .custom {
             guard inventoryID == nil, pricingRevisionID == nil,
                   style == .priceOnly, priceCents % 100 == 0,
@@ -181,11 +187,24 @@ private struct LabelQueueFile: Codable {
     typealias Writer = @MainActor (Data, URL) throws -> Void
 
     static let shared = LabelPrintQueue(onChanged: { entries in
-        do { try TagApprovalStore.shared.observeCompletedQueue(entries) }
+        do {
+            let rescanID = entries.contains(where: { $0.isRescanReplacement == true })
+                ? ShowBudgetStore.shared.lastInventoryRescanID : nil
+            try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: rescanID)
+        }
         catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
     }, approvalIssue: { entry in
-        if entry.isStaleInventoryLabel(currentRescanID: ShowBudgetStore.shared.lastInventoryRescanID) {
+        let stock = ShowBudgetStore.shared
+        if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID) {
             return "Local stock was rescanned. Prepare a new label from inventory."
+        }
+        if entry.isRescanReplacement == true {
+            guard stock.isLoaded, let id = entry.inventoryID,
+                  let row = stock.book.rescanTagReport?.rows.first(where: { $0.inventoryID == id }),
+                  let item = stock.inventory.first(where: { $0.id == id }),
+                  row.replace > 0, item.quantity == row.keep + row.replace + row.review else {
+                return "Available copies changed after the tag check. Review the cards before printing replacements."
+            }
         }
         return TagPricingContext.printingIssue(for: entry)
     })

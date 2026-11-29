@@ -72,6 +72,7 @@ struct ScannerManualSearchPromptPolicy {
               SessionService.canUndoScannerAdd(last.receipt, session: session, list: list) else { return nil }
         return last
     }
+    @ObservationIgnored var onPriceTagCapture: (@MainActor (UUID, Data) -> Void)?
     var lastAddedCard: CardCandidate? { currentAddition?.receipt.card }
     var canUndoLastAdd: Bool {
         selected == nil && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
@@ -428,7 +429,13 @@ struct ScannerManualSearchPromptPolicy {
         actionList = list
         guard let row = list.orderedCards.last, !previousIDs.contains(row.id), row.quantity == 1 else { return }
         // Keep a small undo history without retaining a JPEG for every scanned card.
-        for index in additions.indices { additions[index].review?.capturedImageData = nil }
+        for index in additions.indices {
+            additions[index].review?.capturedImageData = nil
+            additions[index].review?.priceTagImageData = nil
+        }
+        if let image = review?.priceTagImageData {
+            onPriceTagCapture?(row.id, image)
+        }
         additions.append(SavedAddition(receipt: ScannerAddReceipt(item: row, session: session, list: list,
             previousRecognitionRef: previousRef), review: review, printings: printings))
         if additions.count > 20 { additions.removeFirst(additions.count - 20) }

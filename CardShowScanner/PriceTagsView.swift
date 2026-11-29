@@ -49,6 +49,7 @@ import SwiftUI
                 gamePicker
                 printerStatus
                 VStack(spacing: 12) {
+                    rescanResultsLink
                     batchButton(.all, title: "Print All", subtitle: "One label per available copy, including reprints.",
                         symbol: "square.stack.3d.up.fill", count: available.count)
                     batchButton(.custom, title: "Select Individual Inventory", subtitle: "Choose cards and copies from your inventory.",
@@ -150,6 +151,17 @@ import SwiftUI
         DiagnosticLog.shared.activity(.outcome, screen: .priceTags, action: .finish, state: activityState)
         batch = nil
         destination = nil
+    }
+
+    @ViewBuilder private var rescanResultsLink: some View {
+        if store.isLoaded, store.book.rescanTagReport != nil {
+            NavigationLink {
+                RescanTagResultsView(store: store, paperPreferences: paperPreferences)
+            } label: {
+                routeLabel(title: "Latest Rescan Tags", subtitle: "See which tags to keep, replace, or check.",
+                    symbol: "viewfinder", count: nil)
+            }.buttonStyle(.plain).accessibilityIdentifier("priceTags.rescanResults")
+        }
     }
 
     private var gamePicker: some View {
@@ -257,6 +269,119 @@ import SwiftUI
         .contentShape(RoundedRectangle(cornerRadius: 20))
     }
 
+}
+
+@MainActor private struct RescanTagResultsView: View {
+    let store: ShowBudgetStore
+    let paperPreferences: LabelPaperPreferences
+    @State private var approvals = TagApprovalStore.shared
+    @State private var queue = LabelPrintQueue.shared
+    @State private var batch: InventoryLabelRescanBatch?
+
+    private struct Row: Identifiable {
+        let item: ShowInventoryItem
+        let keep: Int
+        let replace: Int
+        let review: Int
+        let replacement: InventoryLabelRescanBatch.Replacement?
+
+        var id: UUID { item.id }
+    }
+
+    private var report: ShowRescanTagReport? {
+        guard store.isLoaded, let report = store.book.rescanTagReport,
+              report.rescanID == store.lastInventoryRescanID else { return nil }
+        return report
+    }
+
+    var body: some View {
+        let rows = report.map(resultRows) ?? []
+        let replacements: [UUID: InventoryLabelRescanBatch.Replacement] = Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+            row.replacement.map { (row.id, $0) }
+        })
+        let labelCount = replacements.values.reduce(0) { $0 + $1.copies }
+        List {
+            if report == nil {
+                ContentUnavailableView("No rescan tag results", systemImage: "viewfinder")
+            } else {
+                if !approvals.isLoaded {
+                    Section {
+                        Text("Reload saved prices to preview replacement labels.")
+                        Button("Reload Saved Prices") { approvals.reload() }
+                    }
+                }
+                resultSection("Keep Existing Tags", rows: rows, count: \.keep)
+                resultSection("Replace Tags", rows: rows, count: \.replace)
+                resultSection("Check Tags", rows: rows, count: \.review)
+            }
+        }
+        .navigationTitle("Latest Rescan Tags")
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("priceTags.rescanResultsList")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let report, labelCount > 0 {
+                Button {
+                    batch = InventoryLabelRescanBatch(id: report.rescanID, replacements: replacements)
+                } label: {
+                    Text("Preview \(labelCount.formatted()) Replacement Labels")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .padding().background(.bar)
+                .accessibilityIdentifier("priceTags.previewRescanReplacements")
+            }
+        }
+        .sheet(item: $batch) { selection in
+            InventoryLabelFlowView(inventory: store.inventory, mode: .all, inventoryStore: store,
+                rescanBatch: selection, paperPreferences: paperPreferences, onPrintingCompleted: { batch = nil })
+        }
+    }
+
+    @ViewBuilder private func resultSection(_ title: String, rows: [Row], count: KeyPath<Row, Int>) -> some View {
+        let matches = rows.filter { $0[keyPath: count] > 0 }
+        Section {
+            if matches.isEmpty { Text("None").foregroundStyle(.secondary) }
+            ForEach(matches) { row in
+                LabeledContent {
+                    Text(row[keyPath: count].formatted()).monospacedDigit()
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(row.item.card.name)
+                        Text([row.item.card.set, row.item.card.number, row.item.card.identity.printing,
+                              row.item.card.identity.condition, row.item.card.identity.language]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text(title)
+        } footer: {
+            if count == \.review {
+                Text("Check unclear stickers, cards without a saved price, and any stock or price changes.")
+            }
+        }
+    }
+
+    private func resultRows(_ report: ShowRescanTagReport) -> [Row] {
+        let inventory = Dictionary(uniqueKeysWithValues: store.inventory.map { ($0.id, $0) })
+        let printed = approvals.completedRescanReplacements(rescanID: report.rescanID, queueEntries: queue.entries)
+        return report.rows.compactMap { row -> Row? in
+            guard let item = inventory[row.inventoryID], item.quantity > 0 else { return nil }
+            guard approvals.isLoaded, let tag = row.approvedTag,
+                  item.quantity == row.keep + row.replace + row.review,
+                  approvals.record(for: item.id)?.approvedTag == tag else {
+                return Row(item: item, keep: 0, replace: 0, review: item.quantity, replacement: nil)
+            }
+            let pending = max(0, row.replace - printed[item.id, default: 0])
+            let replacement = pending > 0
+                ? InventoryLabelRescanBatch.Replacement(copies: pending, stockQuantity: item.quantity, tag: tag) : nil
+            return Row(item: item, keep: row.keep, replace: pending, review: row.review, replacement: replacement)
+        }.sorted { left, right in
+            let names = left.item.card.name.localizedStandardCompare(right.item.card.name)
+            return names == .orderedSame ? left.id.uuidString < right.id.uuidString : names == .orderedAscending
+        }
+    }
 }
 
 /// The same foreground action is available throughout label preparation.

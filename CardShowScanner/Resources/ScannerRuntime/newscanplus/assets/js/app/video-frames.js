@@ -7,7 +7,7 @@ export function createFrameReader() {
     let canvas = null;
     let ctx = null;
     return {
-        read(video, longSide) {
+        read(video, longSide, retainFrame = false) {
             const vw = video.videoWidth;
             const vh = video.videoHeight;
             if (!vw || !vh || video.readyState < 2) return null;
@@ -21,7 +21,7 @@ export function createFrameReader() {
                 ctx.imageSmoothingQuality = 'high';
             }
             ctx.drawImage(video, 0, 0, w, h);
-            return { data: ctx.getImageData(0, 0, w, h).data, width: w, height: h };
+            return { data: ctx.getImageData(0, 0, w, h).data, width: w, height: h, ...(retainFrame ? { frameSource: canvas } : {}) };
         },
     };
 }
