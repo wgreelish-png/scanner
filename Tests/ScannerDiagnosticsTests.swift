@@ -232,7 +232,7 @@ import SwiftUI
 
     func testShowDayTotalsRespectRecordingWindowsAndClear() throws {
         try withShowDayLog { store, _, clock, openLog in
-            func scan(_ quantity: Int) throws {
+            @MainActor func scan(_ quantity: Int) throws {
                 try store.addOwnedInventory(listID: UUID(), listName: "PRIVATE_SOURCE",
                     rows: [showDayRow("PRIVATE_CARD", quantity: quantity)], source: .showScan)
             }

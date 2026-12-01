@@ -441,6 +441,10 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     let mode: InventoryLabelBatchMode
     private let inventoryStore: ShowBudgetStore
     private let rescanBatch: InventoryLabelRescanBatch?
+    private let sourceID: ShowInventorySource.ID?
+    private let sourceName: String?
+    private let scopedQuantities: [UUID: Int]
+    private let copyLimits: [UUID: Int]
     private let scannedLabels: [UUID: InventoryScannedLabelPlan]
     private let onPrintingCompleted: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -472,6 +476,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     init(inventory: [ShowInventoryItem], initialInventoryID: UUID? = nil,
          marketQuotes: [UUID: TagMarketQuote] = [:], mode: InventoryLabelBatchMode = .custom,
          inventoryStore: ShowBudgetStore = .shared, rescanBatch: InventoryLabelRescanBatch? = nil,
+         sourceID: ShowInventorySource.ID? = nil, sourceName: String? = nil,
          ignoreGameFilter: Bool = false,
          paperPreferences: LabelPaperPreferences = .shared, onPrintingCompleted: (() -> Void)? = nil) {
         let savedGame = InventoryGamePreferences.shared.selectedGame
@@ -495,10 +500,13 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         self.mode = mode
         self.inventoryStore = inventoryStore
         self.rescanBatch = rescanBatch
-        let scannedLabels = mode == .priceChanged ? InventoryLabelBatch.scannedLabels(inventory: scopedInventory,
-            results: inventoryStore.inventoryTagResults, approvals: .shared, queueEntries: LabelPrintQueue.shared.entries,
-            restockedLots: inventoryStore.restockedLotsAfterTagCheck) : [:]
-        self.scannedLabels = scannedLabels
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        let quantities = Dictionary(uniqueKeysWithValues: scopedInventory.map { ($0.id, $0.quantity) })
+        scopedQuantities = quantities
+        let requirements = InventoryLabelBatch.requirements(mode: mode, inventory: scopedInventory,
+            inventoryStore: inventoryStore, sourceID: sourceID, approvals: .shared, queueEntries: LabelPrintQueue.shared.entries)
+        scannedLabels = requirements.scannedLabels
         self.onPrintingCompleted = onPrintingCompleted
         _inventoryRescanID = State(initialValue: rescanBatch?.id ?? inventoryStore.lastInventoryRescanID)
         _paperPreferences = State(initialValue: paperPreferences)
@@ -506,7 +514,15 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         _pricePosition = State(initialValue: paperPreferences.pricePosition)
         let initial = scopedInventory.first { $0.id == initialInventoryID && $0.quantity > 0 }
         let batchDrafts = InventoryLabelBatch.drafts(mode: mode, inventory: scopedInventory,
-            marketQuotes: marketQuotes, store: .shared, scannedLabels: scannedLabels)
+            marketQuotes: marketQuotes, store: .shared, scannedLabels: requirements.scannedLabels,
+            unprintedCopies: requirements.unprintedCopies, changedCopies: requirements.changedCopies)
+        if mode == .priceChanged || mode == .unprinted {
+            copyLimits = Dictionary(uniqueKeysWithValues: batchDrafts.map { ($0.id, $0.copies) })
+        } else if let rescanBatch {
+            copyLimits = rescanBatch.replacements.mapValues(\.copies)
+        } else {
+            copyLimits = quantities
+        }
         var initialDrafts = initial.map {
             [InventoryLabelBatch.draft(for: $0, mode: .custom, marketQuotes: marketQuotes, store: .shared)]
         } ?? batchDrafts
@@ -528,7 +544,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     }
 
     private var available: [ShowInventoryItem] {
-        inventory.filter { $0.quantity > 0 && (scannedLabels[$0.id]?.pendingCopies ?? 1) > 0 }.sorted {
+        inventory.filter { $0.quantity > 0 && (copyLimits[$0.id] ?? 0) > 0 }.sorted {
             $0.card.name.localizedStandardCompare($1.card.name) == .orderedAscending
         }
     }
@@ -547,7 +563,16 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         orderedDrafts.filter { draft in
             if scannedLabels[draft.id] != nil { return draft.tag != nil && !draft.isBlankPrice }
             return InventoryLabelBatch.shouldPrint(draft, approval: approvals.record(for: draft.id),
-                mode: mode, keepExisting: !draft.isBlankPrice && keepExistingStickerIDs.contains(draft.id))
+                reprintAll: true, keepExisting: keepExistingStickerIDs.contains(draft.id) && canKeepExistingSticker(for: draft))
+        }
+    }
+    private var limitsAutomaticBatch: Bool { mode == .priceChanged || mode == .unprinted }
+
+    @ViewBuilder private var selectedSourceSection: some View {
+        if let sourceName {
+            Section {
+                LabeledContent("Source", value: sourceName).accessibilityIdentifier("labels.source")
+            }
         }
     }
     private var canPrepareNewQueue: Bool {
@@ -562,19 +587,32 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         guard !drafts.isEmpty else { return "Select at least one card." }
         guard approvals.isLoaded else { return approvals.error ?? "Reload saved label data before continuing." }
-        if !scannedLabels.isEmpty {
-            let current = InventoryLabelBatch.scannedLabels(inventory: inventoryStore.inventory,
-                results: inventoryStore.inventoryTagResults, approvals: approvals, queueEntries: queue.entries,
-                restockedLots: inventoryStore.restockedLotsAfterTagCheck)
+        if sourceID != nil || limitsAutomaticBatch {
+            let draftIDs = Set(drafts.map(\.id))
+            let currentInventory = inventoryStore.availableInventory(forSource: sourceID).filter { draftIDs.contains($0.id) }
+            let currentItems = Dictionary(uniqueKeysWithValues: currentInventory.map { ($0.id, $0) })
+            let capturedItems = Dictionary(uniqueKeysWithValues: inventory.filter { draftIDs.contains($0.id) }.map { ($0.id, $0) })
+            let current = InventoryLabelBatch.requirements(mode: mode, inventory: currentInventory,
+                inventoryStore: inventoryStore, sourceID: sourceID, approvals: approvals, queueEntries: queue.entries)
             for draft in drafts {
-                guard let planned = scannedLabels[draft.id] else { continue }
-                guard let eligible = current[draft.id], eligible.result == planned.result,
-                      eligible.stockQuantity == planned.stockQuantity,
-                      draft.copies <= eligible.pendingCopies else {
-                    return "Scanned replacement quantities changed. Reopen Print Price Changed to review them."
+                guard inventoryStore.isLoaded, let item = currentItems[draft.id],
+                      item.quantity == scopedQuantities[draft.id],
+                      item.card.identity == capturedItems[draft.id]?.card.identity,
+                      draft.copies <= (copyLimits[draft.id] ?? 0) else {
+                    return "The available cards or copies changed. Reopen Price Tags to review this batch."
                 }
-                if draft.isBlankPrice {
-                    return "Choose a replacement price for \(draft.cardName)."
+                if let planned = scannedLabels[draft.id] {
+                    guard let eligible = current.scannedLabels[draft.id], eligible.result == planned.result,
+                          eligible.stockQuantity == planned.stockQuantity, draft.copies <= eligible.pendingCopies else {
+                        return "Scanned replacement quantities changed. Reopen Print Price Changed to review them."
+                    }
+                    if draft.isBlankPrice { return "Choose a replacement price for \(draft.cardName)." }
+                } else if limitsAutomaticBatch {
+                    let eligible = mode == .unprinted ? current.unprintedCopies[draft.id]
+                        : current.scannedLabels[draft.id]?.pendingCopies ?? current.changedCopies[draft.id]
+                    guard draft.copies <= (eligible ?? 0) else {
+                        return "The labels needed for this batch changed. Reopen Price Tags to review the remaining copies."
+                    }
                 }
             }
         }
@@ -648,7 +686,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         .sheet(item: $editing) { draft in
             InventoryLabelEditor(draft: draft, paperPreferences: paperPreferences, allowsPriceEdits: rescanBatch == nil,
-                copyLimit: rescanBatch?.replacements[draft.id]?.copies ?? scannedLabels[draft.id]?.pendingCopies) { updated in
+                copyLimit: sourceID != nil || limitsAutomaticBatch || rescanBatch != nil ? copyLimits[draft.id] : nil) { updated in
                 if let index = drafts.firstIndex(where: { $0.id == updated.id }) {
                     var current = updated
                     current.style = style
@@ -734,6 +772,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
 
     private var selection: some View {
         List {
+            selectedSourceSection
             if available.isEmpty {
                 ContentUnavailableView("No available cards", systemImage: "shippingbox",
                     description: Text("Add cards to Show Inventory before making labels."))
@@ -817,6 +856,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             savedQueueSection
             labelDataSection
             preparationNoticeSection
+            selectedSourceSection
             if drafts.contains(where: { $0.isBlankPrice && scannedLabels[$0.id] == nil }) {
                 Section("Write-in prices") {
                     Text("Prices that are unavailable or $0 are left blank. Each selected copy still receives a label so you can write its price in.")
@@ -867,7 +907,11 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 }
             }
             Section {
-                Button(rescanBatch == nil && scannedLabels.isEmpty ? "Match Stock Quantities" : "Match Label Quantities") { matchQuantities() }
+                if limitsAutomaticBatch {
+                    Button("Choose Cards in This Batch") { path.removeAll() }
+                        .accessibilityIdentifier("labels.narrowBatch")
+                }
+                Button(rescanBatch != nil || limitsAutomaticBatch ? "Match Label Quantities" : "Match Stock Quantities") { matchQuantities() }
                     .accessibilityIdentifier("labels.matchQuantities")
                 Button("Use One Label per Card") {
                     for index in drafts.indices { drafts[index].copies = 1 }
@@ -947,10 +991,25 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         if rescanBatch != nil {
             return "One label per replacement copy is selected. Maximum 100 per entry and 250 labels per batch."
         }
+        if limitsAutomaticBatch {
+            return "Review the eligible copies for each card. You can choose fewer cards or lower the copy count before printing."
+        }
         if mode == .custom {
             return "Custom batches start with one copy per entry. Match Stock Quantities makes one label per physical card, including 2 for $1 cards. Maximum 100 per entry and 250 labels per batch."
         }
         return "One label per available physical copy is selected automatically, including 2 for $1 cards. Use One Label per Card to make one per inventory entry. Maximum 100 per entry and 250 labels per batch."
+    }
+
+    private var reviewInstructions: String {
+        if rescanBatch != nil { return "This batch includes replacement copies from the latest rescan." }
+        switch mode {
+        case .priceChanged:
+            return "This batch includes new prices and scanned replacements. Review the card and copy counts before printing."
+        case .unprinted:
+            return "No readable or printed tag is recorded for these copies. Check cards with unreadable stickers before printing."
+        case .all, .custom:
+            return "This batch can include reprints. Review the card and copy counts before printing."
+        }
     }
 
     private func updatePricePosition(_ position: LabelPricePosition) {
@@ -1011,6 +1070,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             savedQueueSection
             labelDataSection
             preparationNoticeSection
+            selectedSourceSection
             Section("Review before preparing") {
                 LabeledContent("Total labels", value: labelCount.formatted())
                     .accessibilityIdentifier("labels.reviewCount")
@@ -1022,11 +1082,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 LabeledContent("Style", value: style.title)
                 if style == .priceOnly { LabeledContent("Price position", value: pricePosition.title) }
                 printOrderPicker(identifier: "labels.review.sortOrder")
-                Text(rescanBatch != nil
-                     ? "This batch includes replacement copies from the latest rescan."
-                     : mode == .priceChanged
-                     ? "Unchanged, already-labeled stickers are skipped. Print starts this batch; Review Queue opens optional details without printing."
-                     : "Includes replacements for cards labeled before. Print starts this batch; Review Queue opens optional details without printing.")
+                Text(reviewInstructions)
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(orderedDrafts) { draft in
@@ -1111,14 +1167,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         } else if mode == .all {
             Label("Print All includes this tag, even if already labeled.", systemImage: "printer")
                 .font(.footnote).foregroundStyle(.secondary)
-        } else if !draft.isBlankPrice, mode == .priceChanged, let saved = approvals.record(for: draft.id), saved.approvedTag == draft.tag, !saved.needsLabels {
-            Label("Existing sticker retained · no reprint", systemImage: "checkmark.circle")
-                .font(.footnote).foregroundStyle(.secondary)
         } else if canKeepExistingSticker(for: draft) {
-            if let saved = approvals.record(for: draft.id), !saved.needsLabels {
-                Label("Previously labeled · selected for reprint", systemImage: "printer")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
             Toggle("Keep Existing Sticker", isOn: keepExistingStickerBinding(for: draft.id))
                 .accessibilityIdentifier("labels.keepExistingSticker." + draft.id.uuidString)
             Text("Confirm you checked the physical \(draft.priceText ?? "") sticker and already have the labels you need. This records it as labeled and skips printing.")
@@ -1170,7 +1219,9 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         drafts = available.filter { selectedIDs.contains($0.id) }.map { item in
             var draft = previous[item.id] ?? InventoryLabelBatch.draft(for: item, mode: mode,
                 marketQuotes: marketQuotes, store: approvals, scannedLabel: scannedLabels[item.id])
-            if rescanBatch != nil { draft.copies = min(draft.copies, labelQuantity(for: item)) }
+            if rescanBatch != nil || limitsAutomaticBatch {
+                draft.copies = min(draft.copies, labelQuantity(for: item))
+            }
             draft.style = style; draft.paperSize = paper; draft.pricePosition = pricePosition
             return draft
         }
@@ -1183,11 +1234,12 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         resetPreparationNotice()
     }
     private func labelQuantity(for item: ShowInventoryItem) -> Int {
-        min(item.quantity, rescanBatch?.replacements[item.id]?.copies ?? scannedLabels[item.id]?.pendingCopies ?? item.quantity)
+        copyLimits[item.id] ?? 0
     }
     private func resetPreparationNotice() { preparationNotice = nil }
     private func canKeepExistingSticker(for draft: InventoryLabelDraft) -> Bool {
-        guard !draft.isBlankPrice, let tag = draft.tag else { return false }
+        guard !draft.isBlankPrice, let tag = draft.tag,
+              draft.copies == inventoryStore.availableInventoryQuantity(forLotID: draft.id, source: nil) else { return false }
         return approvals.record(for: draft.id).map { $0.approvedTag == tag } ?? true
     }
     private func keepExistingStickerBinding(for id: UUID) -> Binding<Bool> {
@@ -1218,16 +1270,23 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         var pricesSaved = false
         do {
+            keepExistingStickerIDs = Set(drafts.filter { keepExistingStickerIDs.contains($0.id) && canKeepExistingSticker(for: $0) }.map(\.id))
             if rescanBatch == nil {
+                let scanOperations = Dictionary(uniqueKeysWithValues: inventoryStore.inventoryTagResults.map {
+                    ($0.row.inventoryID, $0.operationID)
+                })
                 let requests = try drafts.filter { !$0.isBlankPrice }.map { draft -> TagApprovalRequest in
                     guard let tag = draft.tag else { throw InventoryLabelFailure.invalidPrice }
+                    let partial = draft.copies < inventoryStore.availableInventoryQuantity(forLotID: draft.id, source: nil)
                     return TagApprovalRequest(id: draft.id, approvedTag: tag, currentMarket: draft.marketValue,
-                        isManualOverride: draft.isManualOverride, scanOperationID: scannedLabels[draft.id]?.result.operationID)
+                        isManualOverride: draft.isManualOverride,
+                        scanOperationID: mode == .unprinted || partial ? scanOperations[draft.id] : scannedLabels[draft.id]?.result.operationID)
                 }
                 keepExistingStickerIDs.formIntersection(Set(requests.map(\.id)))
                 if !requests.isEmpty {
                     try metrics.measure(.approvalSave) {
-                        try approvals.prepareForPrinting(requests, keepingExistingStickerIDs: keepExistingStickerIDs)
+                        try approvals.prepareForPrinting(requests, keepingExistingStickerIDs: keepExistingStickerIDs,
+                                                        stock: inventoryStore)
                     }
                     pricesSaved = true
                 }
@@ -1241,6 +1300,11 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             }
             var entries: [LabelQueueEntry] = []
             var priceRasters: [LabelPriceRasterKey: LabelRaster] = [:]
+            let ordinaryQuantities = Dictionary(uniqueKeysWithValues: draftsToPrint.compactMap { draft in
+                scopedQuantities[draft.id].map { (draft.id, $0) }
+            })
+            let ordinary = approvals.ordinaryPrintBases(in: inventoryStore, scopeID: sourceID,
+                scopedQuantities: ordinaryQuantities, mode: mode, queueEntries: queue.entries)
             for draft in draftsToPrint {
                 let raster: LabelRaster
                 var reused = false
@@ -1260,7 +1324,9 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                         pricingRevisionID: draft.isBlankPrice ? nil : approvals.record(for: draft.id)?.priceRevisionID,
                         inventoryRescanID: inventoryRescanID, isRescanReplacement: rescanBatch == nil ? nil : true,
                         showScanOperationID: scannedLabels[draft.id]?.result.operationID,
-                        showScanStockQuantity: scannedLabels[draft.id]?.stockQuantity))
+                        showScanStockQuantity: scannedLabels[draft.id]?.stockQuantity,
+                        ordinaryPrint: rescanBatch == nil && scannedLabels[draft.id] == nil ? ordinary[draft.id] : nil,
+                        inventorySourceID: sourceID, inventorySourceQuantity: sourceID == nil ? nil : scopedQuantities[draft.id]))
                     if reused || copy > 1 { metrics.reusedRaster() }
                 }
             }
@@ -1458,7 +1524,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     }
 }
 
-@MainActor private struct InventoryLabelPreview: View {
+@MainActor struct InventoryLabelPreview: View {
     let draft: InventoryLabelDraft
     @State private var image: UIImage?
     @State private var error: String?
@@ -1548,6 +1614,7 @@ private struct LabelActionBar<Content: View>: View {
 @MainActor struct LabelPrintQueueView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var queue = LabelPrintQueue.shared
+    @State private var stock = ShowBudgetStore.shared
     @State private var printer = NiimbotPrinter.shared
     @State private var paperPreferences = LabelPaperPreferences.shared
     @State private var printOrderPreferences = LabelPrintOrderPreferences.shared
@@ -1580,6 +1647,14 @@ private struct LabelActionBar<Content: View>: View {
     }
     private var styleTitles: String {
         Set(queue.entries.map { $0.style.title }).sorted().joined(separator: ", ")
+    }
+    private var queuedSourceID: ShowInventorySource.ID? {
+        guard let sourceID = queue.entries.first?.inventorySourceID,
+              queue.entries.allSatisfy({ $0.inventorySourceID == sourceID }) else { return nil }
+        return sourceID
+    }
+    private func sourceName(for id: ShowInventorySource.ID) -> String {
+        InventorySourcePicker.displayNames(stock.availableInventorySources)[id] ?? "Selected Source"
     }
     private var stockIssue: String? {
         LabelStockCompatibility.issue(for: queue.entries.filter { $0.state == .pending }.map(\.paperSize),
@@ -1664,7 +1739,9 @@ private struct LabelActionBar<Content: View>: View {
         .sheet(isPresented: Binding(get: { progress.isPresented }, set: { visible in
             if !visible { progress.close() }
         }), onDismiss: finishProgressPresentation) { progressScreen }
-        .navigationDestination(isPresented: $showingPriceTagsAfterPrint) { PriceTagsView() }
+        .navigationDestination(isPresented: $showingPriceTagsAfterPrint) {
+            PriceTagsView(store: stock, initialSourceID: queuedSourceID, initialSourceName: queuedSourceID.map(sourceName(for:)))
+        }
         .sheet(isPresented: $showingRetry) { retryConfirmation }
         .sheet(item: $previewEntry) { entry in
             NavigationStack {
@@ -1674,6 +1751,10 @@ private struct LabelActionBar<Content: View>: View {
                         LabeledContent("Asking price", value: entry.priceText)
                         LabeledContent("Copy", value: entry.copyNumber.formatted())
                         LabeledContent("Status", value: entry.state.title)
+                        if let sourceID = entry.inventorySourceID {
+                            LabeledContent("Source", value: sourceName(for: sourceID))
+                                .accessibilityIdentifier("labelQueue.preview.source")
+                        }
                         LabeledContent("Paper", value: entry.paperSize.title)
                         LabeledContent("Style", value: entry.style.title)
                     }
@@ -1732,6 +1813,10 @@ private struct LabelActionBar<Content: View>: View {
             if !queue.entries.isEmpty {
                 LabeledContent("Paper", value: paperTitles).accessibilityIdentifier("labelQueue.paper")
                 LabeledContent("Style", value: styleTitles).accessibilityIdentifier("labelQueue.style")
+                if let queuedSourceID {
+                    LabeledContent("Source", value: sourceName(for: queuedSourceID))
+                        .accessibilityIdentifier("labelQueue.source")
+                }
             }
             LabeledContent("Completed", value: queue.completedCount.formatted())
                 .accessibilityIdentifier("labelQueue.completedCount")

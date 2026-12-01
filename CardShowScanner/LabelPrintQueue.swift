@@ -40,6 +40,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     /// Explicit standalone discount category. Without a write-in flag,
     /// missing/false retains an ordinary price, including legacy $0 artwork.
     let customBulk: Bool?
+    /// A standalone saved-list label keeps its row as provenance, separate from inventory approvals.
+    private(set) var savedListRowID: UUID? = nil
     /// A saved inventory deal is distinct from an ordinary zero-dollar sticker.
     /// Missing/false preserves the interpretation of all older queue entries.
     let inventoryBulk: Bool?
@@ -50,6 +52,9 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     let isRescanReplacement: Bool?
     let showScanOperationID: UUID?
     let showScanStockQuantity: Int?
+    private(set) var ordinaryPrint: OrdinaryLabelPrintBasis? = nil
+    private(set) var inventorySourceID: ShowInventorySource.ID? = nil
+    private(set) var inventorySourceQuantity: Int? = nil
     var state: LabelQueueState
     var lastIssue: LabelPrinterIssue?
 
@@ -81,7 +86,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
 
     init(draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int, pricingRevisionID: UUID? = nil,
          inventoryRescanID: UUID? = nil, isRescanReplacement: Bool? = nil, showScanOperationID: UUID? = nil,
-         showScanStockQuantity: Int? = nil) throws {
+         showScanStockQuantity: Int? = nil, ordinaryPrint: OrdinaryLabelPrintBasis? = nil,
+         inventorySourceID: ShowInventorySource.ID? = nil, inventorySourceQuantity: Int? = nil) throws {
         try draft.validate()
         try raster.validate()
         guard draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
@@ -104,6 +110,9 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.isRescanReplacement = isRescanReplacement
         self.showScanOperationID = showScanOperationID
         self.showScanStockQuantity = showScanStockQuantity
+        self.ordinaryPrint = ordinaryPrint
+        self.inventorySourceID = inventorySourceID ?? ordinaryPrint?.scopeID
+        self.inventorySourceQuantity = inventorySourceQuantity ?? ordinaryPrint.flatMap { $0.scopeID == nil ? nil : $0.scopedQuantity }
         self.state = .pending
         self.lastIssue = nil
         try validate()
@@ -111,19 +120,36 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
 
     init(customPriceCents: Int64, raster: LabelRaster, copyNumber: Int,
          paperSize: InventoryLabelSize, isBulk: Bool = false) throws {
+        try self.init(standaloneName: isBulk ? "Bulk price tag" : "Custom price tag", priceCents: customPriceCents,
+                      raster: raster, copyNumber: copyNumber, paper: paperSize, style: .priceOnly, isBulk: isBulk, savedRowID: nil)
+    }
+
+    init(savedListDraft draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int) throws {
+        try draft.validate()
+        guard draft.style == .cardDetails, draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
+            throw LabelPrintQueueFailure.invalidEntry
+        }
+        try self.init(standaloneName: draft.cardName, priceCents: draft.tag?.integerPriceCents ?? 0,
+                      raster: raster, copyNumber: copyNumber, paper: draft.paperSize, style: .cardDetails,
+                      isBulk: draft.isBulk, savedRowID: draft.id)
+    }
+
+    private init(standaloneName: String, priceCents: Int64, raster: LabelRaster, copyNumber: Int,
+                 paper: InventoryLabelSize, style: InventoryLabelStyle, isBulk: Bool, savedRowID: UUID?) throws {
         self.id = UUID()
         self.source = .custom
+        self.savedListRowID = savedRowID
         self.inventoryID = nil
-        self.cardName = isBulk ? "Bulk price tag" : "Custom price tag"
-        self.priceCents = customPriceCents
+        self.cardName = standaloneName
+        self.priceCents = priceCents
         self.copyNumber = copyNumber
-        self.paperSize = paperSize
-        self.style = .priceOnly
+        self.paperSize = paper
+        self.style = style
         self.raster = raster
         self.pricingRevisionID = nil
         self.customBulk = isBulk ? true : nil
         self.inventoryBulk = nil
-        self.blankPrice = !isBulk && customPriceCents == 0 ? true : nil
+        self.blankPrice = !isBulk && priceCents == 0 ? true : nil
         self.inventoryRescanID = nil
         self.isRescanReplacement = nil
         self.showScanOperationID = nil
@@ -134,10 +160,28 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     func validate() throws {
+        guard (1...InventoryLabelDraft.maximumCopies).contains(copyNumber) else {
+            throw LabelPrintQueueFailure.invalidEntry
+        }
+        if let inventorySourceID {
+            guard source == .inventory, let inventorySourceQuantity,
+                  (copyNumber...ShowBudgetBook.maximumQuantity).contains(inventorySourceQuantity) else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
+            if case let .website(location) = inventorySourceID, location <= 0 { throw LabelPrintQueueFailure.invalidEntry }
+        } else if inventorySourceQuantity != nil {
+            throw LabelPrintQueueFailure.invalidEntry
+        }
+        if let basis = ordinaryPrint {
+            guard source == .inventory, replacementOperationID == nil, inventoryID == basis.inventoryID,
+                  basis.isValid, basis.scopeID == inventorySourceID,
+                  basis.scopeID == nil || basis.scopedQuantity == inventorySourceQuantity,
+                  blankPrice == true || (pricingRevisionID != nil && pricingRevisionID == basis.approvalRevision)
+            else { throw LabelPrintQueueFailure.invalidEntry }
+        }
         guard !cardName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               cardName.count <= 500,
               ShowBudgetMoney.isValid(priceCents),
-              (1...100).contains(copyNumber),
               raster.width == paperSize.headDots,
               raster.height == paperSize.feedDots else { throw LabelPrintQueueFailure.invalidEntry }
         guard blankPrice != true || (source != nil && priceCents == 0 && pricingRevisionID == nil
@@ -155,7 +199,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         }
         if source == .custom {
             guard inventoryID == nil, pricingRevisionID == nil,
-                  style == .priceOnly, priceCents % 100 == 0,
+                  style == (savedListRowID == nil ? .priceOnly : .cardDetails), priceCents % 100 == 0,
+                  inventoryRescanID == nil, showScanOperationID == nil, isRescanReplacement != true,
                   inventoryBulk != true,
                   customBulk != true || priceCents == 0 else {
                 throw LabelPrintQueueFailure.invalidEntry
@@ -163,7 +208,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         } else {
             // Keep cents-priced legacy inventory snapshots readable. Their
             // existing approval checks still apply before transport starts.
-            guard inventoryID != nil, customBulk != true,
+            guard inventoryID != nil, savedListRowID == nil, customBulk != true,
                   inventoryBulk != true || (source == .inventory && priceCents == 0) else {
                 throw LabelPrintQueueFailure.invalidEntry
             }
@@ -231,13 +276,22 @@ private struct LabelQueueFile: Codable {
                     }
                 }
             }
-            try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: rescanID, scannedStock: scannedStock)
+            try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: rescanID, scannedStock: scannedStock,
+                stock: stock)
         }
         catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
     }, approvalIssue: { entry in
         let stock = ShowBudgetStore.shared
         if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID) {
             return "Local stock was rescanned. Prepare a new label from inventory."
+        }
+        if let source = entry.inventorySourceID,
+           !stock.isLoaded || entry.inventoryID.map({ stock.availableInventoryQuantity(forLotID: $0, source: source) }) != entry.inventorySourceQuantity {
+            return "Available copies in the selected source changed. Prepare new labels from Price Tags."
+        }
+        if let basis = entry.ordinaryPrint,
+           !stock.isLoaded || stock.labelStockVersion(for: basis.inventoryID).index != basis.stockVersion {
+            return "The available copies changed. Prepare a new label from inventory."
         }
         if let operationID = entry.showScanOperationID {
             guard stock.isLoaded, let id = entry.inventoryID,
@@ -257,7 +311,8 @@ private struct LabelQueueFile: Codable {
         }
         return TagPricingContext.printingIssue(for: entry)
     }, archiveCompletedScanCopies: { entries in
-        try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: ShowBudgetStore.shared.lastInventoryRescanID)
+        let stock = ShowBudgetStore.shared
+        try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: stock.lastInventoryRescanID, stock: stock)
     })
     static let maximumLabels = 250
     static let maximumBytes = 8 * 1_024 * 1_024
@@ -779,7 +834,7 @@ private struct LabelQueueFile: Codable {
 
     private func commit(_ next: [LabelQueueEntry]) throws {
         try Self.validate(next)
-        let completedScanCopies = entries.filter { $0.state == .completed && $0.replacementOperationID != nil }
+        let completedScanCopies = entries.filter { $0.state == .completed && ($0.replacementOperationID != nil || $0.ordinaryPrint != nil) }
         if !completedScanCopies.isEmpty {
             let retainedIDs = Set(next.map(\.id))
             let retiringProof = completedScanCopies.filter { !retainedIDs.contains($0.id) }

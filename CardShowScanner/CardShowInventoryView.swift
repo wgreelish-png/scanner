@@ -349,6 +349,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
         let tags = stock.scanSourcePrices(for: selection.id).merging(selection.pending?.printedTags ?? [:]) { _, pending in pending }
         return ShowInventoryScanSourceView(title: selection.title, savedRows: savedRows, pendingRows: selection.pending?.rows ?? [],
             printedTags: tags, pendingMode: selection.pending?.mode,
+            labelStore: stock, labelSourceID: selection.saved?.id,
             canContinue: canRescan && (!hasPendingScan || selection.pending != nil), onContinue: {
                 continueAfterPreview = selection
                 viewedList = nil

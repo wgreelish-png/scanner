@@ -47,9 +47,31 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     static let maximumBytes = 32 * 1_024 * 1_024
 
     private(set) var book = ShowBudgetBook() {
-        didSet { scanNamesByLot = nil }
+        didSet { scanNamesByLot = nil; labelStockVersions = nil; cachedSourceCatalog = nil }
     }
     @ObservationIgnored private var scanNamesByLot: [UUID: String]?
+    @ObservationIgnored private var cachedSourceCatalog: ShowInventorySourceCatalog?
+    @ObservationIgnored private var labelStockVersions: (rescan: Int, lots: [UUID: Int])?
+
+    /// A sale followed by Undo can restore the number without restoring the
+    /// identity of the physical copies. A full count starts a new proof period
+    /// even for lots whose quantity happened to stay the same.
+    func labelStockVersion(for id: UUID) -> (index: Int, date: Date?) {
+        let mutations = book.costMutations
+        if labelStockVersions == nil {
+            var rescan = 0
+            var lots: [UUID: Int] = [:]
+            for (index, mutation) in mutations.enumerated() {
+                if mutation.kind == .rescan { rescan = index + 1 }
+                for change in mutation.changes where change.changesQuantity {
+                    lots[change.after.id] = index + 1
+                }
+            }
+            labelStockVersions = (rescan, lots)
+        }
+        let index = max(labelStockVersions?.rescan ?? 0, labelStockVersions?.lots[id] ?? 0)
+        return (index, index > 0 ? mutations[index - 1].recordedAt : nil)
+    }
     private(set) var error: String?
     private(set) var isLoaded = false
     private(set) var isSaving = false
@@ -61,6 +83,32 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     var costAdjustments: [ShowInventoryCostAdjustment] { book.costAdjustments }
     var inventoryReconciliations: [ShowInventoryReconciliation] { book.inventoryReconciliations }
     var inventoryListAdditions: [ShowOwnedInventoryAddition] { book.inventoryListAdditions }
+
+    private var sourceCatalog: ShowInventorySourceCatalog {
+        let revision = book // Observe all committed changes even when reusing the index.
+        if let cachedSourceCatalog { return cachedSourceCatalog }
+        let catalog = ShowInventorySourceCatalog(book: revision)
+        cachedSourceCatalog = catalog
+        return catalog
+    }
+
+    var availableInventorySources: [ShowInventorySource] { isLoaded ? sourceCatalog.sources : [] }
+
+    func availableInventory(forSource id: ShowInventorySource.ID?) -> [ShowInventoryItem] {
+        isLoaded ? sourceCatalog.inventory(for: id) : []
+    }
+
+    func inventorySource(forLotID id: UUID) -> ShowInventorySource? {
+        isLoaded ? sourceCatalog.origin(for: id) : nil
+    }
+
+    func inventorySource(id: ShowInventorySource.ID) -> ShowInventorySource? {
+        isLoaded ? sourceCatalog.source(id: id) : nil
+    }
+
+    func availableInventoryQuantity(forLotID id: UUID, source: ShowInventorySource.ID?) -> Int {
+        isLoaded ? sourceCatalog.quantity(for: id, source: source) : 0
+    }
 
     /// Retained lots keep their original acquisition source when they are
     /// counted again. Only a newly acquired scan lot gets the list's name.

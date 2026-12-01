@@ -29,7 +29,8 @@ import XCTest
 
     private func labels(for id: UUID, cents: Int64 = 1_000, copies: Int = 2,
                         pricingRevisionID: UUID? = nil, rescanID: UUID? = nil,
-                        scanOperationID: UUID? = nil, scanStockQuantity: Int? = nil) throws -> [LabelQueueEntry] {
+                        scanOperationID: UUID? = nil, scanStockQuantity: Int? = nil,
+                        ordinaryPrint: OrdinaryLabelPrintBasis? = nil) throws -> [LabelQueueEntry] {
         var draft = InventoryLabelDraft(item: item(id: id))
         draft.askingPriceText = InventoryLabelDraft.inputText(cents)
         draft.copies = copies
@@ -39,8 +40,69 @@ import XCTest
             try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0,
                                 pricingRevisionID: pricingRevisionID, inventoryRescanID: rescanID,
                                 isRescanReplacement: rescanID == nil ? nil : true, showScanOperationID: scanOperationID,
-                                showScanStockQuantity: scanStockQuantity)
+                                showScanStockQuantity: scanStockQuantity, ordinaryPrint: ordinaryPrint)
         }
+    }
+
+    func testOrdinaryProofSurvivesQueueReplayButNotSaleAndUndoAtTheSameQuantity() throws {
+        let clock = TagApprovalTestClock(), storage = TagApprovalTestStorage(), approvals = store(storage, clock: clock)
+        var stockBytes: Data?
+        let stock = ShowBudgetStore(read: { _ in stockBytes }, write: { data, _ in stockBytes = data }, now: { clock.date })
+        try stock.addOwnedInventory(listID: UUID(), listName: "Owned", rows: [.init(card: item().card, quantity: 2)])
+        let id = try XCTUnwrap(stock.inventory.first?.id)
+        let show = try stock.create(name: "Show", startingCents: 1_000)
+        try approvals.prepareForPrinting([request(id)])
+        let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
+            scopedQuantities: [id: 2], mode: .all)[id])
+        let revision = try XCTUnwrap(approvals.record(for: id)?.priceRevisionID)
+        var entries = try labels(for: id, pricingRevisionID: revision, ordinaryPrint: basis)
+        for index in entries.indices { entries[index].state = .completed }
+        try approvals.observeCompletedQueue(entries, stock: stock)
+        let confirmed = try XCTUnwrap(approvals.record(for: id))
+        XCTAssertEqual(confirmed.lastPrintedTag, .individual(1_000))
+        clock.date.addTimeInterval(1)
+        let sale = try stock.recordTransaction(.init(kind: .sale, outgoing: [.init(inventoryID: id, quantity: 1)],
+            saleReceivedCents: 1_000), showID: show)
+        try stock.undoTransaction(sale.id)
+        XCTAssertEqual(stock.inventory.first?.quantity, 2)
+        try approvals.observeCompletedQueue(entries, stock: stock)
+        approvals.reload()
+        let old = approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 2], queueEntries: entries)
+        XCTAssertEqual(old[id], .init())
+        clock.date.addTimeInterval(1)
+        try approvals.prepareForPrinting([request(id)], keepingExistingStickerIDs: [id], stock: stock)
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 2])[id],
+                       .init(printed: 2, currentPrice: 2))
+        XCTAssertNil(approvals.record(for: id)?.ordinaryPrintBatchID)
+    }
+
+    func testOrdinaryWriteInOutputCountsPhysicalCopiesWithoutCreatingAPriceApproval() throws {
+        let storage = TagApprovalTestStorage(), approvals = store(storage)
+        var budget: Data?
+        let stock = ShowBudgetStore(read: { _ in budget }, write: { bytes, _ in budget = bytes })
+        try stock.addOwnedInventory(listID: UUID(), listName: "Saved cards", rows: [.init(card: item().card, quantity: 3)])
+        let lot = try XCTUnwrap(stock.inventory.first), id = lot.id
+        let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
+            scopedQuantities: [id: 3], mode: .unprinted)[id])
+        var draft = InventoryLabelDraft(item: lot)
+        draft.askingPriceText = ""; draft.isBulk = false; draft.copies = 2
+        let raster = try InventoryLabelRenderer.renderRaster(draft)
+        var one = try LabelQueueEntry(draft: draft, raster: raster, copyNumber: 1, ordinaryPrint: basis)
+        var two = try LabelQueueEntry(draft: draft, raster: raster, copyNumber: 2, ordinaryPrint: basis)
+        one.state = .uncertain
+        one.lastIssue = .responseTimeout
+        two.state = .completed
+        try approvals.observeCompletedQueue([one, two], stock: stock)
+        approvals.reload()
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 3])[id],
+                       .init(printed: 1, currentPrice: 0))
+        one.state = .completed
+        one.lastIssue = nil
+        try approvals.observeCompletedQueue([one], stock: stock)
+        try approvals.observeCompletedQueue([two, one], stock: stock)
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 3])[id],
+                       .init(printed: 2, currentPrice: 0))
+        XCTAssertNil(approvals.record(for: id))
     }
 
     func testRescanReplacementHistoryCountsEachCopyOnceAcrossReloadAndQueueClear() throws {

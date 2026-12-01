@@ -99,6 +99,79 @@ import XCTest
         XCTAssertFalse(completed.canStart, "Completed standalone labels cannot restart automatically")
     }
 
+    func testSavedListCardLabelsSurviveRelaunchWithoutMarkingInventoryCopiesPrinted() async throws {
+        // The identical UUID deliberately exercises separation between the saved list and stock.
+        let rowID = UUID()
+        let approvals = approvalStore()
+        try approvals.approve([.init(id: rowID, approvedTag: .individual(900), currentMarket: 9)])
+        let originalRecords = approvals.records
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Normal"),
+            name: "Saved list card", set: "Fixture set", number: "17", marketPrice: 9, confidence: 100, printings: ["Normal"])
+        var draft = InventoryLabelDraft(savedRowID: rowID, card: card)
+        draft.copies = 2
+        XCTAssertEqual(draft.cardNumber, "17")
+        XCTAssertEqual(draft.style, .cardDetails)
+        XCTAssertNotNil(draft.tag)
+        let raster = try InventoryLabelRenderer.renderRaster(draft)
+        let entries = try (1...2).map { try LabelQueueEntry(savedListDraft: draft, raster: raster, copyNumber: $0) }
+        let storage = CustomLabelQueueStorage()
+        try queue(storage, approvals: approvals).replace(with: entries)
+        let reopened = queue(storage, approvals: approvals)
+        XCTAssertEqual(reopened.entries, entries)
+        for entry in reopened.entries {
+            XCTAssertEqual(entry.source, .custom)
+            XCTAssertEqual(entry.savedListRowID, rowID)
+            XCTAssertEqual(entry.style, .cardDetails)
+            XCTAssertEqual(entry.cardName, card.name)
+            XCTAssertEqual(entry.stickerTag, draft.tag)
+            XCTAssertNil(entry.inventoryID)
+            XCTAssertNil(entry.pricingRevisionID)
+            XCTAssertNil(TagPricingContext.printingIssue(for: entry, store: approvals))
+        }
+        let printer = CustomLabelQueuePrinter()
+        await reopened.start(using: printer)
+        XCTAssertEqual(printer.sent, 2)
+        XCTAssertEqual(reopened.completedCount, 2)
+        XCTAssertEqual(approvals.records, originalRecords)
+    }
+
+    func testSavedListWriteInLabelAndMalformedQueueMetadata() throws {
+        var card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Normal"),
+            name: "Write-in card", set: "Fixture set", number: "42", marketPrice: nil, confidence: 100, printings: ["Normal"])
+        for market in [nil, Decimal.zero] as [Decimal?] {
+            card.marketPrice = market
+            let draft = InventoryLabelDraft(savedRowID: UUID(), card: card)
+            XCTAssertTrue(draft.isBlankPrice)
+            let entry = try LabelQueueEntry(savedListDraft: draft, raster: raster(), copyNumber: 1)
+            XCTAssertEqual(entry.blankPrice, true)
+            XCTAssertNil(entry.stickerTag)
+            XCTAssertThrowsError(try LabelQueueEntry(savedListDraft: draft, raster: raster(), copyNumber: 2))
+            let mutations: [(inout [String: Any]) -> Void] = [
+                { $0["inventoryID"] = UUID().uuidString },
+                { $0["pricingRevisionID"] = UUID().uuidString },
+                { $0.removeValue(forKey: "savedListRowID") }
+            ]
+            for change in mutations {
+                let invalid = try decodedEntry(document(entry, change: change))
+                XCTAssertThrowsError(try invalid.validate())
+            }
+        }
+    }
+
+    func testScopedQueueRejectsOutOfRangeStoredCopyNumbers() throws {
+        let entry = try inventory()
+        let scope = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ShowInventorySource.ID.list(UUID())))
+        for copyNumber in [0, ShowBudgetBook.maximumQuantity + 1] {
+            let data = try document(entry) {
+                $0["inventorySourceID"] = scope
+                $0["inventorySourceQuantity"] = 2
+                $0["copyNumber"] = copyNumber
+            }
+            let decoded = try decodedEntry(data)
+            XCTAssertThrowsError(try decoded.validate())
+        }
+    }
+
     func testBulkDraftUsesAnExplicitCategoryWithZeroSentinelAndExistingCopyLimits() throws {
         let bulk = CustomPriceTagDraft(priceCents: 0, copies: 100, paperSize: .large50x14, isBulk: true)
         XCTAssertNoThrow(try bulk.validate())

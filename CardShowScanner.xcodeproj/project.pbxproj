@@ -75,6 +75,7 @@
         97DF6D83D933476592C19530 /* ShowInventoryScanSourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B0FB0C9FB44120920D77CC; };
         506D05D32397504CA99B1C24 /* ShowInventoryCSVExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74180D7634855EFBAEB4D768; };
         CA2DB18B9DEF5577A1EB0DFD /* ShowInventoryExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EADB460273105CD989C7818A; };
+        9A0B72EEE9162D44A2BCD0FD /* SavedListPriceTagsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00CDBA3BAA2543BF0A46B095; };
         11490F0DFB195107B89C9DE3 /* ShowInventorySKUResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8A127E691CE55A29154EE11; };
         393AE5C288A5FC43AA7D5448 /* TagPricingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2171833FA659BC9E338B00E5; };
         E8B53AEA497E49D189E33055 /* TagPricingContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3CD437015E83BBC95643DE; };
@@ -359,6 +360,7 @@
         46B0FB0C9FB44120920D77CC /* ShowInventoryScanSourceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryScanSourceView.swift; sourceTree = "<group>"; };
         74180D7634855EFBAEB4D768 /* ShowInventoryCSVExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryCSVExport.swift; sourceTree = "<group>"; };
         EADB460273105CD989C7818A /* ShowInventoryExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryExportView.swift; sourceTree = "<group>"; };
+        00CDBA3BAA2543BF0A46B095 /* SavedListPriceTagsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedListPriceTagsView.swift; sourceTree = "<group>"; };
         A8A127E691CE55A29154EE11 /* ShowInventorySKUResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventorySKUResolver.swift; sourceTree = "<group>"; };
         2171833FA659BC9E338B00E5 /* TagPricingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagPricingTests.swift; sourceTree = "<group>"; };
         7C3CD437015E83BBC95643DE /* TagPricingContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagPricingContextTests.swift; sourceTree = "<group>"; };
@@ -746,6 +748,7 @@
                 46B0FB0C9FB44120920D77CC /* ShowInventoryScanSourceView.swift */,
                 74180D7634855EFBAEB4D768 /* ShowInventoryCSVExport.swift */,
                 EADB460273105CD989C7818A /* ShowInventoryExportView.swift */,
+                00CDBA3BAA2543BF0A46B095 /* SavedListPriceTagsView.swift */,
                 A8A127E691CE55A29154EE11 /* ShowInventorySKUResolver.swift */,
                 409B430835C7E717156A4F88 /* TagPricingViews.swift */,
                 39EE94AD6D3F16F8CA8F5C4A /* TagPricingContext.swift */,
@@ -1167,6 +1170,7 @@
                 97DF6D83D933476592C19530 /* ShowInventoryScanSourceView.swift in Sources */,
                 506D05D32397504CA99B1C24 /* ShowInventoryCSVExport.swift in Sources */,
                 CA2DB18B9DEF5577A1EB0DFD /* ShowInventoryExportView.swift in Sources */,
+                9A0B72EEE9162D44A2BCD0FD /* SavedListPriceTagsView.swift in Sources */,
                 11490F0DFB195107B89C9DE3 /* ShowInventorySKUResolver.swift in Sources */,
                 BBD5304A1E1B353A28D23271 /* TagPricingViews.swift in Sources */,
                 6437ED9B75D0870D7BDB9797 /* TagPricingContext.swift in Sources */,
@@ -1349,7 +1353,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 120;
+				CURRENT_PROJECT_VERSION = 121;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
@@ -1386,7 +1390,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 120;
+				CURRENT_PROJECT_VERSION = 121;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";

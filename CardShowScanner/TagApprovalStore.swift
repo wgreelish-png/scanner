@@ -25,7 +25,11 @@ struct TagPricingPreferences: Codable, Equatable, Sendable {
         } else {
             acquisitionCost = nil
         }
-        return TagProfitInputs(acquisitionCost: acquisitionCost,
+        return profitInputs(acquisitionCost: acquisitionCost)
+    }
+
+    func profitInputs(acquisitionCost: Decimal?) -> TagProfitInputs {
+        TagProfitInputs(acquisitionCost: acquisitionCost,
             allocatedExpenses: ShowBudgetMoney.decimal(allocatedExpensesCents),
             minimumDesiredProfit: minimumDesiredProfitCents.map(ShowBudgetMoney.decimal),
             fixedPaymentFee: ShowBudgetMoney.decimal(fixedPaymentFeeCents),
@@ -75,6 +79,8 @@ struct TagApprovalRecord: Codable, Equatable, Identifiable, Sendable {
     /// A label batch can choose a replacement price for only the affected
     /// copies. This must not retire the same scan's retained sticker evidence.
     var scanOperationID: UUID? = nil
+    /// Modern ordinary queues retain their exact stock/version evidence separately.
+    var ordinaryPrintBatchID: UUID? = nil
 
     var needsLabels: Bool {
         approvedTag != lastPrintedTag
@@ -117,9 +123,57 @@ private struct TagApprovalFile: Codable {
     var preferences = TagPricingPreferences()
     var rescanReplacementHistory: RescanReplacementHistory? = nil
     var scanReplacementHistory: [RescanReplacementHistory]? = nil
+    var ordinaryPrintHistory: [OrdinaryLabelPrintRun]? = nil
     var replacementHistory: [RescanReplacementHistory] {
         (scanReplacementHistory ?? []) + (rescanReplacementHistory.map { [$0] } ?? [])
     }
+}
+
+struct OrdinaryLabelCoverage: Equatable {
+    var printed = 0
+    var currentPrice = 0
+    /// Included in printed. Missing Tags specifically assigned these copies
+    /// beyond the stickers already seen in the current physical scan.
+    var printedBeyondScan = 0
+}
+
+/// Frozen once per lot in a prepared ordinary batch. Only modes which
+/// deliberately target remaining copies may advance the corresponding offset.
+struct OrdinaryLabelPrintBasis: Codable, Equatable, Sendable {
+    let id: UUID
+    let inventoryID: UUID
+    let preparedAt: Date
+    let scopeID: ShowInventorySource.ID?
+    let stockVersion: Int
+    let stockQuantity: Int
+    let scopedQuantity: Int
+    let priorWholeLotTag: StickerPrice?
+    let approvalRevision: UUID?
+    let printedFloor: Int
+    let printedOffset: Int
+    let currentPriceOffset: Int
+    let targetsUnprinted: Bool
+    let scanOperationID: UUID?
+    let beyondScanOffset: Int
+
+    var isValid: Bool {
+        preparedAt.timeIntervalSinceReferenceDate.isFinite && stockVersion >= 0 &&
+            (1...ShowBudgetBook.maximumQuantity).contains(stockQuantity) &&
+            (1...stockQuantity).contains(scopedQuantity) && (0...scopedQuantity).contains(printedFloor) &&
+            (0...printedFloor).contains(printedOffset) && (0...printedFloor).contains(currentPriceOffset) &&
+            (0...printedFloor).contains(beyondScanOffset) && (scanOperationID != nil || beyondScanOffset == 0)
+    }
+}
+
+private struct OrdinaryLabelPrintRun: Codable, Equatable {
+    let basis: OrdinaryLabelPrintBasis
+    let revision: UUID?
+    let sticker: StickerPrice?
+    var completed: Set<Int>
+    var recordedAt: Date
+
+    var printed: Int { max(basis.printedFloor, min(basis.scopedQuantity, basis.printedOffset + completed.count)) }
+    var priced: Int { min(basis.scopedQuantity, basis.currentPriceOffset + completed.count) }
 }
 
 struct ScannedReplacementPrint: Equatable {
@@ -162,6 +216,7 @@ private struct RescanReplacementHistory: Codable {
     private(set) var error: String?
     private var legacyRescanHistory: RescanReplacementHistory?
     private var scanReplacementHistory: [RescanReplacementHistory] = []
+    private var ordinaryPrintHistory: [OrdinaryLabelPrintRun] = []
     @ObservationIgnored private var recordsByID: [UUID: TagApprovalRecord] = [:]
 
     private let url: URL
@@ -248,6 +303,7 @@ private struct RescanReplacementHistory: Codable {
             if keepingExistingStickerIDs.contains(request.id), next[index].needsLabels {
                 next[index].lastPrintedTag = next[index].approvedTag
                 next[index].lastPrintedAt = timestamp
+                next[index].ordinaryPrintBatchID = nil
             }
         }
         try commit(next, preferences: preferences)
@@ -258,7 +314,8 @@ private struct RescanReplacementHistory: Codable {
     /// unchanged price is passive: its review baseline, approval metadata and
     /// physical-label history remain exact, without another disk write. New or
     /// explicitly changed prices create the same price cycle as an approval.
-    func prepareForPrinting(_ requests: [TagApprovalRequest], keepingExistingStickerIDs: Set<UUID> = []) throws {
+    func prepareForPrinting(_ requests: [TagApprovalRequest], keepingExistingStickerIDs: Set<UUID> = [],
+                            stock: ShowBudgetStore? = nil) throws {
         try requireWritable()
         let requestIDs = Set(requests.map(\.id))
         guard requestIDs.count == requests.count else { throw TagApprovalStoreFailure.duplicateIdentity }
@@ -272,6 +329,13 @@ private struct RescanReplacementHistory: Codable {
             try Self.validate(market: request.currentMarket)
         }
         guard !requests.isEmpty else { return }
+        var reconfirm = Set<UUID>()
+        if let stock, !keepingExistingStickerIDs.isEmpty {
+            let quantities = Dictionary(uniqueKeysWithValues: stock.inventory
+                .filter { keepingExistingStickerIDs.contains($0.id) && $0.quantity > 0 }.map { ($0.id, $0.quantity) })
+            let coverage = ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: quantities)
+            reconfirm = Set(quantities.keys.filter { coverage[$0]?.currentPrice != quantities[$0] })
+        }
         let timestamp = now()
         var next = records
         let indicesByID = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($0.element.id, $0.offset) })
@@ -298,9 +362,10 @@ private struct RescanReplacementHistory: Codable {
             }
             // This remains an explicit confirmation that physical stickers
             // already exist, separate from merely preparing a print queue.
-            if keepingExistingStickerIDs.contains(request.id), next[index].needsLabels {
+            if keepingExistingStickerIDs.contains(request.id), next[index].needsLabels || reconfirm.contains(request.id) {
                 next[index].lastPrintedTag = next[index].approvedTag
                 next[index].lastPrintedAt = timestamp
+                next[index].ordinaryPrintBatchID = nil
                 changed = true
             }
         }
@@ -318,13 +383,14 @@ private struct RescanReplacementHistory: Codable {
     /// completes in its current price cycle. Legacy queues and older cycles
     /// cannot acknowledge a newer approval, even at the same numeric price.
     func observeCompletedQueue(_ entries: [LabelQueueEntry], currentRescanID: UUID? = nil,
-                               scannedStock: [UUID: (recordedAt: Date, copies: Int)] = [:]) throws {
+                               scannedStock: [UUID: (recordedAt: Date, copies: Int)] = [:],
+                               stock: ShowBudgetStore? = nil) throws {
         let inventoryEntries = entries.filter {
-            $0.source != .custom && $0.stickerTag != nil && $0.replacementOperationID == nil
+            $0.ordinaryPrint == nil && $0.source != .custom && $0.stickerTag != nil && $0.replacementOperationID == nil
         }
         let proofs = replacementProofs(from: entries, currentRescanID: currentRescanID)
-        // Standalone and write-in labels carry no priced-sticker proof.
-        guard !inventoryEntries.isEmpty || !proofs.isEmpty else { return }
+        let completed = entries.filter { $0.ordinaryPrint != nil && $0.state == .completed }
+        guard !inventoryEntries.isEmpty || !proofs.isEmpty || !completed.isEmpty else { return }
         try requireWritable()
         var grouped: [UUID: [LabelQueueEntry]] = [:]
         for entry in inventoryEntries {
@@ -347,7 +413,35 @@ private struct RescanReplacementHistory: Codable {
                 guard next[index].needsLabels || supersedesScan else { continue }
                 next[index].lastPrintedTag = next[index].approvedTag
                 next[index].lastPrintedAt = timestamp
+                next[index].ordinaryPrintBatchID = nil
                 changed = true
+            }
+        }
+        var ordinary = ordinaryPrintHistory
+        if !completed.isEmpty {
+            let affected = Self.mergeOrdinary(completed, into: &ordinary, at: timestamp)
+            changed = changed || !affected.isEmpty
+            let recordIndices = Dictionary(uniqueKeysWithValues: next.indices.map { (next[$0].id, $0) })
+            for position in affected.sorted() {
+                let run = ordinary[position], basis = run.basis
+                guard let index = recordIndices[basis.inventoryID] else { continue }
+                if let stock, !stock.isLoaded || stock.labelStockVersion(for: basis.inventoryID).index != basis.stockVersion {
+                    continue
+                }
+                if let confirmed = next[index].lastPrintedAt, confirmed > basis.preparedAt,
+                   next[index].ordinaryPrintBatchID != basis.id { continue }
+                if let sticker = run.sticker, sticker == next[index].approvedTag,
+                   run.revision == next[index].priceRevisionID, run.priced == basis.stockQuantity {
+                    next[index].lastPrintedTag = sticker
+                    next[index].lastPrintedAt = timestamp
+                    next[index].ordinaryPrintBatchID = basis.id
+                } else if let previous = next[index].lastPrintedTag, previous != run.sticker {
+                    // A partial run at a different (or write-in) price can no
+                    // longer establish one printed sticker for the whole lot.
+                    next[index].lastPrintedTag = nil
+                    next[index].lastPrintedAt = nil
+                    next[index].ordinaryPrintBatchID = basis.id
+                }
             }
         }
         var history = Dictionary(uniqueKeysWithValues: scanReplacementHistory.map { ($0.rescanID, $0.copies) })
@@ -369,7 +463,8 @@ private struct RescanReplacementHistory: Codable {
         if changed {
             try commit(TagApprovalFile(records: next, preferences: preferences,
                 rescanReplacementHistory: legacy,
-                scanReplacementHistory: history.map { RescanReplacementHistory(rescanID: $0.key, copies: $0.value) }))
+                scanReplacementHistory: history.map { RescanReplacementHistory(rescanID: $0.key, copies: $0.value) },
+                ordinaryPrintHistory: ordinary))
         }
     }
 
@@ -454,6 +549,7 @@ private struct RescanReplacementHistory: Codable {
         for index in indices where next[index].needsLabels {
             next[index].lastPrintedTag = next[index].approvedTag
             next[index].lastPrintedAt = timestamp
+            next[index].ordinaryPrintBatchID = nil
             changed = true
         }
         if changed { try commit(next, preferences: preferences) }
@@ -465,7 +561,8 @@ private struct RescanReplacementHistory: Codable {
 
     private func commit(_ next: [TagApprovalRecord], preferences: TagPricingPreferences) throws {
         try commit(TagApprovalFile(records: next, preferences: preferences,
-            rescanReplacementHistory: legacyRescanHistory, scanReplacementHistory: scanReplacementHistory))
+            rescanReplacementHistory: legacyRescanHistory, scanReplacementHistory: scanReplacementHistory,
+            ordinaryPrintHistory: ordinaryPrintHistory))
     }
 
     private func commit(_ next: TagApprovalFile) throws {
@@ -489,6 +586,7 @@ private struct RescanReplacementHistory: Codable {
         preferences = next.preferences
         legacyRescanHistory = next.rescanReplacementHistory
         scanReplacementHistory = next.scanReplacementHistory ?? []
+        ordinaryPrintHistory = next.ordinaryPrintHistory ?? []
     }
 
     private static func validate(_ saved: TagApprovalFile) throws {
@@ -497,6 +595,17 @@ private struct RescanReplacementHistory: Codable {
         let recordIDs = Set(records.map(\.id))
         guard recordIDs.count == records.count else { throw TagApprovalStoreFailure.duplicateIdentity }
         let history = saved.replacementHistory
+        let ordinary = saved.ordinaryPrintHistory ?? []
+        guard ordinary.count <= maximumRecords, Set(ordinary.map { $0.basis.id }).count == ordinary.count else {
+            throw TagApprovalStoreFailure.tooManyRecords
+        }
+        for run in ordinary {
+            guard run.basis.isValid, validDate(run.recordedAt), !run.completed.isEmpty,
+                  run.completed.allSatisfy({ (1...InventoryLabelDraft.maximumCopies).contains($0) }),
+                  (run.sticker == nil) == (run.revision == nil) else { throw TagApprovalStoreFailure.invalidApproval }
+            if let tag = run.sticker { try validate(tag: tag) }
+            if let previous = run.basis.priorWholeLotTag { try validate(tag: previous) }
+        }
         let copies = history.flatMap(\.copies)
         guard copies.count <= maximumRecords else { throw TagApprovalStoreFailure.tooManyRecords }
         guard Set(history.map(\.rescanID)).count == history.count,
@@ -585,5 +694,108 @@ private struct RescanReplacementHistory: Codable {
     private static func writeFile(_ data: Data, _ url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+    }
+}
+
+extension TagApprovalStore {
+    /// A queue can report only some copies, then replay them after restart.
+    /// Each batch has one immutable artwork and numbered copies for this lot.
+    private static func mergeOrdinary(_ entries: [LabelQueueEntry], into runs: inout [OrdinaryLabelPrintRun],
+                                      at date: Date) -> Set<Int> {
+        var positions = Dictionary(uniqueKeysWithValues: runs.indices.map { (runs[$0].basis.id, $0) })
+        var changed = Set<Int>()
+        for entry in entries where entry.state == .completed && entry.source == .inventory {
+            guard let basis = entry.ordinaryPrint, basis.isValid, basis.inventoryID == entry.inventoryID,
+                  entry.replacementOperationID == nil else { continue }
+            let index: Int
+            if let existing = positions[basis.id] {
+                index = existing
+                guard runs[index].basis == basis, runs[index].revision == entry.pricingRevisionID,
+                      runs[index].sticker == entry.stickerTag else { continue }
+            } else {
+                index = runs.count
+                positions[basis.id] = index
+                runs.append(.init(basis: basis, revision: entry.pricingRevisionID, sticker: entry.stickerTag,
+                    completed: [], recordedAt: date))
+            }
+            if runs[index].completed.insert(entry.copyNumber).inserted {
+                runs[index].recordedAt = date
+                changed.insert(index)
+            }
+        }
+        return changed
+    }
+
+    func ordinaryLabelCoverage(in stock: ShowBudgetStore, scopeID: ShowInventorySource.ID?,
+                               scopedQuantities: [UUID: Int], queueEntries: [LabelQueueEntry] = []) -> [UUID: OrdinaryLabelCoverage] {
+        guard isLoaded, stock.isLoaded, !scopedQuantities.isEmpty else { return [:] }
+        var runs = ordinaryPrintHistory
+        if queueEntries.contains(where: { $0.ordinaryPrint != nil && $0.state == .completed }) {
+            _ = Self.mergeOrdinary(queueEntries, into: &runs, at: now())
+        }
+        let byLot = Dictionary(grouping: runs, by: { $0.basis.inventoryID })
+        let scans = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults.map { ($0.row.inventoryID, $0.operationID) })
+        var coverage: [UUID: OrdinaryLabelCoverage] = [:]
+        for item in stock.inventory {
+            guard let cap = scopedQuantities[item.id], cap > 0, cap <= item.quantity else { continue }
+            let version = stock.labelStockVersion(for: item.id)
+            let record = record(for: item.id)
+            let previous = Self.legacyPrintedTag(record, stockChange: version.date)
+            var result = OrdinaryLabelCoverage(printed: previous == nil ? 0 : cap,
+                currentPrice: previous != nil && previous == record?.approvedTag ? cap : 0)
+            for run in byLot[item.id] ?? [] {
+                let basis = run.basis
+                guard basis.stockQuantity == item.quantity, basis.stockVersion == version.index else { continue }
+                if previous != nil, let confirmation = record?.lastPrintedAt, basis.preparedAt < confirmation { continue }
+                // A different source can overlap this selection. Only copies
+                // which cannot all fit outside the requested scope are proven.
+                let outside = scopeID == basis.scopeID ? max(0, basis.scopedQuantity - cap) : item.quantity - cap
+                if let whole = basis.priorWholeLotTag {
+                    result.printed = cap
+                    if whole == record?.approvedTag, basis.approvalRevision == record?.priceRevisionID {
+                        result.currentPrice = cap
+                    }
+                }
+                result.printed = max(result.printed, min(cap, run.printed - outside))
+                if basis.targetsUnprinted, let id = basis.scanOperationID, scans[item.id] == id {
+                    let targeted = min(basis.scopedQuantity, basis.beyondScanOffset + run.completed.count)
+                    result.printedBeyondScan = max(result.printedBeyondScan, min(cap, targeted - outside))
+                }
+                if let revision = run.revision, revision == record?.priceRevisionID, run.sticker == record?.approvedTag {
+                    result.currentPrice = max(result.currentPrice, min(cap, run.priced - outside))
+                    result.printed = max(result.printed, result.currentPrice)
+                } else if run.sticker != record?.approvedTag, !basis.targetsUnprinted {
+                    result.currentPrice = max(0, result.currentPrice - run.completed.count)
+                }
+            }
+            coverage[item.id] = result
+        }
+        return coverage
+    }
+
+    func ordinaryPrintBases(in stock: ShowBudgetStore, scopeID: ShowInventorySource.ID?,
+                            scopedQuantities: [UUID: Int], mode: InventoryLabelBatchMode,
+                            queueEntries: [LabelQueueEntry] = []) -> [UUID: OrdinaryLabelPrintBasis] {
+        let coverage = ordinaryLabelCoverage(in: stock, scopeID: scopeID, scopedQuantities: scopedQuantities,
+            queueEntries: queueEntries)
+        let scans = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults.map { ($0.row.inventoryID, $0.operationID) })
+        var bases: [UUID: OrdinaryLabelPrintBasis] = [:]
+        for item in stock.inventory {
+            guard let proof = coverage[item.id], let cap = scopedQuantities[item.id] else { continue }
+            let record = record(for: item.id), version = stock.labelStockVersion(for: item.id)
+            bases[item.id] = .init(id: UUID(), inventoryID: item.id, preparedAt: now(), scopeID: scopeID, stockVersion: version.index,
+                stockQuantity: item.quantity, scopedQuantity: cap, priorWholeLotTag: Self.legacyPrintedTag(record, stockChange: version.date),
+                approvalRevision: record?.priceRevisionID, printedFloor: proof.printed,
+                printedOffset: mode == .unprinted ? proof.printed : 0,
+                currentPriceOffset: mode == .unprinted || mode == .priceChanged ? proof.currentPrice : 0,
+                targetsUnprinted: mode == .unprinted, scanOperationID: scans[item.id], beyondScanOffset: proof.printedBeyondScan)
+        }
+        return bases
+    }
+
+    private static func legacyPrintedTag(_ record: TagApprovalRecord?, stockChange: Date?) -> StickerPrice? {
+        guard let record, record.ordinaryPrintBatchID == nil, let date = record.lastPrintedAt,
+              stockChange.map({ $0 <= date }) ?? true else { return nil }
+        return record.lastPrintedTag
     }
 }

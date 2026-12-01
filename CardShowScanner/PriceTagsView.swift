@@ -9,10 +9,21 @@ import SwiftUI
     @State private var printer = NiimbotPrinter.shared
     @State private var gamePreferences = InventoryGamePreferences.shared
     @State private var paperPreferences: LabelPaperPreferences
-    @State private var batch: InventoryLabelBatchMode?
+    @State private var batch: BatchRequest?
     @State private var destination: Destination?
+    @State private var selectedSourceID: ShowInventorySource.ID?
+    @State private var sourceGame: String
+    @State private var selectedSourceName: String?
 
     private enum Destination: Hashable { case custom, bulk, queue, printer }
+
+    private struct BatchRequest: Identifiable {
+        let id = UUID()
+        let mode: InventoryLabelBatchMode
+        let inventory: [ShowInventoryItem]
+        let sourceID: ShowInventorySource.ID?
+        let sourceName: String?
+    }
 
     private var activityState: DiagnosticActivityState {
         DiagnosticActivityState(labelCount: queue.entries.count, pendingCount: queue.pendingCount,
@@ -21,21 +32,32 @@ import SwiftUI
             rollReading: printer.isReadingRoll)
     }
 
-    init(store: ShowBudgetStore = .shared, paperPreferences: LabelPaperPreferences = .shared) {
+    init(store: ShowBudgetStore = .shared, paperPreferences: LabelPaperPreferences = .shared,
+         initialSourceID: ShowInventorySource.ID? = nil, initialGame: String? = nil, initialSourceName: String? = nil) {
         _store = State(initialValue: store)
         _paperPreferences = State(initialValue: paperPreferences)
+        _selectedSourceID = State(initialValue: initialSourceID)
+        _selectedSourceName = State(initialValue: initialSourceID.flatMap { id in
+            InventorySourcePicker.displayNames(store.availableInventorySources)[id]
+        } ?? initialSourceName)
+        _sourceGame = State(initialValue: initialGame ?? "")
     }
 
+    private var sourceOptions: [ShowInventorySource] { store.availableInventorySources }
+    private var sourceInventory: [ShowInventoryItem] { store.availableInventory(forSource: selectedSourceID) }
+    private var gameSelection: Binding<String> { selectedSourceID == nil ? $gamePreferences.selectedGame : $sourceGame }
     private var gameInventory: [ShowInventoryItem] {
-        InventoryGameFilter.filtered(store.inventory, game: gamePreferences.selectedGame)
+        InventoryGameFilter.filtered(sourceInventory, game: gameSelection.wrappedValue)
     }
-    private var available: [ShowInventoryItem] { gameInventory.filter { $0.quantity > 0 } }
     private var outstandingQueueCount: Int { queue.entries.filter { $0.state != .completed }.count }
-    private var changedIDs: Set<UUID> {
-        InventoryLabelBatch.selectedIDs(mode: .priceChanged, inventory: gameInventory,
-            store: approvals, scannedLabels: InventoryLabelBatch.scannedLabels(inventory: gameInventory,
-                results: store.inventoryTagResults, approvals: approvals, queueEntries: queue.entries,
-                restockedLots: store.restockedLotsAfterTagCheck))
+    private func eligibleCopyCount(for mode: InventoryLabelBatchMode) -> Int? {
+        guard approvals.isLoaded else { return nil }
+        let inventory = gameInventory
+        let requirements = InventoryLabelBatch.requirements(mode: mode, inventory: inventory, inventoryStore: store,
+            sourceID: selectedSourceID, approvals: approvals, queueEntries: queue.entries)
+        return InventoryLabelBatch.selectedCopies(mode: mode, inventory: inventory, store: approvals,
+            scannedLabels: requirements.scannedLabels, unprintedCopies: requirements.unprintedCopies,
+            changedCopies: requirements.changedCopies).values.reduce(0, +)
     }
 
     var body: some View {
@@ -43,22 +65,31 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Ready for the show").font(.title2.bold())
-                    Text("\(available.reduce(0) { $0 + $1.quantity }.formatted()) cards · \(available.count.formatted()) inventory entries")
+                    Text("\(gameInventory.reduce(0) { $0 + $1.quantity }.formatted()) cards · \(gameInventory.count.formatted()) inventory entries")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("Choose a batch, check the labels, then print.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
+                InventorySourcePicker(sources: sourceOptions, selection: Binding(get: { selectedSourceID }, set: { id in
+                    selectedSourceID = id
+                    selectedSourceName = id.flatMap { InventorySourcePicker.displayNames(sourceOptions)[$0] }
+                    sourceGame = ""
+                }), unavailableName: selectedSourceName, identifier: "priceTags.source")
                 gamePicker
                 printerStatus
                 VStack(spacing: 12) {
-                    finishedScanHistoryLink
-                    rescanResultsLink
-                    batchButton(.all, title: "Print All", subtitle: "One label per available copy, including reprints.",
-                        symbol: "square.stack.3d.up.fill", count: available.count)
-                    batchButton(.custom, title: "Select Individual Inventory", subtitle: "Choose cards and copies from your inventory.",
-                        symbol: "rectangle.stack", count: nil, identifier: "priceTags.chooseCards")
+                    batchButton(.unprinted, title: "Print Missing Tags", subtitle: "Copies without a confirmed printed or readable scanned sticker.",
+                        symbol: "tag", count: eligibleCopyCount(for: .unprinted))
                     batchButton(.priceChanged, title: "Print Price Changed", subtitle: "New and changed prices, including scanned stickers to replace.",
-                        symbol: "arrow.triangle.2.circlepath", count: approvals.isLoaded ? changedIDs.count : nil)
+                        symbol: "arrow.triangle.2.circlepath", count: eligibleCopyCount(for: .priceChanged))
+                    batchButton(.custom, title: "Select Individual Inventory", subtitle: "Choose cards and copies from this source.",
+                        symbol: "rectangle.stack", count: nil, identifier: "priceTags.chooseCards")
+                    batchButton(.all, title: "Print All", subtitle: "One label per available copy, including reprints.",
+                        symbol: "square.stack.3d.up.fill", count: gameInventory.reduce(0) { $0 + $1.quantity })
+                    if selectedSourceID == nil {
+                        finishedScanHistoryLink
+                        rescanResultsLink
+                    }
                     Button {
                         DiagnosticLog.shared.activity(.action, screen: .priceTags, action: .openCustom, state: activityState)
                         destination = .custom
@@ -80,11 +111,11 @@ import SwiftUI
                             .font(.footnote).foregroundStyle(.orange)
                         Button("Reload Saved Data") { store.reload(); approvals.reload() }
                     }
-                } else if available.isEmpty {
+                } else if gameInventory.isEmpty {
                     ContentUnavailableView("No available cards", systemImage: "shippingbox",
-                        description: Text(gamePreferences.selectedGame.isEmpty
-                            ? "Create a custom sticker above, or import inventory to prepare card labels."
-                            : "No available cards for \(InventoryGameFilter.title(for: gamePreferences.selectedGame)). Choose All Games or another game to prepare inventory labels."))
+                        description: Text(gameSelection.wrappedValue.isEmpty
+                            ? "Choose a source with available stock, or add cards to Show Inventory."
+                            : "Choose All Games or another game in this source."))
                 }
                 VStack(spacing: 0) {
                     Button {
@@ -124,9 +155,10 @@ import SwiftUI
                 ClearLabelPrintQueueButton(identifier: "priceTags.clearQueue", activityScreen: .priceTags)
             }
         }
-        .sheet(item: $batch) { mode in
-            InventoryLabelFlowView(inventory: gameInventory, mode: mode, inventoryStore: store,
-                                   paperPreferences: paperPreferences, onPrintingCompleted: finishPrinting)
+        .sheet(item: $batch) { request in
+            InventoryLabelFlowView(inventory: request.inventory, mode: request.mode, inventoryStore: store,
+                sourceID: request.sourceID, sourceName: request.sourceName, ignoreGameFilter: true,
+                paperPreferences: paperPreferences, onPrintingCompleted: finishPrinting)
         }
         .navigationDestination(item: $destination) { route in
             switch route {
@@ -184,16 +216,16 @@ import SwiftUI
         HStack {
             Text("Game").font(.subheadline.weight(.semibold))
             Spacer()
-            Picker("Game", selection: $gamePreferences.selectedGame) {
+            Picker("Game", selection: gameSelection) {
                 Text("All Games").tag("")
-                ForEach(InventoryGameFilter.games(in: store.inventory, including: gamePreferences.selectedGame), id: \.self) { game in
+                ForEach(InventoryGameFilter.games(in: sourceInventory, including: gameSelection.wrappedValue), id: \.self) { game in
                     Text(InventoryGameFilter.title(for: game)).tag(game)
                 }
             }
             .pickerStyle(.menu).labelsHidden()
             .accessibilityLabel("Game")
-            .accessibilityValue(gamePreferences.selectedGame.isEmpty
-                ? "All Games" : InventoryGameFilter.title(for: gamePreferences.selectedGame))
+            .accessibilityValue(gameSelection.wrappedValue.isEmpty
+                ? "All Games" : InventoryGameFilter.title(for: gameSelection.wrappedValue))
             .accessibilityIdentifier("priceTags.game")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -256,12 +288,13 @@ import SwiftUI
         Button {
             DiagnosticLog.shared.activity(.action, screen: .priceTags,
                 action: mode == .all ? .selectAll : .selectCards, state: activityState)
-            batch = mode
+            batch = BatchRequest(mode: mode, inventory: gameInventory, sourceID: selectedSourceID,
+                sourceName: selectedSourceID.flatMap { InventorySourcePicker.displayNames(sourceOptions)[$0] } ?? selectedSourceName)
         } label: {
             routeLabel(title: title, subtitle: subtitle, symbol: symbol, count: count)
         }
         .buttonStyle(.plain)
-        .disabled(!store.isLoaded || !approvals.isLoaded || available.isEmpty || (mode == .priceChanged && count == 0))
+        .disabled(!store.isLoaded || !approvals.isLoaded || gameInventory.isEmpty || count == 0)
         .accessibilityIdentifier(identifier ?? "priceTags." + (mode == .priceChanged ? "changed" : mode.rawValue))
     }
 
@@ -285,6 +318,60 @@ import SwiftUI
         .contentShape(RoundedRectangle(cornerRadius: 20))
     }
 
+}
+
+struct InventorySourcePicker: View {
+    let sources: [ShowInventorySource]
+    @Binding var selection: ShowInventorySource.ID?
+    var unavailableName: String? = nil
+    let identifier: String
+
+    private var selectedName: String {
+        guard let selection else { return "All Working Inventory" }
+        return Self.displayNames(sources)[selection] ?? unavailableName ?? "Selected Source"
+    }
+
+    static func displayNames(_ sources: [ShowInventorySource]) -> [ShowInventorySource.ID: String] {
+        let groups = Dictionary(grouping: sources) { $0.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
+        let names = sources.map { source in
+            let key = source.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            guard (groups[key]?.count ?? 0) > 1 else { return (source.id, source.name) }
+            let details = [source.recordedAt?.formatted(date: .abbreviated, time: .shortened),
+                "\(source.quantity.formatted()) cards"].compactMap { $0 }
+            return (source.id, ([source.name] + details).joined(separator: " · "))
+        }
+        let counts = Dictionary(grouping: names, by: { $0.1 })
+        return Dictionary(uniqueKeysWithValues: names.map { id, name in
+            guard (counts[name]?.count ?? 0) > 1 else { return (id, name) }
+            let suffix: String
+            switch id {
+            case .list(let uuid), .transaction(let uuid): suffix = String(uuid.uuidString.prefix(8))
+            case .website(let id): suffix = "Location \(id)"
+            case .unattributed: suffix = "Other Stock"
+            }
+            return (id, name + " · " + suffix)
+        })
+    }
+
+    var body: some View {
+        let names = Self.displayNames(sources)
+        HStack {
+            Text("Source").font(.subheadline.weight(.semibold))
+            Spacer()
+            Picker("Source", selection: $selection) {
+                Text("All Working Inventory").tag(nil as ShowInventorySource.ID?)
+                ForEach(sources) { source in Text(names[source.id] ?? source.name).tag(Optional(source.id)) }
+                if let selection, !sources.contains(where: { $0.id == selection }) {
+                    Text(selectedName).tag(Optional(selection))
+                }
+            }
+            .pickerStyle(.menu).labelsHidden()
+            .accessibilityLabel("Source").accessibilityValue(selectedName)
+            .accessibilityIdentifier(identifier)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
 }
 
 @MainActor private struct FinishedInventoryScanHistoryView: View {

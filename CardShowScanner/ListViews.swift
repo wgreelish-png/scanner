@@ -536,7 +536,8 @@ struct ListDeletionConfirmationView: View {
                     context: list.isCardShowInventory ? .importedCard(item) : .savedCard(item))
             }
             .navigationDestination(isPresented: $showingWorkingInventory) {
-                ShowWorkingInventoryView(store: transactionStore, initialGame: "")
+                ShowWorkingInventoryView(store: transactionStore, initialGame: "", initialSourceID: .list(list.id),
+                                         initialSourceName: list.name)
             }
             .confirmationDialog("Add cards you already own?", isPresented: $confirmingOwnedInventory) {
                 Button("Add \(ownedInventoryPendingQuantity.formatted()) \(ownedInventoryPendingQuantity == 1 ? "Card" : "Cards") to Inventory") { addOwnedInventory() }
@@ -575,6 +576,15 @@ struct ListDeletionConfirmationView: View {
             }.failureAlert($error)
     }
     @ViewBuilder private var cardRows: some View {
+        if !transactionEditing, let labelSource = SavedListLabelSource.forList(list, store: transactionStore) {
+            NavigationLink {
+                switch labelSource {
+                case let .inventory(id): PriceTagsView(store: transactionStore, initialSourceID: id, initialSourceName: list.name)
+                case .standalone: SavedListPriceTagsView(list: list, store: transactionStore)
+                }
+            } label: { Label("Print Price Tags", systemImage: "printer") }
+                .accessibilityIdentifier("list.printPriceTags")
+        }
         if list.isCardShowInventory {
             Section("TCGTracking inventory") {
                 if let link = list.cardShowInventory {

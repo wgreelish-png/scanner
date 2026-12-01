@@ -1,5 +1,201 @@
 import Foundation
 
+struct ShowInventorySource: Identifiable, Equatable, Sendable {
+    enum ID: Hashable, Codable, Sendable {
+        case list(UUID), website(Int), transaction(UUID), unattributed
+
+        fileprivate var sortKey: String {
+            switch self {
+            case .list(let id): return "list-" + id.uuidString
+            case .website(let id): return "website-" + String(id)
+            case .transaction(let id): return "transaction-" + id.uuidString
+            case .unattributed: return "other"
+            }
+        }
+    }
+
+    let id: ID
+    let name: String
+    let symbol: String
+    let recordedAt: Date?
+    let isReplacementScan: Bool
+    fileprivate(set) var quantity: Int
+}
+
+/// Membership in a saved list follows physical lot IDs. A website takeover
+/// preserves the parent list, and a complete recount can also include that lot.
+@MainActor final class ShowInventorySourceCatalog {
+    typealias SourceID = ShowInventorySource.ID
+
+    private struct Recount {
+        let id: SourceID
+        let position: Int
+        let date: Date
+        let baselineCutoff: Int?
+        let reportedLots: Set<UUID>?
+    }
+
+    private struct Lot {
+        let item: ShowInventoryItem
+        let origin: SourceID
+        let firstRecount: Int
+        let websiteQuantity: Int
+    }
+
+    private let lots: [Lot]
+    private let lotPositions: [UUID: Int]
+    private let recountNumbers: [SourceID: Int]
+    private let website: SourceID?
+    private let sourcesByID: [SourceID: ShowInventorySource]
+    let sources: [ShowInventorySource]
+    private lazy var allInventory = lots.map(\.item)
+    private var selectedInventory: (id: SourceID, items: [ShowInventoryItem])?
+
+    init(book: ShowBudgetBook) {
+        let site = book.inventorySourceLocationID.map(SourceID.website)
+        website = site
+        var options: [SourceID: ShowInventorySource] = [:]
+        func register(_ id: SourceID, name: String, symbol: String, date: Date? = nil, recount: Bool = false) {
+            if let prior = options[id] {
+                if prior.isReplacementScan && !recount { return }
+                if prior.isReplacementScan == recount, (prior.recordedAt ?? .distantPast) > (date ?? .distantPast) { return }
+            }
+            options[id] = .init(id: id, name: name, symbol: symbol, recordedAt: date, isReplacementScan: recount, quantity: 0)
+        }
+        if let site { register(site, name: "TCGTracking Card Show", symbol: "globe") }
+        register(.unattributed, name: "Other stock", symbol: "shippingbox")
+        var origins: [UUID: SourceID] = [:]
+        for addition in book.inventoryListAdditions {
+            let id = SourceID.list(addition.listID)
+            register(id, name: addition.listName, symbol: addition.source == .showScan ? "viewfinder" : "list.bullet",
+                     date: addition.recordedAt)
+            for row in addition.rows { origins[row.inventoryID] = id }
+        }
+        for receipt in book.transactions where !receipt.incoming.isEmpty {
+            let id = receipt.incomingListID.map(SourceID.list) ?? .transaction(receipt.id)
+            let name = receipt.incomingListName ?? "\(receipt.kind.title) at \(receipt.showName)"
+            register(id, name: name, symbol: "arrow.left.arrow.right", date: receipt.recordedAt)
+            for row in receipt.incoming { origins[row.inventoryID] = id }
+        }
+
+        var lastRecounts: [SourceID: Recount] = [:]
+        var firstMutation: [UUID: Int] = [:]
+        for (position, mutation) in book.costMutations.enumerated() {
+            for change in mutation.changes where firstMutation[change.after.id] == nil {
+                firstMutation[change.after.id] = position
+            }
+            guard mutation.kind == .rescan else { continue }
+            let id = SourceID.list(mutation.scanSource?.listID ?? mutation.operationID)
+            let report = book.rescanTagReport.flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
+            let reportedLots = report.map { Set($0.rows.filter { $0.stockQuantity > 0 }.map(\.inventoryID)) }
+            lastRecounts[id] = .init(id: id, position: position, date: mutation.recordedAt,
+                                     baselineCutoff: mutation.baselineCountAtRescan, reportedLots: reportedLots)
+            register(id, name: mutation.scanSource?.name ?? "Show inventory rescan", symbol: "viewfinder",
+                     date: mutation.recordedAt, recount: true)
+            for change in mutation.changes where change.before == nil { origins[change.after.id] = id }
+        }
+        let recounts = lastRecounts.values.sorted { $0.position < $1.position }
+        let numbers = Dictionary(uniqueKeysWithValues: recounts.indices.map { (recounts[$0].id, $0) })
+        recountNumbers = numbers
+        let baseline = Dictionary(uniqueKeysWithValues: book.costLedgerBaseline.enumerated().map { ($1.id, $0) })
+        let allLots = Dictionary(uniqueKeysWithValues: book.inventory.map { ($0.id, $0) })
+        let legacyWebsite = book.legacyLocalOverlapForNextImport()
+        var memberships: [Lot] = []
+        var totals: [SourceID: Int] = [:]
+        var recountStarts = Array(repeating: 0, count: recounts.count)
+        for item in book.inventory where item.quantity > 0 {
+            // Reconciliation creates one child per adopted parent, even when several lots share a SKU.
+            let root = item.adoptedFromInventoryID.flatMap { allLots[$0] } ?? item
+            let origin = origins[root.id] ?? root.sourceLocationID.map(SourceID.website) ?? .unattributed
+            let websiteCopies = item.sourceLocationID == book.inventorySourceLocationID && site != nil
+                ? item.quantity : min(item.quantity, legacyWebsite[item.id] ?? 0)
+            let first = Self.firstRecount(of: root, in: recounts, baselineIndex: baseline[root.id],
+                                          firstMutation: firstMutation[root.id])
+            memberships.append(.init(item: item, origin: origin, firstRecount: first, websiteQuantity: websiteCopies))
+            totals[origin, default: 0] += item.quantity
+            if let site, site != origin { totals[site, default: 0] += websiteCopies }
+            if first < recounts.count {
+                recountStarts[first] += item.quantity
+                // Newly acquired recount lots are also members via their original list.
+                if let ownRecount = numbers[origin], first <= ownRecount { totals[origin, default: 0] -= item.quantity }
+            }
+        }
+        var surviving = 0
+        for (index, recount) in recounts.enumerated() {
+            surviving += recountStarts[index]
+            totals[recount.id, default: 0] += surviving
+        }
+        for (id, quantity) in totals { options[id]?.quantity = quantity }
+        lots = memberships
+        lotPositions = Dictionary(uniqueKeysWithValues: memberships.indices.map { (memberships[$0].item.id, $0) })
+        sourcesByID = options
+        sources = options.values.filter { $0.quantity > 0 }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id.sortKey < $1.id.sortKey : order == .orderedAscending
+        }
+    }
+
+    /// An Undo cannot cross a recount. Later stock enters new lots, except for
+    /// an explicitly linked adoption. Every live copy that survived an earlier
+    /// recount therefore also belonged to each subsequent completed recount.
+    private static func firstRecount(of root: ShowInventoryItem, in recounts: [Recount],
+                                     baselineIndex: Int?, firstMutation: Int?) -> Int {
+        var low = 0, high = recounts.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            let scan = recounts[middle]
+            let counted: Bool
+            if let baselineIndex {
+                if let cutoff = scan.baselineCutoff { counted = baselineIndex < cutoff }
+                else if root.sourceInventoryID == nil { counted = true } // Migrated local lot predates the journal.
+                else {
+                    // An old website seed could be appended after a scan with the same timestamp.
+                    counted = root.acquiredAt < scan.date || firstMutation.map { $0 <= scan.position } == true ||
+                        scan.reportedLots?.contains(root.id) == true
+                }
+            } else {
+                counted = firstMutation.map { $0 <= scan.position } == true
+            }
+            if counted { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+
+    func origin(for lotID: UUID) -> ShowInventorySource? {
+        lotPositions[lotID].flatMap { sourcesByID[lots[$0].origin] }
+    }
+
+    func source(id: SourceID) -> ShowInventorySource? { sourcesByID[id] }
+
+    func quantity(for lotID: UUID, source: SourceID?) -> Int {
+        lotPositions[lotID].map { quantity(in: lots[$0], source: source) } ?? 0
+    }
+
+    func inventory(for source: SourceID?) -> [ShowInventoryItem] {
+        guard let source else { return allInventory }
+        if let selectedInventory, selectedInventory.id == source { return selectedInventory.items }
+        let items: [ShowInventoryItem] = lots.compactMap { lot in
+            let quantity = quantity(in: lot, source: source)
+            guard quantity > 0 else { return nil }
+            guard quantity < lot.item.quantity else { return lot.item }
+            var item = lot.item
+            item.remainingCostCents = try? ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
+                quantity: item.quantity, consumedQuantity: quantity)
+            item.quantity = quantity
+            return item
+        }
+        selectedInventory = (source, items)
+        return items
+    }
+
+    private func quantity(in lot: Lot, source: SourceID?) -> Int {
+        guard let source, source != lot.origin else { return lot.item.quantity }
+        if source == website { return lot.websiteQuantity }
+        if let scan = recountNumbers[source], lot.firstRecount <= scan { return lot.item.quantity }
+        return 0
+    }
+}
+
 /// The original list that a user can reopen from Show Inventory. Quantity is
 /// the historical physical count for the source, including subsequent scans.
 struct ShowInventoryScanSource: Identifiable, Equatable {

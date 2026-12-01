@@ -11,6 +11,8 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerTests/LabelPrintQueueTests|CardShowScannerTests/LabelPrintRunOutcomeTests|CardShowScannerTests/CustomPriceTagTests) ;;
     CardShowScannerTests/InventoryLabelTests|CardShowScannerTests/AdaptiveLabelRenderingTests|CardShowScannerTests/CustomLabelQueueTests) ;;
     CardShowScannerTests/ShowInventorySortTests|CardShowScannerTests/InventoryLabelBatchTests) ;;
+    CardShowScannerUITests/InventoryLabelsUITests/testTagPreviewsKeepTheSelectedListAndItsExactCopies|CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory) ;;
+    CardShowScannerUITests/InventoryLabelsUITests/testExplicitlySelectedCardQueuesReplacementAfterKeepingExistingStickerAcrossRelaunch) ;;
     CardShowScannerTests/ShowBudgetTests|CardShowScannerTests/ShowBudgetStoreTests|CardShowScannerTests/ShowCostLedgerTests) ;;
     CardShowScannerTests/OwnedListInventoryTests|CardShowScannerTests/ShowInventoryReconciliationTests|CardShowScannerTests/ShowTransactionListServiceTests) ;;
     CardShowScannerTests/ShowInventoryCSVExportTests|CardShowScannerTests/ShowInventorySKUResolverTests) ;;

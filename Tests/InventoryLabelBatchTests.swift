@@ -22,6 +22,15 @@ import XCTest
         if labeled { try store.markLabeled(ids: [item.id]) }
     }
 
+    private func scopedDrafts(_ mode: InventoryLabelBatchMode, ledger: ShowBudgetStore, source: ShowInventorySource.ID?,
+                              approvals: TagApprovalStore, queue: [LabelQueueEntry] = []) -> [InventoryLabelDraft] {
+        let inventory = ledger.availableInventory(forSource: source)
+        let plan = InventoryLabelBatch.requirements(mode: mode, inventory: inventory, inventoryStore: ledger,
+            sourceID: source, approvals: approvals, queueEntries: queue)
+        return InventoryLabelBatch.drafts(mode: mode, inventory: inventory, store: approvals, scannedLabels: plan.scannedLabels,
+            unprintedCopies: plan.unprintedCopies, changedCopies: plan.changedCopies)
+    }
+
     func testAllUsesAvailableStockQuantitiesInDeterministicOrderWithoutChangingSource() {
         let store = store(), first = item(1, quantity: 3), second = item(2, quantity: 4)
         let later = item(3, name: "Zubat", quantity: 101), soldOut = item(4, quantity: 0)
@@ -88,6 +97,116 @@ import XCTest
         XCTAssertEqual(source, original)
     }
 
+    func testScopedUnprintedAndPriceChangedUseDifferentCopiesWithoutChangingSavedStock() throws {
+        var saved: Data?
+        let ledger = ShowBudgetStore(read: { _ in saved }, write: { data, _ in saved = data })
+        let approvals = store(), source = UUID(), anotherSource = UUID()
+        let fresh = ShowIncomingCard(card: item(1, name: "Fresh").card, quantity: 3)
+        let approvedOnly = ShowIncomingCard(card: item(2, name: "Approved only").card, quantity: 2)
+        let changed = ShowIncomingCard(card: item(3, name: "Changed").card, quantity: 4)
+        let unchanged = ShowIncomingCard(card: item(4, name: "Unchanged").card)
+        let outside = ShowIncomingCard(card: fresh.card, quantity: 8)
+        // Older owned-list receipts have no scanner source discriminator.
+        try ledger.addOwnedInventory(listID: source, listName: "Older saved list", rows: [fresh, approvedOnly, changed, unchanged])
+        try ledger.addOwnedInventory(listID: anotherSource, listName: "Other list", rows: [outside], source: .showScan)
+        let inventory = ledger.availableInventory(forSource: .list(source))
+        let freshLot = try XCTUnwrap(inventory.first { $0.card == fresh.card })
+        let approvedLot = try XCTUnwrap(inventory.first { $0.card == approvedOnly.card })
+        let changedLot = try XCTUnwrap(inventory.first { $0.card == changed.card })
+        let unchangedLot = try XCTUnwrap(inventory.first { $0.card == unchanged.card })
+        let outsideLot = try XCTUnwrap(ledger.availableInventory(forSource: .list(anotherSource)).first)
+        try approve(approvedLot, in: approvals, labeled: false)
+        try approve(unchangedLot, in: approvals)
+        try approve(changedLot, in: approvals)
+        try approvals.approve([.init(id: changedLot.id, approvedTag: .individual(1_200), currentMarket: 12)])
+        let originalBook = ledger.book, originalDisk = saved, originalApprovals = approvals.records
+
+        @MainActor func copies(_ mode: InventoryLabelBatchMode, in source: ShowInventorySource.ID?) -> [UUID: Int] {
+            Dictionary(uniqueKeysWithValues: scopedDrafts(mode, ledger: ledger, source: source, approvals: approvals)
+                .map { ($0.id, $0.copies) })
+        }
+
+        XCTAssertEqual(copies(.unprinted, in: .list(source)), [freshLot.id: 3, approvedLot.id: 2])
+        XCTAssertEqual(copies(.priceChanged, in: .list(source)), [freshLot.id: 3, approvedLot.id: 2, changedLot.id: 4])
+        XCTAssertEqual(copies(.all, in: .list(source)), [freshLot.id: 3, approvedLot.id: 2, changedLot.id: 4, unchangedLot.id: 1])
+        XCTAssertEqual(copies(.priceChanged, in: nil),
+            [freshLot.id: 3, approvedLot.id: 2, changedLot.id: 4, outsideLot.id: 8])
+        XCTAssertTrue(copies(.all, in: .list(UUID())).isEmpty)
+        XCTAssertEqual(ledger.book, originalBook)
+        XCTAssertEqual(saved, originalDisk)
+        XCTAssertEqual(approvals.records, originalApprovals)
+    }
+
+    func testOrdinaryPartialPrintConfirmationLeavesUnselectedCopiesEligibleAcrossReload() throws {
+        var ledgerBytes: Data?
+        var approvalBytes: Data?
+        let ledger = ShowBudgetStore(read: { _ in ledgerBytes }, write: { data, _ in ledgerBytes = data })
+        let approvals = TagApprovalStore(read: { _ in approvalBytes }, write: { data, _ in approvalBytes = data })
+        let source = UUID(), outside = UUID()
+        let card = item(1, name: "Shared per-copy fixture").card
+        try ledger.addOwnedInventory(listID: source, listName: "Print two", rows: [.init(card: card, quantity: 4)], source: .showScan)
+        try ledger.addOwnedInventory(listID: outside, listName: "Leave alone", rows: [.init(card: card, quantity: 2)], source: .showScan)
+        let scope = ShowInventorySource.ID.list(source)
+        let stock = ledger.availableInventory(forSource: nil)
+        let scoped = ledger.availableInventory(forSource: scope)
+        let lot = try XCTUnwrap(scoped.first)
+        let otherLot = try XCTUnwrap(ledger.availableInventory(forSource: .list(outside)).first)
+        let originalBook = ledger.book, originalDisk = ledgerBytes
+        let fullPreview = scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals)
+        XCTAssertEqual(fullPreview.map(\.copies), [4])
+        var selected = try XCTUnwrap(fullPreview.first)
+        selected.copies = 2
+        let tag = try XCTUnwrap(selected.tag)
+        let raster = try InventoryLabelRenderer.renderRaster(selected)
+        let scopedQuantities = [lot.id: lot.quantity]
+        try approvals.prepareForPrinting([.init(id: lot.id, approvedTag: tag, currentMarket: selected.marketValue)])
+        let approval = try XCTUnwrap(approvals.record(for: lot.id))
+        let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: ledger, scopeID: scope,
+            scopedQuantities: scopedQuantities, mode: .unprinted, queueEntries: [])[lot.id])
+        var batch = try (1...selected.copies).map { copy in
+            try LabelQueueEntry(draft: selected, raster: raster, copyNumber: copy, pricingRevisionID: approval.priceRevisionID,
+                ordinaryPrint: basis)
+        }
+        let empty = approvals.ordinaryLabelCoverage(in: ledger, scopeID: scope, scopedQuantities: scopedQuantities)
+        XCTAssertEqual(empty[lot.id]?.printed ?? 0, 0)
+        XCTAssertTrue(batch.allSatisfy { $0.inventoryID == lot.id })
+
+        batch[0].state = .completed
+        try approvals.observeCompletedQueue(batch, stock: ledger)
+        let firstProof = approvalBytes
+        try approvals.observeCompletedQueue(batch, stock: ledger)
+        XCTAssertEqual(approvalBytes, firstProof)
+        approvals.reload()
+        let partial = approvals.ordinaryLabelCoverage(in: ledger, scopeID: scope, scopedQuantities: scopedQuantities)
+        XCTAssertEqual(partial[lot.id]?.printed, 1)
+        XCTAssertEqual(partial[lot.id]?.currentPrice, 1)
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals, queue: batch).map(\.copies), [3])
+
+        batch[1].state = .completed
+        try approvals.observeCompletedQueue(batch, stock: ledger)
+        approvals.reload()
+        let scopedCoverage = approvals.ordinaryLabelCoverage(in: ledger, scopeID: scope, scopedQuantities: scopedQuantities)
+        XCTAssertEqual(scopedCoverage[lot.id]?.printed, 2)
+        XCTAssertEqual(scopedCoverage[lot.id]?.currentPrice, 2)
+        XCTAssertNil(approvals.record(for: lot.id)?.lastPrintedTag, "A selected subset cannot certify an entire lot")
+        let globalCoverage = approvals.ordinaryLabelCoverage(in: ledger, scopeID: nil,
+            scopedQuantities: Dictionary(uniqueKeysWithValues: stock.map { ($0.id, $0.quantity) }))
+        XCTAssertEqual(globalCoverage[lot.id]?.printed, 2)
+        XCTAssertEqual(globalCoverage[otherLot.id]?.printed ?? 0, 0)
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals).map(\.copies), [2])
+        XCTAssertEqual(scopedDrafts(.priceChanged, ledger: ledger, source: scope, approvals: approvals).map(\.copies), [2])
+        XCTAssertNil(approvals.record(for: otherLot.id))
+        XCTAssertEqual(ledger.book, originalBook)
+        XCTAssertEqual(ledgerBytes, originalDisk)
+
+        let show = try ledger.create(name: "Copy attribution", startingCents: 30_000)
+        let sale = try ledger.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: lot.id, quantity: 1)], saleReceivedCents: 1_000), showID: show)
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals).map(\.copies), [3])
+        try ledger.undoTransaction(sale.id)
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals).map(\.copies), [4])
+    }
+
     func testPriceChangedIncludesNewUnprintedAndSavedStickerChangesWithoutMarketRepricing() throws {
         let store = store(), unchanged = item(1), new = item(2), unprinted = item(3)
         let below = item(4, market: Decimal(string: "10.99")), increase = item(5, market: 11, quantity: 3)
@@ -142,6 +261,118 @@ import XCTest
             replacement: .init(tag: .individual(500), copies: 1, totalCopies: 1, stockQuantity: mixed.quantity),
             approval: nil), "$4 × 1, $5 × 1")
         XCTAssertNil(approvals.record(for: kept.id), "Sticker observations must not create synthetic approvals")
+    }
+
+    func testScopedScannedPreviewAndPhysicalConfirmationAffectOnlySelectedCopies() throws {
+        var ledgerBytes: Data?
+        var approvalBytes: Data?
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let ledger = ShowBudgetStore(read: { _ in ledgerBytes }, write: { data, _ in ledgerBytes = data }, now: { time })
+        let approvals = TagApprovalStore(read: { _ in approvalBytes }, write: { data, _ in approvalBytes = data }, now: { time })
+        let source = UUID(), otherSource = UUID(), scanID = UUID()
+        let mixed = item(1, name: "Scoped stock", market: 5).card
+        var outside = item(2, name: "Other stock", market: 5).card
+        outside.identity.productID = "p:77"
+        try ledger.addOwnedInventory(listID: source, listName: "Saturday", rows: [.init(card: mixed, quantity: 4)], source: .showScan)
+        try ledger.addOwnedInventory(listID: otherSource, listName: "Sunday", rows: [.init(card: outside)], source: .showScan)
+        let selectedLot = try XCTUnwrap(ledger.availableInventory(forSource: .list(source)).first)
+        let otherLot = try XCTUnwrap(ledger.availableInventory(forSource: .list(otherSource)).first)
+        let good = ShowIncomingCard(card: mixed), wrong1 = ShowIncomingCard(card: mixed)
+        let wrong2 = ShowIncomingCard(card: mixed), uncertain = ShowIncomingCard(card: mixed)
+        let unrelated = ShowIncomingCard(card: outside)
+        time = time.addingTimeInterval(1)
+        try ledger.replaceWithOwnedCount([good, wrong1, wrong2, uncertain, unrelated], expectedInventory: ledger.inventory,
+            expectedRescanID: nil, tagCheck: .init(readings: [
+                good.id: .detected(.individual(400)), wrong1.id: .detected(.individual(200)), wrong2.id: .detected(.individual(200)),
+                uncertain.id: .uncertain, unrelated.id: .detected(.individual(200))
+            ], approvedTags: [:]), operationID: scanID)
+        let originalBook = ledger.book, originalBytes = ledgerBytes
+        let scoped = ledger.availableInventory(forSource: .list(source))
+        @MainActor func plan(_ rows: [ShowInventoryItem], queue: [LabelQueueEntry] = []) -> [UUID: InventoryScannedLabelPlan] {
+            InventoryLabelBatch.scannedLabels(inventory: rows, results: ledger.inventoryTagResults,
+                approvals: approvals, queueEntries: queue, restockedLots: ledger.restockedLotsAfterTagCheck)
+        }
+
+        let before = plan(scoped)
+        XCTAssertEqual(Set(before.keys), [selectedLot.id])
+        XCTAssertEqual(before[selectedLot.id]?.keepCopies, 1)
+        XCTAssertEqual(before[selectedLot.id]?.reviewCopies, 1)
+        XCTAssertEqual(before[selectedLot.id]?.pendingCopies, 2)
+        let preview = scopedDrafts(.priceChanged, ledger: ledger, source: .list(source), approvals: approvals)
+        XCTAssertEqual(preview.map(\.id), [selectedLot.id])
+        XCTAssertEqual(preview.map(\.copies), [2])
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: .list(source), approvals: approvals).map(\.copies), [1])
+        XCTAssertTrue(approvals.records.isEmpty)
+
+        var selected = try XCTUnwrap(preview.first)
+        selected.copies = 1
+        let tag = try XCTUnwrap(selected.tag)
+        let raster = try InventoryLabelRenderer.renderRaster(selected)
+        time = time.addingTimeInterval(1)
+        try approvals.prepareForPrinting([.init(id: selectedLot.id, approvedTag: tag, currentMarket: selected.marketValue,
+            scanOperationID: scanID)])
+        let approval = try XCTUnwrap(approvals.record(for: selectedLot.id))
+        var printed = try LabelQueueEntry(draft: selected, raster: raster, copyNumber: 1, pricingRevisionID: approval.priceRevisionID,
+            showScanOperationID: scanID, showScanStockQuantity: selectedLot.quantity)
+        try approvals.observeCompletedQueue([printed], stock: ledger)
+        XCTAssertEqual(plan(scoped, queue: [printed])[selectedLot.id]?.pendingCopies, 2)
+        printed.state = .completed
+        try approvals.observeCompletedQueue([printed], stock: ledger)
+        let firstProof = approvalBytes
+        try approvals.observeCompletedQueue([printed], stock: ledger)
+        XCTAssertEqual(approvalBytes, firstProof)
+        approvals.reload()
+
+        let after = plan(scoped, queue: [printed])
+        XCTAssertEqual(after[selectedLot.id]?.pendingCopies, 1)
+        XCTAssertEqual(after[selectedLot.id]?.keepCopies, 1)
+        XCTAssertEqual(after[selectedLot.id]?.reviewCopies, 1)
+        XCTAssertEqual(plan(scoped)[selectedLot.id]?.pendingCopies, 1)
+        XCTAssertEqual(scopedDrafts(.priceChanged, ledger: ledger, source: .list(source), approvals: approvals).map(\.copies), [1])
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: .list(source), approvals: approvals).map(\.copies), [1])
+        XCTAssertEqual(plan(ledger.availableInventory(forSource: nil))[otherLot.id]?.pendingCopies, 1)
+        XCTAssertNil(approvals.record(for: otherLot.id))
+        XCTAssertEqual(ledger.book, originalBook)
+        XCTAssertEqual(ledgerBytes, originalBytes)
+    }
+
+    func testAmbiguousReprintDoesNotFillMissingScannedCopyUntilUnprintedSelectionCompletes() throws {
+        var ledgerBytes: Data?
+        var approvalBytes: Data?
+        let ledger = ShowBudgetStore(read: { _ in ledgerBytes }, write: { data, _ in ledgerBytes = data })
+        let approvals = TagApprovalStore(read: { _ in approvalBytes }, write: { data, _ in approvalBytes = data })
+        let source = UUID()
+        let card = item(1, name: "One readable sticker", market: 5).card
+        try ledger.addOwnedInventory(listID: source, listName: "Mixed stickers", rows: [.init(card: card, quantity: 2)], source: .showScan)
+        let tagged = ShowIncomingCard(card: card), unread = ShowIncomingCard(card: card)
+        try ledger.replaceWithOwnedCount([tagged, unread], expectedInventory: ledger.inventory, expectedRescanID: nil,
+            tagCheck: .init(readings: [tagged.id: .detected(.individual(400)), unread.id: .uncertain], approvedTags: [:]))
+        let scope = ShowInventorySource.ID.list(source)
+        let lot = try XCTUnwrap(ledger.availableInventory(forSource: scope).first)
+        let originalBook = ledger.book, originalBytes = ledgerBytes
+
+        @MainActor func complete(_ draft: InventoryLabelDraft, mode: InventoryLabelBatchMode) throws {
+            let tag = try XCTUnwrap(draft.tag)
+            try approvals.prepareForPrinting([.init(id: lot.id, approvedTag: tag, currentMarket: draft.marketValue)])
+            let raster = try InventoryLabelRenderer.renderRaster(draft)
+            let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: ledger, scopeID: scope,
+                scopedQuantities: [lot.id: lot.quantity], mode: mode, queueEntries: [])[lot.id])
+            var entry = try LabelQueueEntry(draft: draft, raster: raster, copyNumber: 1,
+                pricingRevisionID: approvals.record(for: lot.id)?.priceRevisionID, ordinaryPrint: basis)
+            entry.state = .completed
+            try approvals.observeCompletedQueue([entry], stock: ledger)
+            approvals.reload()
+        }
+
+        XCTAssertEqual(scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals).map(\.copies), [1])
+        let custom = InventoryLabelBatch.draft(for: lot, mode: .custom, store: approvals)
+        try complete(custom, mode: .custom)
+        let missing = scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals)
+        XCTAssertEqual(missing.map(\.copies), [1], "A manual one-copy reprint may be for the already-tagged card")
+        try complete(try XCTUnwrap(missing.first), mode: .unprinted)
+        XCTAssertTrue(scopedDrafts(.unprinted, ledger: ledger, source: scope, approvals: approvals).isEmpty)
+        XCTAssertEqual(ledger.book, originalBook)
+        XCTAssertEqual(ledgerBytes, originalBytes)
     }
 
     func testPartialSaleKeepsUniformStickerEvidenceAndMovesAmbiguousSurvivorsToReview() throws {

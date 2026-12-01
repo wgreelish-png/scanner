@@ -109,6 +109,9 @@ import SwiftData
                 context.insert(row); list.cards.append(row)
             }
             try! context.save()
+            if ProcessInfo.processInfo.arguments.contains("--inventory-label-source-scope-fixture") {
+                seedScopedLabelSources()
+            }
             if ProcessInfo.processInfo.arguments.contains("--show-market-sticker-fixture") {
                 // Both A copies belong to the same stock lot. Its older $35
                 // inventory quote differs from the $5 quote on this scan.
@@ -163,6 +166,22 @@ import SwiftData
                 }
             }
         }
+    }
+
+    private func seedScopedLabelSources() {
+        let shared = Self.card("Shared SKU", price: 8, numericSKU: "801")
+        let changed = Self.card("Changed in List A", price: 7, numericSKU: "802")
+        let onlyB = Self.card("Only in List B", price: 6, numericSKU: "803")
+        try! store.addOwnedInventory(listID: UUID(), listName: "Label List A", rows: [
+            .init(card: shared, quantity: 2), .init(card: changed, quantity: 1)
+        ], source: .showScan)
+        try! store.addOwnedInventory(listID: UUID(), listName: "Label List B", rows: [
+            .init(card: shared, quantity: 3), .init(card: onlyB, quantity: 1)
+        ], source: .showScan)
+        let changedID = store.inventory.first { $0.card.identity == changed.identity }!.id
+        try! TagApprovalStore.shared.approve([.init(id: changedID, approvedTag: .individual(500), currentMarket: 5)],
+                                            keepingExistingStickerIDs: [changedID])
+        try! TagApprovalStore.shared.approve([.init(id: changedID, approvedTag: .individual(700), currentMarket: 7)])
     }
 
     private func seedWorkingInventoryExportFixture() {

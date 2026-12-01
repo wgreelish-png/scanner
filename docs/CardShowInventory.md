@@ -36,6 +36,26 @@ and transaction counts for recorded periods in the last seven calendar days.
 These totals remain available after the detailed camera events rotate out.
 **Clear Log** clears the diagnostic history used for these totals.
 
+## Print tags for one list
+
+In **Show → Inventory**, choose the list in the source filter and open **Price
+Tags**. You can also choose the source directly in **Show → Price Tags**.
+
+- **Print Missing Tags** prepares copies with no known printed or detected
+  sticker. Check the physical card when a sticker could not be read.
+- **Print Price Changed** includes new prices and replacements for the selected
+  source. Tap **Choose Cards in This Batch** to narrow a missing or changed
+  batch further. **Select Individual Inventory** lets you pick cards and copy
+  counts directly, including reprints. Review the total before printing.
+
+If List A and List B both added the same card, choosing List A includes only
+its available copies. Continuing List A adds its new copies to that source.
+A full replacement rescan includes the surviving stock that it counted.
+
+For a saved scan you haven’t added to show inventory, open it in **Lists** and
+choose **Print Price Tags**. Select the cards and copies you want to label.
+You can keep the list off the show floor and add it to inventory later.
+
 ## Export to TCGTracking
 
 Open **Show → Inventory → Export for TCGTracking** to export committed show
