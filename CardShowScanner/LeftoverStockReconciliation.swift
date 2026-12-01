@@ -108,6 +108,13 @@ struct LeftoverStockComparison: Equatable, Sendable {
 /// Comparison is value-only. Missing counts are shown as uncounted, never
 /// inferred sales. Only an explicit completed count can create replacement CSV.
 enum LeftoverStockReconciliation {
+    enum Purpose { case leftoverCount, workingInventory }
+    struct ComparedStock {
+        let rows: [LeftoverStockComparisonRow]
+        let issues: [LeftoverStockIssue]
+        let baselineQuantity: Int
+        let countedQuantity: Int
+    }
     static let maximumSourceRows = 10_000
     static let maximumCountRows = 100_000
     static let maximumQuantity = 1_000_000
@@ -120,10 +127,15 @@ enum LeftoverStockReconciliation {
         let language: String
         let condition: String
 
-        init(_ value: CardIdentity) {
+        init(_ value: CardIdentity, purpose: Purpose) {
             let game = TCGGameRegistry.categoryID(for: value.game).flatMap(TCGGameRegistry.name(for:)) ?? value.game
             self.game = LeftoverStockReconciliation.normalized(game)
-            product = LeftoverStockReconciliation.normalized(value.productID)
+            let reference = LeftoverStockReconciliation.normalized(value.productID)
+            if purpose == .workingInventory, let productID = MarketplaceLinks.tcgplayerProductID(reference) {
+                product = "p:" + productID
+            } else {
+                product = reference
+            }
             printing = LeftoverStockReconciliation.normalized(value.printing)
             language = LeftoverStockReconciliation.normalized(value.language)
             condition = LeftoverStockReconciliation.normalized(value.condition)
@@ -138,8 +150,18 @@ enum LeftoverStockReconciliation {
         var token: String { "\(sku.utf8.count):\(sku)" + identity.token }
     }
 
+    /// A reviewed SKU can bridge two catalog product references only when the card and variant agree.
+    static func matchesWebsiteVariant(_ native: CardCandidate, _ website: CardCandidate) -> Bool {
+        var nativeIdentity = native.identity
+        nativeIdentity.productID = website.identity.productID
+        let name = normalized(native.name), set = normalized(native.set), number = normalized(native.number)
+        return !name.isEmpty && name == normalized(website.name) &&
+            (!set.isEmpty || !number.isEmpty) && set == normalized(website.set) && number == normalized(website.number) &&
+            Identity(nativeIdentity, purpose: .workingInventory) == Identity(website.identity, purpose: .workingInventory)
+    }
+
     private struct Group {
-        let card: CardCandidate
+        var card: CardCandidate
         let sku: String
         var baseline = 0
         var counted = 0
@@ -147,6 +169,15 @@ enum LeftoverStockReconciliation {
     }
 
     static func compare(baseline: LeftoverStockBaseline, counts: [LeftoverStockCountRow]) -> LeftoverStockComparison {
+        let validBaseline = (try? validate(baseline: baseline)) != nil
+        let stock = compareRows(source: baseline.rows, counts: counts, purpose: .leftoverCount, validBaseline: validBaseline)
+        return .init(location: baseline.location, rows: stock.rows, issues: stock.issues,
+                     baselineQuantity: stock.baselineQuantity, countedQuantity: stock.countedQuantity,
+                     countFingerprint: countFingerprint(counts))
+    }
+
+    static func compareRows(source: [LeftoverStockSourceRow], counts: [LeftoverStockCountRow],
+                            purpose: Purpose, validBaseline: Bool = true) -> ComparedStock {
         var issues: [LeftoverStockIssue] = [], issueIDs = Set<String>()
         func issue(_ kind: LeftoverStockIssue.Kind, _ token: String, _ message: String, rows: [UUID] = []) {
             let id = kind.rawValue + ":" + token
@@ -161,30 +192,30 @@ enum LeftoverStockReconciliation {
         var countIDsBySKU: [String: [UUID]] = [:], countIDsByIdentity: [Identity: [UUID]] = [:]
         var baselineIDs = Set<Int>(), countIDs = Set<UUID>()
         var baselineTotal = 0, countTotal = 0
+        let maximumGroupedQuantity = purpose == .workingInventory ? maximumTotalQuantity : maximumQuantity
 
-        do { try validate(baseline: baseline) }
-        catch {
+        if !validBaseline {
             issue(.invalidBaseline, "snapshot", "The Card Show snapshot contains invalid or incomplete source rows.")
         }
-        if baseline.rows.count > maximumSourceRows || counts.count > maximumCountRows {
+        if source.count > maximumSourceRows || counts.count > maximumCountRows {
             issue(.capacityExceeded, "rows", "There are too many source or counted rows to export safely.")
         }
 
         // Bound work even when a malformed caller supplies too many rows.
-        for row in baseline.rows.prefix(maximumSourceRows) {
+        for row in source.prefix(maximumSourceRows) {
             guard baselineIDs.insert(row.inventoryID).inserted else {
                 issue(.duplicateRow, "source:\(row.inventoryID)", "The source snapshot repeats an inventory row."); continue
             }
-            guard row.inventoryID > 0, validIdentity(row.card), (0...maximumQuantity).contains(row.quantity) else { continue }
+            guard row.inventoryID > 0, validIdentity(row.card, purpose: purpose), (0...maximumQuantity).contains(row.quantity) else { continue }
             guard let sku = validSKU(row.card.identity.skuID) else {
                 issue(.invalidSKU, "source:\(row.inventoryID)", "A source card has no valid numeric TCGplayer SKU."); continue
             }
-            let identity = Identity(row.card.identity), key = Key(sku: sku, identity: identity)
+            let identity = Identity(row.card.identity, purpose: purpose), key = Key(sku: sku, identity: identity)
             identitiesBySKU[sku, default: []].insert(identity)
             baselineSKUsByIdentity[identity, default: []].insert(sku)
             allSKUsByIdentity[identity, default: []].insert(sku)
             if groups[key] == nil { groups[key] = Group(card: row.card, sku: sku); order.append(key) }
-            if let sum = adding(groups[key]?.baseline ?? 0, row.quantity, maximum: maximumQuantity) {
+            if let sum = adding(groups[key]?.baseline ?? 0, row.quantity, maximum: maximumGroupedQuantity) {
                 groups[key]?.baseline = sum
             } else { issue(.invalidQuantity, "source:" + key.token, "A source SKU exceeds the supported quantity.") }
             if let sum = adding(baselineTotal, row.quantity, maximum: maximumTotalQuantity) { baselineTotal = sum }
@@ -193,8 +224,8 @@ enum LeftoverStockReconciliation {
 
         // First collect every supplied SKU identity, so conflicting new cards
         // cannot depend on physical scan order or match the first row by name.
-        for row in counts.prefix(maximumCountRows) where validIdentity(row.card) {
-            let identity = Identity(row.card.identity)
+        for row in counts.prefix(maximumCountRows) where validIdentity(row.card, purpose: purpose) {
+            let identity = Identity(row.card.identity, purpose: purpose)
             countIDsByIdentity[identity, default: []].append(row.id)
             if let sku = validSKU(row.card.identity.skuID) {
                 identitiesBySKU[sku, default: []].insert(identity)
@@ -213,17 +244,17 @@ enum LeftoverStockReconciliation {
 
         for row in counts.prefix(maximumCountRows) {
             guard countIDs.insert(row.id).inserted else {
-                issue(.duplicateRow, "count:\(row.id)", "A counted physical row was included more than once.", rows: [row.id]); continue
+                issue(.duplicateRow, "count:\(row.id)", "A stock row was included more than once.", rows: [row.id]); continue
             }
             guard (1...maximumQuantity).contains(row.quantity) else {
-                issue(.invalidQuantity, "count:\(row.id)", "A counted card must have a supported positive quantity.", rows: [row.id]); continue
+                issue(.invalidQuantity, "count:\(row.id)", "A stock row must have a supported positive quantity.", rows: [row.id]); continue
             }
             if let sum = adding(countTotal, row.quantity, maximum: maximumTotalQuantity) { countTotal = sum }
-            else { issue(.invalidQuantity, "count-total", "The counted quantity exceeds the supported total.") }
-            guard validIdentity(row.card) else {
+            else { issue(.invalidQuantity, "count-total", "The quantity exceeds the supported total.") }
+            guard validIdentity(row.card, purpose: purpose) else {
                 issue(.invalidCount, row.id.uuidString, "Choose a complete game, product, printing, language and condition for this card.", rows: [row.id]); continue
             }
-            let identity = Identity(row.card.identity), sku: String
+            let identity = Identity(row.card.identity, purpose: purpose), sku: String
             if let raw = row.card.identity.skuID, !raw.isEmpty {
                 guard let supplied = validSKU(raw) else {
                     issue(.invalidSKU, row.id.uuidString, "Choose a valid numeric TCGplayer SKU for this card.", rows: [row.id]); continue
@@ -233,10 +264,11 @@ enum LeftoverStockReconciliation {
                     issue(.conflictingSKU, row.id.uuidString, "This card's SKU disagrees with its exact source identity. Correct the card before exporting.", rows: [row.id])
                 }
             } else {
-                let matches = baselineSKUsByIdentity[identity] ?? []
+                let evidence = purpose == .workingInventory ? allSKUsByIdentity : baselineSKUsByIdentity
+                let matches = evidence[identity] ?? []
                 guard matches.count == 1, let match = matches.first else {
                     issue(matches.isEmpty ? .unresolvedCard : .ambiguousIdentity, row.id.uuidString,
-                          matches.isEmpty ? "This card needs an exact TCGplayer SKU before it can be exported." : "This card matches multiple source SKUs. Correct its exact identity before exporting.", rows: [row.id])
+                          matches.isEmpty ? "This card needs an exact TCGplayer SKU before it can be exported." : "This card matches multiple SKUs. Correct its exact identity before exporting.", rows: [row.id])
                     continue
                 }
                 sku = match
@@ -245,10 +277,13 @@ enum LeftoverStockReconciliation {
             if groups[key] == nil {
                 var card = row.card; card.identity.skuID = sku
                 groups[key] = Group(card: card, sku: sku); order.append(key)
+            } else if purpose == .workingInventory, groups[key]?.countRowIDs.isEmpty == true {
+                var card = row.card; card.identity.skuID = sku
+                groups[key]?.card = card
             }
-            if let sum = adding(groups[key]?.counted ?? 0, row.quantity, maximum: maximumQuantity) {
+            if let sum = adding(groups[key]?.counted ?? 0, row.quantity, maximum: maximumGroupedQuantity) {
                 groups[key]?.counted = sum
-            } else { issue(.invalidQuantity, "count:" + key.token, "A counted SKU exceeds the supported quantity.", rows: [row.id]) }
+            } else { issue(.invalidQuantity, "count:" + key.token, "A SKU exceeds the supported quantity.", rows: [row.id]) }
             groups[key]?.countRowIDs.append(row.id)
         }
         let rows = order.compactMap { key -> LeftoverStockComparisonRow? in
@@ -256,8 +291,7 @@ enum LeftoverStockReconciliation {
             return .init(id: key.token, skuID: group.sku, card: group.card,
                          baselineQuantity: group.baseline, countedQuantity: group.counted, countRowIDs: group.countRowIDs)
         }
-        return .init(location: baseline.location, rows: rows, issues: issues, baselineQuantity: baselineTotal,
-                     countedQuantity: countTotal, countFingerprint: countFingerprint(counts))
+        return .init(rows: rows, issues: issues, baselineQuantity: baselineTotal, countedQuantity: countTotal)
     }
 
     /// This file is uploaded with Add only after clearing the Card Show location.
@@ -265,11 +299,18 @@ enum LeftoverStockReconciliation {
     static func replacementCSV(comparison: LeftoverStockComparison, countComplete: Bool) throws -> String {
         guard countComplete else { throw LeftoverStockFailure.incompleteCount }
         guard comparison.canExport else { throw LeftoverStockFailure.unresolvedCards }
+        let rows = comparison.rows.filter { $0.countedQuantity > 0 }.map {
+            (skuID: $0.skuID, card: $0.card, quantity: $0.countedQuantity)
+        }
+        return websiteStockCSV(rows: rows, location: comparison.location.name)
+    }
+
+    static func websiteStockCSV(rows: [(skuID: String, card: CardCandidate, quantity: Int)], location: String) -> String {
         let header = "tcgplayer_sku,name,set_name,collector_number,condition,foil,language,quantity,location"
-        let records = comparison.rows.filter { $0.countedQuantity > 0 }.map { row in
+        let records = rows.map { row in
             let card = row.card
             return [row.skuID, card.name, card.set, card.number, card.identity.condition,
-                    card.identity.printing, card.identity.language, String(row.countedQuantity), comparison.location.name]
+                    card.identity.printing, card.identity.language, String(row.quantity), location]
                 .map(humanCSV).joined(separator: ",")
         }
         return ([header] + records).joined(separator: "\r\n") + "\r\n"
@@ -309,22 +350,35 @@ enum LeftoverStockReconciliation {
 
     static func validate(baseline: LeftoverStockBaseline) throws {
         guard baseline.location.id > 0, validText(baseline.location.name, maximum: 200),
-              normalized(baseline.location.name) == "card show", baseline.fetchedAt.timeIntervalSince1970.isFinite,
-              baseline.rows.count <= maximumSourceRows else { throw LeftoverStockFailure.invalidBaseline }
+              normalized(baseline.location.name) == "card show", baseline.fetchedAt.timeIntervalSince1970.isFinite
+        else { throw LeftoverStockFailure.invalidBaseline }
+        try validateSourceRows(baseline.rows)
+    }
+
+    static func validateSourceRows(_ rows: [LeftoverStockSourceRow], purpose: Purpose = .leftoverCount) throws {
+        guard rows.count <= maximumSourceRows else { throw LeftoverStockFailure.invalidBaseline }
         var seen = Set<Int>()
-        for row in baseline.rows {
+        var skuByIdentity: [Identity: String] = [:], identityBySKU: [String: Identity] = [:]
+        for row in rows {
             guard row.inventoryID > 0, seen.insert(row.inventoryID).inserted,
-                  (0...maximumQuantity).contains(row.quantity), validIdentity(row.card),
-                  validSKU(row.card.identity.skuID) != nil else { throw LeftoverStockFailure.invalidBaseline }
+                  (0...maximumQuantity).contains(row.quantity), validIdentity(row.card, purpose: purpose),
+                  let sku = validSKU(row.card.identity.skuID) else { throw LeftoverStockFailure.invalidBaseline }
+            if purpose == .workingInventory {
+                let identity = Identity(row.card.identity, purpose: purpose)
+                guard skuByIdentity.updateValue(sku, forKey: identity).map({ $0 == sku }) ?? true,
+                      identityBySKU.updateValue(identity, forKey: sku).map({ $0 == identity }) ?? true
+                else { throw LeftoverStockFailure.invalidBaseline }
+            }
         }
     }
 
-    private static func validIdentity(_ card: CardCandidate) -> Bool {
+    private static func validIdentity(_ card: CardCandidate, purpose: Purpose = .leftoverCount) -> Bool {
         let identity = card.identity
         return validText(identity.game, maximum: 200) && validText(identity.productID, maximum: 200) &&
             validText(identity.printing, maximum: 200) && validText(identity.language, maximum: 200) &&
             validText(identity.condition, maximum: 200) && validText(card.name, maximum: 500) &&
-            validText(card.set, maximum: 500) && validText(card.number, maximum: 100, allowEmpty: true)
+            validText(card.set, maximum: 500, allowEmpty: purpose == .workingInventory) &&
+            validText(card.number, maximum: 100, allowEmpty: true)
     }
 
     private static func validText(_ value: String, maximum: Int, allowEmpty: Bool = false) -> Bool {
@@ -337,7 +391,7 @@ enum LeftoverStockReconciliation {
             .joined(separator: " ").lowercased(with: Locale(identifier: "en_US_POSIX"))
     }
 
-    private static func validSKU(_ value: String?) -> String? {
+    static func validSKU(_ value: String?) -> String? {
         guard let value, (1...20).contains(value.utf8.count),
               value.utf8.allSatisfy({ (48...57).contains($0) }), value.utf8.contains(where: { (49...57).contains($0) }) else { return nil }
         return value

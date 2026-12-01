@@ -54,6 +54,92 @@ import XCTest
         assertAdditiveScannerOpened(app)
     }
 
+    func testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-working-inventory-export-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        tap(app.buttons["showInventory.game"], app: app)
+        tap(app.buttons["Yu-Gi-Oh!"], app: app)
+        let stock = app.staticTexts["showInventory.quantity"]
+        assertContains("2 cards available", element: stock)
+
+        tap(app.buttons["showInventory.exportTCGTracking"], app: app)
+        let export = app.navigationBars["Export for TCGTracking"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        let additions = app.buttons["showExport.additionsOnly"]
+        let allStock = app.buttons["showExport.allStock"]
+        let save = app.buttons["showExport.save"]
+        let share = app.buttons["showExport.share"]
+        let guidance = app.staticTexts["showExport.importGuidance"]
+        XCTAssertTrue(additions.waitForExistence(timeout: 5))
+        XCTAssertTrue(additions.isSelected)
+        assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
+        XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
+        assertContains("Refresh Website Counts", element: guidance)
+        XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
+
+        let refresh = app.buttons["showExport.refreshWebsite"]
+        tap(refresh, app: app)
+        let fetched = app.descendants(matching: .any).matching(identifier: "showExport.fetchedAt").firstMatch
+        // The fresh timestamp is above the button. The list may return to the
+        // top while recomputing the comparison, so recover the section first.
+        if !fetched.waitForExistence(timeout: 3) {
+            XCTAssertTrue(UITestInteraction.reveal(refresh, in: app))
+        }
+        XCTAssertTrue(UITestInteraction.reveal(fetched, in: app, towardTopWhenMissing: true))
+        XCTAssertFalse(app.staticTexts["showExport.refreshFailure"].exists)
+        assertExportTotals(available: 7, copies: 1, skus: 1, app: app, towardTopWhenMissing: true)
+        XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
+
+        XCTAssertTrue(UITestInteraction.reveal(allStock, in: app, towardTopWhenMissing: true))
+        tap(allStock, app: app)
+        XCTAssertTrue(allStock.isSelected)
+        assertExportTotals(available: 7, copies: 7, skus: 3, app: app)
+        XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
+        assertContains("empty or new location", element: guidance)
+        XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
+
+        XCTAssertTrue(UITestInteraction.reveal(additions, in: app, towardTopWhenMissing: true))
+        tap(additions, app: app)
+        assertExportTotals(available: 7, copies: 1, skus: 1, app: app)
+        tap(save, app: app)
+        // Cancel before writing a file. This validates the native Files handoff
+        // while leaving the fixture and the simulator’s Files contents intact.
+        let filesSave = app.buttons.matching(NSPredicate(format: "label == %@", "Save")).firstMatch
+        XCTAssertTrue(filesSave.waitForExistence(timeout: 8))
+        let cancelFiles = app.buttons.matching(NSPredicate(format: "label == %@", "Cancel")).firstMatch
+        XCTAssertTrue(cancelFiles.waitForExistence(timeout: 5))
+        cancelFiles.tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: filesSave)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        assertExportTotals(available: 7, copies: 1, skus: 1, app: app)
+
+        XCTAssertTrue(UITestInteraction.tapToolbar(export.buttons.element(boundBy: 0), in: app))
+        assertContains("2 cards available", element: stock)
+        tap(app.buttons["showInventory.game"], app: app)
+        tap(app.buttons["All Games"], app: app)
+        assertContains("7 cards available", element: stock)
+        tap(app.buttons["showInventory.exportTCGTracking"], app: app)
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
+    }
+
+    private func assertExportTotals(available: Int, copies: Int, skus: Int, app: XCUIApplication,
+                                    towardTopWhenMissing: Bool = false,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        for (identifier, expected) in [("showExport.available", available), ("showExport.copies", copies), ("showExport.skus", skus)] {
+            let row = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+            XCTAssertTrue(UITestInteraction.reveal(row, in: app, towardTopWhenMissing: towardTopWhenMissing && identifier == "showExport.available",
+                                                  file: file, line: line), file: file, line: line)
+            let labels = [row.label, row.value as? String ?? ""] + row.staticTexts.allElementsBoundByIndex.map(\.label)
+            let numbers = labels.joined(separator: " ").split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            XCTAssertTrue(numbers.contains(expected), "Expected \(expected) for \(identifier), received \(labels)", file: file, line: line)
+        }
+    }
+
     func testShowInventoryContinuesStagedScanAfterRelaunch() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-unfinished-inventory-scan"])

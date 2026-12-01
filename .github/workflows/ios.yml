@@ -244,6 +244,10 @@ jobs:
               CardShowScannerTests/ShowCostLedgerTests \
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ShowInventoryCSVExportTests \
+              CardShowScannerTests/ShowInventorySKUResolverTests \
+              CardShowScannerTests/LeftoverStockReconciliationTests \
+              CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/ScannerUndoTests \
               CardShowScannerTests/CardShowScannerTests/testWarmScannerUsesPromotedSessionAfterManualFirstCard \
@@ -325,6 +329,7 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
+              CardShowScannerUITests/ShowTransactionsUITests/testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryOpensAdditiveScanWithOneTap \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch \

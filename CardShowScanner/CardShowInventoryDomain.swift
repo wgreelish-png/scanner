@@ -160,7 +160,7 @@ enum CardShowInventoryDecoder {
             guard let active = integer(row["is_active"]), active == 0 || active == 1 else {
                 throw CardShowInventoryValidationFailure(.locations, .locationActive, recordIndex: index)
             }
-            if active == 1 && normalized(name) == "card show" {
+            if active == 1 && isCardShowLocationName(name) {
                 matches.append(.init(id: id, name: name))
             }
         }
@@ -341,6 +341,8 @@ enum CardShowInventoryDecoder {
     private static func invalidRow(_ reason: CardShowInventoryValidationFailure.Reason) -> CardShowInventoryValidationFailure {
         .init(.row, reason)
     }
+    static func isCardShowLocationName(_ name: String) -> Bool { normalized(name) == "card show" }
+
     private static func normalized(_ value: String) -> String {
         value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }

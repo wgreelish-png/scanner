@@ -66,11 +66,16 @@
         C162D4AE4B6B0531B530799D /* DeviceHealthMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D32241DB2BB747C8E8D0F23; };
         9DB633586B11BFFB20AF15AF /* DeviceMetricReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CFBFE60BEA1801A33DE2CD6; };
         0B385AFFA7BA62BEA34BB53E /* ShowInventoryReconciliationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5AAD0FD0991BA31EA4815C; };
+        87B4708A0AEE5EB6976FA64A /* ShowInventoryCSVExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C6A13274AD85315AE3E239B; };
+        D7469C65588D58E8AA7AAC56 /* ShowInventorySKUResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FC4996E60B355E6BE64C86A; };
         567D31E80E3A60C139349744 /* ShowInventoryBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24414F1FFD41557BA45B82C4; };
         1A199A620B6B89D51197041F /* ShowInventoryReconciliation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6628E14D97DA4E61BCBAB23F; };
         E3519E70798C4237A5DD4BC3 /* ShowInventoryScanDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30B1BF91C3CE4D329DCB4E96; };
         D6713E41559340ACA8DB7781 /* ShowInventoryScanSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1749CC3E81014902A33EA76E; };
         97DF6D83D933476592C19530 /* ShowInventoryScanSourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B0FB0C9FB44120920D77CC; };
+        506D05D32397504CA99B1C24 /* ShowInventoryCSVExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74180D7634855EFBAEB4D768; };
+        CA2DB18B9DEF5577A1EB0DFD /* ShowInventoryExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EADB460273105CD989C7818A; };
+        11490F0DFB195107B89C9DE3 /* ShowInventorySKUResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8A127E691CE55A29154EE11; };
         393AE5C288A5FC43AA7D5448 /* TagPricingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2171833FA659BC9E338B00E5; };
         E8B53AEA497E49D189E33055 /* TagPricingContextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3CD437015E83BBC95643DE; };
         73DDC6C24F21E5C680ACC7F6 /* TagBundlePricingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F6FC82C6444D5C7169CB8C7; };
@@ -345,11 +350,16 @@
         1D32241DB2BB747C8E8D0F23 /* DeviceHealthMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceHealthMonitor.swift; sourceTree = "<group>"; };
         0CFBFE60BEA1801A33DE2CD6 /* DeviceMetricReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceMetricReports.swift; sourceTree = "<group>"; };
         4C5AAD0FD0991BA31EA4815C /* ShowInventoryReconciliationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryReconciliationTests.swift; sourceTree = "<group>"; };
+        1C6A13274AD85315AE3E239B /* ShowInventoryCSVExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryCSVExportTests.swift; sourceTree = "<group>"; };
+        5FC4996E60B355E6BE64C86A /* ShowInventorySKUResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventorySKUResolverTests.swift; sourceTree = "<group>"; };
         24414F1FFD41557BA45B82C4 /* ShowInventoryBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryBridgeTests.swift; sourceTree = "<group>"; };
         6628E14D97DA4E61BCBAB23F /* ShowInventoryReconciliation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryReconciliation.swift; sourceTree = "<group>"; };
         30B1BF91C3CE4D329DCB4E96 /* ShowInventoryScanDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryScanDraft.swift; sourceTree = "<group>"; };
         1749CC3E81014902A33EA76E /* ShowInventoryScanSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryScanSource.swift; sourceTree = "<group>"; };
         46B0FB0C9FB44120920D77CC /* ShowInventoryScanSourceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryScanSourceView.swift; sourceTree = "<group>"; };
+        74180D7634855EFBAEB4D768 /* ShowInventoryCSVExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryCSVExport.swift; sourceTree = "<group>"; };
+        EADB460273105CD989C7818A /* ShowInventoryExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryExportView.swift; sourceTree = "<group>"; };
+        A8A127E691CE55A29154EE11 /* ShowInventorySKUResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventorySKUResolver.swift; sourceTree = "<group>"; };
         2171833FA659BC9E338B00E5 /* TagPricingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagPricingTests.swift; sourceTree = "<group>"; };
         7C3CD437015E83BBC95643DE /* TagPricingContextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagPricingContextTests.swift; sourceTree = "<group>"; };
         3F6FC82C6444D5C7169CB8C7 /* TagBundlePricingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagBundlePricingTests.swift; sourceTree = "<group>"; };
@@ -622,6 +632,8 @@
                 97E6490F061D14551E9DC54C /* DeviceHealthMonitorTests.swift */,
                 6393B87FA90A6701BFF0EAAA /* DeviceMetricReportsTests.swift */,
                 4C5AAD0FD0991BA31EA4815C /* ShowInventoryReconciliationTests.swift */,
+                1C6A13274AD85315AE3E239B /* ShowInventoryCSVExportTests.swift */,
+                5FC4996E60B355E6BE64C86A /* ShowInventorySKUResolverTests.swift */,
                 24414F1FFD41557BA45B82C4 /* ShowInventoryBridgeTests.swift */,
                 2171833FA659BC9E338B00E5 /* TagPricingTests.swift */,
                 7C3CD437015E83BBC95643DE /* TagPricingContextTests.swift */,
@@ -732,6 +744,9 @@
                 30B1BF91C3CE4D329DCB4E96 /* ShowInventoryScanDraft.swift */,
                 1749CC3E81014902A33EA76E /* ShowInventoryScanSource.swift */,
                 46B0FB0C9FB44120920D77CC /* ShowInventoryScanSourceView.swift */,
+                74180D7634855EFBAEB4D768 /* ShowInventoryCSVExport.swift */,
+                EADB460273105CD989C7818A /* ShowInventoryExportView.swift */,
+                A8A127E691CE55A29154EE11 /* ShowInventorySKUResolver.swift */,
                 409B430835C7E717156A4F88 /* TagPricingViews.swift */,
                 39EE94AD6D3F16F8CA8F5C4A /* TagPricingContext.swift */,
                 E130CEA62DE0B4A702CFA70A /* TagPricing.swift */,
@@ -1039,6 +1054,8 @@
                 5FE5F1CB4CD3C0B905DAB069 /* DeviceHealthMonitorTests.swift in Sources */,
                 3915CA29C72E8B26515F6BDF /* DeviceMetricReportsTests.swift in Sources */,
                 0B385AFFA7BA62BEA34BB53E /* ShowInventoryReconciliationTests.swift in Sources */,
+                87B4708A0AEE5EB6976FA64A /* ShowInventoryCSVExportTests.swift in Sources */,
+                D7469C65588D58E8AA7AAC56 /* ShowInventorySKUResolverTests.swift in Sources */,
                 567D31E80E3A60C139349744 /* ShowInventoryBridgeTests.swift in Sources */,
                 393AE5C288A5FC43AA7D5448 /* TagPricingTests.swift in Sources */,
                 E8B53AEA497E49D189E33055 /* TagPricingContextTests.swift in Sources */,
@@ -1148,6 +1165,9 @@
                 E3519E70798C4237A5DD4BC3 /* ShowInventoryScanDraft.swift in Sources */,
                 D6713E41559340ACA8DB7781 /* ShowInventoryScanSource.swift in Sources */,
                 97DF6D83D933476592C19530 /* ShowInventoryScanSourceView.swift in Sources */,
+                506D05D32397504CA99B1C24 /* ShowInventoryCSVExport.swift in Sources */,
+                CA2DB18B9DEF5577A1EB0DFD /* ShowInventoryExportView.swift in Sources */,
+                11490F0DFB195107B89C9DE3 /* ShowInventorySKUResolver.swift in Sources */,
                 BBD5304A1E1B353A28D23271 /* TagPricingViews.swift in Sources */,
                 6437ED9B75D0870D7BDB9797 /* TagPricingContext.swift in Sources */,
                 DD7978FE0A92A6C1C345EA4D /* TagPricing.swift in Sources */,
@@ -1329,7 +1349,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 119;
+				CURRENT_PROJECT_VERSION = 120;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
@@ -1366,7 +1386,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 119;
+				CURRENT_PROJECT_VERSION = 120;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";

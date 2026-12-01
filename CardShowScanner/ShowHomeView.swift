@@ -239,6 +239,17 @@ private struct ShowHomeRouteCard: View {
                     .accessibilityIdentifier("showInventory.pendingList")
                 }
             }
+            if !selectingTransaction && store.isLoaded {
+                Section {
+                    NavigationLink {
+                        ShowInventoryExportView(store: store, pendingQuantity: hasSavedScan ? pendingQuantity : nil)
+                    } label: {
+                        Label("Export for TCGTracking", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("showInventory.exportTCGTracking")
+                    .accessibilityHint("Review available stock across all games and save or share an inventory CSV.")
+                }
+            }
             if !store.isLoaded {
                 Section {
                     Text(store.error ?? "Your saved show data could not be opened.").foregroundStyle(.orange)

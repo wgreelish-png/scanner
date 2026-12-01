@@ -36,6 +36,33 @@ and transaction counts for recorded periods in the last seven calendar days.
 These totals remain available after the detailed camera events rotate out.
 **Clear Log** clears the diagnostic history used for these totals.
 
+## Export to TCGTracking
+
+Open **Show → Inventory → Export for TCGTracking** to export committed show
+stock across all games. Each row groups available copies of one exact TCGplayer
+SKU. Finish any open scan first if its pending cards belong in the export.
+
+- For a populated **Card Show** location, tap **Refresh Website Counts** and
+  choose **Additions only**. The refresh reads website quantities and keeps
+  your local inventory intact. Five available copies here and three on the
+  website produce a row with quantity two. If the website has five or more,
+  the file skips that SKU. Offline, you can compare with the last saved import.
+- For an empty destination, use **All available stock**. This file contains the
+  full quantity of each SKU. Adding it to a location that already has those
+  copies would count them twice.
+
+Review the copy count and resolve any missing SKUs. Tap **Look Up Missing
+SKUs** or enter the exact SKU for the card's printing, condition and language.
+SKU corrections apply to this export. Save the CSV to Files or share it.
+In TCGTracking's **Bulk Import**, upload the file, select
+**Card Show** and **Add**, then verify the matched SKUs, destination and total
+before confirming. Import each file once. After an upload, tap **Refresh
+Website Counts** before preparing another additions file. The CSV carries
+quantities and variants. Your listing prices stay under your control on
+TCGTracking.
+
+## Website inventory import
+
 Build 64 adds [inline transaction selection and Merge/Replace imports](InventorySelectionAndImportModes.md).
 Merge keeps unmatched local acquisitions and reconciles later matching website
 copies; Replace explicitly makes all available stock match TCGTracking. Origins
