@@ -249,6 +249,8 @@ jobs:
               CardShowScannerTests/CardShowScannerTests/testWarmScannerUsesPromotedSessionAfterManualFirstCard \
               CardShowScannerTests/TagApprovalStoreTests \
               CardShowScannerTests/InventoryLabelBatchTests \
+              CardShowScannerTests/PhotoScanStateTests \
+              CardShowScannerTests/PhotoScanProviderPreferenceTests \
               CardShowScannerTests/ScannerTextRecognitionTests \
               CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
@@ -327,8 +329,13 @@ jobs:
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryOpensAdditiveScanWithOneTap \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch \
               CardShowScannerUITests/ShowTransactionsUITests/testShowSourceRestoresPrintedPriceAndAppendsCardsToTheSameList \
+              CardShowScannerUITests/ShowTransactionsUITests/testFinishingReplacementScanShowsSummaryBeforeReturningToShowInventory \
+              CardShowScannerUITests/ShowTransactionsUITests/testChooseShowAndReviewDatesFromInventoryPreservesGameFilter \
+              CardShowScannerUITests/ScanConfirmationUITests/testTopVisualMatchesShowBothVariantsAndConfirmSecond \
+              CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
               CardShowScannerUITests/ScanConfirmationUITests/testSwipeDeletesOneScannedCopyFromThePreviewAndSavedList \
               CardShowScannerUITests/InventoryLabelsUITests/testPriceChangedShowsOnlyMismatchedScannedCopiesAndKeepsPrintedPriceAtBoundary \
+              CardShowScannerUITests/InventoryLabelsUITests/testReopenedFinishedScanPreviewsOnlyItsReplacementLabels \
               CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
               CardShowScannerUITests/InventoryLabelsUITests/testCustomPrintingShowsProgressWaitsForFinalAcknowledgementAndReturnsToPriceTags
           elif [ "$SCANNER_TEST_SCOPE" = label_controls ]; then

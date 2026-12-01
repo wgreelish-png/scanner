@@ -1285,6 +1285,63 @@ test('photo mode scans one bounded frozen frame with camera stopped and retains 
   h.bridge.stop();
 });
 
+test('photo review handoff starts one warm camera while dismissal repeats the request', async () => {
+  const playing = deferred(), finishPlayback = deferred();
+  let playCount = 0;
+  const h = harness({ playVideo() {
+    if (++playCount === 2) { playing.resolve(); return finishPlayback.promise; }
+  } });
+  const nonce = 'photo-fast-review';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  await h.bridge.capturePhoto(nonce);
+  const still = h.elements.find(element => element.tag === 'section').children[0].children[2];
+  assert.equal(h.cameraTracks[0].readyState, 'ended', 'Camera stays off during capture processing and review');
+  const firstResume = h.bridge.retakePhoto(nonce);
+  await playing.promise;
+  assert.equal(await h.bridge.retakePhoto(nonce), true, 'The later dismissal acknowledges the pending preview');
+  assert.equal(h.cameraRequests, 2, 'A repeated handoff does not acquire a second camera');
+  assert.equal(await h.bridge.capturePhoto(nonce), false, 'A photo cannot be taken before warm playback is ready');
+  assert.equal(still.hidden, false, 'The frozen photo covers the pending preview');
+  assert.equal(h.photoCalls.length, 1);
+  assert.equal(h.messages.filter(message => message.event === 'modules_ready').length, 1);
+  assert.equal(h.messages.filter(message => message.event === 'backend_ready').length, 1);
+  finishPlayback.resolve();
+  assert.equal(await firstResume, true);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(still.hidden, true);
+  assert.equal(still.width, 1, 'The old pixels are released once the new preview plays');
+  assert.equal(h.scannerStarts, 0);
+  await h.bridge.capturePhoto(nonce);
+  assert.equal(h.photoCalls.length, 2, 'An explicit next shutter can independently scan the same card');
+  h.bridge.stop();
+});
+
+test('restored photo review retires an in-flight reframe and only later returns to camera', async () => {
+  const requested = deferred(), allowAcquisition = deferred();
+  let requestCount = 0;
+  const h = harness({ acquireCamera() {
+    if (++requestCount === 2) { requested.resolve(); return allowAcquisition.promise; }
+  } });
+  const nonce = 'photo-undo-review';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  await h.bridge.capturePhoto(nonce);
+  const pending = h.bridge.retakePhoto(nonce);
+  await requested.promise;
+  assert.equal(h.bridge.holdPhotoReview('old-document'), false);
+  assert.equal(h.bridge.holdPhotoReview(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  allowAcquisition.resolve();
+  await pending;
+  assert.ok(h.cameraTracks.every(track => track.readyState === 'ended'));
+  assert.equal(photoStates(h).at(-1), 'ready', 'The old camera completion cannot overtake the restored review');
+  assert.equal(h.messages.filter(message => message.kind === 'scan').length, 1);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(h.cameraRequests, 3);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.scannerStarts, 0);
+  h.bridge.stop();
+});
+
 test('photo review can queue one camera reframe while hidden and resumes without live recognition', async () => {
   const h = harness();
   const nonce = 'photo-review-resume';

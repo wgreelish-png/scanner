@@ -293,7 +293,9 @@ private struct ScannerDatabaseSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Record diagnostics", isOn: $diagnosticsEnabled).accessibilityIdentifier("settings.recordDiagnostics")
+                Toggle("Record diagnostics", isOn: Binding(get: { diagnosticsEnabled },
+                    set: { DiagnosticLog.shared.setRecordingEnabled($0) }))
+                    .accessibilityIdentifier("settings.recordDiagnostics")
                 Button("Mark Recent Issue", systemImage: "flag") {
                     issueNotice = DiagnosticLog.shared.markActivityIssue()
                         ? "Issue marked. Copy or export the diagnostic log to share the recent activity."
@@ -329,7 +331,7 @@ private struct ScannerDatabaseSettingsView: View {
                     Text("Diagnostics could not be written to local storage.").foregroundStyle(.orange)
                 }
             } footer: {
-                Text("Keeps about 512 KB of recent local events, including screen changes, important actions, selection/queue counts, scanner timings, save errors, device heat and memory warnings. Older events rotate out. Mark Recent Issue flags the last recorded app activity; copy or export soon afterward to keep that context. Active health summaries include app memory/CPU, battery and responsiveness, plus available iOS crash/hang counts. Card contents, prices, search text, credentials, images and call stacks are excluded. This does not record your screen. Copy puts the diagnostic file on the clipboard; Export opens file sharing.")
+                Text("Keeps about 512 KB of recent local events, including screen changes, important actions, selection/queue counts, scanner timings, save errors, device heat and memory warnings. Older events rotate out. Mark Recent Issue flags the last recorded app activity. Copy or export soon afterward to keep that context. Active health summaries include app memory/CPU, battery and responsiveness, plus available iOS crash/hang counts. Exports include daily scan, sticker and transaction counts for recorded periods in the last seven calendar days, plus current inventory totals when recording is on. Clear Log clears the diagnostic history for those counts. Card contents, prices, search text, credentials, images and call stacks are excluded. This does not record your screen. Copy puts the diagnostic file on the clipboard. Export opens file sharing.")
             }
             printerTransferTuning
             Section {

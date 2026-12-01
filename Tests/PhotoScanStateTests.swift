@@ -54,7 +54,7 @@ final class PhotoScanStateTests: XCTestCase {
 }
 
 @MainActor final class PhotoScanProviderPreferenceTests: XCTestCase {
-    func testDiscardedPhotoWaitsForReviewDismissalAndFramingAcknowledgement() {
+    func testDiscardedPhotoCanRequestFramingBeforeDismissalAndWaitsForAcknowledgement() {
         let provider = TCGTrackingScannerProvider()
         let model = ScannerViewModel(provider: provider, pricing: StockCountPricing())
         XCTAssertTrue(provider.setCaptureMode(.photo))
@@ -66,7 +66,7 @@ final class PhotoScanStateTests: XCTestCase {
 
         model.scanNextCard()
         XCTAssertNil(model.selected)
-        XCTAssertEqual(provider.photoState, .ready, "The camera waits until the sheet has dismissed")
+        XCTAssertEqual(provider.photoState, .ready, "Releasing the model selection alone does not start capture")
 
         provider.prepareNextPhoto()
         XCTAssertEqual(provider.photoState, .off, "The shutter waits for the bridge to acknowledge framing")
@@ -77,6 +77,24 @@ final class PhotoScanStateTests: XCTestCase {
 
         provider.prepareNextPhoto()
         XCTAssertEqual(provider.photoState, .framing, "A duplicate dismissal leaves the preview ready")
+    }
+
+    func testRestoredReviewFencesAFramingAcknowledgementUntilItCloses() {
+        let provider = TCGTrackingScannerProvider()
+        XCTAssertTrue(provider.setCaptureMode(.photo))
+        provider.synchronizePhotoState(.framing)
+        provider.synchronizePhotoState(.processing)
+        provider.synchronizePhotoState(.ready)
+        provider.prepareNextPhoto()
+        XCTAssertEqual(provider.photoState, .off)
+
+        provider.holdRestoredPhotoReview()
+        provider.synchronizePhotoState(.framing)
+        XCTAssertEqual(provider.photoState, .ready)
+
+        provider.prepareNextPhoto()
+        provider.synchronizePhotoState(.framing)
+        XCTAssertEqual(provider.photoState, .framing)
     }
 
     func testModeSelectionSurvivesProviderStopWithoutMakingAnUnreadyShutterAvailable() {

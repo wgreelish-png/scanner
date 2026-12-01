@@ -3,6 +3,57 @@ import XCTest
 /// Automatic printer discovery is disabled for these offline UI fixtures.
 /// Queue files use the same isolated token as inventory and financial records.
 @MainActor final class InventoryLabelsUITests: XCTestCase {
+    func testReopenedFinishedScanPreviewsOnlyItsReplacementLabels() {
+        continueAfterFailure = false
+        let app = launch(extraArguments: ["--show-market-sticker-fixture", "--show-inventory-source-price-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        tap(app.buttons["showInventory.pendingList"], app: app)
+        tap(app.buttons["scanSource.finish"], app: app)
+        XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 8))
+        tap(app.buttons["priceTags.finishedScanSummary.close"], app: app)
+        XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+        let stagedID = inventoryID(of: inventory("Staged Show Card", app: app))
+        let otherID = inventoryID(of: inventory("Stock A", app: app))
+
+        app.terminate()
+        app.launch()
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.finishedScans"], app: app)
+        XCTAssertTrue(app.navigationBars["Finished Scans"].waitForExistence(timeout: 5))
+        let history = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "priceTags.finishedScans."))
+        let rescan = history.matching(NSPredicate(format: "label CONTAINS %@", "3 cards counted")).firstMatch
+        tap(rescan, app: app)
+        assertFinishedScanCount("keep", equals: 2, app: app)
+        assertFinishedScanCount("pending", equals: 1, app: app)
+        backFromPrintScreen("Finished Scan", app: app)
+
+        tap(history.matching(NSPredicate(format: "label CONTAINS %@", "Fixture Show Scan")).firstMatch, app: app)
+        assertFinishedScanCount("copies", equals: 1, app: app)
+        assertFinishedScanCount("replace", equals: 1, app: app)
+        assertFinishedScanCount("pending", equals: 1, app: app)
+        tap(app.buttons["priceTags.previewRescanReplacements"], app: app)
+        assertInventoryReadyWithoutInteraction(price: "$5", labels: 1, app: app)
+        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Label Details", app: app)
+        assertContains("$5", element: app.descendants(matching: .any)["labels.review.price." + stagedID])
+        assertContains("1", element: app.descendants(matching: .any)["labels.review.copies." + stagedID])
+        XCTAssertFalse(app.descendants(matching: .any)["labels.review.price." + otherID].exists)
+        assertNoBluetoothPrompt(app: app)
+    }
+
+    private func assertFinishedScanCount(_ field: String, equals expected: Int, app: XCUIApplication,
+                                         file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 5), file: file, line: line)
+        let row = app.descendants(matching: .any)["priceTags.finishedScanSummary." + field].firstMatch
+        if !row.exists || !row.isHittable { UITestInteraction.reveal(row, in: app, file: file, line: line) }
+        XCTAssertTrue(row.waitForExistence(timeout: 5), file: file, line: line)
+        let text = ([row.label, row.value as? String ?? ""] + row.staticTexts.allElementsBoundByIndex.map(\.label))
+            .joined(separator: " ")
+        XCTAssertTrue(text.split(whereSeparator: { !$0.isNumber }).contains(Substring(String(expected))),
+                      "Expected \(field) to be \(expected), received \(text)", file: file, line: line)
+    }
+
     func testPriceChangedShowsOnlyMismatchedScannedCopiesAndKeepsPrintedPriceAtBoundary() {
         continueAfterFailure = false
         let app = launch(extraArguments: ["--show-market-sticker-fixture"])

@@ -447,8 +447,13 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             acquiredAt: timestamp, acquiredByListAdditionID: addition.id) }
         next.inventory.append(contentsOf: stock)
         next.inventoryListAdditions.append(addition)
-        next.costMutations.append(try .capturing(kind: .listAddition, operationID: addition.id,
-            recordedAt: timestamp, itemIDs: stock.map(\.id), before: book.inventory, after: next.inventory))
+        var mutation = try ShowCostLedgerMutation.capturing(kind: .listAddition, operationID: addition.id,
+            recordedAt: timestamp, itemIDs: stock.map(\.id), before: book.inventory, after: next.inventory)
+        if source == .showScan {
+            mutation.finishedScan = ShowInventoryScanCompletion(rowCount: addition.rows.count,
+                tags: ShowInventoryFinishedTagCounts(addition: addition))
+        }
+        next.costMutations.append(mutation)
         try commit(next)
         let quantity = newRows.reduce(0) { $0 + $1.quantity }
         DiagnosticLog.shared.record("show_inventory.owned_added", ["records": String(stock.count), "quantity": String(quantity)])
@@ -523,7 +528,6 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             mutation.scanSource = ShowInventoryScanSnapshot(listID: sourceListID, name: sourceListName,
                 game: sourceGame, rows: rows, printedPrices: printedPrices.isEmpty ? nil : printedPrices)
         }
-        next.costMutations.append(mutation)
         if let tagCheck {
             let retained = lotOrder.map { next.inventory[$0] }
             let added = next.inventory.dropFirst(inventory.count)
@@ -532,10 +536,14 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         } else {
             next.rescanTagReport = nil
         }
+        let totalCopies = rows.reduce(0) { $0 + $1.quantity }
+        let tags = next.rescanTagReport.map(ShowInventoryFinishedTagCounts.init(report:)) ?? .init(unchecked: totalCopies)
+        mutation.finishedScan = ShowInventoryScanCompletion(rowCount: rows.count, tags: tags)
+        next.costMutations.append(mutation)
         let retainedTags = carryingTagResults(into: next)
         next.retainedInventoryTagResults = retainedTags.isEmpty ? nil : retainedTags
         try commit(next)
-        DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(rows.reduce(0) { $0 + $1.quantity })])
+        DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(totalCopies)])
     }
 
     func hasInventoryRescan(_ id: UUID) -> Bool {

@@ -51,6 +51,7 @@ import SwiftUI
                 gamePicker
                 printerStatus
                 VStack(spacing: 12) {
+                    finishedScanHistoryLink
                     rescanResultsLink
                     batchButton(.all, title: "Print All", subtitle: "One label per available copy, including reprints.",
                         symbol: "square.stack.3d.up.fill", count: available.count)
@@ -153,6 +154,17 @@ import SwiftUI
         DiagnosticLog.shared.activity(.outcome, screen: .priceTags, action: .finish, state: activityState)
         batch = nil
         destination = nil
+    }
+
+    @ViewBuilder private var finishedScanHistoryLink: some View {
+        if store.hasFinishedInventoryScans {
+            NavigationLink {
+                FinishedInventoryScanHistoryView(store: store, paperPreferences: paperPreferences)
+            } label: {
+                routeLabel(title: "Finished Scans", subtitle: "View saved sticker counts and preview replacement labels.",
+                    symbol: "clock.arrow.circlepath", count: nil)
+            }.buttonStyle(.plain).accessibilityIdentifier("priceTags.finishedScans")
+        }
     }
 
     @ViewBuilder private var rescanResultsLink: some View {
@@ -275,9 +287,56 @@ import SwiftUI
 
 }
 
+@MainActor private struct FinishedInventoryScanHistoryView: View {
+    let store: ShowBudgetStore
+    let paperPreferences: LabelPaperPreferences
+
+    var body: some View {
+        List(store.finishedInventoryScans) { scan in
+            NavigationLink {
+                FinishedInventoryScanSummaryView(store: store, operationID: scan.id, paperPreferences: paperPreferences)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(scan.name).font(.headline)
+                    Text(scan.recordedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(scan.mode == .replace ? "\(scan.totalCopies.formatted()) cards counted"
+                         : "\(scan.totalCopies.formatted()) cards added")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.accessibilityIdentifier("priceTags.finishedScans.\(scan.id.uuidString)")
+        }
+        .navigationTitle("Finished Scans")
+        .navigationBarTitleDisplayMode(.inline)
+        .accessibilityIdentifier("priceTags.finishedScans.list")
+    }
+}
+
+@MainActor struct FinishedInventoryScanSummaryView: View {
+    let store: ShowBudgetStore
+    let operationID: UUID
+    let paperPreferences: LabelPaperPreferences
+    let onClose: (() -> Void)?
+
+    init(store: ShowBudgetStore, operationID: UUID, paperPreferences: LabelPaperPreferences = .shared,
+         onClose: (() -> Void)? = nil) {
+        self.store = store
+        self.operationID = operationID
+        self.paperPreferences = paperPreferences
+        self.onClose = onClose
+    }
+
+    var body: some View {
+        RescanTagResultsView(store: store, paperPreferences: paperPreferences,
+            summaryOperationID: operationID, onClose: onClose)
+    }
+}
+
 @MainActor struct RescanTagResultsView: View {
     let store: ShowBudgetStore
     let paperPreferences: LabelPaperPreferences
+    private let summaryOperationID: UUID?
+    private let onClose: (() -> Void)?
     @State private var approvals = TagApprovalStore.shared
     @State private var queue = LabelPrintQueue.shared
     @State private var preview: Preview?
@@ -308,13 +367,18 @@ import SwiftUI
         var usesMarketComparison: Bool { result.marketReads != nil }
     }
 
-    init(store: ShowBudgetStore, paperPreferences: LabelPaperPreferences) {
+    init(store: ShowBudgetStore, paperPreferences: LabelPaperPreferences,
+         summaryOperationID: UUID? = nil, onClose: (() -> Void)? = nil) {
         self.store = store
         self.paperPreferences = paperPreferences
+        self.summaryOperationID = summaryOperationID
+        self.onClose = onClose
     }
 
     var body: some View {
-        let results = store.latestInventoryTagResults
+        let summary = summaryOperationID.flatMap(store.finishedInventoryScan(operationID:))
+        let results = summaryOperationID.map { id in store.inventoryTagResults.filter { $0.operationID == id } }
+            ?? store.latestInventoryTagResults
         let rows = resultRows(results)
         let marketRows = rows.filter { $0.usesMarketComparison && $0.replace > 0 }
         let marketCount = marketRows.reduce(0) { $0 + $1.replace }
@@ -322,26 +386,44 @@ import SwiftUI
         let earlierReplacements: [UUID: InventoryLabelRescanBatch.Replacement] = Dictionary(uniqueKeysWithValues: rows.compactMap { row in
             row.earlierReplacement.map { (row.id, $0) }
         })
+        let pendingCount = marketCount + earlierReplacements.values.reduce(0) { $0 + $1.copies }
         List {
-            if rows.isEmpty {
+            if summaryOperationID != nil {
+                if let summary {
+                    scanSummary(summary, pendingCount: pendingCount)
+                    if rows.contains(where: { $0.review > 0 }) {
+                        resultSection("Check these cards", rows: rows, count: \.review)
+                    }
+                } else {
+                    ContentUnavailableView("Scan summary unavailable", systemImage: "viewfinder")
+                }
+            } else if rows.isEmpty {
                 ContentUnavailableView("No scanned price tags", systemImage: "viewfinder")
             } else {
-                if !approvals.isLoaded && results.contains(where: { $0.row.replace > 0 }) {
-                    Section {
-                        Text("Reload saved prices to preview replacement labels.")
-                        Button("Reload Saved Prices") { approvals.reload() }
-                    }
-                }
                 if hasRescan || rows.contains(where: \.usesMarketComparison) {
                     resultSection("Keep Existing Tags", rows: rows, count: \.keep)
                     resultSection("Replace Tags", rows: rows, count: \.replace)
                 }
                 resultSection("Check Tags", rows: rows, count: \.review)
             }
+            if !approvals.isLoaded && results.contains(where: { $0.row.replace > 0 }) {
+                Section {
+                    Text("Reload saved prices to preview replacement labels.")
+                    Button("Reload Saved Prices") { approvals.reload() }
+                }
+            }
         }
-        .navigationTitle(hasRescan ? "Latest Rescan Tags" : "Scanned Price Tags")
+        .navigationTitle(summaryOperationID != nil ? "Finished Scan" : (hasRescan ? "Latest Rescan Tags" : "Scanned Price Tags"))
         .navigationBarTitleDisplayMode(.inline)
-        .accessibilityIdentifier("priceTags.rescanResultsList")
+        .accessibilityIdentifier(summaryOperationID == nil ? "priceTags.rescanResultsList" : "priceTags.finishedScanSummary")
+        .toolbar {
+            if let onClose {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", action: onClose)
+                        .accessibilityIdentifier("priceTags.finishedScanSummary.close")
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             previewActions(marketIDs: Set(marketRows.map(\.id)), marketCount: marketCount,
                 earlierReplacements: earlierReplacements)
@@ -355,6 +437,42 @@ import SwiftUI
             case let .earlierRescan(batch):
                 InventoryLabelFlowView(inventory: store.inventory, mode: .all, inventoryStore: store,
                     rescanBatch: batch, paperPreferences: paperPreferences, onPrintingCompleted: { preview = nil })
+            }
+        }
+    }
+
+    @ViewBuilder private func scanSummary(_ scan: ShowInventoryFinishedScan, pendingCount: Int) -> some View {
+        Section {
+            Text(scan.name).font(.headline)
+            Text(scan.recordedAt.formatted(date: .abbreviated, time: .shortened))
+                .font(.caption).foregroundStyle(.secondary)
+            LabeledContent("Cards in this scan", value: scan.totalCopies.formatted())
+                .accessibilityIdentifier("priceTags.finishedScanSummary.copies")
+        }
+        Section("Price tags at finish") {
+            if let tags = scan.tags, tags.unchecked != scan.totalCopies {
+                LabeledContent("Keep existing tag", value: tags.keep.formatted())
+                    .accessibilityIdentifier("priceTags.finishedScanSummary.keep")
+                LabeledContent("Needs replacement", value: tags.replace.formatted())
+                    .accessibilityIdentifier("priceTags.finishedScanSummary.replace")
+                LabeledContent("Check manually", value: tags.review.formatted())
+                    .accessibilityIdentifier("priceTags.finishedScanSummary.review")
+                if tags.unchecked > 0 {
+                    LabeledContent("Unchecked", value: tags.unchecked.formatted())
+                        .accessibilityIdentifier("priceTags.finishedScanSummary.unchecked")
+                }
+            } else if scan.tags != nil {
+                Text("Price tags were skipped for this scan.")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("priceTags.finishedScanSummary.unchecked")
+            } else {
+                Text("Sticker totals aren’t available for this scan.").foregroundStyle(.secondary)
+            }
+        }
+        if approvals.isLoaded, scan.tags.map({ $0.replace > 0 }) == true {
+            Section {
+                LabeledContent("Replacement labels available now", value: pendingCount.formatted())
+                    .accessibilityIdentifier("priceTags.finishedScanSummary.pending")
             }
         }
     }
@@ -397,7 +515,10 @@ import SwiftUI
         let inventory = store.inventory.filter { ids.contains($0.id) }
         let planned = InventoryLabelBatch.scannedLabels(inventory: inventory, results: store.inventoryTagResults,
             approvals: approvals, queueEntries: queue.entries, restockedLots: store.restockedLotsAfterTagCheck)
-        return inventory.filter { (planned[$0.id]?.pendingCopies ?? 0) > 0 }
+        return inventory.filter { item in
+            guard let plan = planned[item.id], plan.pendingCopies > 0 else { return false }
+            return summaryOperationID.map { $0 == plan.result.operationID } ?? true
+        }
     }
 
     @ViewBuilder private func resultSection(_ title: String, rows: [Row], count: KeyPath<Row, Int>) -> some View {

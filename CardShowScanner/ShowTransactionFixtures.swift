@@ -45,7 +45,15 @@ import SwiftData
         let schema = Schema([CardList.self, InventoryCard.self, ScanSession.self])
         container = try! ModelContainer(for: schema, configurations: [ModelConfiguration(url: directory.appendingPathComponent("scans.store"))])
         store = ShowBudgetStore(url: directory.appendingPathComponent("budget.json"))
-        if store.book.shows.isEmpty { _ = try! store.create(name: "Synthetic show", startingCents: 30_000) }
+        if store.book.shows.isEmpty {
+            if ProcessInfo.processInfo.arguments.contains("--show-recording-setup-fixture") {
+                let future = store.calendar.date(byAdding: .day, value: 7, to: store.currentDate)!
+                _ = try! store.create(name: "Upcoming show", startingCents: 20_000, startDate: future, endDate: future)
+                try! store.select(showID: nil)
+            } else {
+                _ = try! store.create(name: "Synthetic show", startingCents: 30_000)
+            }
+        }
         if store.inventorySourceLocationID == nil {
             var inventory: [ShowInventorySeed] = [
                 .init(sourceInventoryID: 1, card: Self.card("Stock A", price: 35), quantity: 2),
@@ -113,7 +121,9 @@ import SwiftData
             }
             let sourcePriceFixture = ProcessInfo.processInfo.arguments.contains("--show-inventory-source-price-fixture")
             if sourcePriceFixture || ProcessInfo.processInfo.arguments.contains("--show-unfinished-inventory-scan") {
-                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: sourcePriceFixture, mode: .add)
+                let replacing = ProcessInfo.processInfo.arguments.contains("--show-inventory-replacement-summary-fixture")
+                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: sourcePriceFixture,
+                                                               mode: replacing ? .replace : .add)
                 try! SessionService.commitDraft(draft.batch, card: Self.card("Staged Show Card", price: 5),
                                                 context: draft.container.mainContext)
                 if sourcePriceFixture {

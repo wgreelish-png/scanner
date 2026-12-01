@@ -70,6 +70,12 @@ struct PhotoScanActionPanel: View {
 
     private var isRetake: Bool { state == .ready || state == .noMatch || state == .failed }
     private var needsRetry: Bool { state == .failed && !canRetake && onRetry != nil }
+    private var photoActionTitle: String {
+        if needsRetry { return "Retry Scanner" }
+        if state == .noMatch { return "Retake Photo" }
+        return isRetake ? "Take Another Photo" : "Take Photo"
+    }
+
     private var message: String {
         switch state {
         case .off: return "Preparing Photo Scan…"
@@ -90,7 +96,7 @@ struct PhotoScanActionPanel: View {
                     .accessibilityIdentifier("photoScan.processing")
             } else {
                 Button(action: needsRetry ? (onRetry ?? {}) : isRetake ? onRetake : onCapture) {
-                    Label(needsRetry ? "Retry Scanner" : isRetake ? "Take Another Photo" : "Take Photo", systemImage: isRetake ? "camera.rotate" : "camera.fill")
+                    Label(photoActionTitle, systemImage: isRetake ? "camera.rotate" : "camera.fill")
                         .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.borderedProminent)
                     .disabled(!enabled || (!needsRetry && (isRetake ? !canRetake : !canCapture)))

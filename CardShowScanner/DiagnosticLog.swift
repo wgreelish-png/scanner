@@ -446,9 +446,57 @@ enum ServiceDiagnosticFields {
     }
 }
 
+private struct DiagnosticShowRecordingWindow: Codable, Equatable {
+    let start: Date
+    var end: Date?
+}
+
+private struct DiagnosticShowDay {
+    var replacementScans = 0
+    var additiveScans = 0
+    var copies = 0
+    var knownRows = 0
+    var scansWithoutRowCount = 0
+    var keep = 0
+    var replace = 0
+    var review = 0
+    var unchecked = 0
+    var unknown = 0
+    var sales = 0
+    var purchases = 0
+    var trades = 0
+    var reversals = 0
+
+    mutating func include(_ scan: ShowInventoryFinishedScan) {
+        switch scan.mode {
+        case .replace: replacementScans += 1
+        case .add: additiveScans += 1
+        }
+        copies += scan.totalCopies
+        if let rows = scan.rowCount { knownRows += rows } else { scansWithoutRowCount += 1 }
+        if let tags = scan.tags {
+            keep += tags.keep
+            replace += tags.replace
+            review += tags.review
+            unchecked += tags.unchecked
+        } else {
+            unknown += scan.totalCopies
+        }
+    }
+
+    var fields: [String: String] {
+        ["completed_scans": replacementScans + additiveScans, "replacement_scans": replacementScans,
+         "additive_scans": additiveScans, "scanned_copies": copies, "known_scan_rows": knownRows,
+         "scans_without_row_count": scansWithoutRowCount, "tags_keep": keep, "tags_replace": replace,
+         "tags_review": review, "tags_unchecked": unchecked, "tags_unknown": unknown,
+         "sales_recorded": sales, "purchases_recorded": purchases, "trades_recorded": trades,
+         "transactions_reversed": reversals].mapValues { String($0) }
+    }
+}
+
 /// Local, bounded JSON-lines diagnostics. Callers supply event codes, never user content.
 @MainActor @Observable final class DiagnosticLog {
-    static let shared = DiagnosticLog()
+    static let shared = DiagnosticLog(showStore: { ShowBudgetStore.shared })
     private static let timestampFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -463,6 +511,10 @@ enum ServiceDiagnosticFields {
     private let defaults: UserDefaults
     private let run = UUID().uuidString
     private var lastSamples: [String: Date] = [:]
+    private static let showWindowsKey = "diagnosticShowRecordingWindows"
+    @ObservationIgnored private var showWindows: [DiagnosticShowRecordingWindow] = []
+    @ObservationIgnored private let showStore: (@MainActor () -> ShowBudgetStore)?
+    @ObservationIgnored private let wallNow: @MainActor () -> Date
     @ObservationIgnored private let activityNow: @MainActor () -> TimeInterval
     @ObservationIgnored private var activitySequence = 0
     @ObservationIgnored private var activityLastTime: TimeInterval?
@@ -493,12 +545,47 @@ enum ServiceDiagnosticFields {
     var enabled: Bool { defaults.object(forKey: "diagnosticsEnabled") as? Bool ?? true }
 
     init(directory: URL? = nil, maximumBytes: Int = 262144, defaults: UserDefaults = .standard,
+         showStore: (@MainActor () -> ShowBudgetStore)? = nil, wallNow: @escaping @MainActor () -> Date = Date.init,
          activityNow: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Diagnostics", isDirectory: true)
         self.maximumBytes = max(1024, maximumBytes)
         self.defaults = defaults
         self.activityNow = activityNow
+        self.showStore = showStore
+        self.wallNow = wallNow
+        if showStore != nil {
+            if let data = defaults.data(forKey: Self.showWindowsKey),
+               let saved = try? JSONDecoder().decode([DiagnosticShowRecordingWindow].self, from: data) {
+                showWindows = saved
+            }
+            updateShowRecordingWindows(recording: enabled)
+        }
+    }
+
+    func setRecordingEnabled(_ recording: Bool) {
+        updateShowRecordingWindows(recording: recording)
+        defaults.set(recording, forKey: "diagnosticsEnabled")
+    }
+
+    /// Keep only time boundaries. Eligible counts are rebuilt from the original
+    /// committed records on export, including after an interrupted save or retry.
+    private func updateShowRecordingWindows(recording: Bool, clear: Bool = false) {
+        guard showStore != nil else { return }
+        let now = wallNow()
+        let cutoff = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        var windows = clear ? [] : showWindows.filter { ($0.end ?? .distantFuture) >= cutoff }
+        if let last = windows.last, last.end == nil {
+            if !recording { windows[windows.count - 1].end = now }
+        } else if recording {
+            windows.append(DiagnosticShowRecordingWindow(start: now, end: nil))
+        }
+        // Eight days covers seven whole local dates even across DST changes.
+        // Bound pathological repeated manual toggling independently of camera activity.
+        if windows.count > 512 { windows.removeFirst(windows.count - 512) }
+        guard windows != showWindows, let data = try? JSONEncoder().encode(windows) else { return }
+        showWindows = windows
+        defaults.set(data, forKey: Self.showWindowsKey)
     }
 
     /// Human actions only: no timers, recordings, frame sampling or retained
@@ -611,6 +698,7 @@ enum ServiceDiagnosticFields {
         activityStates.removeAll(); activityScreen = nil; activityContentScreen = nil
         activitySequence = 0; activityLastTime = nil; activityWindowStart = nil
         activityWindowCount = 0; activitySuppressed = 0
+        updateShowRecordingWindows(recording: enabled, clear: true)
     }
     func export() throws -> URL {
         try exportFile(event: "diagnostics.export")
@@ -632,16 +720,71 @@ enum ServiceDiagnosticFields {
 
     private func reportData() throws -> Data {
         let bundle = Bundle.main
-        let header: [String: Any] = ["schema": 1, "event": "diagnostics.environment", "time": Self.timestampFormatter.string(from: .now),
+        let now = wallNow()
+        let header: [String: Any] = ["schema": 1, "event": "diagnostics.environment", "time": Self.timestampFormatter.string(from: now),
             "app_version": bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             "revision": bundle.object(forInfoDictionaryKey: "ScannerWorkflowRevision") as? String ?? "unknown",
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
-            "note": "Local app events, sanitized activity breadcrumbs and aggregate device health only; no system console, raw OS reports, card/list contents, credentials, images, or raw web responses. Native process samples exclude WebKit processes."]
+            "note": "Local app events, sanitized activity breadcrumbs, aggregate show counts and aggregate device health only. Excludes system console, raw OS reports, card/list contents, credentials, images, and raw web responses. Native process samples exclude WebKit processes."]
         var data = try JSONSerialization.data(withJSONObject: header, options: [.sortedKeys]); data.append(10)
+        updateShowRecordingWindows(recording: enabled)
+        if !showWindows.isEmpty, let store = showStore?(), store.isLoaded {
+            try appendShowTotals(from: store, asOf: now, to: &data)
+        }
         for url in [previous, current] where FileManager.default.fileExists(atPath: url.path) {
             data.append(try Data(contentsOf: url))
         }
         return data
+    }
+
+    private func appendShowTotals(from store: ShowBudgetStore, asOf now: Date, to data: inout Data) throws {
+        let calendar = store.calendar
+        guard let firstDay = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)) else { return }
+        var activityInCurrentWindow = false
+        func capturedDay(_ date: Date) -> Date? {
+            guard date >= firstDay, date <= now,
+                  let window = showWindows.last(where: { date > $0.start }), date < (window.end ?? .distantFuture)
+            else { return nil }
+            if window.end == nil { activityInCurrentWindow = true }
+            return calendar.startOfDay(for: date)
+        }
+        var days: [Date: DiagnosticShowDay] = [:]
+        for scan in store.finishedInventoryScans {
+            guard let day = capturedDay(scan.recordedAt) else { continue }
+            days[day, default: .init()].include(scan)
+        }
+        for receipt in store.transactions {
+            if let day = capturedDay(receipt.recordedAt) {
+                switch receipt.kind {
+                case .sale: days[day, default: .init()].sales += 1
+                case .purchase: days[day, default: .init()].purchases += 1
+                case .trade, .tradePayCustomer, .tradeReceiveCash: days[day, default: .init()].trades += 1
+                }
+            }
+            if let reversal = receipt.reversedAt, let day = capturedDay(reversal) {
+                days[day, default: .init()].reversals += 1
+            }
+        }
+        guard !days.isEmpty else { return }
+        func append(_ event: String, _ fields: [String: String]) throws {
+            let entry: [String: Any] = ["schema": 1, "time": Self.timestampFormatter.string(from: now),
+                "event": event, "fields": fields]
+            data.append(try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]))
+            data.append(10)
+        }
+        let dateFormat = ISO8601DateFormatter()
+        dateFormat.formatOptions = [.withFullDate]
+        dateFormat.timeZone = calendar.timeZone
+        for (day, totals) in days.sorted(by: { $0.key < $1.key }) {
+            var fields = totals.fields
+            fields["local_day"] = dateFormat.string(from: day)
+            try append("show.day_totals", fields)
+        }
+        if enabled && activityInCurrentWindow {
+            let available = store.inventory.lazy.filter { $0.quantity > 0 }
+            try append("show.inventory_snapshot", ["inventory_rows": String(available.count),
+                "inventory_quantity": String(available.reduce(0) { $0 + $1.quantity })])
+        }
     }
 }

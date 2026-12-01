@@ -11,6 +11,71 @@ struct ShowInventoryScanSource: Identifiable, Equatable {
     let isRecoveredCount: Bool
 }
 
+struct ShowInventoryFinishedTagCounts: Codable, Equatable, Sendable {
+    var keep = 0
+    var replace = 0
+    var review = 0
+    var unchecked = 0
+
+    var totalCopies: Int { keep + replace + review + unchecked }
+
+    init(keep: Int = 0, replace: Int = 0, review: Int = 0, unchecked: Int = 0) {
+        self.keep = keep
+        self.replace = replace
+        self.review = review
+        self.unchecked = unchecked
+    }
+
+    init(report: ShowRescanTagReport) {
+        self = report.rows.reduce(into: Self()) { totals, row in totals.append(row) }
+    }
+
+    init(addition: ShowOwnedInventoryAddition) {
+        self = addition.rows.reduce(into: Self()) { totals, row in
+            if let result = row.tagResult { totals.append(result) }
+            else { totals.unchecked += row.quantity }
+        }
+    }
+
+    private mutating func append(_ row: ShowRescanTagRow) {
+        keep += row.keep
+        replace += row.replace
+        review += row.review
+        unchecked += row.uncheckedCopies ?? 0
+    }
+
+    func validate(total: Int) throws {
+        let limit = ShowBudgetBook.maximumInventoryItems * ShowBudgetBook.maximumQuantity
+        guard [keep, replace, review, unchecked].allSatisfy({ (0...limit).contains($0) }),
+              totalCopies == total else { throw ShowBudgetFailure.invalidBook }
+    }
+}
+
+/// Historical sticker counts remain immutable even when stock or print history changes.
+struct ShowInventoryScanCompletion: Codable, Equatable, Sendable {
+    let rowCount: Int
+    let tags: ShowInventoryFinishedTagCounts
+
+    func validate(rowCount expectedRows: Int?, copies: Int) throws {
+        guard (1...ShowBudgetBook.maximumInventoryItems).contains(rowCount), rowCount <= copies,
+              expectedRows.map({ $0 == rowCount }) ?? true else { throw ShowBudgetFailure.invalidBook }
+        try tags.validate(total: copies)
+    }
+}
+
+struct ShowInventoryFinishedScan: Identifiable, Equatable {
+    enum Mode: String, Equatable { case replace, add }
+
+    let id: UUID
+    let sourceID: UUID
+    let name: String
+    let recordedAt: Date
+    let mode: Mode
+    let totalCopies: Int
+    let rowCount: Int?
+    let tags: ShowInventoryFinishedTagCounts?
+}
+
 /// Replacement counts can retain existing lots. The cost ledger alone cannot
 /// reconstruct their original camera row identities, order or sticker reads.
 struct ShowInventoryScanSnapshot: Codable, Equatable, Sendable {
@@ -46,6 +111,51 @@ struct ShowInventoryScanSnapshot: Codable, Equatable, Sendable {
 }
 
 extension ShowBudgetStore {
+    var hasFinishedInventoryScans: Bool {
+        isLoaded && (book.costMutations.contains { $0.kind == .rescan } ||
+            inventoryListAdditions.contains { $0.source == .showScan })
+    }
+
+    var finishedInventoryScans: [ShowInventoryFinishedScan] {
+        guard isLoaded else { return [] }
+        let additions = inventoryListAdditions.filter { $0.source == .showScan }
+        let additionsByOperation = Dictionary(uniqueKeysWithValues: additions.map { ($0.id, $0) })
+        let currentReport = book.rescanTagReport
+        // Very old replacement counts did not keep their original rows. The
+        // source totals can recover the base count separately from later appends.
+        let needsRecoveredTotals = book.costMutations.contains {
+            $0.kind == .rescan && $0.finishedScan == nil && $0.scanSource == nil && $0.operationID != currentReport?.rescanID
+        }
+        let appendedCopies = needsRecoveredTotals ? additions.reduce(into: [UUID: Int]()) { totals, addition in
+            totals[addition.listID, default: 0] += addition.rows.reduce(0) { $0 + $1.quantity }
+        } : [:]
+        let sourceTotals = needsRecoveredTotals
+            ? Dictionary(uniqueKeysWithValues: scanSources.map { ($0.id, $0.quantity) }) : [:]
+        return book.costMutations.reversed().compactMap { mutation in
+            if let addition = additionsByOperation[mutation.operationID], mutation.kind == .listAddition {
+                let tags = mutation.finishedScan?.tags ?? (addition.rows.contains { $0.tagRead != nil }
+                    ? ShowInventoryFinishedTagCounts(addition: addition) : nil)
+                return ShowInventoryFinishedScan(id: mutation.operationID, sourceID: addition.listID, name: addition.listName,
+                    recordedAt: mutation.recordedAt, mode: .add, totalCopies: addition.rows.reduce(0) { $0 + $1.quantity },
+                    rowCount: addition.rows.count, tags: tags)
+            }
+            guard mutation.kind == .rescan else { return nil }
+            let snapshot = mutation.scanSource
+            let sourceID = snapshot?.listID ?? mutation.operationID
+            let report = currentReport.flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
+            let tags = mutation.finishedScan?.tags ?? report.map(ShowInventoryFinishedTagCounts.init(report:))
+            let copies = tags?.totalCopies ?? snapshot?.rows.reduce(0) { $0 + $1.quantity }
+                ?? max(0, (sourceTotals[sourceID] ?? 0) - appendedCopies[sourceID, default: 0])
+            return ShowInventoryFinishedScan(id: mutation.operationID, sourceID: sourceID, name: snapshot?.name ?? "Show inventory rescan",
+                recordedAt: mutation.recordedAt, mode: .replace, totalCopies: copies,
+                rowCount: mutation.finishedScan?.rowCount ?? snapshot?.rows.count, tags: tags)
+        }
+    }
+
+    func finishedInventoryScan(operationID: UUID) -> ShowInventoryFinishedScan? {
+        finishedInventoryScans.first { $0.id == operationID }
+    }
+
     var scanSources: [ShowInventoryScanSource] {
         guard isLoaded else { return [] }
         var sources: [UUID: ShowInventoryScanSource] = [:]

@@ -42,6 +42,7 @@ struct ScannerManualSearchPromptPolicy {
     var priceMessage: String?
     var priceConnectionRequired = false
     private var candidatePrintings: [String: [String]] = [:]
+    private var chosenPrintings: [String: String] = [:]
     private var consumer: Task<Void, Never>?
     private var priceTask: Task<Void, Never>?
     private var printingOptionsTask: Task<Void, Never>?
@@ -58,6 +59,7 @@ struct ScannerManualSearchPromptPolicy {
         let receipt: ScannerAddReceipt
         var review: ScanResult?
         let printings: [String: [String]]
+        let chosenPrintings: [String: String]
     }
     private var additions: [SavedAddition] = []
     private let provider: any ScannerProvider
@@ -125,7 +127,7 @@ struct ScannerManualSearchPromptPolicy {
             waitingForRemoval = false; self.savedRecognitionRef = nil; savedRecognitionEpisode = nil
             DiagnosticLog.shared.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
-        result = scan; candidatePrintings = [:]
+        result = scan; candidatePrintings = [:]; chosenPrintings = [:]
         var card = first; card.identity.condition = "Near Mint"
         selected = card
         confirmed = !card.requiresPrintingSelection.orFalse
@@ -146,7 +148,7 @@ struct ScannerManualSearchPromptPolicy {
         priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
         printingOptionsTask?.cancel(); printingOptionsTask = nil
         if discardSelection {
-            result = nil; selected = nil; confirmed = false; candidatePrintings = [:]
+            result = nil; selected = nil; confirmed = false; candidatePrintings = [:]; chosenPrintings = [:]
             waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
             priceMessage = nil; priceConnectionRequired = false; error = nil
         }
@@ -168,22 +170,34 @@ struct ScannerManualSearchPromptPolicy {
     }
     func choose(_ candidate: CardCandidate) {
         guard !selectionInProgress else { return }
-        let condition = selected?.identity.condition ?? "Near Mint"
         guard result?.candidates.contains(where: { $0.id == candidate.id }) == true || result == nil else { return }
-        selected = candidate; selected?.identity.condition = condition
-        confirmed = candidate.requiresPrintingSelection != true
+        let card = reviewCandidate(candidate)
+        selected = card; confirmed = card.requiresPrintingSelection != true
         refreshPrice(forceRefresh: false)
     }
+
+    /// The frozen match order stays intact while printing choices follow each product.
+    func reviewCandidate(_ candidate: CardCandidate) -> CardCandidate {
+        if let selected, selected.identity.productID == candidate.identity.productID { return selected }
+        var card = candidate
+        card.identity.condition = selected?.identity.condition ?? "Near Mint"
+        if let printing = chosenPrintings[candidate.identity.productID] {
+            card.identity.printing = printing
+            card.identity.skuID = nil
+            card.marketPrice = nil
+            card.marketPriceMetadata = nil
+            card.requiresPrintingSelection = false
+        }
+        return card
+    }
+
     func selectAndAdd(_ candidate: CardCandidate, list: CardList, context: ModelContext) {
         guard !selectionInProgress, !saving, (scanDraft?.session ?? session)?.isActive == true,
               let candidates = result?.candidates,
               let index = candidates.firstIndex(where: { $0.identity.productID == candidate.identity.productID }) else { return }
-        let condition = selected?.identity.condition ?? "Near Mint"
         // Printing and a returned SKU change the draft's Identifiable ID. Match
         // its stable product to the frozen result, then keep the user's edits.
-        var card = candidates[index]
-        if let current = selected, current.identity.productID == candidate.identity.productID { card = current }
-        card.identity.condition = condition
+        var card = reviewCandidate(candidates[index])
         card.requiresPrintingSelection = false
         let alreadyQuoted = !priceLoading && selected?.identity.productID == card.identity.productID &&
             selected?.identity.printing == card.identity.printing && selected?.identity.condition == card.identity.condition
@@ -221,7 +235,7 @@ struct ScannerManualSearchPromptPolicy {
         changePrinting(printing, for: selected)
     }
     func printings(for candidate: CardCandidate) -> [String] {
-        let card = selected.flatMap { $0.identity.productID == candidate.identity.productID ? $0 : nil } ?? candidate
+        let card = reviewCandidate(candidate)
         let catalog = candidatePrintings[candidate.identity.productID] ?? []
         return Array(Set((catalog.isEmpty ? card.printings : catalog) + [card.identity.printing])).sorted()
     }
@@ -230,12 +244,12 @@ struct ScannerManualSearchPromptPolicy {
     func changePrinting(_ printing: String, for candidate: CardCandidate) {
         guard !selectionInProgress, !saving,
               result == nil || result?.candidates.contains(where: { $0.identity.productID == candidate.identity.productID }) == true else { return }
-        var card = selected.flatMap { $0.identity.productID == candidate.identity.productID ? $0 : nil } ?? candidate
+        var card = reviewCandidate(candidate)
         card.printings = printings(for: candidate)
         guard card.printings.contains(printing) || printing == card.identity.printing else { return }
-        card.identity.condition = selected?.identity.condition ?? "Near Mint"
         card.identity.printing = printing
         card.identity.skuID = nil; card.marketPrice = nil; card.requiresPrintingSelection = false
+        chosenPrintings[candidate.identity.productID] = printing
         selected = card; confirmed = true; refreshPrice(forceRefresh: false)
     }
     func changeCondition(_ condition: String) {
@@ -362,7 +376,8 @@ struct ScannerManualSearchPromptPolicy {
                              session: savedSession, review: review, printings: printingChoices)
             // Only a committed transaction releases the review snapshot.
             priceTask?.cancel(); priceRequestID = UUID()
-            result = nil; candidatePrintings = [:]; self.selected = nil; confirmed = false; priceMessage = nil; priceConnectionRequired = false
+            result = nil; candidatePrintings = [:]; chosenPrintings = [:]
+            self.selected = nil; confirmed = false; priceMessage = nil; priceConnectionRequired = false
             waitingForRemoval = true; savedRecognitionRef = recognitionRef; savedRecognitionEpisode = episode; error = nil
             if let liveProvider, liveProvider.captureMode == .live {
                 liveProvider.releaseReview(recognitionRef: recognitionRef)
@@ -417,6 +432,7 @@ struct ScannerManualSearchPromptPolicy {
                 priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
                 result = review; selected = last.receipt.card; confirmed = true
                 candidatePrintings = last.printings
+                chosenPrintings = last.chosenPrintings
                 waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
                 priceMessage = nil; priceConnectionRequired = false
                 refreshPrice(forceRefresh: false)
@@ -464,7 +480,8 @@ struct ScannerManualSearchPromptPolicy {
             onPriceTagCapture?(row.id, image)
         }
         additions.append(SavedAddition(receipt: ScannerAddReceipt(item: row, session: session, list: list,
-            previousRecognitionRef: previousRef), review: review, printings: printings))
+            previousRecognitionRef: previousRef), review: review, printings: printings,
+            chosenPrintings: review == nil ? [:] : chosenPrintings))
         if additions.count > 20 { additions.removeFirst(additions.count - 20) }
     }
     private func coolDownQuickActions() {
@@ -484,7 +501,8 @@ struct ScannerManualSearchPromptPolicy {
         // Intentional re-arm allows a second identical physical copy without identity merging.
         priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
         printingOptionsTask?.cancel(); printingOptionsTask = nil
-        result = nil; candidatePrintings = [:]; selected = nil; confirmed = false; waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; priceMessage = nil; priceConnectionRequired = false; error = nil
+        result = nil; candidatePrintings = [:]; chosenPrintings = [:]; selected = nil; confirmed = false
+        waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; priceMessage = nil; priceConnectionRequired = false; error = nil
         if let liveProvider, liveProvider.captureMode == .live { liveProvider.resetRecognition() }
         DiagnosticLog.shared.record("recognition.rearmed")
     }

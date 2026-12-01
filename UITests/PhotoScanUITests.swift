@@ -20,6 +20,8 @@ import XCTest
         UITestInteraction.tap(capture, in: app)
         let retake = app.buttons["photoScan.retake"]
         XCTAssertTrue(retake.waitForExistence(timeout: 5))
+        XCTAssertEqual(retake.label, "Retake Photo")
+        XCTAssertTrue(retake.isHittable && retake.isEnabled, "Retake is the primary photo action after a miss")
         XCTAssertFalse(capture.exists, "A photo with no match stays available until retaken")
         XCTAssertTrue(app.staticTexts["No confident match. Retake or search manually."].exists)
         UITestInteraction.tap(retake, in: app)

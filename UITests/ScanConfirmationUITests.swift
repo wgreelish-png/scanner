@@ -149,6 +149,45 @@ import XCTest
         XCTAssertTrue(share.waitForExistence(timeout: 5)); XCTAssertTrue(share.isHittable); XCTAssertTrue(share.isEnabled)
     }
 
+    func testTopVisualMatchesShowBothVariantsAndConfirmSecond() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(compareMatches: true)
+        defer { app.terminate() }
+
+        let first = app.buttons["scanReview.add.mock:compare:1"]
+        let second = app.buttons["scanReview.add.mock:compare:2"]
+        for (match, rank, set, number) in [(first, "Closest match", "Alpha Set", "101/200"),
+                                         (second, "Second match", "Beta Set", "201/250")] {
+            XCTAssertTrue(match.waitForExistence(timeout: 5))
+            XCTAssertTrue(match.isHittable)
+            for detail in [rank, set, number, "Normal"] { XCTAssertTrue(match.label.contains(detail), match.label) }
+        }
+        XCTAssertLessThan(first.frame.midX, second.frame.midX)
+
+        let condition = app.buttons["scanReview.condition"]
+        tapFixedControl(condition, in: app); tapMenuItem("Lightly Played", in: app)
+        let firstPrinting = app.buttons["scanReview.printing.mock:compare:1"]
+        let secondPrinting = app.buttons["scanReview.printing.mock:compare:2"]
+        tapFixedControl(firstPrinting, in: app); tapMenuItem("Holofoil", in: app)
+        tapFixedControl(secondPrinting, in: app); tapMenuItem("Reverse Holofoil", in: app)
+        XCTAssertTrue(waitForValue("Holofoil", of: firstPrinting))
+        XCTAssertTrue(waitForValue("Reverse Holofoil", of: secondPrinting))
+        XCTAssertTrue(waitForValue("Lightly Played", of: condition))
+
+        let other = app.buttons["scanReview.add.mock:compare:3"]
+        XCTAssertTrue(UITestInteraction.reveal(other, in: app))
+        XCTAssertTrue(other.label.contains("Gamma Set"))
+        XCTAssertTrue(UITestInteraction.reveal(second, in: app, towardTopWhenMissing: true))
+        tapFixedControl(second, in: app)
+
+        let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.recentCard.")).firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        for detail in ["Beta Set", "201/250", "Reverse Holofoil", "Lightly Played", "$7.00"] {
+            XCTAssertTrue(recent.label.contains(detail), recent.label)
+        }
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "Only the selected match is saved")
+    }
+
     func testRecentCardsShowNewestFirstAndOpenTheExistingCardEditor() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture()
@@ -232,18 +271,26 @@ import XCTest
         assertFixedScanActions(in: app)
     }
 
-    private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false) -> XCUIApplication {
+    private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false,
+                                          compareMatches: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
         app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", "NO"]
         if duplicateCopy { app.launchArguments.append("--scanner-recents-duplicate-copy") }
+        if compareMatches {
+            app.launchArguments += ["--scanner-top-matches-fixture", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
+        }
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
         app.launch()
-        XCTAssertTrue(app.buttons["scanner.detailsToggle"].waitForExistence(timeout: 10))
+        if compareMatches {
+            XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
+        } else {
+            XCTAssertTrue(app.buttons["scanner.detailsToggle"].waitForExistence(timeout: 10))
+        }
         return app
     }
 

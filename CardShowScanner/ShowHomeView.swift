@@ -46,6 +46,9 @@ import UIKit
                                               symbol: "arrow.left.arrow.right", color: .teal)
                         }.buttonStyle(.plain).disabled(!store.isLoaded || store.eligibleActiveShow == nil)
                             .accessibilityIdentifier("show.recordTransaction")
+                        if store.isLoaded && store.eligibleActiveShow == nil {
+                            ShowRecordingSetupAction(store: store)
+                        }
                         NavigationLink { ShowTransactionHistoryView(store: store) } label: {
                             ShowHomeRouteCard(title: "Transaction History", subtitle: "Receipts, card movements, and Undo",
                                               symbol: "clock.arrow.circlepath", color: .orange)
@@ -54,13 +57,6 @@ import UIKit
                             ShowHomeRouteCard(title: "Sales & Profit", subtitle: "Sales, costs, and profit by show",
                                               symbol: "chart.bar.fill", color: .green)
                         }.buttonStyle(.plain).accessibilityIdentifier("show.profit")
-                    }
-                    if store.isLoaded && store.eligibleActiveShow == nil {
-                        Label(store.activeShow == nil
-                              ? "Set up or choose a show budget to record transactions."
-                              : "Recording opens on your show's dates. Open Show Budget to review the schedule.",
-                              systemImage: "calendar")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     Label("Local stock and saved receipts work offline.", systemImage: "iphone")
                         .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("show.offline")
@@ -423,10 +419,7 @@ private struct ShowHomeRouteCard: View {
                 Text("Load your show data to record transactions.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if store.eligibleActiveShow == nil {
-                Text(store.activeShow == nil
-                     ? "Choose an active show in Show Budget to record."
-                     : "Recording opens on your show's dates.")
-                    .font(.caption).foregroundStyle(.secondary)
+                ShowRecordingSetupAction(store: store)
             } else if selectingTransaction && !selectionIsAvailable {
                 Text("Selected stock changed. Review quantities or clear your selection.")
                     .font(.caption).foregroundStyle(.orange)
@@ -684,10 +677,7 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
                 Text("This card is no longer available in local stock.")
                     .font(.caption).foregroundStyle(.secondary)
             } else if store.eligibleActiveShow == nil {
-                Text(store.activeShow == nil
-                     ? "Choose an active show in Show Budget to record."
-                     : "Recording opens on your show's dates.")
-                    .font(.caption).foregroundStyle(.secondary)
+                ShowRecordingSetupAction(store: store)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

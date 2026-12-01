@@ -17,6 +17,25 @@ $5.00 market value, a $4 or $6 sticker stays on the card. A $3 sticker on anothe
 copy puts just that copy in **Price Tags → Print Price Changed**. An unreadable
 sticker or missing market price appears under **Check Tags**.
 
+In Photo Scan, compare the top two matches by set, collector number and printing,
+then tap the card you want to add. The camera starts preparing for your next
+photo as the review closes. Use **Retake Photo** when there is no match.
+
+Finishing a show inventory scan opens its sticker summary. **Keep existing tag**,
+**Needs replacement** and **Check manually** count physical copies at the time
+you finished. The replacement preview uses current stock and print history.
+Reopen the summary under **Show → Price Tags → Finished Scans**. Continuing a
+source creates a summary for the copies added in that session.
+
+If **Record Transaction** is unavailable on show day, use **Choose Show** to
+select or set up a show, or **Review Show Dates** to update the selected show.
+Returning to Inventory keeps your filters and selected quantities.
+
+**Settings → Diagnostics → Export Diagnostic Log** includes daily scan, sticker
+and transaction counts for recorded periods in the last seven calendar days.
+These totals remain available after the detailed camera events rotate out.
+**Clear Log** clears the diagnostic history used for these totals.
+
 Build 64 adds [inline transaction selection and Merge/Replace imports](InventorySelectionAndImportModes.md).
 Merge keeps unmatched local acquisitions and reconciles later matching website
 copies; Replace explicitly makes all available stock match TCGTracking. Origins
