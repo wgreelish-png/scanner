@@ -218,6 +218,9 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/ScannerUndoTests \
+              CardShowScannerTests/OwnedListInventoryTests \
+              CardShowScannerTests/ShowTransactionListServiceTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen \
               CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/CardEditorPricingTests \
               CardShowScannerTests/ManualCatalogFilterTests \
@@ -365,6 +368,7 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ScannerDownloadPreviewUITests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft \
               CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \
               CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave \

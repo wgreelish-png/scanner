@@ -1,4 +1,5 @@
 import XCTest
+import SwiftData
 @testable import CardShowScanner
 
 @MainActor final class OwnedListInventoryTests: XCTestCase {
@@ -202,6 +203,63 @@ import XCTest
         XCTAssertThrowsError(try ledger.addOwnedInventory(listID: listID, listName: "Owned", rows: [changed]))
         XCTAssertEqual(ledger.book, unchanged)
         XCTAssertEqual(store(disk).book, unchanged)
+    }
+
+    func testAppendingToEditedSavedListAddsOnlyNewRowsWithoutRestoringSoldCopies() throws {
+        let container = try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let disk = Disk(), ledger = store(disk)
+        let matching = card()
+        let original = try InventoryCard(card: matching, quantity: 2)
+        let list = CardList(name: "My owned cards")
+        context.insert(list)
+        context.insert(original)
+        list.cards.append(original)
+        try context.save()
+
+        let first = try ShowOwnedInventoryListService.add(list, context: context, store: ledger)
+        XCTAssertEqual(first, .init(addedQuantity: 2, addedLots: 1, alreadyAddedQuantity: 0))
+        let originalAddition = try XCTUnwrap(ledger.inventoryListAdditions.first)
+        let originalStock = try XCTUnwrap(ledger.inventory.first)
+        let show = try ledger.create(name: "Show", startingCents: 20_000)
+        let sale = try ledger.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: originalStock.id, quantity: 2)], saleReceivedCents: 500), showID: show)
+        let reopened = store(disk), afterSale = reopened.book, writes = disk.writes
+
+        let edited = card(condition: "Lightly Played")
+        try CardListService.edit(original, card: edited, quantity: 7,
+            cashOverride: nil, tradeOverride: nil, maximumOverride: nil, context: context)
+        let editedReplay = try ShowOwnedInventoryListService.add(list, context: context, store: reopened)
+        XCTAssertEqual(editedReplay, .init(addedQuantity: 0, addedLots: 0, alreadyAddedQuantity: 2))
+        XCTAssertEqual(reopened.book, afterSale)
+        XCTAssertEqual(disk.writes, writes)
+
+        let appended = try InventoryCard(card: matching, quantity: 3)
+        context.insert(appended)
+        list.cards.append(appended)
+        try context.save()
+        let result = try ShowOwnedInventoryListService.add(list, context: context, store: reopened)
+        XCTAssertEqual(result, .init(addedQuantity: 3, addedLots: 1, alreadyAddedQuantity: 2))
+        XCTAssertEqual(reopened.inventoryListAdditions.first, originalAddition)
+        XCTAssertEqual(reopened.inventoryListAdditions.last?.rows.map(\.sourceRowID), [appended.id])
+        XCTAssertEqual(reopened.inventory.first?.id, originalStock.id)
+        XCTAssertEqual(reopened.inventory.first?.card, matching)
+        XCTAssertEqual(reopened.inventory.map(\.quantity), [0, 3])
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(list.id)).map(\.quantity), [3])
+        XCTAssertEqual(reopened.transactions, [sale])
+        XCTAssertEqual(reopened.book.shows, afterSale.shows)
+        XCTAssertEqual(original.snapshot, edited)
+        XCTAssertEqual(list.quantity, 10)
+        XCTAssertFalse(context.hasChanges)
+        XCTAssertEqual(disk.writes, writes + 1)
+
+        let final = store(disk)
+        let retry = try ShowOwnedInventoryListService.add(list, context: context, store: final)
+        XCTAssertEqual(retry, .init(addedQuantity: 0, addedLots: 0, alreadyAddedQuantity: 5))
+        XCTAssertEqual(final.book, reopened.book)
+        XCTAssertEqual(disk.writes, writes + 1)
     }
 
     func testRelaunchAndSoldOutStockCannotReplayAnOwnedRowOrRecordItAgainAsAPurchase() throws {

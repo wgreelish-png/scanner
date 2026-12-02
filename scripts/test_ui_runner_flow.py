@@ -374,10 +374,13 @@ class UIRunnerFlowTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         expected = {
             "native": tuple("CardShowScannerTests/" + name for name in (
-                "ScannerQuickActionTests", "ScannerUndoTests", "ManualCardSearchTests", "CardEditorPricingTests",
+                "ScannerQuickActionTests", "ScannerUndoTests", "OwnedListInventoryTests", "ShowTransactionListServiceTests",
+                "ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen",
+                "ManualCardSearchTests", "CardEditorPricingTests",
                 "ManualCatalogFilterTests", "LocalScannerServerTests", "ScannerDiagnosticsTests",
                 "ScannerManualSearchLifecycleTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests")),
             "ui": (
+                "CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft",
                 "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",
                 "CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",
                 "CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave",

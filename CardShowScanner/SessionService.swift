@@ -81,7 +81,99 @@ enum ScannerRowRemovalFailure: LocalizedError {
     }
 }
 
+enum ListQuantityFailure: LocalizedError {
+    case changed, outOfRange, totalTooLarge
+
+    var errorDescription: String? {
+        switch self {
+        case .changed: return "The quantity changed. Reopen the row to use its current count."
+        case .outOfRange: return "Enter a whole quantity within the range shown."
+        case .totalTooLarge: return "The total number of cards in this list is too large."
+        }
+    }
+}
+
 @MainActor enum SessionService {
+    static func editableQuantityRange(for current: Int) -> ClosedRange<Int> { 1...max(100_000, current) }
+
+    static func canEditQuantity(of item: InventoryCard, in list: CardList) -> Bool {
+        item.list === list && !list.isCardShowInventory && item.sourceInventoryID == nil
+    }
+
+    static func setRowQuantity(_ item: InventoryCard, in list: CardList, to quantity: Int, expectedQuantity: Int,
+                               context: ModelContext, save: @MainActor (ModelContext) throws -> Void = { try $0.save() }) throws {
+        try editRow(item, in: list, to: quantity, expectedQuantity: expectedQuantity, context: context, save: save)
+    }
+
+    /// Only a full card edit supplies updateFields. A quantity edit never re-encodes a card snapshot.
+    static func editRow(_ item: InventoryCard, in list: CardList, to quantity: Int, expectedQuantity: Int,
+                        context: ModelContext, save: @MainActor (ModelContext) throws -> Void = { try $0.save() },
+                        updateFields: (() throws -> Void)? = nil) throws {
+        guard list.modelContext === context, item.modelContext === context, item.list === list,
+              list.cards.contains(where: { $0 === item }),
+              !context.deletedModelsArray.contains(where: { $0 === item || $0 === list }) else {
+            throw ScannerRowRemovalFailure.missingRow
+        }
+        guard canEditQuantity(of: item, in: list) else { throw CardShowInventoryFailure.readOnlyList }
+        guard item.quantity == expectedQuantity else { throw ListQuantityFailure.changed }
+        guard editableQuantityRange(for: item.quantity).contains(quantity) else { throw ListQuantityFailure.outOfRange }
+        let changed = item.quantity != quantity
+        guard changed || updateFields != nil else { return }
+        // A second context can save while the quantity or card editor still holds the old model.
+        if !context.insertedModelsArray.contains(where: { $0 === item }) {
+            let rowID = item.id
+            var descriptor = FetchDescriptor<InventoryCard>(predicate: #Predicate { $0.id == rowID })
+            descriptor.fetchLimit = 1
+            let reader = ModelContext(context.container)
+            guard let saved = try reader.fetch(descriptor).first, saved.list?.id == list.id else {
+                throw ScannerRowRemovalFailure.missingRow
+            }
+            guard saved.quantity == expectedQuantity else { throw ListQuantityFailure.changed }
+        }
+        if changed {
+            var remaining = Int.max
+            for row in list.cards {
+                let count = row === item ? quantity : row.quantity
+                guard count >= 0, count <= remaining else { throw ListQuantityFailure.totalTooLarge }
+                remaining -= count
+            }
+        }
+        // Save a clean baseline so a failed row edit cannot roll back unrelated pending work.
+        if context.hasChanges { try context.save() }
+        let previousPrice = updateFields == nil ? nil : item.snapshot.marketPrice
+        do {
+            try updateFields?()
+            if changed { item.quantity = quantity }
+            if changed || (updateFields != nil && item.snapshot.marketPrice != previousPrice) {
+                let listID = list.id
+                let sessions = try context.fetch(FetchDescriptor<ScanSession>(predicate: #Predicate { $0.listID == listID },
+                    sortBy: [SortDescriptor(\ScanSession.startedAt, order: .reverse)]))
+                if let index = sessions.firstIndex(where: { item.addedAt >= $0.startedAt }) {
+                    updateScanTotals(sessions[index], from: list, until: index > 0 ? sessions[index - 1].startedAt : nil)
+                }
+            }
+            try save(context)
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
+    private static func updateScanTotals(_ session: ScanSession, from list: CardList, until nextBatch: Date? = nil) {
+        // A personal list may already have rows when its scanning session starts.
+        var quantity = 0, unpriced = 0
+        var known = Decimal.zero
+        for row in list.cards where row.addedAt >= session.startedAt {
+            if let nextBatch, row.addedAt >= nextBatch { continue }
+            quantity += row.quantity
+            if let price = row.snapshot.marketPrice { known += price * Decimal(row.quantity) }
+            else { unpriced += row.quantity }
+        }
+        session.addedQuantity = quantity
+        session.knownValueText = CSVExportService.number(known)
+        session.unpricedQuantity = unpriced
+    }
+
     static func list(for session: ScanSession, context: ModelContext) throws -> CardList? {
         guard let id = session.listID else { return nil }
         return try context.fetch(FetchDescriptor<CardList>(predicate: #Predicate { $0.id == id })).first
@@ -320,20 +412,7 @@ enum ScannerRowRemovalFailure: LocalizedError {
                                  save: @MainActor (ModelContext) throws -> Void = { try $0.save() }) throws {
         try deleteRow(item, list: list, session: session, context: context, store: store,
                       failureEvent: "inventory.remove_failed", save: save) {
-            if let session {
-                // A batch can begin on a personal list that already has cards.
-                // Its historical counters cover the copies scanned during the batch.
-                var quantity = 0, unpriced = 0
-                var known = Decimal.zero
-                for row in list.cards where row.addedAt >= session.startedAt {
-                    quantity += row.quantity
-                    if let price = row.snapshot.marketPrice { known += price * Decimal(row.quantity) }
-                    else { unpriced += row.quantity }
-                }
-                session.addedQuantity = quantity
-                session.knownValueText = CSVExportService.number(known)
-                session.unpricedQuantity = unpriced
-            }
+            if let session { updateScanTotals(session, from: list) }
         }
         DiagnosticLog.shared.record("inventory.row_removed")
     }

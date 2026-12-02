@@ -194,7 +194,6 @@ import XCTest
         defer { app.terminate() }
 
         let details = app.buttons["scanner.detailsToggle"]
-        tapFixedControl(details, in: app)
         XCTAssertTrue(waitForValue("Collapsed", of: details))
         let preferred = app.buttons["scanner.preferredCondition"]
         XCTAssertTrue(waitForValue("Near Mint", of: preferred))
@@ -305,6 +304,81 @@ import XCTest
         XCTAssertFalse(app.buttons["list.card." + deletingID].exists)
     }
 
+    func testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(duplicateCopy: true)
+        defer { app.terminate() }
+
+        let viewList = app.buttons["scanner.viewList"]
+        tapFixedControl(viewList, in: app)
+        let list = app.navigationBars["Review & Offer"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let total = app.staticTexts["list.quantity"]
+        XCTAssertEqual(total.label, "3 cards")
+        XCTAssertTrue(app.staticTexts["$50.00 market"].exists)
+
+        let first = "20000000-0000-0000-0000-000000000001"
+        let second = "20000000-0000-0000-0000-000000000002"
+        let firstQuantity = app.buttons["list.cardQuantity." + first]
+        let secondQuantity = app.buttons["list.cardQuantity." + second]
+        for id in [first, second] {
+            let card = app.buttons["list.card." + id]
+            XCTAssertTrue(UITestInteraction.reveal(card, in: app))
+            XCTAssertTrue(card.label.contains("Synthetic scan 1"), "The fixture rows must be the same card")
+        }
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertTrue(waitForValue("1", of: secondQuantity))
+
+        XCTAssertTrue(UITestInteraction.tap(secondQuantity, in: app))
+        let edit = app.navigationBars["Edit Quantity"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        let input = app.textFields["list.quantityInput"]
+        XCTAssertTrue(waitForValue("1", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityIncrease"], in: app))
+        XCTAssertTrue(waitForValue("2", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityDecrease"], in: app))
+        XCTAssertTrue(waitForValue("1", of: input))
+
+        XCTAssertTrue(UITestInteraction.tap(input, in: app))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let save = app.buttons["list.quantitySave"]
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "3")
+        XCTAssertTrue(waitForValue("3", of: input))
+        XCTAssertTrue(save.isEnabled)
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "0")
+        XCTAssertTrue(waitForValue("0", of: input))
+        XCTAssertFalse(save.isEnabled, "Zero cannot be saved as a row quantity")
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "3")
+        XCTAssertTrue(waitForValue("3", of: input))
+        XCTAssertTrue(UITestInteraction.tapToolbar(save, in: app))
+        XCTAssertTrue(waitForValue("3", of: secondQuantity))
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertEqual(total.label, "5 cards")
+        XCTAssertTrue(app.staticTexts["$70.00 market"].exists)
+
+        XCTAssertTrue(UITestInteraction.tap(firstQuantity, in: app))
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("1", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityIncrease"], in: app))
+        XCTAssertTrue(waitForValue("2", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityCancel"], in: app))
+        let canceled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: edit)
+        XCTAssertEqual(XCTWaiter.wait(for: [canceled], timeout: 5), .completed)
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertTrue(waitForValue("3", of: secondQuantity))
+
+        XCTAssertTrue(UITestInteraction.tapToolbar(list.buttons.element(boundBy: 0), in: app))
+        let scannerTotal = app.staticTexts["scanner.totals"]
+        XCTAssertTrue(scannerTotal.waitForExistence(timeout: 5))
+        XCTAssertTrue(scannerTotal.label.contains("5 cards"))
+        tapFixedControl(viewList, in: app)
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertTrue(waitForValue("3", of: secondQuantity))
+        XCTAssertEqual(total.label, "5 cards")
+        XCTAssertTrue(app.staticTexts["$70.00 market"].exists)
+    }
+
     func testRecentCardDrawerKeepsActionsOnScreenAtAccessibilityTextSize() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture(largeText: true)
@@ -326,7 +400,8 @@ import XCTest
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
-        app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", "NO"]
+        // A launch-argument default stays in force while the fixture is running.
+        app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", preferredConditionFlow ? "YES" : "NO"]
         if duplicateCopy { app.launchArguments.append("--scanner-recents-duplicate-copy") }
         if compareMatches || preferredConditionFlow {
             app.launchArguments += ["--scanner-top-matches-fixture", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
