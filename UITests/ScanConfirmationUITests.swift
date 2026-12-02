@@ -188,6 +188,55 @@ import XCTest
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "Only the selected match is saved")
     }
 
+    func testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(preferredConditionFlow: true)
+        defer { app.terminate() }
+
+        let details = app.buttons["scanner.detailsToggle"]
+        tapFixedControl(details, in: app)
+        XCTAssertTrue(waitForValue("Collapsed", of: details))
+        let preferred = app.buttons["scanner.preferredCondition"]
+        XCTAssertTrue(waitForValue("Near Mint", of: preferred))
+        tapFixedControl(preferred, in: app)
+        tapMenuItem("Lightly Played", in: app)
+        XCTAssertTrue(waitForValue("Lightly Played", of: preferred))
+
+        let pause = app.buttons["scanner.pause"]
+        let reviewed = app.buttons["scanReview.condition"]
+        tapFixedControl(pause, in: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("Lightly Played", of: reviewed))
+        tapFixedControl(reviewed, in: app)
+        tapMenuItem("Moderately Played", in: app)
+        XCTAssertTrue(waitForValue("Moderately Played", of: reviewed))
+        tapFixedControl(app.buttons["scanReview.add.mock:compare:2"], in: app)
+
+        // Resume the deterministic fixture for the next camera result only
+        // after the previous review has saved and released the scanner.
+        XCTAssertTrue(waitForValue("Lightly Played", of: preferred))
+        tapFixedControl(pause, in: app)
+        let paused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Resume camera"), object: pause)
+        XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 5), .completed)
+        tapFixedControl(pause, in: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("Lightly Played", of: reviewed))
+        tapFixedControl(app.buttons["scanReview.add.mock:compare:1"], in: app)
+
+        tapFixedControl(app.buttons["scanner.viewList"], in: app)
+        XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
+        let quantity = app.staticTexts["list.quantity"]
+        XCTAssertTrue(quantity.waitForExistence(timeout: 5))
+        XCTAssertEqual(quantity.label, "2 cards")
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.card."))
+        for (set, grade) in [("Beta Set", "Moderately Played"), ("Alpha Set", "Lightly Played")] {
+            let row = cards.matching(NSPredicate(format: "label CONTAINS %@", set)).firstMatch
+            XCTAssertTrue(UITestInteraction.reveal(row, in: app))
+            let recorded = ([row.label] + row.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
+            XCTAssertTrue(recorded.contains(grade), "\(set) must store \(grade), received \(recorded)")
+        }
+    }
+
     func testRecentCardsShowNewestFirstAndOpenTheExistingCardEditor() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture()
@@ -272,16 +321,17 @@ import XCTest
     }
 
     private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false,
-                                          compareMatches: Bool = false) -> XCUIApplication {
+                                          compareMatches: Bool = false, preferredConditionFlow: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
         app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", "NO"]
         if duplicateCopy { app.launchArguments.append("--scanner-recents-duplicate-copy") }
-        if compareMatches {
+        if compareMatches || preferredConditionFlow {
             app.launchArguments += ["--scanner-top-matches-fixture", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
         }
+        if preferredConditionFlow { app.launchArguments.append("--scanner-preferred-condition-fixture") }
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }

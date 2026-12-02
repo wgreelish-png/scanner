@@ -25,6 +25,7 @@ import Observation
     func changeIdentity(_ change: (inout CardIdentity) -> Void) {
         let previous = Self.priceIdentity(card.identity)
         change(&card.identity)
+        if card.identity.condition != previous.condition { card.printingQuotes = nil }
         if Self.priceIdentity(card.identity) != previous { fetchPrice(forceRefresh: false) }
     }
 
@@ -33,8 +34,7 @@ import Observation
     func replaceCard(with candidate: CardCandidate) {
         let previous = card.identity
         cancelLookup()
-        var replacement = candidate
-        replacement.identity.condition = previous.condition
+        var replacement = candidate.withCondition(previous.condition)
         replacement.identity.language = previous.language
         if candidate.printings.contains(previous.printing) {
             replacement.identity.printing = previous.printing

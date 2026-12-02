@@ -13,6 +13,11 @@ optional set/collector-number filters, verifies the local scanner before loading
 a page, and records aggregate delivered-frame/camera-on measurements when
 diagnostics are enabled. See [scanner polish and phone checks](docs/ScannerPolish113.md).
 
+Use **Scan condition** on the camera screen to set the grade for upcoming cards.
+For example, choose **Lightly Played** for a stack, then change one card to
+**Damaged** on its results screen. The next card still starts at **Lightly
+Played**. The camera remembers your choice when you reopen the app.
+
 **Photo Scan** is available in scanner Options → Scan Mode, alongside Live Scan.
 Tap **Take Photo** to capture one card, stop the camera and recognize the static
 image using the saved on-device database. The camera returns to framing after

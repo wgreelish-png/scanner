@@ -26,8 +26,11 @@ struct ScannerManualSearchPromptPolicy {
 
 /// A settled recognition is a review snapshot. A candidate tap explicitly confirms it.
 @MainActor @Observable final class ScannerViewModel {
+    static let scanConditionDefaultsKey = "scannerDefaultCondition"
+
     var result: ScanResult?
     var selected: CardCandidate?
+    private(set) var scanCondition: String
     var confirmed = false
     var paused = false
     private(set) var manualSearchSuspended = false
@@ -64,6 +67,7 @@ struct ScannerManualSearchPromptPolicy {
     private var additions: [SavedAddition] = []
     private let provider: any ScannerProvider
     private let pricing: any MarketPricing
+    private let conditionDefaults: UserDefaults
     // Injection makes a failed transaction/retry testable without corrupting a store.
     private let saveCard: @MainActor (CardCandidate, ScanSession, CardList, ModelContext, String?) throws -> Void
     private let undoCard: @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void
@@ -83,6 +87,7 @@ struct ScannerManualSearchPromptPolicy {
     init(provider: (any ScannerProvider)? = nil, pricing: any MarketPricing = StandardMarketPricing(),
          confirmationTimeout: Duration = .seconds(4),
          quickActionCooldown: Duration = .milliseconds(500),
+         conditionDefaults: UserDefaults = .standard,
          saveCard: @escaping @MainActor (CardCandidate, ScanSession, CardList, ModelContext, String?) throws -> Void = {
              try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4)
          }, undoCard: @escaping @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void = {
@@ -91,12 +96,28 @@ struct ScannerManualSearchPromptPolicy {
         self.provider = provider ?? TCGTrackingScannerProvider()
         self.pricing = pricing; self.saveCard = saveCard; self.confirmationTimeout = confirmationTimeout
         self.quickActionCooldown = quickActionCooldown; self.undoCard = undoCard
+        self.conditionDefaults = conditionDefaults
+        scanCondition = Self.savedScanCondition(from: conditionDefaults)
     }
+
+    private static func savedScanCondition(from defaults: UserDefaults) -> String {
+        guard let condition = defaults.string(forKey: scanConditionDefaultsKey),
+              CatalogOptions.conditions.contains(condition) else { return "Near Mint" }
+        return condition
+    }
+
+    func setScanCondition(_ condition: String) {
+        guard !saving, !selectionInProgress, CatalogOptions.conditions.contains(condition) else { return }
+        scanCondition = condition
+        conditionDefaults.set(condition, forKey: Self.scanConditionDefaultsKey)
+    }
+
     func start(game: String, list: CardList, context: ModelContext, session: ScanSession, draft: ScanBatchDraft? = nil) {
         guard consumer == nil, !paused, !manualSearchSuspended else { return }
         guard session.isActive, session.listID == list.id, session.game == game else {
             error = BatchFailure.unavailable.localizedDescription; return
         }
+        scanCondition = Self.savedScanCondition(from: conditionDefaults)
         self.session = session; actionList = list; scanDraft = draft
         DiagnosticLog.shared.record("scanner.start", ["provider": liveProvider == nil ? "mock" : "live"])
         if selected == nil { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil }
@@ -128,7 +149,7 @@ struct ScannerManualSearchPromptPolicy {
             DiagnosticLog.shared.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
         result = scan; candidatePrintings = [:]; chosenPrintings = [:]
-        var card = first; card.identity.condition = "Near Mint"
+        let card = first.withCondition(scanCondition)
         selected = card
         confirmed = !card.requiresPrintingSelection.orFalse
         refreshPrice(forceRefresh: false)
@@ -179,8 +200,7 @@ struct ScannerManualSearchPromptPolicy {
     /// The frozen match order stays intact while printing choices follow each product.
     func reviewCandidate(_ candidate: CardCandidate) -> CardCandidate {
         if let selected, selected.identity.productID == candidate.identity.productID { return selected }
-        var card = candidate
-        card.identity.condition = selected?.identity.condition ?? "Near Mint"
+        var card = candidate.withCondition(selected?.identity.condition ?? scanCondition)
         if let printing = chosenPrintings[candidate.identity.productID] {
             card.identity.printing = printing
             card.identity.skuID = nil
@@ -253,8 +273,8 @@ struct ScannerManualSearchPromptPolicy {
         selected = card; confirmed = true; refreshPrice(forceRefresh: false)
     }
     func changeCondition(_ condition: String) {
-        guard !selectionInProgress, CatalogOptions.conditions.contains(condition) else { return }
-        selected?.identity.condition = condition
+        guard !selectionInProgress, !saving, let card = selected, CatalogOptions.conditions.contains(condition) else { return }
+        selected = card.withCondition(condition)
         refreshPrice(forceRefresh: false)
     }
     /// A source change keeps the frozen physical card and selections, but the
@@ -322,7 +342,7 @@ struct ScannerManualSearchPromptPolicy {
         guard selected != nil, let reviewID = result?.id else { return }
         let missing = candidates.prefix(5).filter {
             $0.identity.productID != selected?.identity.productID && candidatePrintings[$0.identity.productID] == nil
-        }
+        }.map(reviewCandidate)
         guard !missing.isEmpty else { return }
         printingOptionsTask = Task { [weak self, pricing] in
             for candidate in missing {

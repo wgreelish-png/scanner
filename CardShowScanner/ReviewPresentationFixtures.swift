@@ -145,7 +145,13 @@ private struct ManualAddFixturePricing: MarketPricing {
         context.insert(list); context.insert(session)
         if ProcessInfo.processInfo.arguments.contains("--scanner-top-matches-fixture") {
             try! context.save()
-            model = ScannerViewModel(provider: ScannerTopMatchesFixtureProvider(), pricing: ScannerTopMatchesFixturePricing())
+            let conditionFlow = ProcessInfo.processInfo.arguments.contains("--scanner-preferred-condition-fixture")
+            let defaults = conditionFlow ? UserDefaults(suiteName: "ScannerConditionFixture-" + UUID().uuidString)! : .standard
+            model = ScannerViewModel(provider: ScannerTopMatchesFixtureProvider(), pricing: ScannerTopMatchesFixturePricing(),
+                                     conditionDefaults: defaults)
+            // Starting each fixture recognition from the Resume button avoids
+            // a timer that might open the review while its grade menu is used.
+            model.paused = conditionFlow
             return
         }
         let duplicateCopy = ProcessInfo.processInfo.arguments.contains("--scanner-recents-duplicate-copy")
