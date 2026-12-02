@@ -55,6 +55,8 @@ import SwiftData
 
     func testSerialCacheRespectingRefreshUpdatesVisibleAndSavedRowsWithoutChangingStockOrKnownPrices() async throws {
         let f = try fixture([nil, 0, 7, nil]), pricing = MissingPricesGate()
+        f.rows[0].inventoryLocation = .binder
+        try f.context.save()
         let original = f.rows.map { ($0.id, $0.data, $0.quantity, $0.addedAt, $0.cashOverrideText, $0.tradeOverrideText, $0.maximumOverrideText) }
         let model = MissingListPricesModel(pricing: pricing, canContinue: { true })
         XCTAssertTrue(model.start(list: f.list, context: f.context))
@@ -88,6 +90,7 @@ import SwiftData
         XCTAssertEqual(stored.snapshot.marketPriceMetadata, details(3).metadata)
         XCTAssertEqual(stored.snapshot.identity.condition, "Near Mint")
         XCTAssertEqual(stored.snapshot.printings, ["Normal", "Reverse Holofoil"])
+        XCTAssertEqual(stored.inventoryLocation, .binder)
     }
 
     func testPartialResultsKeepUnavailableAndFailedRowsUnchanged() async throws {

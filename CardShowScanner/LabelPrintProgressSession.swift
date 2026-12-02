@@ -84,7 +84,7 @@ import Observation
                 }
                 return
             }
-            await queue.start(using: sender, onStarted: { [weak self] runID in
+            await queue.start(using: sender, expectedPendingIDs: ids, onStarted: { [weak self] runID in
                 guard let self, self.generation == current else { return }
                 self.queueRunID = runID
             })

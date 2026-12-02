@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftData
 import XCTest
 @testable import CardShowScanner
@@ -534,6 +535,60 @@ import XCTest
         XCTAssertEqual(reopened.inventorySource(forLotID: secondLot)?.id, .list(sourceB))
     }
 
+    func testRecoveredBinderRecountOnlyReopensCopiesFromThatInventory() throws {
+        let disk = Disk(), ledger = store(disk)
+        try ledger.seedInventory([seed(quantity: 3)], sourceLocationID: 9)
+        let lot = try XCTUnwrap(ledger.inventory.first?.id)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: .binder)
+        let operation = UUID()
+        try ledger.replaceWithOwnedCount([ShowIncomingCard(card: card())],
+            expectedInventory: ledger.inventory(in: .binder), expectedRescanID: nil,
+            operationID: operation, location: .binder)
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertEqual(reopened.scanSources.first?.quantity, 1)
+        XCTAssertEqual(reopened.scanSources.first?.location, .binder)
+        XCTAssertEqual(reopened.scanSourceRows(for: operation).map(\.quantity), [1])
+    }
+
+    func testBinderCountMembershipFollowsAMovedCopyThroughSaleAndUndo() throws {
+        let disk = Disk(), ledger = store(disk)
+        let scanned = card("physical-binder-count")
+        try ledger.seedInventory([seed(card: scanned, quantity: 3)], sourceLocationID: 9)
+        let lot = try XCTUnwrap(ledger.inventory.first?.id)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: .binder)
+        let listID = UUID(), source = ShowInventorySource.ID.list(listID)
+        try ledger.replaceWithOwnedCount([.init(card: scanned)], expectedInventory: ledger.inventory(in: .binder),
+            expectedRescanID: nil, sourceListID: listID, sourceListName: "Binder count", location: .binder)
+        XCTAssertEqual(ledger.availableInventory(forSource: source, location: .binder).map(\.quantity), [1])
+        XCTAssertTrue(ledger.availableInventory(forSource: source, location: .topLoaders).isEmpty)
+
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .binder, to: .topLoaders)
+        let moved = store(disk)
+        XCTAssertTrue(moved.isLoaded)
+        XCTAssertTrue(moved.availableInventory(forSource: source, location: .binder).isEmpty)
+        XCTAssertEqual(moved.availableInventoryQuantity(forLotID: lot, source: source, location: .topLoaders), 1)
+        XCTAssertEqual(moved.availableInventorySources(in: .topLoaders).first { $0.id == source }?.quantity, 1)
+        XCTAssertEqual(moved.inventory(in: .topLoaders).map(\.quantity), [3])
+
+        let show = try moved.create(name: "Binder source sale", startingCents: 30_000)
+        let sale = try moved.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: lot, quantity: 1)], saleReceivedCents: 1_000), showID: show)
+        let sold = store(disk)
+        XCTAssertTrue(sold.isLoaded)
+        XCTAssertTrue(sold.availableInventory(forSource: source).isEmpty)
+        XCTAssertNil(sold.availableInventorySources.first { $0.id == source })
+        XCTAssertEqual(sold.inventory(in: .topLoaders).map(\.quantity), [2])
+
+        try sold.undoTransaction(sale.id)
+        let restored = store(disk)
+        XCTAssertTrue(restored.isLoaded)
+        XCTAssertEqual(restored.availableInventory(forSource: source, location: .topLoaders).map(\.quantity), [1])
+        XCTAssertEqual(restored.availableInventorySources(in: .topLoaders).first { $0.id == source }?.quantity, 1)
+        XCTAssertTrue(restored.availableInventory(forSource: source, location: .binder).isEmpty)
+        XCTAssertEqual(restored.inventory(in: .topLoaders).map(\.quantity), [3])
+    }
+
     func testUncheckedRecountPreservesMarketStickerEvidenceForUnchangedLotsAcrossReload() throws {
         let disk = Disk(), ledger = store(disk)
         let original = card("original", price: 5)
@@ -667,6 +722,71 @@ import XCTest
         XCTAssertEqual(total(reopened), 3)
         XCTAssertEqual(reopened.book.rescanTagReport?.rows.first?.detectedTags,
             [.init(tag: .individual(500), copies: 1)])
+    }
+
+    func testV4StagedScanCanPreviewOrChangeTagPreferenceBeforeAnyWritableRestore() throws {
+        struct LegacyDraft: Encodable {
+            struct Read: Encodable { let tag: StickerPrice }
+            let version = 2
+            let id = UUID()
+            let mode = "add"
+            let listID: UUID
+            let sessionID: UUID
+            let checkPriceTags = true
+            let reads: [UUID: Read]
+        }
+
+        // Give each read path its own V4 store so the other cannot migrate it first.
+        for previewFirst in [true, false] {
+            let disk = Disk(), ledger = store(disk)
+            defer { try? FileManager.default.removeItem(at: disk.directory) }
+            let originalLedger = ledger.book
+            let directory = ledger.rescanDraftDirectory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let stagedCard = card("legacy pending card", price: 5)
+            let tag = StickerPrice.individual(200)
+            let rowID: UUID, document: LegacyDraft
+            do {
+                let schema = Schema(versionedSchema: ScannerSchemaV4.self)
+                let config = ModelConfiguration("default", schema: schema, url: directory.appendingPathComponent("scan.store"),
+                    cloudKitDatabase: .none)
+                let container = try ModelContainer(for: schema, configurations: [config]), context = container.mainContext
+                let list = ScannerSchemaV4.CardList(name: "Legacy pending scan")
+                let session = ScannerSchemaV4.ScanSession(listName: list.name)
+                session.statusRaw = "active"; session.listID = list.id; session.game = "Pokémon"
+                session.addedQuantity = 1; session.knownValueText = "5"
+                let row = ScannerSchemaV4.InventoryCard(data: try JSONEncoder().encode(stagedCard))
+                context.insert(list); context.insert(session); context.insert(row)
+                list.cards.append(row)
+                try context.save()
+                rowID = row.id
+                document = LegacyDraft(listID: list.id, sessionID: session.id, reads: [rowID: .init(tag: tag)])
+            }
+            let url = directory.appendingPathComponent("draft.json")
+            let originalDocument = try JSONEncoder().encode(document)
+            try originalDocument.write(to: url)
+            let expected = ShowIncomingCard(id: rowID, card: stagedCard, quantity: 1)
+            if previewFirst {
+                let preview = try XCTUnwrap(ShowInventoryScanDraft.savedPreview(store: ledger))
+                XCTAssertEqual(preview.draftID, document.id)
+                XCTAssertEqual(preview.rows, [expected])
+                XCTAssertEqual(preview.printedTags, [rowID: tag])
+                XCTAssertEqual(try Data(contentsOf: url), originalDocument)
+            }
+            try ShowInventoryScanDraft.setSavedPriceTagPreference(false, store: ledger)
+            XCTAssertEqual(ShowInventoryScanDraft.savedPriceTagPreference(store: ledger), false)
+            let preview = try XCTUnwrap(ShowInventoryScanDraft.savedPreview(store: ledger))
+            XCTAssertEqual(preview.rows, [expected])
+            XCTAssertEqual(preview.printedTags, [rowID: tag])
+            let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger))
+            XCTAssertEqual(restored.batch.session.id, document.sessionID)
+            XCTAssertEqual(restored.batch.list.id, document.listID)
+            XCTAssertNil(restored.batch.list.orderedCards.first?.inventoryLocation)
+            XCTAssertFalse(restored.checkPriceTags)
+            XCTAssertTrue(restored.hasRecordedTag(for: rowID))
+            XCTAssertEqual(restored.tagReading(for: rowID), .detected(tag))
+            XCTAssertEqual(ledger.book, originalLedger)
+        }
     }
 
     func testLegacyAdditiveScanInheritsPreferenceAndAppendsToTheSameSourceAfterRestore() throws {
@@ -858,6 +978,97 @@ import XCTest
         try restored.pause()
         try ShowInventoryScanDraft.discardSavedDraft(store: ledger)
         XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
+    }
+
+    func testReopeningTwoPhysicalCountsReplacesOnlyTheirOwnLocations() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let shared = card("stocked-in-both", price: 5)
+        let seed = ShowInventorySeed(sourceInventoryID: 9, card: shared, quantity: 5)
+        try ledger.seedInventory([seed], sourceLocationID: 9)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Binder stock",
+            rows: [.init(card: shared, quantity: 4)], location: .binder)
+
+        let topDraft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger,
+            checkPriceTags: true, location: .topLoaders)
+        let binderDraft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, location: .binder)
+        let binderSourceID = binderDraft.batch.list.id
+        try SessionService.commitDraft(topDraft.batch, card: shared, context: topDraft.container.mainContext)
+        try SessionService.commitDraft(binderDraft.batch, card: card("binder-only"), context: binderDraft.container.mainContext)
+        let topRow = try XCTUnwrap(topDraft.batch.list.orderedCards.first)
+        try topDraft.recordTagReading(.detected(.individual(500)), for: topRow.id)
+        try topDraft.pause()
+        try binderDraft.pause()
+        XCTAssertEqual(total(ledger), 9)
+
+        let reopened = store(disk)
+        XCTAssertEqual(try ShowInventoryScanDraft.savedPreview(store: reopened)?.draftID, topDraft.id)
+        XCTAssertEqual(try ShowInventoryScanDraft.savedPreview(store: reopened, location: .binder)?.draftID, binderDraft.id)
+        let binder = try XCTUnwrap(ShowInventoryScanDraft.restore(store: reopened, location: .binder))
+        XCTAssertEqual(binder.location, .binder)
+        try binder.finish(in: reopened)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).map(\.quantity), [5])
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.card.identity.productID), ["binder-only"])
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: reopened, location: .binder))
+        XCTAssertTrue(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
+
+        let top = try XCTUnwrap(ShowInventoryScanDraft.restore(store: reopened))
+        XCTAssertTrue(try top.isCurrent(in: reopened))
+        XCTAssertEqual(top.tagReading(for: topRow.id), .detected(.individual(500)))
+        try top.finish(in: reopened)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).map(\.quantity), [1])
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.quantity), [1])
+        XCTAssertEqual(reopened.lastInventoryRescanID(in: .topLoaders), topDraft.id)
+        XCTAssertEqual(reopened.lastInventoryRescanID(in: .binder), binderDraft.id)
+        XCTAssertEqual(reopened.book.rescanTagReport(in: .topLoaders)?.rows.first?.matchingStickers,
+            [.init(tag: .individual(500), copies: 1)])
+        XCTAssertNil(reopened.book.rescanTagReport(in: .binder))
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
+        let binderSource = try XCTUnwrap(reopened.scanSources.first { $0.id == binderSourceID })
+        XCTAssertEqual(binderSource.location, .binder)
+        XCTAssertEqual(reopened.finishedInventoryScan(operationID: binderDraft.id)?.location, .binder)
+        XCTAssertThrowsError(try ShowInventoryScanDraft.start(game: "Pokémon", store: reopened,
+            mode: .add, continuing: binderSource, location: .topLoaders)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .draftUnavailable)
+        }
+    }
+
+    func testLegacyTopLoaderCountSurvivesUnrelatedBinderStockChanges() throws {
+        for hasWebsiteSource in [true, false] {
+            let disk = Disk(), ledger = store(disk)
+            defer { try? FileManager.default.removeItem(at: disk.directory) }
+            if hasWebsiteSource { try ledger.seedInventory([seed(quantity: 5)], sourceLocationID: 9) }
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
+            try SessionService.commitDraft(draft.batch, card: card(), context: draft.container.mainContext)
+            try draft.pause()
+
+            // Recreate the checksum and manifest written before physical locations.
+            let manifest = ledger.rescanDraftDirectory.appendingPathComponent("draft.json")
+            var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let checksum = Data(SHA256.hash(data: try encoder.encode(ledger.inventory)))
+            legacy.removeValue(forKey: "location")
+            var baseline: [String: Any] = ["inventoryHash": checksum.base64EncodedString(),
+                "mutationCount": ledger.book.costMutations.count]
+            baseline["sourceLocationID"] = ledger.inventorySourceLocationID
+            legacy["baseline"] = baseline
+            try JSONSerialization.data(withJSONObject: legacy).write(to: manifest, options: .atomic)
+
+            let binder = card("binder")
+            if hasWebsiteSource {
+                try ledger.addOwnedInventory(listID: UUID(), listName: "Binder stock",
+                    rows: [.init(card: binder, quantity: 2)], location: .binder)
+            } else {
+                try ledger.seedInventory([seed(card: binder, quantity: 2)], sourceLocationID: 9, location: .binder)
+            }
+            let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: store(disk)))
+            XCTAssertEqual(restored.location, .topLoaders)
+            XCTAssertTrue(try restored.isCurrent(in: ledger))
+            try restored.finish(in: ledger)
+            XCTAssertEqual(ledger.inventory(in: .topLoaders).map(\.quantity), [1])
+            XCTAssertEqual(ledger.inventory(in: .binder).map(\.quantity), [2])
+        }
     }
 
     func testCompletedInventoryDraftRecoversWithoutReapplyingAfterFinishInterruption() throws {
@@ -1228,6 +1439,43 @@ import XCTest
         XCTAssertEqual(reopened.transactions.first, bought)
         XCTAssertEqual(total(reopened), 4)
         XCTAssertEqual(store(disk).book, reopened.book)
+    }
+
+    func testWebsiteAdoptionPreservesPlacementAndCostAcrossASplitPurchaseLot() throws {
+        let disk = Disk(), ledger = store(disk)
+        let boughtCard = card("moved-before-website-adoption")
+        let show = try ledger.create(name: "Website adoption with split stock", startingCents: 30_000)
+        let purchase = try ledger.recordTransaction(.init(kind: .purchase,
+            incoming: [.init(card: boughtCard, quantity: 5)], incomingValueCents: 5_000), showID: show)
+        let localID = try XCTUnwrap(purchase.incoming.first?.inventoryID)
+        try ledger.moveInventory(itemID: localID, quantity: 2, from: .topLoaders, to: .binder)
+        let rows = [seed(9, card: boughtCard, quantity: 4)]
+        let marker = snapshot("split-lot adoption")
+
+        let result = try ledger.reconcileInventory(rows, sourceLocationID: 9, snapshotID: marker, location: .binder)
+        XCTAssertEqual(result.totalQuantity, 5)
+        XCTAssertEqual(result.addedQuantity, 0)
+        XCTAssertEqual(result.removedQuantity, 0)
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        let local = try item(localID, in: reopened)
+        XCTAssertEqual(local.quantity(in: .topLoaders), 1)
+        XCTAssertEqual(local.quantity(in: .binder), 0)
+        XCTAssertEqual(local.remainingCostCents, 1_000)
+        XCTAssertEqual(local.acquiredByTransactionID, purchase.id)
+        let adopted = try XCTUnwrap(reopened.inventory.first { $0.adoptedFromInventoryID == localID })
+        XCTAssertEqual(adopted.quantity(in: .topLoaders), 2)
+        XCTAssertEqual(adopted.quantity(in: .binder), 2)
+        XCTAssertEqual(adopted.remainingCostCents, 4_000)
+        XCTAssertEqual(adopted.sourceInventoryID, 9)
+        XCTAssertEqual(adopted.sourceLocationID, 9)
+        XCTAssertEqual(reopened.inventorySource(forLotID: adopted.id)?.id, .transaction(purchase.id))
+        XCTAssertEqual(reopened.availableInventory(forSource: .website(9)).map(\.id), [adopted.id])
+        XCTAssertEqual(reopened.transactions, [purchase])
+        let saved = reopened.book
+        XCTAssertTrue(try reopened.reconcileInventory(rows, sourceLocationID: 9, snapshotID: marker,
+            location: .binder).unchangedSnapshot)
+        XCTAssertEqual(reopened.book, saved)
     }
 
     func testReplaceRemovesUnmatchedLocalStockWhilePreservingReceiptAndCashHistory() throws {

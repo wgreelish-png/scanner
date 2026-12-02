@@ -21,6 +21,7 @@ import SwiftData
 
     init(provider: (any CardShowInventoryProviding)? = nil,
          workingStore: ShowBudgetStore = .shared,
+         inventoryLocation: ShowInventoryLocation = .legacyDefault,
          applySnapshot: (@MainActor (CardShowInventorySnapshot, ModelContext) throws -> CardList)? = nil,
          synchronizeWorkingInventory: @escaping @MainActor (CardList, ModelContext, ShowBudgetStore) throws -> ShowInventoryReconciliationSummary = {
              try ShowInventoryBridge.synchronizeImportedList($0, context: $1, store: $2)
@@ -29,7 +30,8 @@ import SwiftData
         self.applySnapshot = { snapshot, context, mode in
             if let applySnapshot { return try applySnapshot(snapshot, context) }
             return try CardShowInventoryService.apply(snapshot, context: context,
-                workingRevision: ShowInventorySyncRevision(store: workingStore), workingImportMode: mode)
+                workingRevision: ShowInventorySyncRevision(store: workingStore), workingImportMode: mode,
+                workingDestination: inventoryLocation)
         }
         self.workingStore = workingStore; self.synchronizeWorkingInventory = synchronizeWorkingInventory
     }

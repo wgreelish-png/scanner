@@ -6,6 +6,14 @@ Settings → **TCGTracking sign-in** offers native username/password fields or *
 
 The website session is remembered in WebKit's persistent store. Settings and scanner options reopen the account connection screen. Its fixed, full-width Return button ends editing and closes the presenting cover in one action; scanner startup waits for dismissal. Returning preserves the current list and session; opening an account connection from scanner Options pauses capture until dismissal.
 
+## Top Loaders and Binder
+
+In the scan window, tap **Scan location** and choose **Top Loaders** or **Binder**. The scanner applies that choice to each new card until you change it. A saved list can contain both destinations. **Add to Inventory** and incoming purchases or trades use the destination saved on each row.
+
+Open **Show → Inventory** and choose **Top Loaders** or **Binder**. Existing inventory starts in **Top Loaders**. Tap **Move Cards**, choose a card, then enter how many copies to transfer.
+
+If a previous scan doubled your inventory, choose **Top Loaders → Source → Clear and Rescan**, scan the cards physically in your top loaders, then tap **Finish Rescan**. Repeat from **Binder** for the cards in your binder. You can leave and resume a count before finishing. Finishing replaces the selected inventory’s quantities, while **Scan More Cards** adds copies.
+
 ## Scan and confirm
 
 Build 113 streamlines manual confirmation into the existing search sheet, adds

@@ -50,8 +50,9 @@ import XCTest
         let rescan = app.buttons["showInventory.clearAndRescan"]
         XCTAssertTrue(rescan.isHittable, "Local rescan remains reachable from the fixed footer")
         XCTAssertTrue(UITestInteraction.tap(rescan, in: app))
-        XCTAssertTrue(app.buttons["Start Rescan"].waitForExistence(timeout: 5))
-        XCTAssertTrue(UITestInteraction.tap(app.buttons["Cancel"], in: app))
+        let rescanAlert = app.alerts.containing(.staticText, identifier: "Clear and rescan Top Loaders?").firstMatch
+        XCTAssertTrue(rescanAlert.buttons["Start Rescan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.tap(rescanAlert.buttons["Cancel"], in: app))
         XCTAssertFalse(app.buttons["scanner.close"].exists)
 
         reveal(snapshot, in: app, towardTop: true)

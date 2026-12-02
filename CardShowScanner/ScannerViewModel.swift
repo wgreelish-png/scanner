@@ -27,6 +27,7 @@ struct ScannerManualSearchPromptPolicy {
 /// A settled recognition is a review snapshot. A candidate tap explicitly confirms it.
 @MainActor @Observable final class ScannerViewModel {
     static let scanConditionDefaultsKey = "scannerDefaultCondition"
+    static let scanInventoryLocationDefaultsKey = "scannerInventoryLocation"
 
     var result: ScanResult?
     var selected: CardCandidate?
@@ -68,8 +69,12 @@ struct ScannerManualSearchPromptPolicy {
     private let provider: any ScannerProvider
     private let pricing: any MarketPricing
     private let conditionDefaults: UserDefaults
+    private let inventoryLocationDefaults: UserDefaults
+    private var preferredInventoryLocation: ShowInventoryLocation
+    private var scopedInventoryLocation: ShowInventoryLocation?
+    private var restoredInventoryLocation: ShowInventoryLocation?
     // Injection makes a failed transaction/retry testable without corrupting a store.
-    private let saveCard: @MainActor (CardCandidate, ScanSession, CardList, ModelContext, String?) throws -> Void
+    private let saveCard: SessionService.CardSave
     private let undoCard: @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void
     var label: String { provider.label }
     var liveProvider: TCGTrackingScannerProvider? { provider as? TCGTrackingScannerProvider }
@@ -84,12 +89,16 @@ struct ScannerManualSearchPromptPolicy {
         selected == nil && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
     }
     var canAddAnotherCopy: Bool { canUndoLastAdd }
+    var scanInventoryLocation: ShowInventoryLocation {
+        scopedInventoryLocation ?? restoredInventoryLocation ?? preferredInventoryLocation
+    }
     init(provider: (any ScannerProvider)? = nil, pricing: any MarketPricing = StandardMarketPricing(),
          confirmationTimeout: Duration = .seconds(4),
          quickActionCooldown: Duration = .milliseconds(500),
          conditionDefaults: UserDefaults = .standard,
-         saveCard: @escaping @MainActor (CardCandidate, ScanSession, CardList, ModelContext, String?) throws -> Void = {
-             try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4)
+         inventoryLocationDefaults: UserDefaults = .standard,
+         saveCard: @escaping SessionService.CardSave = {
+             try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4, inventoryLocation: $5)
          }, undoCard: @escaping @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void = {
              try SessionService.undoScannerAdd($0, session: $1, list: $2, context: $3)
          }) {
@@ -98,6 +107,8 @@ struct ScannerManualSearchPromptPolicy {
         self.quickActionCooldown = quickActionCooldown; self.undoCard = undoCard
         self.conditionDefaults = conditionDefaults
         scanCondition = Self.savedScanCondition(from: conditionDefaults)
+        self.inventoryLocationDefaults = inventoryLocationDefaults
+        preferredInventoryLocation = Self.savedInventoryLocation(from: inventoryLocationDefaults)
     }
 
     private static func savedScanCondition(from defaults: UserDefaults) -> String {
@@ -112,12 +123,25 @@ struct ScannerManualSearchPromptPolicy {
         conditionDefaults.set(condition, forKey: Self.scanConditionDefaultsKey)
     }
 
-    func start(game: String, list: CardList, context: ModelContext, session: ScanSession, draft: ScanBatchDraft? = nil) {
+    private static func savedInventoryLocation(from defaults: UserDefaults) -> ShowInventoryLocation {
+        defaults.string(forKey: scanInventoryLocationDefaultsKey).flatMap(ShowInventoryLocation.init(rawValue:)) ?? .legacyDefault
+    }
+
+    func setScanInventoryLocation(_ location: ShowInventoryLocation) {
+        guard scopedInventoryLocation == nil, selected == nil, !saving, !selectionInProgress else { return }
+        preferredInventoryLocation = location
+        inventoryLocationDefaults.set(location.rawValue, forKey: Self.scanInventoryLocationDefaultsKey)
+    }
+
+    func start(game: String, list: CardList, context: ModelContext, session: ScanSession, draft: ScanBatchDraft? = nil,
+               inventoryLocation: ShowInventoryLocation? = nil) {
         guard consumer == nil, !paused, !manualSearchSuspended else { return }
         guard session.isActive, session.listID == list.id, session.game == game else {
             error = BatchFailure.unavailable.localizedDescription; return
         }
         scanCondition = Self.savedScanCondition(from: conditionDefaults)
+        preferredInventoryLocation = Self.savedInventoryLocation(from: inventoryLocationDefaults)
+        scopedInventoryLocation = inventoryLocation
         self.session = session; actionList = list; scanDraft = draft
         DiagnosticLog.shared.record("scanner.start", ["provider": liveProvider == nil ? "mock" : "live"])
         if selected == nil { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil }
@@ -148,7 +172,7 @@ struct ScannerManualSearchPromptPolicy {
             waitingForRemoval = false; self.savedRecognitionRef = nil; savedRecognitionEpisode = nil
             DiagnosticLog.shared.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
-        result = scan; candidatePrintings = [:]; chosenPrintings = [:]
+        result = scan; candidatePrintings = [:]; chosenPrintings = [:]; restoredInventoryLocation = nil
         let card = first.withCondition(scanCondition)
         selected = card
         confirmed = !card.requiresPrintingSelection.orFalse
@@ -170,6 +194,7 @@ struct ScannerManualSearchPromptPolicy {
         printingOptionsTask?.cancel(); printingOptionsTask = nil
         if discardSelection {
             result = nil; selected = nil; confirmed = false; candidatePrintings = [:]; chosenPrintings = [:]
+            restoredInventoryLocation = nil
             waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
             priceMessage = nil; priceConnectionRequired = false; error = nil
         }
@@ -187,7 +212,7 @@ struct ScannerManualSearchPromptPolicy {
         paused.toggle()
         if paused { stop() }
         else { start(game: game, list: scanDraft?.list ?? list, context: context,
-                     session: scanDraft?.session ?? session, draft: scanDraft) }
+                     session: scanDraft?.session ?? session, draft: scanDraft, inventoryLocation: scopedInventoryLocation) }
     }
     func choose(_ candidate: CardCandidate) {
         guard !selectionInProgress else { return }
@@ -223,9 +248,10 @@ struct ScannerManualSearchPromptPolicy {
             selected?.identity.printing == card.identity.printing && selected?.identity.condition == card.identity.condition
         selected = card; confirmed = true; selectionInProgress = true
         DiagnosticLog.shared.record("recognition.selected", ["candidate_index": String(index)])
+        let inventoryLocation = scanInventoryLocation
         pendingConfirmation = { [weak self] in
             guard let self else { return }
-            self.addSelected(list: list, context: context)
+            self.addSelected(list: list, context: context, inventoryLocation: inventoryLocation)
             self.selectionInProgress = false
         }
         if alreadyQuoted { finishPendingConfirmation() }
@@ -370,6 +396,10 @@ struct ScannerManualSearchPromptPolicy {
         return true
     }
     func addSelected(list: CardList, context: ModelContext) {
+        addSelected(list: list, context: context, inventoryLocation: scanInventoryLocation)
+    }
+
+    private func addSelected(list: CardList, context: ModelContext, inventoryLocation: ShowInventoryLocation) {
         let list = scanDraft?.list ?? list
         guard confirmed, !saving, !priceLoading, let selected,
               let session = scanDraft?.session ?? self.session else { return }
@@ -383,12 +413,12 @@ struct ScannerManualSearchPromptPolicy {
             let savedSession: ScanSession, savedList: CardList
             if let draft = scanDraft {
                 try SessionService.commitDraft(draft, card: selected, context: context,
-                    recognitionRef: self.result?.candidates.first?.identity.productID, saveCard: saveCard)
+                    recognitionRef: self.result?.candidates.first?.identity.productID, inventoryLocation: inventoryLocation, saveCard: saveCard)
                 savedSession = draft.session; savedList = draft.list
                 self.session = savedSession; actionList = savedList
             } else {
                 try SessionService.withScanSave(session: session, list: list, context: context) {
-                    try self.saveCard(selected, session, list, context, self.result?.candidates.first?.identity.productID)
+                    try self.saveCard(selected, session, list, context, self.result?.candidates.first?.identity.productID, inventoryLocation)
                 }
                 savedSession = session; savedList = list
             }
@@ -397,6 +427,7 @@ struct ScannerManualSearchPromptPolicy {
             // Only a committed transaction releases the review snapshot.
             priceTask?.cancel(); priceRequestID = UUID()
             result = nil; candidatePrintings = [:]; chosenPrintings = [:]
+            restoredInventoryLocation = nil
             self.selected = nil; confirmed = false; priceMessage = nil; priceConnectionRequired = false
             waitingForRemoval = true; savedRecognitionRef = recognitionRef; savedRecognitionEpisode = episode; error = nil
             if let liveProvider, liveProvider.captureMode == .live {
@@ -413,18 +444,18 @@ struct ScannerManualSearchPromptPolicy {
             DiagnosticLog.shared.failure("persistence.failed", error)
         }
     }
-    /// Explicitly confirms one more physical copy using the last committed quote.
-    /// It never merges quantities, requotes another condition, or restarts capture.
+    /// Confirms a separate physical copy with the last committed quote and current destination.
     func addAnotherCopy(list: CardList, context: ModelContext) {
         let list = scanDraft?.list ?? list
         guard canAddAnotherCopy, let last = currentAddition, let session,
               last.receipt.listID == list.id else { return }
         saving = true
         defer { saving = false }
+        let location = scanInventoryLocation
         let previousIDs = Set(list.cards.map(\.id)), previousRef = session.lastConsumedRecognitionRef
         do {
             try SessionService.withScanSave(session: session, list: list, context: context) {
-                try self.saveCard(last.receipt.card, session, list, context, last.receipt.consumedRecognitionRef)
+                try self.saveCard(last.receipt.card, session, list, context, last.receipt.consumedRecognitionRef, location)
             }
             rememberAddition(previousIDs: previousIDs, previousRef: previousRef, list: list,
                              session: session, review: nil, printings: [:])
@@ -451,6 +482,7 @@ struct ScannerManualSearchPromptPolicy {
                 confirmationDeadline?.cancel(); confirmationDeadline = nil; pendingConfirmation = nil
                 priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
                 result = review; selected = last.receipt.card; confirmed = true
+                restoredInventoryLocation = last.receipt.inventoryLocation
                 candidatePrintings = last.printings
                 chosenPrintings = last.chosenPrintings
                 waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
@@ -522,6 +554,7 @@ struct ScannerManualSearchPromptPolicy {
         priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
         printingOptionsTask?.cancel(); printingOptionsTask = nil
         result = nil; candidatePrintings = [:]; chosenPrintings = [:]; selected = nil; confirmed = false
+        restoredInventoryLocation = nil
         waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; priceMessage = nil; priceConnectionRequired = false; error = nil
         if let liveProvider, liveProvider.captureMode == .live { liveProvider.resetRecognition() }
         DiagnosticLog.shared.record("recognition.rearmed")

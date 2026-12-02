@@ -90,6 +90,31 @@ import SwiftData
         XCTAssertEqual(working.book, before); XCTAssertEqual(disk.writes, writes)
     }
 
+    func testInterruptedWebsiteImportKeepsExistingPlacementAndReplaysItsNewCopyDestination() throws {
+        let container = try container(), context = container.mainContext
+        let disk = Disk(), working = store(disk)
+        try working.seedInventory([.init(sourceInventoryID: 7, card: card(), quantity: 2)], sourceLocationID: 9)
+        let list = try CardShowInventoryService.apply(snapshot(quantity: 4), context: context,
+            workingRevision: ShowInventorySyncRevision(store: working), workingImportMode: .merge,
+            workingDestination: .binder)
+        let marker = try XCTUnwrap(list.cardShowInventory?.inventorySnapshotID)
+        disk.fail = true
+        XCTAssertThrowsError(try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: working))
+        XCTAssertEqual(list.cardShowInventory?.effectiveWorkingDestination, .binder)
+        XCTAssertEqual(list.cardShowInventory?.pendingWorkingSync, true)
+        disk.fail = false
+
+        let reopened = store(disk)
+        try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: reopened)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).reduce(0) { $0 + $1.quantity }, 2)
+        XCTAssertEqual(reopened.inventory(in: .binder).reduce(0) { $0 + $1.quantity }, 2)
+        XCTAssertEqual(list.cardShowInventory?.inventorySnapshotID, marker)
+        XCTAssertEqual(list.cardShowInventory?.workingDestination, .binder)
+        XCTAssertEqual(list.cardShowInventory?.pendingWorkingSync, false)
+        XCTAssertTrue(try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: reopened).unchangedSnapshot)
+        XCTAssertEqual(reopened.inventory(in: .binder).reduce(0) { $0 + $1.quantity }, 2)
+    }
+
     func testPendingMergeAndReplaceModesSurviveReopenAndFailedWorkingWrite() throws {
         for mode in ShowInventoryImportMode.allCases {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ShowInventoryMode-" + UUID().uuidString)

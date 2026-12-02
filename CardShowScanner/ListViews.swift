@@ -303,6 +303,8 @@ struct ListDeletionConfirmationView: View {
     private enum ReviewDestination: Hashable {
         case scanner(UUID)
         case savedOffers(UUID)
+        case workingInventory(ShowInventoryLocation)
+        case inventoryPriceTags(ShowInventorySource.ID, ShowInventoryLocation)
     }
     private struct ReceiptRoute: Identifiable { let id: UUID }
     private struct OfferCheckoutRoute: Identifiable {
@@ -356,7 +358,8 @@ struct ListDeletionConfirmationView: View {
     @State private var offerCheckoutRoute: OfferCheckoutRoute?
     @State private var receiptRoute: ReceiptRoute?
     @State private var confirmingOwnedInventory = false
-    @State private var showingWorkingInventory = false
+    @State private var ownedInventoryLocation = ShowInventoryLocation.legacyDefault
+    @State private var choosingWorkingInventory = false
     @State private var ownedInventoryMessage: String?
     @State private var missingPrices: MissingListPricesModel
     @State private var showingMissingPriceStatus = false
@@ -473,6 +476,12 @@ struct ListDeletionConfirmationView: View {
                 case .savedOffers(let id):
                     if let batch = navigationSession(id) { SavedOffersView(session: batch) }
                     else { ContentUnavailableView("Session unavailable", systemImage: "tray") }
+                case .workingInventory(let location):
+                    ShowWorkingInventoryView(store: transactionStore, initialGame: "", initialSourceID: .list(list.id),
+                                             initialSourceName: list.name, initialLocation: location)
+                case let .inventoryPriceTags(source, location):
+                    PriceTagsView(store: transactionStore, initialSourceID: source, initialSourceName: list.name,
+                                  inventoryLocation: location)
                 }
             }
             .toolbar {
@@ -542,15 +551,16 @@ struct ListDeletionConfirmationView: View {
                 CardResearchView(card: item.snapshot, initialSection: .market,
                     context: list.isCardShowInventory ? .importedCard(item) : .savedCard(item))
             }
-            .navigationDestination(isPresented: $showingWorkingInventory) {
-                ShowWorkingInventoryView(store: transactionStore, initialGame: "", initialSourceID: .list(list.id),
-                                         initialSourceName: list.name)
+            .confirmationDialog("View Inventory", isPresented: $choosingWorkingInventory) {
+                let counts = availableQuantities(for: .list(list.id))
+                ForEach(ShowInventoryLocation.allCases.filter { counts[$0, default: 0] > 0 }) { location in
+                    Button("\(location.title) · \(counts[location, default: 0].formatted())") {
+                        reviewDestination = .workingInventory(location)
+                    }.accessibilityIdentifier("list.viewInventory." + location.rawValue)
+                }
+                Button("Cancel", role: .cancel) {}
             }
-            .confirmationDialog("Add cards you already own?", isPresented: $confirmingOwnedInventory) {
-                Button("Add \(ownedInventoryPendingQuantity.formatted()) \(ownedInventoryPendingQuantity == 1 ? "Card" : "Cards") to Inventory") { addOwnedInventory() }
-            } message: {
-                Text("Adds this list's new cards to local inventory. Cost starts as unknown and can be set later. For a purchase or trade, use Record Transaction instead.")
-            }
+            .sheet(isPresented: $confirmingOwnedInventory) { ownedInventoryDestination }
             .sheet(isPresented: $showingOfferRates) {
                 if let session = reviewSession { SessionRatesView(session: session) }
             }
@@ -596,13 +606,7 @@ struct ListDeletionConfirmationView: View {
     }
     @ViewBuilder private var cardRows: some View {
         if !transactionEditing, let labelSource = SavedListLabelSource.forList(list, store: transactionStore) {
-            NavigationLink {
-                switch labelSource {
-                case let .inventory(id): PriceTagsView(store: transactionStore, initialSourceID: id, initialSourceName: list.name)
-                case .standalone: SavedListPriceTagsView(list: list, store: transactionStore)
-                }
-            } label: { Label("Print Price Tags", systemImage: "printer") }
-                .accessibilityIdentifier("list.printPriceTags")
+            savedListPriceTags(labelSource)
         }
         if list.isCardShowInventory {
             Section("TCGTracking inventory") {
@@ -627,6 +631,37 @@ struct ListDeletionConfirmationView: View {
                         } catch { self.error = error.localizedDescription }
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private func savedListPriceTags(_ labelSource: SavedListLabelSource) -> some View {
+        switch labelSource {
+        case .standalone:
+            NavigationLink {
+                SavedListPriceTagsView(list: list, store: transactionStore)
+            } label: {
+                Label("Print Price Tags", systemImage: "printer")
+            }.accessibilityIdentifier("list.printPriceTags")
+        case .inventory(let source):
+            let counts = availableQuantities(for: source)
+            let locations = ShowInventoryLocation.allCases.filter { counts[$0, default: 0] > 0 }
+            if locations.count > 1 {
+                Menu {
+                    ForEach(locations) { location in
+                        Button("\(location.title) · \(counts[location, default: 0].formatted())") {
+                            reviewDestination = .inventoryPriceTags(source, location)
+                        }.accessibilityIdentifier("list.printPriceTags." + location.rawValue)
+                    }
+                } label: {
+                    Label("Print Price Tags", systemImage: "printer")
+                }.accessibilityIdentifier("list.printPriceTags")
+            } else {
+                Button {
+                    reviewDestination = .inventoryPriceTags(source, locations.first ?? lastOwnedInventoryLocation)
+                } label: {
+                    Label("Print Price Tags", systemImage: "printer")
+                }.accessibilityIdentifier("list.printPriceTags")
             }
         }
     }
@@ -658,6 +693,11 @@ struct ListDeletionConfirmationView: View {
                         Text(card.name).font(.headline)
                         Text("\(card.set) • \(card.number)").font(.caption)
                         Text("\(card.identity.printing) • \(card.identity.condition) • \(card.identity.language)").font(.caption)
+                        if let destination = item.inventoryLocation {
+                            Text("Scan destination · \(destination.title)")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("list.scanDestination." + item.id.uuidString)
+                        }
                         Text(canEdit ? subtotal : "Qty \(item.quantity.formatted()) • " + subtotal)
                         if item.cashOverrideText != nil || item.tradeOverrideText != nil || item.maximumOverrideText != nil {
                             Text(OfferOverrideFeedback.badge(hasOverrides: true, marketPrice: card.marketPrice) == "Applied"
@@ -793,9 +833,10 @@ struct ListDeletionConfirmationView: View {
         } else {
             VStack(spacing: 8) {
                 if !transactionEditing && reviewSection == .cards && inventoryTransaction == nil && recordedTransaction == nil,
-                   ownedInventoryPendingQuantity > 0 {
+                   ownedInventoryPending.quantity > 0 {
                     Button {
                         searchFocused = false
+                        ownedInventoryLocation = lastOwnedInventoryLocation
                         confirmingOwnedInventory = true
                     } label: {
                         Label("Add to Inventory", systemImage: "shippingbox")
@@ -836,7 +877,7 @@ struct ListDeletionConfirmationView: View {
                 action: inventoryTransaction != nil || transactionStore.hasOwnedInventory(forListID: list.id) ? .open : .recordTransaction,
                 state: .init(cardCount: list.quantity))
             if let receipt = inventoryTransaction { receiptRoute = ReceiptRoute(id: receipt.id) }
-            else if transactionStore.hasOwnedInventory(forListID: list.id) { showingWorkingInventory = true }
+            else if transactionStore.hasOwnedInventory(forListID: list.id) { openWorkingInventory() }
             else { openTransactionCheckout() }
         } label: {
             Label(inventoryTransaction == nil
@@ -852,23 +893,92 @@ struct ListDeletionConfirmationView: View {
                 : "Review a purchase or trade using this scanned list.")
     }
 
-    private var ownedInventoryPendingQuantity: Int {
-        let addedRows = Set(transactionStore.inventoryListAdditions.filter { $0.listID == list.id }
-            .flatMap { $0.rows.map(\.sourceRowID) })
-        return list.cards.filter { !addedRows.contains($0.id) && (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) }
-            .reduce(0) { $0 + $1.quantity }
+    private func availableQuantities(for source: ShowInventorySource.ID) -> [ShowInventoryLocation: Int] {
+        Dictionary(uniqueKeysWithValues: ShowInventoryLocation.allCases.compactMap { location in
+            transactionStore.availableInventorySources(in: location).first { $0.id == source }.map {
+                (location, $0.quantity)
+            }
+        })
     }
 
-    private func addOwnedInventory() {
+    private func openWorkingInventory() {
+        let counts = availableQuantities(for: .list(list.id))
+        let locations = ShowInventoryLocation.allCases.filter { counts[$0, default: 0] > 0 }
+        if locations.count > 1 { choosingWorkingInventory = true }
+        else { reviewDestination = .workingInventory(locations.first ?? lastOwnedInventoryLocation) }
+    }
+
+    private var ownedInventoryPending: ShowOwnedInventoryListService.PendingPlacements {
+        ShowOwnedInventoryListService.pendingPlacements(for: list, store: transactionStore)
+    }
+
+    private var lastOwnedInventoryLocation: ShowInventoryLocation {
+        transactionStore.inventoryListAdditions.last { $0.listID == list.id }?.location ?? .legacyDefault
+    }
+
+    private var ownedInventoryDestination: some View {
+        let pending = ownedInventoryPending
+        let count = pending.quantity
+        let destinations = pending.quantities(using: ownedInventoryLocation)
+        return NavigationStack {
+            Form {
+                if pending.unassigned > 0 {
+                    Section {
+                        Picker(pending.assigned.isEmpty ? "Inventory location" : "Location for unassigned cards",
+                            selection: $ownedInventoryLocation) {
+                            ForEach(ShowInventoryLocation.allCases) { location in Text(location.title).tag(location) }
+                        }.pickerStyle(.inline)
+                            .accessibilityIdentifier("list.ownedInventoryLocation")
+                        if !pending.assigned.isEmpty {
+                            Text("\(pending.unassigned.formatted()) copies without a scan destination")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section {
+                    ForEach(ShowInventoryLocation.allCases.filter { destinations[$0, default: 0] > 0 }) { location in
+                        LabeledContent(location.title, value: destinations[location, default: 0].formatted())
+                            .accessibilityIdentifier("list.addDestination." + location.rawValue)
+                    }
+                } header: {
+                    Text("Cards to add")
+                } footer: {
+                    Text(pending.assigned.isEmpty
+                         ? "For cards you already own. Acquisition cost starts as unknown."
+                         : "Cards keep their scan destinations. Acquisition cost starts as unknown.")
+                }
+                Button("Add \(count.formatted()) \(count == 1 ? "Card" : "Cards") to Inventory") {
+                    confirmingOwnedInventory = false
+                    addOwnedInventory(to: ownedInventoryLocation)
+                }.disabled(count == 0 || !transactionStore.isLoaded || transactionStore.isSaving)
+                    .accessibilityIdentifier("list.confirmAddOwnedInventory")
+            }
+            .navigationTitle("Add to Inventory").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { confirmingOwnedInventory = false }
+                }
+            }
+        }.presentationDetents([.medium, .large])
+    }
+
+    private func addOwnedInventory(to location: ShowInventoryLocation) {
         DiagnosticLog.shared.activity(.action, screen: .listReview, action: .addToInventory,
             state: .init(cardCount: list.quantity))
         do {
-            let result = try ShowOwnedInventoryListService.add(list, context: context, store: transactionStore)
+            let result = try ShowOwnedInventoryListService.add(list, context: context, store: transactionStore, location: location)
             DiagnosticLog.shared.activity(.outcome, screen: .listReview, action: .addSucceeded,
                 state: .init(cardCount: result.addedQuantity))
-            ownedInventoryMessage = result.addedQuantity == 0
-                ? "These cards are already in inventory."
-                : "\(result.addedQuantity.formatted()) \(result.addedQuantity == 1 ? "card" : "cards") added · Cost unknown"
+            let locations = ShowInventoryLocation.allCases.filter { result.addedQuantitiesByLocation[$0, default: 0] > 0 }
+            if result.addedQuantity == 0 {
+                ownedInventoryMessage = "These cards are already in inventory."
+            } else if locations.count > 1 {
+                let counts = locations.map { "\($0.title) \(result.addedQuantitiesByLocation[$0, default: 0].formatted())" }
+                ownedInventoryMessage = "\(result.addedQuantity.formatted()) cards added · \(counts.joined(separator: " · ")) · Cost unknown"
+            } else {
+                let destination = locations.first ?? location
+                ownedInventoryMessage = "\(result.addedQuantity.formatted()) \(result.addedQuantity == 1 ? "card" : "cards") added to \(destination.title) · Cost unknown"
+            }
         } catch {
             DiagnosticLog.shared.activity(.outcome, screen: .listReview, action: .addFailed,
                 state: .init(cardCount: list.quantity))
@@ -1182,6 +1292,10 @@ struct CardEditorView: View {
                 }.disabled(pricing.languages.isEmpty).accessibilityIdentifier("cardEditor.language")
             }
             Section("Your inventory") {
+                if let destination = item.inventoryLocation {
+                    LabeledContent("Scan destination", value: destination.title)
+                        .accessibilityIdentifier("cardEditor.scanDestination")
+                }
                 if let list = item.list, SessionService.canEditQuantity(of: item, in: list) {
                     Stepper(value: $quantity, in: SessionService.editableQuantityRange(for: openingQuantity)) {
                         LabeledContent("Quantity", value: quantity.formatted())

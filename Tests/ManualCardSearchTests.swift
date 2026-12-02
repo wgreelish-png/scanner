@@ -256,6 +256,7 @@ import SwiftData
         XCTAssertEqual(draft.list.id, listID); XCTAssertEqual(draft.session.id, sessionID)
         XCTAssertEqual(draft.list.orderedCards.first?.snapshot.marketPrice, 0)
         XCTAssertEqual(draft.list.orderedCards.first?.snapshot.identity.condition, "Lightly Played")
+        XCTAssertNil(draft.list.orderedCards.first?.inventoryLocation)
 
         // The sheet may still hold its original, uninserted list argument.
         // Its shared draft must resolve the promoted list for a later Add.
@@ -298,17 +299,17 @@ import SwiftData
         let draft = try SessionService.prepareDraft(game: "Pokémon")
         let openedList = draft.list, listID = draft.list.id, sessionID = draft.session.id
         var calls = 0
-        let model = ManualCardAddModel(card: card(99), pricing: ExactManualPricing(), saveCard: { card, session, list, context in
+        let model = ManualCardAddModel(card: card(99), pricing: ExactManualPricing(), saveCard: { card, session, list, context, ref, location in
             calls += 1
             if calls == 1 {
-                try CardListService.add(card, to: list, context: context); session.record(card)
+                try CardListService.add(card, to: list, context: context, inventoryLocation: location); session.record(card)
                 throw URLError(.cannotWriteToFile)
             }
-            try SessionService.add(card, session: session, list: list, context: context)
+            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref, inventoryLocation: location)
         })
         model.pricing.changeIdentity { $0.condition = "Lightly Played" }; await priceIdle(model.pricing)
 
-        XCTAssertFalse(model.add(to: openedList, context: context, draft: draft))
+        XCTAssertFalse(model.add(to: openedList, context: context, draft: draft, inventoryLocation: .binder))
         XCTAssertFalse(draft.isCommitted); XCTAssertFalse(model.isSaved); XCTAssertNotNil(model.error)
         XCTAssertEqual(draft.list.id, listID); XCTAssertEqual(draft.session.id, sessionID)
         XCTAssertEqual(draft.list.quantity, 0); XCTAssertEqual(draft.session.addedQuantity, 0)
@@ -319,9 +320,10 @@ import SwiftData
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ScanSession>()), 0)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<InventoryCard>()), 0)
 
-        XCTAssertTrue(model.add(to: openedList, context: context, draft: draft))
+        XCTAssertTrue(model.add(to: openedList, context: context, draft: draft, inventoryLocation: .binder))
         XCTAssertTrue(draft.isCommitted); XCTAssertTrue(model.isSaved); XCTAssertNil(model.error)
         XCTAssertEqual(calls, 2); XCTAssertEqual(draft.list.quantity, 1)
+        XCTAssertEqual(draft.list.orderedCards.first?.inventoryLocation, .binder)
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<CardList>()), 1)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ScanSession>()), 1)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<InventoryCard>()), 1)
@@ -359,13 +361,13 @@ import SwiftData
         let container = try store(), context = container.mainContext, list = CardList(name: "Retry")
         context.insert(list); try context.save()
         var calls = 0
-        let model = ManualCardAddModel(card: card(99), pricing: ExactManualPricing(), saveCard: { card, session, list, context in
+        let model = ManualCardAddModel(card: card(99), pricing: ExactManualPricing(), saveCard: { card, session, list, context, ref, location in
             calls += 1
             if calls == 1 {
-                try CardListService.add(card, to: list, context: context); session.record(card)
+                try CardListService.add(card, to: list, context: context, inventoryLocation: location); session.record(card)
                 throw URLError(.cannotWriteToFile)
             }
-            try SessionService.add(card, session: session, list: list, context: context)
+            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref, inventoryLocation: location)
         })
         model.pricing.changeIdentity { $0.condition = "Lightly Played" }; await priceIdle(model.pricing)
         XCTAssertFalse(model.add(to: list, context: context)); XCTAssertFalse(model.isSaved); XCTAssertNotNil(model.error)

@@ -44,7 +44,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
                   !card.name.isEmpty, !card.identity.productID.isEmpty else {
                 throw ShowTransactionListFailure.invalidCards
             }
-            return ShowIncomingCard(id: row.id, card: card, quantity: row.quantity)
+            return ShowIncomingCard(id: row.id, card: card, quantity: row.quantity, inventoryLocation: row.inventoryLocation)
         }
     }
 
@@ -95,7 +95,8 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
     private static func sameCards(_ source: [ShowIncomingCard], _ draft: [ShowIncomingCard]) -> Bool {
         guard source.count == draft.count else { return false }
         return zip(source, draft).allSatisfy { pair in
-            pair.0.id == pair.1.id && pair.0.card == pair.1.card && pair.0.quantity == pair.1.quantity
+            pair.0.id == pair.1.id && pair.0.card == pair.1.card && pair.0.quantity == pair.1.quantity &&
+                pair.0.inventoryLocation == pair.1.inventoryLocation
         }
     }
 
@@ -151,8 +152,38 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
 /// Owned stock enters the local ledger without inventing a purchase, payment or
 /// acquisition cost. The source list remains available as its scan record.
 @MainActor enum ShowOwnedInventoryListService {
+    struct PendingPlacements {
+        var assigned: [ShowInventoryLocation: Int] = [:]
+        var unassigned = 0
+
+        var quantity: Int { assigned.values.reduce(unassigned, +) }
+
+        func quantities(using fallback: ShowInventoryLocation) -> [ShowInventoryLocation: Int] {
+            var quantities = assigned
+            if unassigned > 0 { quantities[fallback, default: 0] += unassigned }
+            return quantities
+        }
+    }
+
+    static func pendingPlacements(for list: CardList, store: ShowBudgetStore) -> PendingPlacements {
+        let acquiredRows = Set(additions(for: list.id, store: store).flatMap { $0.rows.map(\.sourceRowID) })
+        return list.cards.reduce(into: PendingPlacements()) { totals, row in
+            guard !acquiredRows.contains(row.id), (1...ShowBudgetBook.maximumQuantity).contains(row.quantity) else { return }
+            if let location = row.inventoryLocation {
+                totals.assigned[location, default: 0] += row.quantity
+            } else {
+                totals.unassigned += row.quantity
+            }
+        }
+    }
+
+    private static func additions(for listID: UUID, store: ShowBudgetStore) -> [ShowOwnedInventoryAddition] {
+        store.inventoryListAdditions.filter { $0.listID == listID }
+    }
+
     static func add(_ list: CardList, context: ModelContext,
-                    store: ShowBudgetStore = .shared) throws -> ShowOwnedInventoryAdditionSummary {
+                    store: ShowBudgetStore = .shared,
+                    location: ShowInventoryLocation = .legacyDefault) throws -> ShowOwnedInventoryAdditionSummary {
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         let listID = list.id
         guard let saved = try context.fetch(FetchDescriptor<CardList>(predicate: #Predicate { $0.id == listID })).first,
@@ -161,7 +192,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
               saved.transactionOutcomeData == nil || saved.outcomeRecord?.kind == .nothingHappened else {
             throw ShowTransactionListFailure.alreadyRecorded
         }
-        let committedRows = Dictionary(uniqueKeysWithValues: store.inventoryListAdditions.filter { $0.listID == listID }
+        let committedRows = Dictionary(uniqueKeysWithValues: additions(for: listID, store: store)
             .flatMap(\.rows).map { ($0.sourceRowID, $0) })
         let rows = try ShowTransactionListService.incomingCards(for: saved).map { row in
             // A saved-list edit changes its own row. Replay the receipt for an
@@ -169,7 +200,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
             guard let committed = committedRows[row.id] else { return row }
             return ShowIncomingCard(id: row.id, card: committed.card, quantity: committed.quantity)
         }
-        let result = try store.addOwnedInventory(listID: listID, listName: saved.name, rows: rows)
+        let result = try store.addOwnedInventory(listID: listID, listName: saved.name, rows: rows, location: location)
         DiagnosticLog.shared.record("show_inventory.list_added", ["quantity": String(result.addedQuantity),
             "records": String(result.addedLots), "reason": "owned_cards"])
         return result
@@ -224,7 +255,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
                 return try unchangedSummary(store)
             }
             return try store.reconcileInventory(rows, sourceLocationID: link.locationID, snapshotID: marker,
-                mode: link.effectiveImportMode)
+                mode: link.effectiveImportMode, location: link.effectiveWorkingDestination)
         }
         // A source saved before its first ledger write must not overwrite a
         // local sale/cost edit made before retry. Already committed markers
@@ -234,7 +265,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
             throw ShowTransactionListFailure.inventoryRefreshRequired
         }
         let summary = try store.reconcileInventory(rows, sourceLocationID: link.locationID, snapshotID: marker,
-            mode: link.effectiveImportMode)
+            mode: link.effectiveImportMode, location: link.effectiveWorkingDestination)
         try CardShowInventoryService.acknowledgeWorkingSync(list: source,
             expectedSnapshotID: marker, context: context)
         return summary

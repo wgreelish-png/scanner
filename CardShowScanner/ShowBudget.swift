@@ -296,8 +296,19 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     static let maximumCostAdjustments = 50_000
     static let maximumInventoryReconciliations = 20_000
     static let maximumInventoryListAdditions = 50_000
+    static let maximumInventoryMoves = 50_000
     static let maximumQuantity = 1_000_000
     var version: Int
+    /// Earlier app versions must reject a split-stock book rather than reading
+    /// all its physical copies as Top Loaders and losing their placement on save.
+    var usesPhysicalLocations: Bool {
+        inventory.contains { $0.binderQuantity != nil } ||
+            costLedgerBaseline.contains { $0.binderQuantity != nil } ||
+            costMutations.contains { $0.kind == .move || $0.location != .legacyDefault } ||
+            transactions.contains { $0.draft.location != .legacyDefault || $0.draft.incoming.contains { $0.inventoryLocation == .binder } } ||
+            inventoryListAdditions.contains { $0.location != .legacyDefault } ||
+            inventoryReconciliations.contains { $0.location != .legacyDefault }
+    }
     var shows: [ShowBudgetEvent]
     var activeShowID: UUID?
     var listOutcomeUpdates: [BudgetListOutcomeUpdate]? = nil
@@ -313,6 +324,16 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     var inventoryListAdditions: [ShowOwnedInventoryAddition]
     var rescanTagReport: ShowRescanTagReport? = nil
     var retainedInventoryTagResults: [ShowInventoryTagResult]? = nil
+    var binderRescanTagReport: ShowRescanTagReport? = nil
+    var binderRetainedInventoryTagResults: [ShowInventoryTagResult]? = nil
+
+    func rescanTagReport(in location: ShowInventoryLocation) -> ShowRescanTagReport? {
+        location == .binder ? binderRescanTagReport : rescanTagReport
+    }
+
+    func retainedInventoryTagResults(in location: ShowInventoryLocation) -> [ShowInventoryTagResult]? {
+        location == .binder ? binderRetainedInventoryTagResults : retainedInventoryTagResults
+    }
 
     init(version: Int = 6, shows: [ShowBudgetEvent] = [], activeShowID: UUID? = nil,
          listOutcomeUpdates: [BudgetListOutcomeUpdate]? = nil, inventory: [ShowInventoryItem] = [],
@@ -332,7 +353,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard version == 6 else { throw ShowBudgetFailure.invalidVersion }
+        guard version == 7 || (version == 6 && !usesPhysicalLocations) else { throw ShowBudgetFailure.invalidVersion }
         guard shows.count <= Self.maximumStoredShows,
               shows.filter({ $0.deletedAt == nil }).count <= Self.maximumShows,
               shows.reduce(0, { $0 + $1.entries.count }) <= Self.maximumEntriesTotal else { throw ShowBudgetFailure.capacityExceeded }
@@ -369,17 +390,25 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
+        case version, inventoryLocationSchema, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
              costLedgerBaseline, costMutations, legacyTransactionIDs, legacyReversedTransactionIDs, inventoryReconciliations, inventoryListAdditions,
-             rescanTagReport, retainedInventoryTagResults
+             rescanTagReport, retainedInventoryTagResults, binderRescanTagReport, binderRetainedInventoryTagResults
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
-        guard (1...6).contains(storedVersion) else { throw ShowBudgetFailure.invalidVersion }
+        let locationSchema = try values.decodeIfPresent(Int.self, forKey: .inventoryLocationSchema)
+        guard (1...7).contains(storedVersion), locationSchema == (storedVersion == 7 ? 1 : nil) else {
+            throw ShowBudgetFailure.invalidVersion
+        }
         rescanTagReport = try values.decodeIfPresent(ShowRescanTagReport.self, forKey: .rescanTagReport)
         retainedInventoryTagResults = try values.decodeIfPresent([ShowInventoryTagResult].self, forKey: .retainedInventoryTagResults)
-        guard storedVersion == 6 || (rescanTagReport == nil && retainedInventoryTagResults == nil) else {
+        binderRescanTagReport = try values.decodeIfPresent(ShowRescanTagReport.self, forKey: .binderRescanTagReport)
+        binderRetainedInventoryTagResults = try values.decodeIfPresent([ShowInventoryTagResult].self, forKey: .binderRetainedInventoryTagResults)
+        guard storedVersion >= 6 || (rescanTagReport == nil && retainedInventoryTagResults == nil) else {
+            throw ShowBudgetFailure.invalidVersion
+        }
+        guard storedVersion == 7 || (binderRescanTagReport == nil && binderRetainedInventoryTagResults == nil) else {
             throw ShowBudgetFailure.invalidVersion
         }
         shows = try values.decode([ShowBudgetEvent].self, forKey: .shows)
@@ -445,13 +474,14 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
                 throw ShowBudgetFailure.invalidVersion
             }
         }
-        version = 6
+        version = max(storedVersion, 6)
         try validate()
     }
     func encode(to encoder: Encoder) throws {
         try validate()
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(version, forKey: .version)
+        if version == 7 { try values.encode(1, forKey: .inventoryLocationSchema) }
         try values.encode(shows, forKey: .shows)
         try values.encodeIfPresent(activeShowID, forKey: .activeShowID)
         try values.encodeIfPresent(listOutcomeUpdates, forKey: .listOutcomeUpdates)
@@ -467,6 +497,8 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         try values.encode(inventoryListAdditions, forKey: .inventoryListAdditions)
         try values.encodeIfPresent(rescanTagReport, forKey: .rescanTagReport)
         try values.encodeIfPresent(retainedInventoryTagResults, forKey: .retainedInventoryTagResults)
+        try values.encodeIfPresent(binderRescanTagReport, forKey: .binderRescanTagReport)
+        try values.encodeIfPresent(binderRetainedInventoryTagResults, forKey: .binderRetainedInventoryTagResults)
     }
 
     private func validateTransactions() throws {
@@ -518,6 +550,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         var sources = Set<Int>(), activeLists = Set<UUID>(), consumed: [UUID: Int] = [:]
         for item in inventory {
             guard (0...Self.maximumQuantity).contains(item.quantity), ShowTransactionMath.validCard(item.card),
+                  item.binderQuantity.map({ $0 > 0 && $0 <= item.quantity }) ?? true,
                   item.remainingCostCents.map(ShowBudgetMoney.isValid) ?? true,
                   item.quantity != 0 || item.remainingCostCents == nil || item.remainingCostCents == 0,
                   item.acquiredAt.timeIntervalSince1970.isFinite else { throw ShowTransactionFailure.invalidInventory }

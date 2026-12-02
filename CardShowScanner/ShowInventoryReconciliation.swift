@@ -17,6 +17,11 @@ struct ShowInventoryReconciliation: Codable, Equatable, Identifiable, Sendable {
     let createdInventoryIDs: [UUID]
     /// Missing on historical events, which replaced all working quantities.
     var mode: ShowInventoryImportMode? = nil
+    var physicalLocation: ShowInventoryLocation? = nil
+    var location: ShowInventoryLocation {
+        get { physicalLocation ?? .legacyDefault }
+        set { physicalLocation = newValue == .legacyDefault ? nil : newValue }
+    }
     var effectiveMode: ShowInventoryImportMode { mode ?? .replace }
 
     func validate() throws {
@@ -183,13 +188,14 @@ enum ShowInventoryReconciliationMath {
             let item = result[index], count = removal.quantity
             let consumed = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
                 quantity: item.quantity, consumedQuantity: count)
-            result[index].quantity -= count
+            _ = remove(count, from: &result[index], preferring: event.location)
             result[index].remainingCostCents = item.remainingCostCents.flatMap { cost in consumed.map { cost - $0 } }
             changed.append(item.id); changedSet.insert(item.id)
             removedQuantity = try adding(removedQuantity, count)
         }
         for (addition, id) in zip(additions, event.createdInventoryIDs) {
             var cost: Int64?
+            var binderCopies = event.location == .binder ? addition.quantity : 0
             if let origin = addition.adoptedFrom {
                 guard let index = positions[origin], result[index].isLocalAcquisition,
                       result[index].card.identity == addition.source.card.identity,
@@ -197,14 +203,16 @@ enum ShowInventoryReconciliationMath {
                 let item = result[index]
                 cost = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
                     quantity: item.quantity, consumedQuantity: addition.quantity)
-                result[index].quantity -= addition.quantity
+                binderCopies = remove(addition.quantity, from: &result[index], preferring: event.location)
                 result[index].remainingCostCents = item.remainingCostCents.flatMap { original in cost.map { original - $0 } }
                 if changedSet.insert(origin).inserted { changed.append(origin) }
             } else { addedQuantity = try adding(addedQuantity, addition.quantity) }
-            result.append(ShowInventoryItem(id: id, card: addition.source.card, quantity: addition.quantity,
+            var adopted = ShowInventoryItem(id: id, card: addition.source.card, quantity: addition.quantity,
                 sourceInventoryID: addition.source.sourceInventoryID, sourceLocationID: event.sourceLocationID,
                 acquiredAt: event.recordedAt, remainingCostCents: cost, acquiredByReconciliationID: event.id,
-                adoptedFromInventoryID: addition.adoptedFrom))
+                adoptedFromInventoryID: addition.adoptedFrom)
+            adopted.setBinderQuantity(binderCopies)
+            result.append(adopted)
             changed.append(id)
         }
         let actual = try totals(managedInventory(result, mode: mode)).filter { $0.value != 0 }
@@ -212,6 +220,16 @@ enum ShowInventoryReconciliationMath {
         return Plan(inventory: result, changedIDs: changed,
             summary: .init(addedQuantity: addedQuantity, removedQuantity: removedQuantity,
                 unchangedSnapshot: false, totalQuantity: try totalQuantity(result)))
+    }
+
+    /// Website quantities cover both inventories. An adopted lot inherits the placement
+    /// of the physical copies withdrawn from its parent.
+    private static func remove(_ quantity: Int, from item: inout ShowInventoryItem,
+                               preferring location: ShowInventoryLocation) -> Int {
+        let preferred = min(quantity, item.quantity(in: location))
+        item.changeQuantity(by: -preferred, in: location)
+        item.changeQuantity(by: -(quantity - preferred), in: location.other)
+        return location == .binder ? preferred : quantity - preferred
     }
 
     private static func managedInventory(_ inventory: [ShowInventoryItem], mode: ShowInventoryImportMode,

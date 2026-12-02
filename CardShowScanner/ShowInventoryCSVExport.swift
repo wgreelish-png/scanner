@@ -1,5 +1,20 @@
 import Foundation
 
+/// A local stock list for one physical storage location.
+struct PhysicalInventoryCSVExport {
+    let rows: [ExportRow]
+
+    init(inventory: [ShowInventoryItem], location: ShowInventoryLocation) {
+        rows = inventory.compactMap { item in
+            let quantity = item.quantity(in: location)
+            return quantity > 0 ? ExportRow(card: item.card, quantity: quantity) : nil
+        }
+    }
+
+    var quantity: Int { rows.reduce(0) { $0 + $1.quantity } }
+    var csv: String { CSVExportService.render(rows) }
+}
+
 /// Captures one inventory revision for the website's bulk CSV importer.
 struct ShowInventoryCSVExport: Sendable {
     enum Mode: String, CaseIterable, Identifiable, Sendable {

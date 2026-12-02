@@ -45,6 +45,40 @@ import XCTest
         Dictionary(uniqueKeysWithValues: export.rows(for: mode).map { ($0.skuID, $0.quantity) })
     }
 
+    func testPhysicalCSVUsesOnlySelectedStorageButWebsiteExportCombinesBoth() throws {
+        let disk = Disk(), ledger = store(disk)
+        let shared = card()
+        let topOnly = card("p:424", sku: "42401")
+        let binderOnly = card("p:425", sku: "42501")
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Top loader stock",
+            rows: [.init(card: shared, quantity: 5), .init(card: topOnly, quantity: 1)], location: .topLoaders)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Binder stock",
+            rows: [.init(card: binderOnly, quantity: 2)], location: .binder)
+        let split = try XCTUnwrap(ledger.inventory.first(where: { $0.card == shared }))
+        try ledger.moveInventory(itemID: split.id, quantity: 2, from: .topLoaders, to: .binder)
+        let reopened = store(disk)
+        let before = disk.bytes
+        let binder = PhysicalInventoryCSVExport(inventory: reopened.inventory, location: .binder)
+        XCTAssertEqual(binder.quantity, 4)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: binder.rows.map { ($0.card.name, $0.quantity) }),
+                       [shared.name: 2, binderOnly.name: 2])
+        XCTAssertTrue(binder.csv.contains(binderOnly.name))
+        XCTAssertFalse(binder.csv.contains(topOnly.name))
+        XCTAssertFalse(binder.csv.hasPrefix(header))
+
+        let top = PhysicalInventoryCSVExport(inventory: reopened.inventory, location: .topLoaders)
+        XCTAssertEqual(top.quantity, 4)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: top.rows.map { ($0.card.name, $0.quantity) }),
+                       [shared.name: 3, topOnly.name: 1])
+
+        let website = [seed(1, shared, 4), seed(2, topOnly, 1), seed(3, binderOnly, 1)]
+        let combined = ShowInventoryCSVExport(inventory: reopened.inventory, websiteRows: website)
+        XCTAssertEqual(quantities(combined, .allStock), ["42101": 5, "42401": 1, "42501": 2])
+        XCTAssertEqual(quantities(combined, .additionsOnly), ["42101": 1, "42501": 1])
+        XCTAssertTrue(try combined.csv(for: .allStock).contains("\"Card Show\""))
+        XCTAssertEqual(disk.bytes, before)
+    }
+
     func testAllAndAdditionsUseAvailableStockAcrossImportedAndLocalLotsAfterSaleAndUndo() throws {
         let disk = Disk(), ledger = store(disk)
         let shared = card(), soldOut = card("422", sku: "42201")

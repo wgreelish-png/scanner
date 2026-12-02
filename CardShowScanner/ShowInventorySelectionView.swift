@@ -4,11 +4,18 @@ import UIKit
 /// Selection has its own searchable list; checkout renders only the cart.
 @MainActor struct ShowInventorySelectionView: View {
     let store: ShowBudgetStore
+    let location: ShowInventoryLocation
     @Binding var quantities: [UUID: Int]
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
 
-    private var available: [ShowInventoryItem] { store.inventory.filter { $0.quantity > 0 } }
+    init(store: ShowBudgetStore, location: ShowInventoryLocation = .legacyDefault, quantities: Binding<[UUID: Int]>) {
+        self.store = store
+        self.location = location
+        _quantities = quantities
+    }
+
+    private var available: [ShowInventoryItem] { store.inventory(in: location) }
     private var filtered: [ShowInventoryItem] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return available.filter { item in
@@ -24,7 +31,7 @@ import UIKit
         List {
             if available.isEmpty {
                 ContentUnavailableView("No available stock", systemImage: "shippingbox",
-                    description: Text("Import your Card Show snapshot or record a purchase first."))
+                    description: Text("Add cards to \(location.title) before choosing cards for this transaction."))
             } else if filtered.isEmpty { ContentUnavailableView.search(text: search) }
             ForEach(filtered) { item in
                 let selected = quantities[item.id] ?? 0
@@ -62,6 +69,8 @@ import UIKit
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(quantities.values.reduce(0, +)) selected").font(.headline)
+                    Text(location.title).font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("showInventorySelection.location")
                 }
                 Spacer()
                 if !quantities.isEmpty {

@@ -14,6 +14,7 @@ import SwiftUI
     @State private var selectedSourceID: ShowInventorySource.ID?
     @State private var sourceGame: String
     @State private var selectedSourceName: String?
+    private let inventoryLocation: ShowInventoryLocation
 
     private enum Destination: Hashable { case custom, bulk, queue, printer }
 
@@ -21,6 +22,7 @@ import SwiftUI
         let id = UUID()
         let mode: InventoryLabelBatchMode
         let inventory: [ShowInventoryItem]
+        let inventoryLocation: ShowInventoryLocation
         let sourceID: ShowInventorySource.ID?
         let sourceName: String?
     }
@@ -33,28 +35,35 @@ import SwiftUI
     }
 
     init(store: ShowBudgetStore = .shared, paperPreferences: LabelPaperPreferences = .shared,
-         initialSourceID: ShowInventorySource.ID? = nil, initialGame: String? = nil, initialSourceName: String? = nil) {
+         initialSourceID: ShowInventorySource.ID? = nil, initialGame: String? = nil, initialSourceName: String? = nil,
+         inventoryLocation: ShowInventoryLocation? = nil) {
+        let location = inventoryLocation ?? .legacyDefault
+        self.inventoryLocation = location
         _store = State(initialValue: store)
         _paperPreferences = State(initialValue: paperPreferences)
         _selectedSourceID = State(initialValue: initialSourceID)
         _selectedSourceName = State(initialValue: initialSourceID.flatMap { id in
-            InventorySourcePicker.displayNames(store.availableInventorySources)[id]
+            InventorySourcePicker.displayNames(store.availableInventorySources(in: location))[id]
         } ?? initialSourceName)
         _sourceGame = State(initialValue: initialGame ?? "")
     }
 
-    private var sourceOptions: [ShowInventorySource] { store.availableInventorySources }
-    private var sourceInventory: [ShowInventoryItem] { store.availableInventory(forSource: selectedSourceID) }
-    private var gameSelection: Binding<String> { selectedSourceID == nil ? $gamePreferences.selectedGame : $sourceGame }
+    private var sourceOptions: [ShowInventorySource] { store.availableInventorySources(in: inventoryLocation) }
+    private var sourceInventory: [ShowInventoryItem] { store.availableInventory(forSource: selectedSourceID, location: inventoryLocation) }
+    private var gameSelection: Binding<String> {
+        selectedSourceID == nil && inventoryLocation == .legacyDefault ? $gamePreferences.selectedGame : $sourceGame
+    }
     private var gameInventory: [ShowInventoryItem] {
         InventoryGameFilter.filtered(sourceInventory, game: gameSelection.wrappedValue)
     }
-    private var outstandingQueueCount: Int { queue.entries.filter { $0.state != .completed }.count }
+    private var outstandingQueueCount: Int {
+        queue.entries.filter { $0.state != .completed && ($0.stockLocation == nil || $0.stockLocation == inventoryLocation) }.count
+    }
     private func eligibleCopyCount(for mode: InventoryLabelBatchMode) -> Int? {
         guard approvals.isLoaded else { return nil }
         let inventory = gameInventory
         let requirements = InventoryLabelBatch.requirements(mode: mode, inventory: inventory, inventoryStore: store,
-            sourceID: selectedSourceID, approvals: approvals, queueEntries: queue.entries)
+            sourceID: selectedSourceID, inventoryLocation: inventoryLocation, approvals: approvals, queueEntries: queue.entries)
         return InventoryLabelBatch.selectedCopies(mode: mode, inventory: inventory, store: approvals,
             scannedLabels: requirements.scannedLabels, unprintedCopies: requirements.unprintedCopies,
             changedCopies: requirements.changedCopies).values.reduce(0, +)
@@ -65,6 +74,8 @@ import SwiftUI
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Ready for the show").font(.title2.bold())
+                    Text(inventoryLocation.title).font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("priceTags.inventoryLocation")
                     Text("\(gameInventory.reduce(0) { $0 + $1.quantity }.formatted()) cards · \(gameInventory.count.formatted()) inventory entries")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("Choose a batch, check the labels, then print.")
@@ -125,10 +136,9 @@ import SwiftUI
                         HStack {
                             Label("Saved Print Queue", systemImage: "tray.full")
                             Spacer()
-                            Text(queue.isLoaded ? outstandingQueueCount.formatted() : "Needs attention")
-                                .foregroundStyle(.secondary)
+                            Text(queueStatus).foregroundStyle(.secondary)
                         }
-                    }.accessibilityValue(queue.isLoaded ? outstandingQueueCount.formatted() : "Needs attention")
+                    }.accessibilityValue(queueStatus)
                         .accessibilityIdentifier("priceTags.queue")
                     Divider().padding(.vertical, 14)
                     Button {
@@ -152,24 +162,28 @@ import SwiftUI
         .navigationTitle("Price Tags").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                ClearLabelPrintQueueButton(identifier: "priceTags.clearQueue", activityScreen: .priceTags)
+                ClearLabelPrintQueueButton(identifier: "priceTags.clearQueue", activityScreen: .priceTags,
+                                           inventoryLocation: inventoryLocation)
             }
         }
         .sheet(item: $batch) { request in
             InventoryLabelFlowView(inventory: request.inventory, mode: request.mode, inventoryStore: store,
-                sourceID: request.sourceID, sourceName: request.sourceName, ignoreGameFilter: true,
+                inventoryLocation: request.inventoryLocation, sourceID: request.sourceID, sourceName: request.sourceName,
+                ignoreGameFilter: true,
                 paperPreferences: paperPreferences, onPrintingCompleted: finishPrinting)
         }
         .navigationDestination(item: $destination) { route in
             switch route {
             case .custom:
-                CustomPriceTagView(paperPreferences: paperPreferences, onPrintingCompleted: finishPrinting)
+                CustomPriceTagView(paperPreferences: paperPreferences, inventoryLocation: inventoryLocation,
+                                   onPrintingCompleted: finishPrinting)
             case .bulk:
-                CustomPriceTagView(isBulk: true, paperPreferences: paperPreferences, onPrintingCompleted: finishPrinting)
+                CustomPriceTagView(isBulk: true, paperPreferences: paperPreferences, inventoryLocation: inventoryLocation,
+                                   onPrintingCompleted: finishPrinting)
             case .queue:
-                LabelPrintQueueView(onPrintingCompleted: finishPrinting)
+                LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: finishPrinting)
             case .printer:
-                LabelPrinterSettingsView(onPrintingCompleted: finishPrinting)
+                LabelPrinterSettingsView(inventoryLocation: inventoryLocation, onPrintingCompleted: finishPrinting)
             }
         }
         .onAppear {
@@ -188,10 +202,15 @@ import SwiftUI
         destination = nil
     }
 
+    private var queueStatus: String {
+        guard queue.isLoaded else { return "Needs attention" }
+        return queue.belongsToInventory(inventoryLocation) ? outstandingQueueCount.formatted() : "Other inventory"
+    }
+
     @ViewBuilder private var finishedScanHistoryLink: some View {
-        if store.hasFinishedInventoryScans {
+        if !store.finishedInventoryScans(in: inventoryLocation).isEmpty {
             NavigationLink {
-                FinishedInventoryScanHistoryView(store: store, paperPreferences: paperPreferences)
+                FinishedInventoryScanHistoryView(store: store, paperPreferences: paperPreferences, inventoryLocation: inventoryLocation)
             } label: {
                 routeLabel(title: "Finished Scans", subtitle: "View saved sticker counts and preview replacement labels.",
                     symbol: "clock.arrow.circlepath", count: nil)
@@ -200,10 +219,10 @@ import SwiftUI
     }
 
     @ViewBuilder private var rescanResultsLink: some View {
-        if store.hasInventoryTagResults {
-            let hasRescan = store.book.rescanTagReport != nil
+        if store.hasInventoryTagResults(in: inventoryLocation) {
+            let hasRescan = store.book.rescanTagReport(in: inventoryLocation) != nil
             NavigationLink {
-                RescanTagResultsView(store: store, paperPreferences: paperPreferences)
+                RescanTagResultsView(store: store, paperPreferences: paperPreferences, inventoryLocation: inventoryLocation)
             } label: {
                 routeLabel(title: hasRescan ? "Latest Rescan Tags" : "Scanned Price Tags",
                     subtitle: hasRescan ? "See which tags to keep, replace, or check." : "Check the stickers read while adding stock.",
@@ -288,7 +307,7 @@ import SwiftUI
         Button {
             DiagnosticLog.shared.activity(.action, screen: .priceTags,
                 action: mode == .all ? .selectAll : .selectCards, state: activityState)
-            batch = BatchRequest(mode: mode, inventory: gameInventory, sourceID: selectedSourceID,
+            batch = BatchRequest(mode: mode, inventory: gameInventory, inventoryLocation: inventoryLocation, sourceID: selectedSourceID,
                 sourceName: selectedSourceID.flatMap { InventorySourcePicker.displayNames(sourceOptions)[$0] } ?? selectedSourceName)
         } label: {
             routeLabel(title: title, subtitle: subtitle, symbol: symbol, count: count)
@@ -377,11 +396,13 @@ struct InventorySourcePicker: View {
 @MainActor private struct FinishedInventoryScanHistoryView: View {
     let store: ShowBudgetStore
     let paperPreferences: LabelPaperPreferences
+    let inventoryLocation: ShowInventoryLocation
 
     var body: some View {
-        List(store.finishedInventoryScans) { scan in
+        List(store.finishedInventoryScans(in: inventoryLocation)) { scan in
             NavigationLink {
-                FinishedInventoryScanSummaryView(store: store, operationID: scan.id, paperPreferences: paperPreferences)
+                FinishedInventoryScanSummaryView(store: store, operationID: scan.id, paperPreferences: paperPreferences,
+                                                 inventoryLocation: inventoryLocation)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(scan.name).font(.headline)
@@ -403,25 +424,28 @@ struct InventorySourcePicker: View {
     let store: ShowBudgetStore
     let operationID: UUID
     let paperPreferences: LabelPaperPreferences
+    let inventoryLocation: ShowInventoryLocation
     let onClose: (() -> Void)?
 
     init(store: ShowBudgetStore, operationID: UUID, paperPreferences: LabelPaperPreferences = .shared,
-         onClose: (() -> Void)? = nil) {
+         inventoryLocation: ShowInventoryLocation? = nil, onClose: (() -> Void)? = nil) {
         self.store = store
         self.operationID = operationID
         self.paperPreferences = paperPreferences
+        self.inventoryLocation = inventoryLocation ?? .legacyDefault
         self.onClose = onClose
     }
 
     var body: some View {
         RescanTagResultsView(store: store, paperPreferences: paperPreferences,
-            summaryOperationID: operationID, onClose: onClose)
+            inventoryLocation: inventoryLocation, summaryOperationID: operationID, onClose: onClose)
     }
 }
 
 @MainActor struct RescanTagResultsView: View {
     let store: ShowBudgetStore
     let paperPreferences: LabelPaperPreferences
+    private let inventoryLocation: ShowInventoryLocation
     private let summaryOperationID: UUID?
     private let onClose: (() -> Void)?
     @State private var approvals = TagApprovalStore.shared
@@ -455,21 +479,23 @@ struct InventorySourcePicker: View {
     }
 
     init(store: ShowBudgetStore, paperPreferences: LabelPaperPreferences,
-         summaryOperationID: UUID? = nil, onClose: (() -> Void)? = nil) {
+         inventoryLocation: ShowInventoryLocation? = nil, summaryOperationID: UUID? = nil,
+         onClose: (() -> Void)? = nil) {
         self.store = store
         self.paperPreferences = paperPreferences
+        self.inventoryLocation = inventoryLocation ?? .legacyDefault
         self.summaryOperationID = summaryOperationID
         self.onClose = onClose
     }
 
     var body: some View {
-        let summary = summaryOperationID.flatMap(store.finishedInventoryScan(operationID:))
-        let results = summaryOperationID.map { id in store.inventoryTagResults.filter { $0.operationID == id } }
-            ?? store.latestInventoryTagResults
+        let summary = summaryOperationID.flatMap { id in store.finishedInventoryScans(in: inventoryLocation).first { $0.id == id } }
+        let results = summaryOperationID.map { id in store.inventoryTagResults(in: inventoryLocation).filter { $0.operationID == id } }
+            ?? store.latestInventoryTagResults(in: inventoryLocation)
         let rows = resultRows(results)
         let marketRows = rows.filter { $0.usesMarketComparison && $0.replace > 0 }
         let marketCount = marketRows.reduce(0) { $0 + $1.replace }
-        let hasRescan = store.book.rescanTagReport != nil
+        let hasRescan = store.book.rescanTagReport(in: inventoryLocation) != nil
         let earlierReplacements: [UUID: InventoryLabelRescanBatch.Replacement] = Dictionary(uniqueKeysWithValues: rows.compactMap { row in
             row.earlierReplacement.map { (row.id, $0) }
         })
@@ -519,10 +545,12 @@ struct InventorySourcePicker: View {
             switch selection {
             case let .market(ids):
                 InventoryLabelFlowView(inventory: replacementInventory(matching: ids), mode: .priceChanged,
-                    inventoryStore: store, ignoreGameFilter: true, paperPreferences: paperPreferences,
+                    inventoryStore: store, inventoryLocation: inventoryLocation,
+                    ignoreGameFilter: true, paperPreferences: paperPreferences,
                     onPrintingCompleted: { preview = nil })
             case let .earlierRescan(batch):
-                InventoryLabelFlowView(inventory: store.inventory, mode: .all, inventoryStore: store,
+                InventoryLabelFlowView(inventory: store.inventory(in: inventoryLocation), mode: .all, inventoryStore: store,
+                    inventoryLocation: inventoryLocation,
                     rescanBatch: batch, paperPreferences: paperPreferences, onPrintingCompleted: { preview = nil })
             }
         }
@@ -580,7 +608,7 @@ struct InventorySourcePicker: View {
                     .disabled(!approvals.isLoaded)
                     .accessibilityIdentifier("priceTags.previewRescanReplacements")
                 }
-                if let rescanID = store.lastInventoryRescanID, earlierCount > 0 {
+                if let rescanID = store.lastInventoryRescanID(in: inventoryLocation), earlierCount > 0 {
                     Button {
                         preview = .earlierRescan(.init(id: rescanID, replacements: earlierReplacements))
                     } label: {
@@ -599,9 +627,9 @@ struct InventorySourcePicker: View {
     }
 
     private func replacementInventory(matching ids: Set<UUID>) -> [ShowInventoryItem] {
-        let inventory = store.inventory.filter { ids.contains($0.id) }
-        let planned = InventoryLabelBatch.scannedLabels(inventory: inventory, results: store.inventoryTagResults,
-            approvals: approvals, queueEntries: queue.entries, restockedLots: store.restockedLotsAfterTagCheck)
+        let inventory = store.inventory(in: inventoryLocation).filter { ids.contains($0.id) }
+        let planned = InventoryLabelBatch.scannedLabels(inventory: inventory, results: store.inventoryTagResults(in: inventoryLocation),
+            approvals: approvals, queueEntries: queue.entries, restockedLots: store.restockedLotsAfterTagCheck(in: inventoryLocation))
         return inventory.filter { item in
             guard let plan = planned[item.id], plan.pendingCopies > 0 else { return false }
             return summaryOperationID.map { $0 == plan.result.operationID } ?? true
@@ -644,12 +672,13 @@ struct InventorySourcePicker: View {
     }
 
     private func resultRows(_ results: [ShowInventoryTagResult]) -> [Row] {
-        let inventory = Dictionary(uniqueKeysWithValues: store.inventory.map { ($0.id, $0) })
-        let earlierPrinted = store.lastInventoryRescanID.map {
+        let currentInventory = store.inventory(in: inventoryLocation)
+        let inventory = Dictionary(uniqueKeysWithValues: currentInventory.map { ($0.id, $0) })
+        let earlierPrinted = store.lastInventoryRescanID(in: inventoryLocation).map {
             approvals.completedRescanReplacements(rescanID: $0, queueEntries: queue.entries)
         } ?? [:]
-        let scanned = InventoryLabelBatch.scannedLabels(inventory: store.inventory,
-            results: results, approvals: approvals, queueEntries: queue.entries, restockedLots: store.restockedLotsAfterTagCheck)
+        let scanned = InventoryLabelBatch.scannedLabels(inventory: currentInventory,
+            results: results, approvals: approvals, queueEntries: queue.entries, restockedLots: store.restockedLotsAfterTagCheck(in: inventoryLocation))
         return results.compactMap { entry -> Row? in
             let row = entry.row
             guard row.checkedQuantity > 0, let item = inventory[row.inventoryID], item.quantity > 0 else { return nil }
@@ -699,13 +728,16 @@ struct InventorySourcePicker: View {
 @MainActor struct ClearLabelPrintQueueButton: View {
     let identifier: String
     let activityScreen: DiagnosticActivityScreen
+    let inventoryLocation: ShowInventoryLocation?
     @State private var queue = LabelPrintQueue.shared
     @State private var printer = NiimbotPrinter.shared
     @State private var confirming = false
     @State private var failure: String?
 
-    init(identifier: String = "labels.clearQueue", activityScreen: DiagnosticActivityScreen = .labelQueue) {
+    init(identifier: String = "labels.clearQueue", activityScreen: DiagnosticActivityScreen = .labelQueue,
+         inventoryLocation: ShowInventoryLocation? = nil) {
         self.identifier = identifier; self.activityScreen = activityScreen
+        self.inventoryLocation = inventoryLocation
     }
 
     private var busy: Bool { queue.isPrinting || printer.isPrinting || printer.isConfiguringPaper }
@@ -718,7 +750,7 @@ struct InventorySourcePicker: View {
         } label: {
             Label("Clear Print Queue", systemImage: "trash")
         }
-        .disabled(busy || empty)
+        .disabled(busy || empty || !queue.belongsToInventory(inventoryLocation))
         .accessibilityIdentifier(identifier)
         .confirmationDialog("Clear the print queue?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Clear Print Queue", role: .destructive) { clearQueue() }
@@ -755,7 +787,7 @@ struct InventorySourcePicker: View {
                     uncertainCount: queue.uncertainCount, succeeded: succeeded))
         }
         do {
-            guard !busy else { throw LabelPrinterIssue.printerBusy }
+            guard !busy, queue.belongsToInventory(inventoryLocation) else { throw LabelPrinterIssue.printerBusy }
             if queue.isLoaded { try queue.clear() }
             else { try queue.discardSavedQueue() }
             succeeded = true

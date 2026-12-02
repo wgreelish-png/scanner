@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 @MainActor struct ShowInventoryExportView: View {
     let store: ShowBudgetStore
     let pendingQuantity: Int?
+    let inventoryLocation: ShowInventoryLocation?
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var resolver = ShowInventorySKUResolver()
@@ -28,9 +29,11 @@ import UniformTypeIdentifiers
     @State private var needsSignIn = false
     @State private var showingSignIn = false
 
-    init(store: ShowBudgetStore, pendingQuantity: Int?, websiteProvider: (any CardShowInventoryProviding)? = nil) {
+    init(store: ShowBudgetStore, pendingQuantity: Int?, websiteProvider: (any CardShowInventoryProviding)? = nil,
+         inventoryLocation: ShowInventoryLocation? = nil) {
         self.store = store
         self.pendingQuantity = pendingQuantity
+        self.inventoryLocation = inventoryLocation
         #if DEBUG
         let provider = websiteProvider ?? ShowTransactionFixtureScreen.inventoryExportWebsiteProvider()
         #else
@@ -104,6 +107,15 @@ import UniformTypeIdentifiers
     }
 
     var body: some View {
+        if let inventoryLocation {
+            PhysicalInventoryExportView(store: store, location: inventoryLocation, pendingQuantity: pendingQuantity)
+                .id(inventoryLocation)
+        } else {
+            websiteExport
+        }
+    }
+
+    private var websiteExport: some View {
         List {
             if !store.isLoaded {
                 Text(store.error ?? "Open your saved show inventory to prepare an export.")
@@ -197,7 +209,7 @@ import UniformTypeIdentifiers
             modeButton("All available stock", option: .allStock, selected: mode)
                 .accessibilityIdentifier("showExport.allStock")
         } header: {
-            Text("Inventory to export")
+            Text("Combined Card Show inventory")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if !review.export.hasWebsiteBaseline {
@@ -284,7 +296,7 @@ import UniformTypeIdentifiers
         } header: {
             Text("Card Show website counts")
         } footer: {
-            Text("Refresh reads Card Show quantities for this export. Local stock and the saved import stay unchanged.")
+            Text("Refresh compares the single Card Show website location with your combined local stock.")
         }
     }
 
@@ -465,6 +477,118 @@ import UniformTypeIdentifiers
                     sharing = true
                 } else {
                     filename = name
+                    document = CSVDocument(text: csv)
+                    exporting = true
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func cleanUpShare() {
+        if let shareURL { try? FileManager.default.removeItem(at: shareURL.deletingLastPathComponent()) }
+        shareURL = nil
+    }
+}
+
+@MainActor private struct PhysicalInventoryExportView: View {
+    let store: ShowBudgetStore
+    let location: ShowInventoryLocation
+    let pendingQuantity: Int?
+    @State private var document = CSVDocument(text: "")
+    @State private var exporting = false
+    @State private var fileTask: Task<Void, Never>?
+    @State private var shareURL: URL?
+    @State private var sharing = false
+    @State private var error: String?
+
+    private var fileName: String { "\(location.title)-Inventory.csv" }
+
+    var body: some View {
+        let inventory = store.inventory(in: location).filter { $0.quantity > 0 }
+        List {
+            if !store.isLoaded {
+                Section {
+                    Text(store.error ?? "Open your saved show inventory to prepare an export.")
+                    Button("Retry Loading") { store.reload() }
+                }
+            } else {
+                Section {
+                    LabeledContent("Inventory", value: location.title)
+                        .accessibilityIdentifier("showExport.physicalInventory")
+                    LabeledContent("Copies in CSV", value: inventory.reduce(0) { $0 + $1.quantity }.formatted())
+                        .accessibilityIdentifier("showExport.copies")
+                    if let pendingQuantity, pendingQuantity > 0 {
+                        Text("\(pendingQuantity.formatted()) unfinished scan copies are excluded until you finish the scan.")
+                            .accessibilityIdentifier("showExport.draft")
+                    }
+                } footer: {
+                    Text("This CSV is a stock list for \(location.title), including all games and sources. Use the combined export to update Card Show on TCGTracking.")
+                }
+                Section("Cards in CSV") {
+                    ForEach(inventory) { item in
+                        LabeledContent {
+                            Text(item.quantity.formatted()).monospacedDigit()
+                        } label: {
+                            cardLabel(item.card)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Export \(location.title)")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack {
+                Button { prepareFile(share: false) } label: {
+                    Label("Save to Files", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 36)
+                }.buttonStyle(.borderedProminent).accessibilityIdentifier("showExport.save")
+                Button { prepareFile(share: true) } label: {
+                    Label("Share CSV", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 36)
+                }.buttonStyle(.bordered).accessibilityIdentifier("showExport.share")
+            }
+            .disabled(!store.isLoaded || store.isSaving || inventory.isEmpty || fileTask != nil || exporting || sharing)
+            .padding().background(.bar)
+        }
+        .sheet(isPresented: $sharing, onDismiss: cleanUpShare) {
+            if let shareURL { ShareSheet(url: shareURL) }
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .commaSeparatedText, defaultFilename: fileName) { result in
+            document = CSVDocument(text: "")
+            if case .failure(let failure) = result, (failure as? CocoaError)?.code != .userCancelled {
+                error = failure.localizedDescription
+            }
+        }
+        .onDisappear { fileTask?.cancel() }
+        .failureAlert($error)
+    }
+
+    private func prepareFile(share: Bool) {
+        guard store.isLoaded, !store.isSaving, fileTask == nil, !exporting, !sharing else { return }
+        let snapshot = store.inventory
+        let location = self.location
+        fileTask = Task {
+            defer { fileTask = nil }
+            do {
+                let csv = await Task.detached(priority: .userInitiated) {
+                    let export = PhysicalInventoryCSVExport(inventory: snapshot, location: location)
+                    return export.rows.isEmpty ? nil : export.csv
+                }.value
+                guard !Task.isCancelled else { return }
+                guard store.isLoaded, store.inventory == snapshot, let csv else {
+                    error = "Available stock changed. Review the current quantities and try again."
+                    return
+                }
+                if share {
+                    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let url = directory.appendingPathComponent(fileName)
+                    do { try Data(csv.utf8).write(to: url, options: .atomic) }
+                    catch { try? FileManager.default.removeItem(at: directory); throw error }
+                    shareURL = url
+                    sharing = true
+                } else {
                     document = CSVDocument(text: csv)
                     exporting = true
                 }

@@ -139,18 +139,23 @@ import Observation
 /// Printer settings also reflect the connection started from Price Tags.
 @MainActor struct LabelPrinterSettingsView: View {
     private let onPrintingCompleted: (() -> Void)?
+    private let inventoryLocation: ShowInventoryLocation?
     @Environment(\.scenePhase) private var scenePhase
     @State private var queue = LabelPrintQueue.shared
     @State private var printer = NiimbotPrinter.shared
 
-    init(onPrintingCompleted: (() -> Void)? = nil) { self.onPrintingCompleted = onPrintingCompleted }
+    init(inventoryLocation: ShowInventoryLocation? = nil, onPrintingCompleted: (() -> Void)? = nil) {
+        self.inventoryLocation = inventoryLocation
+        self.onPrintingCompleted = onPrintingCompleted
+    }
 
     var body: some View {
         Form {
             LabelPrinterConnectionSection(printer: printer)
             Section("Labels") {
-                NavigationLink { LabelPrintQueueView(onPrintingCompleted: onPrintingCompleted) } label: {
-                    LabeledContent("Saved print queue", value: queue.entries.filter { $0.state != .completed }.count.formatted())
+                NavigationLink { LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: onPrintingCompleted) } label: {
+                    LabeledContent("Saved print queue", value: queue.belongsToInventory(inventoryLocation)
+                        ? queue.entries.filter { $0.state != .completed }.count.formatted() : "Other inventory")
                 }.accessibilityIdentifier("labelPrinter.queue")
                 Text("Create labels from Show → Price Tags. Asking prices and label copies are local drafts; printing never changes stock, costs, sales, or budgets.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -172,11 +177,14 @@ import Observation
         }
         .navigationTitle("Label Printer").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { ClearLabelPrintQueueButton(identifier: "labelPrinter.clearQueue", activityScreen: .printerSettings) }
+            ToolbarItem(placement: .topBarTrailing) {
+                ClearLabelPrintQueueButton(identifier: "labelPrinter.clearQueue", activityScreen: .printerSettings,
+                                           inventoryLocation: inventoryLocation)
+            }
         }
         .onAppear { DiagnosticLog.shared.activity(.screen, screen: .printerSettings) }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { queue.stop(using: printer) }
+            if phase != .active && queue.belongsToInventory(inventoryLocation) { queue.stop(using: printer) }
         }
         .onDisappear {
             DiagnosticLog.shared.activity(.exit, screen: .printerSettings)
@@ -440,6 +448,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     let marketQuotes: [UUID: TagMarketQuote]
     let mode: InventoryLabelBatchMode
     private let inventoryStore: ShowBudgetStore
+    private let inventoryLocation: ShowInventoryLocation
     private let rescanBatch: InventoryLabelRescanBatch?
     private let sourceID: ShowInventorySource.ID?
     private let sourceName: String?
@@ -452,6 +461,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     @State private var path: [InventoryLabelStep]
     @State private var search = ""
     @State private var inventoryRescanID: UUID?
+    @State private var stockVersions: [UUID: Int]
     @State private var selectedIDs: Set<UUID>
     @State private var draftState: InventoryLabelFlowDrafts
     @State private var style: InventoryLabelStyle = .priceOnly
@@ -475,12 +485,16 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
 
     init(inventory: [ShowInventoryItem], initialInventoryID: UUID? = nil,
          marketQuotes: [UUID: TagMarketQuote] = [:], mode: InventoryLabelBatchMode = .custom,
-         inventoryStore: ShowBudgetStore = .shared, rescanBatch: InventoryLabelRescanBatch? = nil,
+         inventoryStore: ShowBudgetStore = .shared, inventoryLocation: ShowInventoryLocation = .legacyDefault,
+         rescanBatch: InventoryLabelRescanBatch? = nil,
          sourceID: ShowInventorySource.ID? = nil, sourceName: String? = nil,
          ignoreGameFilter: Bool = false,
          paperPreferences: LabelPaperPreferences = .shared, onPrintingCompleted: (() -> Void)? = nil) {
         let savedGame = InventoryGamePreferences.shared.selectedGame
-        let explicitItem = inventory.first { $0.id == initialInventoryID && $0.quantity > 0 }
+        let live = Dictionary(uniqueKeysWithValues: inventoryStore.availableInventory(forSource: sourceID, location: inventoryLocation)
+            .map { ($0.id, $0) })
+        let eligibleInventory = inventory.compactMap { live[$0.id] }
+        let explicitItem = eligibleInventory.first { $0.id == initialInventoryID && $0.quantity > 0 }
         let game = explicitItem.map {
             InventoryGameFilter.matches($0, game: savedGame) ? savedGame
                 : InventoryGameFilter.canonicalGame($0.card.identity.game)
@@ -489,26 +503,31 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         // An explicit card action stays available even with a different saved filter.
         let scopedInventory: [ShowInventoryItem]
         if let rescanBatch {
-            scopedInventory = inventory.filter { rescanBatch.replacements[$0.id] != nil }
+            scopedInventory = eligibleInventory.filter { rescanBatch.replacements[$0.id] != nil }
         } else if ignoreGameFilter {
-            scopedInventory = inventory
+            scopedInventory = eligibleInventory
         } else {
-            scopedInventory = InventoryGameFilter.filtered(inventory, game: game)
+            scopedInventory = InventoryGameFilter.filtered(eligibleInventory, game: game)
         }
         self.inventory = scopedInventory
         self.marketQuotes = marketQuotes
         self.mode = mode
         self.inventoryStore = inventoryStore
+        self.inventoryLocation = inventoryLocation
         self.rescanBatch = rescanBatch
         self.sourceID = sourceID
         self.sourceName = sourceName
         let quantities = Dictionary(uniqueKeysWithValues: scopedInventory.map { ($0.id, $0.quantity) })
         scopedQuantities = quantities
         let requirements = InventoryLabelBatch.requirements(mode: mode, inventory: scopedInventory,
-            inventoryStore: inventoryStore, sourceID: sourceID, approvals: .shared, queueEntries: LabelPrintQueue.shared.entries)
+            inventoryStore: inventoryStore, sourceID: sourceID, inventoryLocation: inventoryLocation,
+            approvals: .shared, queueEntries: LabelPrintQueue.shared.entries)
         scannedLabels = requirements.scannedLabels
         self.onPrintingCompleted = onPrintingCompleted
-        _inventoryRescanID = State(initialValue: rescanBatch?.id ?? inventoryStore.lastInventoryRescanID)
+        _inventoryRescanID = State(initialValue: rescanBatch?.id ?? inventoryStore.lastInventoryRescanID(in: inventoryLocation))
+        _stockVersions = State(initialValue: Dictionary(uniqueKeysWithValues: scopedInventory.map {
+            ($0.id, inventoryStore.labelStockVersion(for: $0.id, location: inventoryLocation).index)
+        }))
         _paperPreferences = State(initialValue: paperPreferences)
         _paper = State(initialValue: paperPreferences.size)
         _pricePosition = State(initialValue: paperPreferences.pricePosition)
@@ -569,8 +588,10 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private var limitsAutomaticBatch: Bool { mode == .priceChanged || mode == .unprinted }
 
     @ViewBuilder private var selectedSourceSection: some View {
-        if let sourceName {
-            Section {
+        Section {
+            LabeledContent("Inventory", value: inventoryLocation.title)
+                .accessibilityIdentifier("labels.inventoryLocation")
+            if let sourceName {
                 LabeledContent("Source", value: sourceName).accessibilityIdentifier("labels.source")
             }
         }
@@ -582,22 +603,25 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private var labelCount: Int { printableDrafts.reduce(0) { $0 + $1.copies } }
     private var bulkCount: Int { printableDrafts.filter(\.isBulk).reduce(0) { $0 + $1.copies } }
     private var validation: String? {
-        guard inventoryRescanID == inventoryStore.lastInventoryRescanID else {
+        guard inventoryRescanID == inventoryStore.lastInventoryRescanID(in: inventoryLocation) else {
             return "Local stock was rescanned. Reopen Price Tags to select cards from current stock."
         }
         guard !drafts.isEmpty else { return "Select at least one card." }
         guard approvals.isLoaded else { return approvals.error ?? "Reload saved label data before continuing." }
-        if sourceID != nil || limitsAutomaticBatch {
+        do {
             let draftIDs = Set(drafts.map(\.id))
-            let currentInventory = inventoryStore.availableInventory(forSource: sourceID).filter { draftIDs.contains($0.id) }
+            let currentInventory = inventoryStore.availableInventory(forSource: sourceID, location: inventoryLocation)
+                .filter { draftIDs.contains($0.id) }
             let currentItems = Dictionary(uniqueKeysWithValues: currentInventory.map { ($0.id, $0) })
             let capturedItems = Dictionary(uniqueKeysWithValues: inventory.filter { draftIDs.contains($0.id) }.map { ($0.id, $0) })
             let current = InventoryLabelBatch.requirements(mode: mode, inventory: currentInventory,
-                inventoryStore: inventoryStore, sourceID: sourceID, approvals: approvals, queueEntries: queue.entries)
+                inventoryStore: inventoryStore, sourceID: sourceID, inventoryLocation: inventoryLocation,
+                approvals: approvals, queueEntries: queue.entries)
             for draft in drafts {
                 guard inventoryStore.isLoaded, let item = currentItems[draft.id],
                       item.quantity == scopedQuantities[draft.id],
                       item.card.identity == capturedItems[draft.id]?.card.identity,
+                      stockVersions[draft.id] == inventoryStore.labelStockVersion(for: draft.id, location: inventoryLocation).index,
                       draft.copies <= (copyLimits[draft.id] ?? 0) else {
                     return "The available cards or copies changed. Reopen Price Tags to review this batch."
                 }
@@ -617,7 +641,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             }
         }
         if let rescanBatch {
-            let quantities = Dictionary(uniqueKeysWithValues: inventoryStore.inventory.map { ($0.id, $0.quantity) })
+            let quantities = Dictionary(uniqueKeysWithValues: inventoryStore.inventory(in: inventoryLocation).map { ($0.id, $0.quantity) })
             for draft in drafts {
                 guard inventoryStore.isLoaded, let replacement = rescanBatch.replacements[draft.id],
                       draft.tag == replacement.tag, !draft.isBlankPrice,
@@ -675,7 +699,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                         case .configure: configuration
                         case .review: review
                         case .queue:
-                            LabelPrintQueueView(onPrintingCompleted: {
+                            LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: {
                                 if let onPrintingCompleted { onPrintingCompleted() }
                                 else { dismiss() }
                             })
@@ -686,7 +710,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         .sheet(item: $editing) { draft in
             InventoryLabelEditor(draft: draft, paperPreferences: paperPreferences, allowsPriceEdits: rescanBatch == nil,
-                copyLimit: sourceID != nil || limitsAutomaticBatch || rescanBatch != nil ? copyLimits[draft.id] : nil) { updated in
+                copyLimit: copyLimits[draft.id], inventoryLocation: inventoryLocation) { updated in
                 if let index = drafts.firstIndex(where: { $0.id == updated.id }) {
                     var current = updated
                     current.style = style
@@ -830,7 +854,9 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).padding(.vertical, 12).background(.bar)
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { ClearLabelPrintQueueButton(activityScreen: .labelSelection) }
+            ToolbarItem(placement: .topBarLeading) {
+                ClearLabelPrintQueueButton(activityScreen: .labelSelection, inventoryLocation: inventoryLocation)
+            }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("Done") { endEditing() }.fixedSize().frame(minWidth: 64, minHeight: 44)
@@ -957,7 +983,11 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         .accessibilityIdentifier("labels.configuration")
         .navigationTitle("Label Details").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarLeading) { ClearLabelPrintQueueButton(activityScreen: .labelDetails) } }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                ClearLabelPrintQueueButton(activityScreen: .labelDetails, inventoryLocation: inventoryLocation)
+            }
+        }
         .onChange(of: style) { _, value in
             DiagnosticLog.shared.activity(.action, screen: .labelDetails, action: .changeLayout, state: activityState)
             for index in drafts.indices { drafts[index].style = value }
@@ -1104,7 +1134,11 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         .accessibilityIdentifier("labels.review")
         .navigationTitle("Review Labels").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarLeading) { ClearLabelPrintQueueButton(activityScreen: .labelReview) } }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                ClearLabelPrintQueueButton(activityScreen: .labelReview, inventoryLocation: inventoryLocation)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             LabelActionBar {
                 Text("\(labelCount.formatted()) labels · \(paper.title)").font(.caption)
@@ -1192,7 +1226,12 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     }
 
     @ViewBuilder private var savedQueueSection: some View {
-        if !queue.isLoaded || queue.entries.contains(where: { $0.state != .completed }) {
+        if !queue.belongsToInventory(inventoryLocation), queue.entries.contains(where: { $0.state != .completed }) {
+            Section("Printer queue in use") {
+                Text("Finish the other inventory’s saved queue before preparing this batch.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        } else if !queue.isLoaded || queue.entries.contains(where: { $0.state != .completed }) {
             Section("Saved queue needs review") {
                 Text(queue.isLoaded
                      ? "A queue with \(queue.entries.count.formatted()) labels is saved. Review it or explicitly discard it before preparing this batch."
@@ -1272,7 +1311,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         do {
             keepExistingStickerIDs = Set(drafts.filter { keepExistingStickerIDs.contains($0.id) && canKeepExistingSticker(for: $0) }.map(\.id))
             if rescanBatch == nil {
-                let scanOperations = Dictionary(uniqueKeysWithValues: inventoryStore.inventoryTagResults.map {
+                let scanOperations = Dictionary(uniqueKeysWithValues: inventoryStore.inventoryTagResults(in: inventoryLocation).map {
                     ($0.row.inventoryID, $0.operationID)
                 })
                 let requests = try drafts.filter { !$0.isBlankPrice }.map { draft -> TagApprovalRequest in
@@ -1304,7 +1343,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 scopedQuantities[draft.id].map { (draft.id, $0) }
             })
             let ordinary = approvals.ordinaryPrintBases(in: inventoryStore, scopeID: sourceID,
-                scopedQuantities: ordinaryQuantities, mode: mode, queueEntries: queue.entries)
+                scopedQuantities: ordinaryQuantities, mode: mode, queueEntries: queue.entries, location: inventoryLocation)
             for draft in draftsToPrint {
                 let raster: LabelRaster
                 var reused = false
@@ -1326,7 +1365,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                         showScanOperationID: scannedLabels[draft.id]?.result.operationID,
                         showScanStockQuantity: scannedLabels[draft.id]?.stockQuantity,
                         ordinaryPrint: rescanBatch == nil && scannedLabels[draft.id] == nil ? ordinary[draft.id] : nil,
-                        inventorySourceID: sourceID, inventorySourceQuantity: sourceID == nil ? nil : scopedQuantities[draft.id]))
+                        inventorySourceID: sourceID, inventorySourceQuantity: sourceID == nil ? nil : scopedQuantities[draft.id],
+                        inventoryLocation: inventoryLocation, inventoryStockVersion: stockVersions[draft.id]))
                     if reused || copy > 1 { metrics.reusedRaster() }
                 }
             }
@@ -1341,7 +1381,9 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             return false
         }
     }
-    private func stopPrinting() { queue.stop(using: printer) }
+    private func stopPrinting() {
+        if queue.belongsToInventory(inventoryLocation) { queue.stop(using: printer) }
+    }
     private func endEditing() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
@@ -1353,6 +1395,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     let onSave: (InventoryLabelDraft) -> Void
     private let allowsPriceEdits: Bool
     private let maximumCopies: Int
+    private let inventoryLocation: ShowInventoryLocation?
     @Environment(\.dismiss) private var dismiss
     @State private var price: String
     @State private var copies: String
@@ -1365,10 +1408,11 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private enum Field { case price, copies }
 
     init(draft: InventoryLabelDraft, paperPreferences: LabelPaperPreferences,
-         allowsPriceEdits: Bool = true, copyLimit: Int? = nil,
+         allowsPriceEdits: Bool = true, copyLimit: Int? = nil, inventoryLocation: ShowInventoryLocation? = nil,
          onSave: @escaping (InventoryLabelDraft) -> Void) {
         self.draft = draft; self.onSave = onSave
         self.allowsPriceEdits = allowsPriceEdits
+        self.inventoryLocation = inventoryLocation
         maximumCopies = min(copyLimit ?? InventoryLabelDraft.maximumCopies, InventoryLabelDraft.maximumCopies)
         _paperPreferences = State(initialValue: paperPreferences)
         _price = State(initialValue: draft.priceCents.map { String($0 / 100) } ?? draft.askingPriceText)
@@ -1463,7 +1507,10 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                         dismiss()
                     }.accessibilityIdentifier("labels.editor.cancel")
                 }
-                ToolbarItem(placement: .topBarTrailing) { ClearLabelPrintQueueButton(identifier: "labels.editor.clearQueue", activityScreen: .labelEditor) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ClearLabelPrintQueueButton(identifier: "labels.editor.clearQueue", activityScreen: .labelEditor,
+                                               inventoryLocation: inventoryLocation)
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") { focus = nil }.accessibilityIdentifier("labels.editor.keyboardDone")
@@ -1626,12 +1673,14 @@ private struct LabelActionBar<Content: View>: View {
     @State private var previewEntry: LabelQueueEntry?
     @State private var progress = LabelPrintProgressSession()
     @State private var showingPriceTagsAfterPrint = false
+    private let inventoryLocation: ShowInventoryLocation?
     private let onPrintingCompleted: (() -> Void)?
     #if DEBUG
     @State private var fixture: LabelPrintProgressFixture?
     #endif
 
-    init(onPrintingCompleted: (() -> Void)? = nil) {
+    init(inventoryLocation: ShowInventoryLocation? = nil, onPrintingCompleted: (() -> Void)? = nil) {
+        self.inventoryLocation = inventoryLocation
         self.onPrintingCompleted = onPrintingCompleted
         #if DEBUG
         _fixture = State(initialValue: LabelPrintProgressFixture.configured())
@@ -1653,6 +1702,11 @@ private struct LabelActionBar<Content: View>: View {
               queue.entries.allSatisfy({ $0.inventorySourceID == sourceID }) else { return nil }
         return sourceID
     }
+    private var queuedInventoryLocation: ShowInventoryLocation? {
+        guard let location = queue.entries.compactMap(\.stockLocation).first, queue.belongsToInventory(location) else { return nil }
+        return location
+    }
+    private var queueMatchesInventory: Bool { queue.belongsToInventory(inventoryLocation) }
     private func sourceName(for id: ShowInventorySource.ID) -> String {
         InventorySourcePicker.displayNames(stock.availableInventorySources)[id] ?? "Selected Source"
     }
@@ -1676,7 +1730,11 @@ private struct LabelActionBar<Content: View>: View {
 
     var body: some View {
         List {
-            if !queue.isLoaded {
+            if !queueMatchesInventory {
+                ContentUnavailableView("Queue for another inventory", systemImage: "printer",
+                    description: Text("Open that inventory’s Price Tags to review its saved queue."))
+                    .accessibilityIdentifier("labelQueue.otherInventory")
+            } else if !queue.isLoaded {
                 Section("Saved queue unavailable") {
                     Text(queue.error ?? "The saved queue could not be opened.").font(.footnote).foregroundStyle(.orange)
                     Button("Reload Saved Queue") { queue.reload() }.accessibilityIdentifier("labelQueue.reload")
@@ -1730,8 +1788,14 @@ private struct LabelActionBar<Content: View>: View {
         }
         .accessibilityIdentifier("labelQueue.screen")
         .navigationTitle("Label Print Queue").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { ClearLabelPrintQueueButton(identifier: "labelQueue.clearQueue") } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { printControls }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                ClearLabelPrintQueueButton(identifier: "labelQueue.clearQueue", inventoryLocation: inventoryLocation)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if queueMatchesInventory { printControls }
+        }
         .onAppear { DiagnosticLog.shared.activity(.screen, screen: .labelQueue, state: activityState) }
         .onChange(of: activityState) { _, state in
             DiagnosticLog.shared.activity(.state, screen: .labelQueue, state: state)
@@ -1740,7 +1804,8 @@ private struct LabelActionBar<Content: View>: View {
             if !visible { progress.close() }
         }), onDismiss: finishProgressPresentation) { progressScreen }
         .navigationDestination(isPresented: $showingPriceTagsAfterPrint) {
-            PriceTagsView(store: stock, initialSourceID: queuedSourceID, initialSourceName: queuedSourceID.map(sourceName(for:)))
+            PriceTagsView(store: stock, initialSourceID: queuedSourceID, initialSourceName: queuedSourceID.map(sourceName(for:)),
+                          inventoryLocation: queuedInventoryLocation ?? inventoryLocation)
         }
         .sheet(isPresented: $showingRetry) { retryConfirmation }
         .sheet(item: $previewEntry) { entry in
@@ -1751,6 +1816,10 @@ private struct LabelActionBar<Content: View>: View {
                         LabeledContent("Asking price", value: entry.priceText)
                         LabeledContent("Copy", value: entry.copyNumber.formatted())
                         LabeledContent("Status", value: entry.state.title)
+                        if let location = entry.stockLocation {
+                            LabeledContent("Inventory", value: location.title)
+                                .accessibilityIdentifier("labelQueue.preview.inventoryLocation")
+                        }
                         if let sourceID = entry.inventorySourceID {
                             LabeledContent("Source", value: sourceName(for: sourceID))
                                 .accessibilityIdentifier("labelQueue.preview.source")
@@ -1763,7 +1832,10 @@ private struct LabelActionBar<Content: View>: View {
                         state: DiagnosticActivityState(labelCount: 1, previewReady: true)) }
                     .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .labelPreview) }
                     .toolbar {
-                        ToolbarItem(placement: .topBarLeading) { ClearLabelPrintQueueButton(identifier: "labelQueue.preview.clearQueue", activityScreen: .labelPreview) }
+                        ToolbarItem(placement: .topBarLeading) {
+                            ClearLabelPrintQueueButton(identifier: "labelQueue.preview.clearQueue", activityScreen: .labelPreview,
+                                                       inventoryLocation: inventoryLocation)
+                        }
                         ToolbarItem(placement: .topBarTrailing) { Button("Done") { previewEntry = nil } }
                     }
             }
@@ -1783,6 +1855,7 @@ private struct LabelActionBar<Content: View>: View {
             Button("OK", role: .cancel) { actionError = nil }
         } message: { Text(actionError ?? "") }
         .onChange(of: scenePhase) { _, phase in
+            guard queueMatchesInventory else { return }
             if phase != .active {
                 progress.stop(queue: queue, using: printer)
                 queue.stop(using: printer)
@@ -1796,7 +1869,7 @@ private struct LabelActionBar<Content: View>: View {
         }
         .onDisappear {
             DiagnosticLog.shared.activity(.exit, screen: .labelQueue, state: activityState)
-            if !progress.isPresented {
+            if queueMatchesInventory, !progress.isPresented {
                 queue.stop(using: printer)
                 // A preview, retry sheet or progress presentation still belongs
                 // to this print screen; ordinary Back/Close discards unsent work.
@@ -1813,6 +1886,10 @@ private struct LabelActionBar<Content: View>: View {
             if !queue.entries.isEmpty {
                 LabeledContent("Paper", value: paperTitles).accessibilityIdentifier("labelQueue.paper")
                 LabeledContent("Style", value: styleTitles).accessibilityIdentifier("labelQueue.style")
+                if let queuedInventoryLocation {
+                    LabeledContent("Inventory", value: queuedInventoryLocation.title)
+                        .accessibilityIdentifier("labelQueue.inventoryLocation")
+                }
                 if let queuedSourceID {
                     LabeledContent("Source", value: sourceName(for: queuedSourceID))
                         .accessibilityIdentifier("labelQueue.source")
@@ -1846,6 +1923,7 @@ private struct LabelActionBar<Content: View>: View {
     }
 
     private func clearUnprintedQueue() {
+        guard queueMatchesInventory else { return }
         let count = queue.entries.count
         try? queue.clearIfUnprinted()
         if queue.entries.count != count {
@@ -1911,7 +1989,7 @@ private struct LabelActionBar<Content: View>: View {
                     } else {
                         Button("Print Queued Labels") {
                             DiagnosticLog.shared.activity(.action, screen: .labelQueue, action: .printLabels, state: activityState)
-                            guard !printer.isConfiguringPaper, stockIssue == nil else { return }
+                            guard queueMatchesInventory, !printer.isConfiguringPaper, stockIssue == nil else { return }
                             progress.start(queue: queue, using: printSender(), deferUntilPresented: true,
                                 canFinish: { UIApplication.shared.applicationState == .active })
                         }.buttonStyle(.borderedProminent)
@@ -2001,7 +2079,9 @@ private struct LabelActionBar<Content: View>: View {
             }.navigationTitle("Check Before Retrying").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("Cancel") { showingRetry = false } }
-                    ToolbarItem(placement: .topBarTrailing) { ClearLabelPrintQueueButton(identifier: "labelQueue.retry.clearQueue") }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ClearLabelPrintQueueButton(identifier: "labelQueue.retry.clearQueue", inventoryLocation: inventoryLocation)
+                    }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     LabelActionBar {
@@ -2016,6 +2096,7 @@ private struct LabelActionBar<Content: View>: View {
         perform { try queue.retry(ids: selected, acknowledgeUncertain: acknowledged); selected = [] }
     }
     private func perform(_ action: () throws -> Void) {
+        guard queueMatchesInventory else { return }
         do { try action() } catch { actionError = error.localizedDescription }
     }
 }

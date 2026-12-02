@@ -124,7 +124,11 @@ private struct ManualAddFixturePricing: MarketPricing {
 
     var body: some View {
         NavigationStack {
-            ScannerView(session: fixture.session, list: fixture.list, model: fixture.model)
+            if let stock = fixture.reopenedReviewStore {
+                CardListView(list: fixture.list, session: fixture.session, transactionStore: stock)
+            } else {
+                ScannerView(session: fixture.session, list: fixture.list, model: fixture.model)
+            }
         }.modelContainer(fixture.container)
     }
 }
@@ -134,8 +138,42 @@ private struct ManualAddFixturePricing: MarketPricing {
     let list: CardList
     let session: ScanSession
     let model: ScannerViewModel
+    let reopenedReviewStore: ShowBudgetStore?
 
     init() {
+        let prefix = "--scanner-destination-fixture-id="
+        let arguments = ProcessInfo.processInfo.arguments
+        if let argument = arguments.first(where: { $0.hasPrefix(prefix) }),
+           let id = UUID(uuidString: String(argument.dropFirst(prefix.count))) {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ScannerDestinations-" + id.uuidString, isDirectory: true)
+            try! FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let schema = Schema([CardList.self, InventoryCard.self, ScanSession.self])
+            container = try! ModelContainer(for: schema, configurations: [ModelConfiguration(url: directory.appendingPathComponent("list.store"))])
+            let context = container.mainContext
+            if let savedList = try! context.fetch(FetchDescriptor<CardList>()).first,
+               let savedSession = try! context.fetch(FetchDescriptor<ScanSession>()).first(where: { $0.listID == savedList.id }) {
+                list = savedList
+                session = savedSession
+            } else {
+                list = CardList(name: "Scanner destinations")
+                session = ScanSession(listName: list.name)
+                session.listID = list.id
+                session.game = "Pokémon"
+                session.statusRaw = "active"
+                context.insert(list)
+                context.insert(session)
+                try! context.save()
+            }
+            let defaults = UserDefaults(suiteName: "ScannerDestinations-" + id.uuidString)!
+            model = ScannerViewModel(provider: ScannerTopMatchesFixtureProvider(), pricing: ScannerTopMatchesFixturePricing(),
+                                     conditionDefaults: defaults, inventoryLocationDefaults: defaults)
+            model.paused = true
+            reopenedReviewStore = arguments.contains("--scanner-destinations-open-list")
+                ? ShowBudgetStore(url: directory.appendingPathComponent("inventory.json")) : nil
+            return
+        }
+        reopenedReviewStore = nil
         container = try! ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         list = CardList(name: "Scanner recent-card fixture")

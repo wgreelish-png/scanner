@@ -236,6 +236,92 @@ import XCTest
         }
     }
 
+    func testMixedScanDestinationsSurviveRelaunchAndAddToTheirInventories() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["--uitest-scanner-recents", "--scanner-destination-fixture-id=" + UUID().uuidString,
+                               "-scannerDetailsCollapsed", "YES", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
+        app.launch()
+        defer { app.terminate() }
+        let destination = app.buttons["scanner.inventoryLocation"]
+        func choose(_ title: String) {
+            tapFixedControl(destination, in: app)
+            tapMenuItem(title, in: app)
+            XCTAssertTrue(waitForValue(title, of: destination))
+        }
+        func displayed(_ element: XCUIElement) -> String {
+            ([element.label, element.value as? String ?? ""] + element.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
+        }
+        func scan(_ number: Int, into location: String) {
+            let pause = app.buttons["scanner.pause"]
+            XCTAssertTrue(pause.waitForExistence(timeout: 5))
+            if pause.label != "Resume camera" {
+                tapFixedControl(pause, in: app)
+                let paused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Resume camera"), object: pause)
+                XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 5), .completed)
+            }
+            tapFixedControl(pause, in: app)
+            XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+            let reviewLocation = app.descendants(matching: .any).matching(identifier: "scanReview.inventoryLocation").firstMatch
+            XCTAssertTrue(reviewLocation.waitForExistence(timeout: 5))
+            XCTAssertTrue(displayed(reviewLocation).contains(location))
+            let add = app.buttons["scanReview.add.mock:compare:" + String(number)]
+            XCTAssertTrue(UITestInteraction.tap(add, in: app))
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                   object: app.navigationBars["Choose the Card"])
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 8), .completed)
+            XCTAssertTrue(waitForValue(location, of: destination))
+        }
+        choose("Top Loaders")
+        scan(1, into: "Top Loaders")
+        scan(2, into: "Top Loaders")
+        choose("Binder")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(waitForValue("Binder", of: destination))
+        scan(3, into: "Binder")
+        tapFixedControl(app.buttons["scanner.viewList"], in: app)
+        let count = app.staticTexts["list.quantity"]
+        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertEqual(count.label, "3 cards")
+
+        // Reopen the saved SwiftData list using this run's empty Show ledger.
+        app.terminate()
+        app.launchArguments.append("--scanner-destinations-open-list")
+        app.launch()
+        XCTAssertTrue(count.waitForExistence(timeout: 10))
+        XCTAssertEqual(count.label, "3 cards")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.card."))
+        for (set, place) in [("Alpha Set", "Top Loaders"), ("Beta Set", "Top Loaders"), ("Gamma Set", "Binder")] {
+            let row = rows.matching(NSPredicate(format: "label CONTAINS %@", set)).firstMatch
+            XCTAssertTrue(UITestInteraction.reveal(row, in: app))
+            XCTAssertTrue(displayed(row).contains(place), "Expected \(set) in \(place). Received \(displayed(row))")
+        }
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.addOwnedInventory"], in: app))
+        for (location, quantity) in [("topLoaders", "2"), ("binder", "1")] {
+            let subtotal = app.descendants(matching: .any).matching(identifier: "list.addDestination." + location).firstMatch
+            XCTAssertTrue(subtotal.waitForExistence(timeout: 5))
+            XCTAssertTrue(displayed(subtotal).contains(quantity))
+        }
+        XCTAssertFalse(app.descendants(matching: .any)["list.ownedInventoryLocation"].exists)
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.confirmAddOwnedInventory"], in: app))
+        let added = app.staticTexts["list.inventoryAdded"]
+        XCTAssertTrue(added.waitForExistence(timeout: 5))
+        XCTAssertTrue(added.label.contains("3 cards added"))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.recordTransaction"], in: app))
+        let binderChoice = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                            "list.viewInventory.binder", "Binder · 1")).firstMatch
+        XCTAssertTrue(UITestInteraction.tap(binderChoice, in: app))
+        let binder = app.buttons["showInventory.location.binder"], top = app.buttons["showInventory.location.topLoaders"]
+        XCTAssertTrue(binder.waitForExistence(timeout: 5))
+        XCTAssertTrue(binder.isSelected)
+        XCTAssertEqual(binder.value as? String, "1 card")
+        XCTAssertEqual(top.value as? String, "2 cards")
+    }
+
     func testRecentCardsShowNewestFirstAndOpenTheExistingCardEditor() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture()

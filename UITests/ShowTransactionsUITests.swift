@@ -54,6 +54,47 @@ import XCTest
         assertAdditiveScannerOpened(app)
     }
 
+    func testMovingOneCopyFromTopLoadersToBinderPersistsWithoutChangingShowStock() {
+        continueAfterFailure = false
+        let app = launch()
+        defer { app.terminate() }
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        tap(app.buttons["show.inventory"], app: app)
+        let topLoaders = app.buttons["showInventory.location.topLoaders"]
+        let binder = app.buttons["showInventory.location.binder"]
+        tap(topLoaders, app: app)
+        XCTAssertEqual(topLoaders.value as? String, "3 cards")
+        XCTAssertEqual(binder.value as? String, "0 cards")
+        let firstLot = inventory("Stock A", app: app)
+        reveal(firstLot, app: app)
+        let firstID = firstLot.identifier
+        XCTAssertTrue(firstID.hasPrefix("showInventory.item."))
+        tap(app.buttons["showInventory.moveCards"], app: app)
+        tap(app.buttons[firstID], app: app)
+        let quantity = app.textFields["showInventory.move.quantity"]
+        XCTAssertTrue(quantity.waitForExistence(timeout: 5))
+        XCTAssertEqual(quantity.value as? String, "1")
+        tap(app.buttons["showInventory.move.confirm"], app: app)
+        tap(binder, app: app)
+        XCTAssertEqual(binder.value as? String, "1 card")
+        XCTAssertEqual(topLoaders.value as? String, "2 cards")
+        XCTAssertTrue(app.buttons[firstID].waitForExistence(timeout: 5))
+        XCTAssertFalse(inventory("Stock B", app: app).exists)
+
+        app.terminate()
+        app.launch()
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertBalances(available: "$300.00", saved: "$0.00", app: app)
+        tap(app.buttons["show.inventory"], app: app)
+        tap(binder, app: app)
+        XCTAssertEqual(binder.value as? String, "1 card")
+        XCTAssertTrue(app.buttons[firstID].waitForExistence(timeout: 5))
+        tap(topLoaders, app: app)
+        XCTAssertEqual(topLoaders.value as? String, "2 cards")
+        XCTAssertTrue(app.buttons[firstID].waitForExistence(timeout: 5))
+        XCTAssertTrue(inventory("Stock B", app: app).waitForExistence(timeout: 5))
+    }
+
     func testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-working-inventory-export-fixture"])
@@ -63,6 +104,15 @@ import XCTest
         tap(app.buttons["showInventory.game"], app: app)
         tap(app.buttons["Yu-Gi-Oh!"], app: app)
         let stock = app.staticTexts["showInventory.quantity"]
+        assertContains("2 cards available", element: stock)
+
+        tap(app.buttons["showInventory.exportLocation"], app: app)
+        let physicalExport = app.navigationBars["Export Top Loaders"]
+        XCTAssertTrue(physicalExport.waitForExistence(timeout: 5))
+        assertRevealedContains("Top Loaders", identifier: "showExport.physicalInventory", app: app)
+        assertRevealedContains("7", identifier: "showExport.copies", app: app)
+        XCTAssertFalse(app.buttons["showExport.additionsOnly"].exists)
+        XCTAssertTrue(UITestInteraction.tapToolbar(physicalExport.buttons.element(boundBy: 0), in: app))
         assertContains("2 cards available", element: stock)
 
         tap(app.buttons["showInventory.exportTCGTracking"], app: app)
@@ -252,6 +302,47 @@ import XCTest
         XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
     }
 
+    func testChangingShowAddScanLocationKeepsPreviousDraftAndAddsOnlyToBinder() {
+        assertShowScanLocationSwitch(replacing: false)
+    }
+
+    func testChangingRescanLocationKeepsPreviousCountAndReplacesOnlyBinder() {
+        assertShowScanLocationSwitch(replacing: true)
+    }
+
+    private func assertShowScanLocationSwitch(replacing: Bool) {
+        continueAfterFailure = false
+        var arguments = ["--show-inventory-source-price-fixture", "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"]
+        if replacing { arguments.append("--show-inventory-replacement-summary-fixture") }
+        let app = launch(arguments: arguments)
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        tap(app.buttons["showInventory.location.topLoaders"], app: app)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        tap(app.buttons["showInventory.scanMore"], app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
+
+        let destination = app.buttons["scanner.inventoryLocation"]
+        XCTAssertEqual(destination.value as? String, "Top Loaders")
+        tap(destination, app: app)
+        tap(app.buttons["Binder"], app: app)
+        if replacing { tap(app.buttons["Switch to Binder"], app: app) }
+        confirmFixtureScan("Appended Show Card", expectedTotal: "1 cards counted", app: app)
+        XCTAssertEqual(destination.value as? String, "Binder")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+            "scanner.recentCard.", "Staged Show Card")).firstMatch.exists)
+
+        tap(app.buttons[replacing ? "scanner.finishRescan" : "scanner.addToInventory"], app: app)
+        closeFinishedScanSummary(copies: 1, app: app)
+        XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 pending", element: app.buttons["showInventory.pendingList"])
+        tap(app.buttons["showInventory.location.binder"], app: app)
+        XCTAssertTrue(inventory("Appended Show Card", app: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
+    }
+
     private func closeFinishedScanSummary(copies: Int, app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 8), file: file, line: line)
         let total = app.descendants(matching: .any)["priceTags.finishedScanSummary.copies"].firstMatch
@@ -315,7 +406,8 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [optedOut], timeout: 5), .completed)
 
         tap(rescan, app: app)
-        let start = app.buttons["Start Rescan"]
+        let rescanAlert = app.alerts.containing(.staticText, identifier: "Clear and rescan Top Loaders?").firstMatch
+        let start = rescanAlert.buttons["Start Rescan"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         tap(start, app: app)
 
@@ -359,14 +451,15 @@ import XCTest
         returnToShow(app: app)
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         tap(app.buttons["list.addOwnedInventory"], app: app)
-        tap(app.buttons["Add 1 Card to Inventory"], app: app)
-        assertContains("1 card added", element: app.staticTexts["list.inventoryAdded"])
+        tap(app.buttons["list.confirmAddOwnedInventory"], app: app)
+        assertContains("1 card added to Top Loaders", element: app.staticTexts["list.inventoryAdded"])
         assertContains("1 cards", element: app.staticTexts["list.quantity"])
         assertContains("Added to Inventory", element: app.staticTexts["list.outcomeValue"])
         XCTAssertFalse(app.buttons["list.addOwnedInventory"].exists)
         assertContains("View Inventory", element: app.buttons["list.recordTransaction"])
         tap(app.buttons["list.recordTransaction"], app: app)
-        assertContains("7 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 cards available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertTrue(app.buttons["showInventory.location.topLoaders"].isSelected)
         XCTAssertTrue(app.buttons["showInventory.game"].label.contains("All Games") ||
                       (app.buttons["showInventory.game"].value as? String)?.contains("All Games") == true)
         tap(inventory("Trade 5", app: app), app: app)
