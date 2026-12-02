@@ -16,6 +16,17 @@ Closing manual search returns to framing. Each shot still requires a tap on
 **Take Photo**. Photo Scan is available for ordinary lists, Leftover Stock counts,
 and Show Inventory scans.
 
+When you return from a match or manual search, Photo Scan requests the same
+rear camera for the next card. On phones whose primary lens needs more than
+15 cm to focus, it prefers a rear ultra-wide with continuous autofocus if its
+reported focusing distance is substantially shorter. When WebKit hides the
+individual lenses, the scanner reuses the rear camera it can identify.
+On iPhones that report preview frames, **Take Photo** becomes available after
+the new camera starts delivering frames and has had a moment to settle.
+In an exported device log, `photo_lens` on `web.video_playing` records whether
+WebKit reported the preferred physical lens, a previously seen rear camera, a
+different rear camera, or a system choice the app could not identify.
+
 ## Recognition and resource behavior
 
 - One card is requested per captured image. The still-image backend uses the
@@ -52,7 +63,11 @@ and Show Inventory scans.
 3. Capture an empty background or an unreadable card. Verify the no-match state
    and the retake and manual-search routes. Close manual search and verify that
    **Take Photo** is ready.
-4. Repeat capture, retake, manual search, recent-card editing and mode switching.
+4. At your usual scanning distance, keep the card's collector number in view.
+   Compare its sharpness and the framing before the first photo, after accepting
+   a match, after cancelling manual search and after adding a card manually.
+   Move the next card into place and check that its text comes into focus.
+   Repeat capture, retake, recent-card editing and mode switching.
    Verify the database is reused and the next capture is current, without stale
    matches or duplicate saves. Reopen scanning and confirm the mode is remembered.
 5. Background during framing and during processing, then return. Verify camera

@@ -61,6 +61,7 @@ struct TCGBridgeEnvelope: Decodable {
     var frameWindowMS: Double?
     var deliveredFPS: Double?
     var captureMode: String?
+    var photoLens: String?
 }
 
 enum ScannerCaptureMode: String, CaseIterable, Sendable {
@@ -89,6 +90,43 @@ enum ScannerPhotoCommandPolicy {
     }
 }
 
+/// WebKit owns the capture session. Its media-device labels can identify the
+/// same physical camera after the website has camera permission.
+enum ScannerPhotoCameraPreference {
+    enum Focus { case fixed, auto, continuous }
+
+    struct Lens {
+        let label: String
+        let focus: Focus
+        let minimumFocusDistanceMM: Int
+    }
+
+    static func preferredLabel() -> String? {
+        preferredLabel(wide: rearLens(.builtInWideAngleCamera), ultraWide: rearLens(.builtInUltraWideCamera))
+    }
+
+    static func preferredLabel(wide: Lens?, ultraWide: Lens?) -> String? {
+        guard let wide else { return nil }
+        // Keep the primary lens unless the ultra-wide can focus at card distance
+        // and reaches at least 25% closer. An unknown distance is reported as -1.
+        if wide.minimumFocusDistanceMM > 150, let ultraWide, ultraWide.focus == .continuous,
+           !ultraWide.label.isEmpty, (1...150).contains(ultraWide.minimumFocusDistanceMM),
+           Double(ultraWide.minimumFocusDistanceMM) <= Double(wide.minimumFocusDistanceMM) * 0.75 {
+            return ultraWide.label
+        }
+        return wide.focus != .fixed && !wide.label.isEmpty ? wide.label : nil
+    }
+
+    private static func rearLens(_ type: AVCaptureDevice.DeviceType) -> Lens? {
+        guard let device = AVCaptureDevice.default(type, for: .video, position: .back) else { return nil }
+        let focus: Focus
+        if device.isFocusModeSupported(.continuousAutoFocus) { focus = .continuous }
+        else if device.isFocusModeSupported(.autoFocus) { focus = .auto }
+        else { focus = .fixed }
+        return Lens(label: device.localizedName, focus: focus, minimumFocusDistanceMM: device.minimumFocusDistance)
+    }
+}
+
 enum ScannerTextRecognitionPolicy {
     static func allows(enabled: Bool, busy: Bool, mode: ScannerCaptureMode, photoState: PhotoScanState,
                        active: Bool, foreground: Bool, manual: Bool, cooling: Bool,
@@ -114,6 +152,10 @@ struct ScannerDiagnosticRecord {
             return Self(event: "web.camera_delivery", fields: cameraDeliveryFields(message), sampleEvery: 0)
         }
         var fields: [String: String] = [:]
+        if event == "video_playing", message.captureMode == "photo", let lens = message.photoLens,
+           DiagnosticCameraDeliveryFields.accepts("photo_lens", lens, event: "web.video_playing") {
+            fields["photo_lens"] = lens
+        }
         if event == "camera_workload" {
             for (key, value, allowed) in [
                 ("resource_mode", message.resourceMode, ["normal", "reduced", "cooling"]),
@@ -1119,23 +1161,26 @@ enum ScannerResourceMode: String, Equatable {
         DiagnosticLog.shared.record("web.page_loaded")
         guard let url = Bundle.main.url(forResource: "TCGTrackingBridge", withExtension: "js"),
               let source = try? String(contentsOf: url, encoding: .utf8),
-              let gameKey = TCGGameRegistry.scannerKey(for: game),
-              let data = try? JSONSerialization.data(withJSONObject: ["nonce": nonce, "game": gameKey, "autoStart": true, "cacheToken": LocalScannerServer.shared.cacheToken,
-                  "steadyCardBorder": UserDefaults.standard.object(forKey: "steadyCardBorder") as? Bool ?? true,
-                  "manualSearchSuspended": manualSearchSuspended, "resourceMode": resourceMode.rawValue, "foreground": resourceForeground,
-                  "captureMode": captureMode.rawValue,
-                  "priceTagCaptureEnabled": installedPriceTagCapture,
-                  "diagnosticsEnabled": installedDeliveryDiagnostics,
-                  "photoReviewState": photoReviewConfiguration]),
-              let config = String(data: data, encoding: .utf8) else {
+              let gameKey = TCGGameRegistry.scannerKey(for: game) else {
             documentFailed = true
             photoDocumentFailed()
             DiagnosticLog.shared.record("web.resource_missing")
             status = "Scanner adapter resource or game configuration is missing."; return
         }
-        webView.evaluateJavaScript(source + "\nwindow.CardShowBridge.install(" + config + "); null;") { [weak self] _, error in
+        var config: [String: Any] = [
+            "nonce": nonce, "game": gameKey, "autoStart": true, "cacheToken": LocalScannerServer.shared.cacheToken,
+            "steadyCardBorder": UserDefaults.standard.object(forKey: "steadyCardBorder") as? Bool ?? true,
+            "manualSearchSuspended": manualSearchSuspended, "resourceMode": resourceMode.rawValue, "foreground": resourceForeground,
+            "captureMode": captureMode.rawValue, "priceTagCaptureEnabled": installedPriceTagCapture,
+            "diagnosticsEnabled": installedDeliveryDiagnostics, "photoReviewState": photoReviewConfiguration
+        ]
+        if let label = ScannerPhotoCameraPreference.preferredLabel() { config["preferredPhotoCameraLabel"] = label }
+        // Keep localized camera names in structured arguments. Installation
+        // returns immediately while the bridge continues asynchronous startup.
+        webView.callAsyncJavaScript(source + "\nwindow.CardShowBridge.install(configuration); return null;",
+            arguments: ["configuration": config], in: nil, in: .page) { [weak self] result in
             guard let self, self.active, self.nonce == requestNonce else { return }
-            if let error {
+            if case let .failure(error) = result {
                 self.documentFailed = true; self.photoDocumentFailed(); DiagnosticLog.shared.failure("web.injection_failed", error)
                 self.status = "Could not initialize bundled scanner modules. Retry Live Scanner."
             } else {

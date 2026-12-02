@@ -1148,6 +1148,37 @@ import SwiftUI
         XCTAssertEqual(try Data(contentsOf: current), saved, "Opting out prevents even sanitized workload records")
     }
 
+    func testPhotoLensDiagnosticsAreCategoricalAndScopedToPhotoPlayback() throws {
+        let categories = ["native_preferred", "previous_rear", "different_rear", "system_selected"]
+        for value in categories {
+            let message = try envelope(["event": "video_playing", "captureMode": "photo", "photoLens": value,
+                "elapsedMS": 12, "deviceId": "PRIVATE_ID", "label": "PRIVATE_CAMERA"])
+            let record = try XCTUnwrap(ScannerDiagnosticRecord.validated(message))
+            XCTAssertEqual(record.fields, ["elapsed_ms": "12", "photo_lens": value])
+        }
+        for (event, mode, value) in [("video_playing", "live", "native_preferred"),
+                                     ("video_playing", "", "native_preferred"),
+                                     ("camera_acquired", "photo", "previous_rear"),
+                                     ("video_playing", "photo", "PRIVATE_CAMERA")] {
+            let message = try envelope(["event": event, "captureMode": mode, "photoLens": value, "elapsedMS": 12])
+            XCTAssertEqual(try XCTUnwrap(ScannerDiagnosticRecord.validated(message)).fields, ["elapsed_ms": "12"])
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "PhotoLensDiagnostics." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = DiagnosticLog(directory: directory, defaults: defaults)
+        log.record("web.video_playing", ["photo_lens": "native_preferred", "device_id": "PRIVATE_ID"])
+        log.record("web.video_playing", ["photo_lens": "PRIVATE_CAMERA"])
+        log.record("web.camera_acquired", ["photo_lens": "native_preferred"])
+        let text = try String(contentsOf: directory.appendingPathComponent("current.jsonl"), encoding: .utf8)
+        let fields = try diagnosticRows(text).map { $0["fields"] as? [String: String] }
+        XCTAssertEqual(fields, [["photo_lens": "native_preferred"], [:], [:]])
+        XCTAssertFalse(text.contains("PRIVATE_"))
+    }
+
     func testCameraDeliveryKeepsObservedVideoFramesSeparateFromRequestedAndTrackRates() throws {
         let record = try XCTUnwrap(ScannerDiagnosticRecord.validated(envelope([
             "event": "camera_delivery", "deliveryState": "measured", "captureMode": "photo",

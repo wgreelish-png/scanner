@@ -137,6 +137,39 @@
     let photoFramingRequested = captureMode === 'photo' && !['ready', 'noMatch', 'failed'].includes(config.photoReviewState);
     let photoGeneration = 0, photoOperation = null, photoState = 'off', imageCandidates = null;
     let cameraGeneration = 0, cameraModules = null;
+    // Native identifies the physical autofocus rear camera in the device's own
+    // language. Device IDs are WebKit-origin scoped and stay in this install.
+    const preferredPhotoLabel = typeof config.preferredPhotoCameraLabel === 'string' ? config.preferredPhotoCameraLabel : '';
+    let preferredPhotoDevice = null, checkedPhotoDevices = false, lastRearDevice = null, provisionalCamera = null;
+    let cancelDeviceLookup = null;
+    const videoTrack = camera => camera?.getVideoTracks?.()[0] ?? camera?.getTracks?.()[0];
+    const cameraSettings = track => {
+      try { return track?.getSettings?.() || {}; } catch (_) { return {}; }
+    };
+    const rememberPhotoCamera = camera => {
+      const settings = cameraSettings(videoTrack(camera));
+      if (settings.facingMode === 'environment' && typeof settings.deviceId === 'string' && settings.deviceId) lastRearDevice = settings.deviceId;
+    };
+    const discoverPhotoDevice = async () => {
+      if (!preferredPhotoLabel || typeof navigator.mediaDevices?.enumerateDevices !== 'function') return null;
+      // Device discovery is optional. A suspended/slow WebKit callback must
+      // never keep a pending camera start or a provisional capture alive.
+      cancelDeviceLookup?.();
+      let timer, cancel;
+      const timeout = new Promise(resolve => { cancel = () => resolve(null); timer = setTimeout(cancel, 350); });
+      cancelDeviceLookup = cancel;
+      try {
+        const devices = await Promise.race([navigator.mediaDevices.enumerateDevices(), timeout]);
+        if (!Array.isArray(devices)) return null;
+        const matches = devices.filter(device => device.kind === 'videoinput' && device.label === preferredPhotoLabel);
+        return matches.length === 1 && typeof matches[0].deviceId === 'string' && matches[0].deviceId ? matches[0].deviceId : null;
+      } catch (_) { return null; }
+      finally { clearTimeout(timer); if (cancelDeviceLookup === cancel) cancelDeviceLookup = null; }
+    };
+    const isPreferredPhotoDevice = (camera, id) => {
+      const track = videoTrack(camera), settings = cameraSettings(track);
+      return settings.facingMode !== 'user' && (settings.deviceId ? settings.deviceId === id : track?.label === preferredPhotoLabel);
+    };
     let textCapture = null, textPhotoGeneration = null;
 
     const validResourceMode = value => ['normal', 'reduced', 'cooling'].includes(value);
@@ -186,6 +219,7 @@
     // cannot be cancelled; stream/owner fences prevent a retired completion from
     // changing a replacement stream or announcing a stale setting as applied.
     let cameraWorkload = null, pendingCameraWorkload = null, cameraWorkloadOwner = null, appliedCameraTarget = null;
+    let focusPreview = null, focusRevision = 0, skippedFocusRevision = 0, liveFocusRequested = false;
     // A native sheet pauses recognition, not the camera visible behind it.
     // Keep its preview responsive while retaining the reduced-power policy.
     const previewFPS = () => resourceMode === 'reduced' ? 10 : 30;
@@ -206,7 +240,9 @@
         while (cameraWorkloadOwner === owner && pendingCameraWorkload) {
           const request = pendingCameraWorkload; pendingCameraWorkload = null;
           if (!currentWorkload(request)) continue;
-          if (appliedCameraTarget?.stream === request.stream && appliedCameraTarget.track === request.track && appliedCameraTarget.fps === request.fps) {
+          const focus = request.focus && request.focus !== skippedFocusRevision;
+          if (appliedCameraTarget?.stream === request.stream && appliedCameraTarget.track === request.track && appliedCameraTarget.fps === request.fps &&
+              (!focus || appliedCameraTarget.focus === request.focus)) {
             diagnostic('camera_workload', workloadFields(request, 'applied')); continue;
           }
           if (typeof request.track?.applyConstraints !== 'function') {
@@ -216,9 +252,20 @@
             // A rejected change leaves its effective state uncertain. A later
             // request must not reuse a successful target from before that try.
             appliedCameraTarget = null;
-            await request.track.applyConstraints({ frameRate: { ideal: request.fps, max: request.fps } });
+            const constraints = { frameRate: { ideal: request.fps, max: request.fps } };
+            if (focus) {
+              // applyConstraints replaces the track's constraints. Keep the FPS
+              // policy on focus changes and allow an optional focus mode to fail.
+              try { await request.track.applyConstraints({ ...constraints, advanced: [{ focusMode: 'continuous' }] }); }
+              catch (_) {
+                if (cameraWorkloadOwner !== owner || stream !== request.stream || request.track.readyState === 'ended') continue;
+                skippedFocusRevision = request.focus;
+                if (!currentWorkload(request)) continue;
+                await request.track.applyConstraints(constraints);
+              }
+            } else await request.track.applyConstraints(constraints);
             if (cameraWorkloadOwner === owner && running && stream === request.stream && request.track.readyState !== 'ended') {
-              appliedCameraTarget = { stream: request.stream, track: request.track, fps: request.fps };
+              appliedCameraTarget = { stream: request.stream, track: request.track, fps: request.fps, focus: request.focus };
             }
             if (currentWorkload(request)) diagnostic('camera_workload', workloadFields(request, 'applied'));
           } catch (_) {
@@ -234,10 +281,22 @@
         : manualSearchSuspended ? 'manual' : held ? 'review' : manualPromptPending ? 'prompt' : 'live';
       const fps = state === 'stopped' ? 0 : previewFPS();
       const processing = !!stopLoop && recognitionEligible();
-      const key = [resourceMode, state, fps, processing].join('|');
+      if (state === 'live' && ['manual', 'review', 'prompt'].includes(cameraWorkload?.state)) liveFocusRequested = true;
+      const track = videoTrack(stream) ?? null;
+      const focusVisible = state === 'live' && deliveryPlaybackStream === stream &&
+        (captureMode === 'photo' ? photoFramingRequested : liveFocusRequested);
+      if (!focusVisible) focusPreview = null;
+      else if (focusPreview?.track !== track || focusPreview.mode !== captureMode) {
+        focusPreview = { track, mode: captureMode, revision: 0 };
+        try {
+          const modes = track?.getCapabilities?.().focusMode;
+          if (Array.isArray(modes) && modes.includes('continuous')) focusPreview.revision = ++focusRevision;
+        } catch (_) { /* Optional on WebKit; retain the device's default autofocus. */ }
+      }
+      const focus = focusPreview?.revision || 0;
+      const key = [resourceMode, state, fps, processing, focus].join('|');
       if (cameraWorkload?.stream === stream && cameraWorkload.key === key) return;
-      const track = stream?.getVideoTracks?.()[0] ?? stream?.getTracks?.()[0] ?? null;
-      const request = { stream, track, mode: resourceMode, state, fps, processing, key };
+      const request = { stream, track, mode: resourceMode, state, fps, processing, focus, key };
       cameraWorkload = request; pendingCameraWorkload = fps > 0 ? request : null;
       diagnostic('camera_workload', workloadFields(request, fps > 0 ? 'pending' : 'inactive'));
       if (fps > 0) void drainCameraWorkload();
@@ -346,6 +405,44 @@
     frame.append(video, canvas, still); root.append(frame, button, hint); document.body.append(root);
     const clearStill = () => { still.hidden = true; still.style.display = 'none'; still.width = still.height = 1; };
 
+    // play() can resolve before WebKit presents the new lens's first frames.
+    // Let its autofocus start tracking without running recognition on the preview.
+    let cancelPreviewWait = null;
+    const waitForPhotoPreview = captured => {
+      const hasPicture = () => video.srcObject === captured && video.readyState >= 2 &&
+        video.videoWidth > 0 && video.videoHeight > 0;
+      const supportsFrames = typeof video.requestVideoFrameCallback === 'function';
+      if (!supportsFrames && hasPicture()) return Promise.resolve(true);
+      const settleMS = 200, started = clock(), initialTime = video.currentTime;
+      return new Promise(resolve => {
+        let frameID, deadline, frames = 0;
+        const finish = ready => {
+          if (cancelPreviewWait !== cancel) return;
+          cancelPreviewWait = null;
+          clearTimeout(deadline);
+          if (frameID !== undefined) {
+            try { video.cancelVideoFrameCallback?.(frameID); } catch (_) { /* Already retired by WebKit. */ }
+          }
+          resolve(ready);
+        };
+        const cancel = () => finish(false);
+        const requestFrame = () => {
+          try { frameID = video.requestVideoFrameCallback(onFrame); } catch (_) { /* Fall back to the playhead check. */ }
+        };
+        const onFrame = () => {
+          if (cancelPreviewWait !== cancel) return;
+          frames++;
+          if (frames >= 2 && clock() - started >= settleMS && hasPicture()) finish(true);
+          else requestFrame();
+        };
+        cancelPreviewWait = cancel;
+        // An advancing playhead also supports WebKit versions that expose the
+        // callback but omit notifications. A frozen stream goes through Retry.
+        deadline = setTimeout(() => finish(hasPicture() && (video.currentTime - initialTime) * 1000 >= settleMS), 1200);
+        if (supportsFrames) requestFrame();
+      });
+    };
+
     // Video delivery is separate from requested camera settings and recognition.
     // This observer only retains counters/timestamps: no pixels, image copies or
     // per-frame bridge messages. Aggregate windows and stop flushes do not overlap.
@@ -439,7 +536,9 @@
 
     const report = value => { value = cooling() ? coolingMessage : value; hint.hidden = config.autoStart === true || !!stream; hint.textContent = text(value); post({ kind: 'status', message: text(value) }); };
     const stopCamera = (preserveReview = false) => {
+      cancelDeviceLookup?.();
       cameraGeneration++;
+      cancelPreviewWait?.();
       cancelTextCapture();
       stopDelivery();
       deliveryPlaybackStream = null;
@@ -448,6 +547,7 @@
       clearManualAttempt(); manualPromptPending = promptPending; removalAbsentSince = null;
       if (!preserveReview) { heldRef = removalRef = null; heldScan = null; }
       stopRecognition(); stream?.getTracks().forEach(t => t.stop()); stream = null;
+      provisionalCamera?.getTracks().forEach(t => t.stop()); provisionalCamera = null;
       // A hung browser operation on a stopped track cannot block its replacement.
       cameraWorkloadOwner = null; pendingCameraWorkload = null; appliedCameraTarget = null;
       video.srcObject = null; overlay?.destroy?.(); overlay = null; latestScan = null; updateCameraWorkload();
@@ -489,6 +589,7 @@
     };
     resumeAfterManualSearch = async expectedNonce => {
       if (!running || startupFailed || (expectedNonce !== undefined && expectedNonce !== config.nonce)) return false;
+      if (manualSearchSuspended && captureMode === 'live') liveFocusRequested = true;
       manualSearchSuspended = false;
       if (cooling()) { thermalResumePending = true; report(coolingMessage); if (captureMode === 'photo') emitPhotoState('cooling'); return true; }
       if (captureMode === 'photo' && !photoFramingRequested) { emitPhotoState(photoRestState); return true; }
@@ -660,12 +761,35 @@
       emitPhotoState(cooling() ? 'cooling' : 'ready');
       return true;
     };
+    const selectPhotoDeviceOnMountedPreview = async mounted => {
+      const generation = photoGeneration;
+      const id = preferredPhotoLabel && !checkedPhotoDevices ? await discoverPhotoDevice() : preferredPhotoDevice;
+      if (generation !== photoGeneration || !eligible() || stream !== mounted || captureMode !== 'photo' || !photoFramingRequested) return;
+      preferredPhotoDevice = id; checkedPhotoDevices = true;
+      const settings = cameraSettings(videoTrack(mounted));
+      const differentRear = lastRearDevice && (settings.facingMode === 'user' || (settings.deviceId && settings.deviceId !== lastRearDevice));
+      if (id ? !isPreferredPhotoDevice(mounted, id) : differentRear) {
+        stopCamera(); await button.onclick({ warmPhoto: true });
+      } else {
+        rememberPhotoCamera(mounted); updateCameraWorkload(); clearStill(); emitPhotoState('framing');
+      }
+    };
     setCaptureMode = (mode, expectedNonce) => {
       if (!running || expectedNonce !== config.nonce || !['live', 'photo'].includes(mode)) return false;
       if (mode === captureMode) return true;
       cancelPhoto(); clearStill(); stopRecognition(); backend?.reset?.();
       captureMode = mode; photoFramingRequested = mode === 'photo';
+      if (mode === 'live') { cancelDeviceLookup?.(); cancelPreviewWait?.(); }
       held = false; heldRef = removalRef = null; awaitingRemoval = false; pending = null; clearManualAttempt(); post({ kind: 'hide' });
+      // Retire a pending generic Live acquisition before Photo selects its lens.
+      if (mode === 'photo' && (preferredPhotoLabel || lastRearDevice)) {
+        if (starting) stopCamera();
+        else if (stream && eligible()) {
+          emitPhotoState('off'); void selectPhotoDeviceOnMountedPreview(stream); return true;
+        }
+      } else if (mode === 'photo' && stream && !starting && eligible()) {
+        rememberPhotoCamera(stream);
+      }
       if (mode === 'photo') emitPhotoState(cooling() ? 'cooling' : stream && !starting ? 'framing' : 'off');
       else emitPhotoState('off');
       if (eligible() && !starting) {
@@ -748,21 +872,67 @@
         acquisitionGeneration = cameraGeneration;
         const currentCamera = () => acquisitionGeneration === cameraGeneration && eligible() && (captureMode !== 'photo' || photoFramingRequested);
         const acquisitionFPS = previewFPS();
-        const cameraOptions = { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: acquisitionFPS, max: acquisitionFPS } } };
-        let captured;
-        try { captured = await navigator.mediaDevices.getUserMedia(cameraOptions); }
-        catch (error) {
-          // Older camera implementations may reject a maximum frame rate. Only
-          // that constraint may relax; permission/device failures still fail.
-          if (error?.name !== 'OverconstrainedError' || error.constraint !== 'frameRate') throw error;
+        const acquire = async (deviceID, exact) => {
+          const constraints = { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 },
+            frameRate: { ideal: acquisitionFPS, max: acquisitionFPS } };
+          if (deviceID) constraints.deviceId = exact ? { exact: deviceID } : { ideal: deviceID };
+          while (currentCamera()) {
+            try {
+              const acquired = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...constraints } });
+              if (!currentCamera()) { acquired.getTracks().forEach(t => t.stop()); return null; }
+              if (constraints.deviceId?.exact) {
+                const settings = cameraSettings(videoTrack(acquired));
+                if (settings.facingMode === 'user') {
+                  acquired.getTracks().forEach(t => t.stop());
+                  delete constraints.deviceId; preferredPhotoDevice = null; continue;
+                }
+                if (settings.deviceId && settings.deviceId !== constraints.deviceId.exact) preferredPhotoDevice = null;
+              }
+              return acquired;
+            } catch (error) {
+              if (!currentCamera()) return null;
+              if (error?.name === 'OverconstrainedError' && error.constraint === 'frameRate' && constraints.frameRate.max) {
+                constraints.frameRate = { ideal: acquisitionFPS };
+              } else if (constraints.deviceId && (error?.name === 'NotFoundError' ||
+                         (error?.name === 'OverconstrainedError' && error.constraint === 'deviceId'))) {
+                // A remembered camera can disappear. Relax this hint once;
+                // permission and hardware failures still use normal recovery.
+                delete constraints.deviceId; preferredPhotoDevice = lastRearDevice = null; checkedPhotoDevices = false;
+              } else throw error;
+            }
+          }
+          return null;
+        };
+        const choosePhotoDevice = captureMode === 'photo' && preferredPhotoLabel && !checkedPhotoDevices;
+        if (choosePhotoDevice) {
+          const id = await discoverPhotoDevice();
           if (!currentCamera()) return;
-          captured = await navigator.mediaDevices.getUserMedia({ ...cameraOptions,
-            video: { ...cameraOptions.video, frameRate: { ideal: acquisitionFPS } } });
+          preferredPhotoDevice = id; checkedPhotoDevices = !!id;
+        }
+        const previousRearDevice = lastRearDevice;
+        const photoDevice = captureMode === 'photo' ? (preferredPhotoDevice || previousRearDevice) : null;
+        const lookupAfterGrant = choosePhotoDevice && !preferredPhotoDevice;
+        let captured = await acquire(photoDevice, !!preferredPhotoDevice);
+        if (!captured) return;
+        if (!currentCamera()) { captured.getTracks().forEach(t => t.stop()); return; }
+        // Before the initial grant, WebKit may conceal all camera names. Keep
+        // the authorized provisional track stoppable during the second lookup.
+        if (captureMode === 'photo' && lookupAfterGrant) {
+          provisionalCamera = captured;
+          const id = await discoverPhotoDevice();
+          if (provisionalCamera !== captured) return;
+          if (!currentCamera()) { provisionalCamera = null; captured.getTracks().forEach(t => t.stop()); return; }
+          provisionalCamera = null; preferredPhotoDevice = id; checkedPhotoDevices = true;
+          if (captureMode === 'photo' && id && !isPreferredPhotoDevice(captured, id)) {
+            captured.getTracks().forEach(t => t.stop());
+            captured = await acquire(id, true);
+            if (!captured) return;
+          }
         }
         if (!currentCamera()) { captured.getTracks().forEach(t => t.stop()); return; }
         diagnostic('camera_acquired', { elapsedMS: clock() - began });
         stage = 'video'; began = clock();
-        stream = captured; updateCameraWorkload();
+        stream = captured;
         for (const track of stream.getTracks()) track.addEventListener?.('ended', () => {
           if (stream !== captured) return;
           diagnostic('camera_interrupted'); recover();
@@ -772,9 +942,27 @@
           if (stream === captured) stopCamera(cooling());
           return;
         }
-        diagnostic('video_playing', { elapsedMS: clock() - began });
+        const playback = { elapsedMS: clock() - began };
+        if (captureMode === 'photo') {
+          const settings = cameraSettings(videoTrack(captured));
+          const hasRearID = settings.facingMode === 'environment' && typeof settings.deviceId === 'string' && !!settings.deviceId;
+          playback.captureMode = 'photo';
+          playback.photoLens = 'system_selected';
+          if (preferredPhotoDevice && isPreferredPhotoDevice(captured, preferredPhotoDevice)) playback.photoLens = 'native_preferred';
+          else if (previousRearDevice && settings.deviceId === previousRearDevice && settings.facingMode !== 'user') playback.photoLens = 'previous_rear';
+          else if (previousRearDevice && hasRearID) playback.photoLens = 'different_rear';
+        }
+        diagnostic('video_playing', playback);
         deliveryPlaybackStream = captured;
+        updateCameraWorkload();
         startDelivery(captured);
+        if (captureMode === 'photo') {
+          clearStill();
+          const ready = await waitForPhotoPreview(captured);
+          if (!currentCamera() || stream !== captured) return;
+          if (!ready && captureMode === 'photo') throw new Error('No fresh camera preview. Retry Scanner.');
+        }
+        if (captureMode === 'photo') rememberPhotoCamera(captured);
         stage = 'scan';
         overlay = overlays.createOverlay(canvas, { fit: 'cover' });
         // The camera outlines a detection; only the candidate sheet names a card.
@@ -927,7 +1115,12 @@
         diagnostic('startup_failed', { stage, errorKind: errorKind(error), elapsedMS: clock() - began });
         stopCamera(); backend?.dispose(); backend = null;
         if (captureMode === 'photo') emitPhotoState('failed');
-        report(`Scanner unavailable: ${text(error?.message) || 'Check your connection and camera permission.'}`);
+        // Browser camera errors can include device IDs and localized labels.
+        const reason = stage === 'camera' || stage === 'video'
+          ? (error?.name === 'NotAllowedError' || /permission denied/i.test(text(error?.message))
+            ? 'Camera permission denied. Allow camera access and retry.' : 'Check camera access and try again.')
+          : text(error?.message) || 'Check your connection and camera permission.';
+        report(`Scanner unavailable: ${reason}`);
         button.hidden = false; button.textContent = 'Retry Scanner';
       } finally {
         starting = false; button.disabled = false;

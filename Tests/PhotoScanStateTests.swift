@@ -2,6 +2,36 @@ import XCTest
 @testable import CardShowScanner
 
 final class PhotoScanStateTests: XCTestCase {
+    func testPhotoLensPreferenceUsesMacroOnlyWhenItCanFocusMateriallyCloserThanThePrimaryLens() {
+        typealias Camera = ScannerPhotoCameraPreference
+        let wideLabel = "Appareil photo « Grand-angle »"
+        let ultraLabel = "極超広角"
+        func lens(_ name: String, _ distance: Int, _ focus: Camera.Focus = .continuous) -> Camera.Lens {
+            Camera.Lens(label: name, focus: focus, minimumFocusDistanceMM: distance)
+        }
+        let cases: [(String, Camera.Lens?, Camera.Lens?, String?)] = [
+            ("camera unavailable", nil, nil, nil),
+            ("regular wide only", lens(wideLabel, 100), nil, wideLabel),
+            ("wide focuses at card distance", lens(wideLabel, 150), lens(ultraLabel, 20), wideLabel),
+            ("unknown wide distance", lens(wideLabel, -1), lens(ultraLabel, 20), wideLabel),
+            ("unknown ultra-wide distance", lens(wideLabel, 220), lens(ultraLabel, -1), wideLabel),
+            ("zero reported distance", lens(wideLabel, 220), lens(ultraLabel, 0), wideLabel),
+            ("fixed-focus ultra-wide", lens(wideLabel, 210), lens(ultraLabel, 20, .fixed), wideLabel),
+            ("single-focus ultra-wide", lens(wideLabel, 210), lens(ultraLabel, 20, .auto), wideLabel),
+            ("both too far away", lens(wideLabel, 300), lens(ultraLabel, 180), wideLabel),
+            ("nearly equal distances", lens(wideLabel, 155), lens(ultraLabel, 145), wideLabel),
+            ("long-focus wide and macro", lens(wideLabel, 220), lens(ultraLabel, 20), ultraLabel),
+            ("qualified macro boundary", lens(wideLabel, 200), lens(ultraLabel, 150), ultraLabel),
+            ("wide single autofocus", lens(wideLabel, -1, .auto), nil, wideLabel),
+            ("only fixed-focus cameras", lens(wideLabel, -1, .fixed), lens(ultraLabel, -1, .fixed), nil),
+            ("empty WebKit hint", lens("", 100), nil, nil),
+            ("unmatchable macro", lens(wideLabel, 210), lens("", 20), wideLabel)
+        ]
+        for (scenario, wide, ultraWide, expected) in cases {
+            XCTAssertEqual(Camera.preferredLabel(wide: wide, ultraWide: ultraWide), expected, scenario)
+        }
+    }
+
     private func wire(_ state: Any, kind: String = "photoState") throws -> TCGBridgeEnvelope {
         try JSONDecoder().decode(TCGBridgeEnvelope.self, from: JSONSerialization.data(withJSONObject: [
             "nonce": "photo-test", "kind": kind, "photoState": state,
