@@ -10,11 +10,12 @@ function deferred() {
   return { promise, resolve, reject };
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
-  cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, scanPhoto, createPhotoBitmap, videoSize,
+  cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices,
+  scanPhoto, createPhotoBitmap, videoSize,
   videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
-  const packOptions = [], cameraTracks = [], cameraConstraintCalls = [], photoCalls = [], bitmaps = [], photoDraws = [];
+  const packOptions = [], cameraTracks = [], cameraRequestOptions = [], cameraConstraintCalls = [], photoCalls = [], bitmaps = [], photoDraws = [];
   const timers = new Map(), frames = new Map(), videoFrames = new Map(); let scheduleID = 0;
   let captureOptions, scannerOptions, scannerStarts = 0, activeLoops = 0, cameraRequests = 0, stopped = 0, disposed = 0, packSets = 0, now = 0;
   const element = tag => {
@@ -23,6 +24,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
       videoWidth: videoSize?.[0] ?? 1920, videoHeight: videoSize?.[1] ?? 1080,
       getContext() { return { drawImage(...args) { photoDraws.push({ args, tracksLive: cameraTracks.some(track => track.readyState === 'live') }); } }; } };
     if (tag === 'canvas' && canvasJPEG) e.toDataURL = canvasJPEG;
+    if (tag === 'video') Object.assign(e, { readyState: 2, HAVE_CURRENT_DATA: 2, currentTime: 0 });
     if (tag === 'video' && videoFrameCallbacks) {
       e.requestVideoFrameCallback = fn => { const id = ++scheduleID; videoFrames.set(id, fn); return id; };
       e.cancelVideoFrameCallback = id => videoFrames.delete(id);
@@ -68,18 +70,22 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     setTimeout(fn, delay) { const id = ++scheduleID; timers.set(id, { fn, delay }); return id; }, clearTimeout(id) { timers.delete(id); },
     requestAnimationFrame(fn) { const id = ++scheduleID; frames.set(id, fn); return id; }, cancelAnimationFrame(id) { frames.delete(id); },
     navigator: { mediaDevices: { async getUserMedia(options) {
-      cameraRequests++; if (denyCamera) throw new Error("Camera permission denied"); captureOptions = options; await acquireCamera?.(options);
+      cameraRequests++; cameraRequestOptions.push(clean(options));
+      if (denyCamera) throw Object.assign(new Error('Camera permission denied'), { name: 'NotAllowedError' });
+      captureOptions = options; await acquireCamera?.(options);
       const track = { kind: 'video', readyState: 'live', fps: options.video.frameRate?.ideal ?? 30,
+        requestedDeviceId: options.video.deviceId?.exact ?? options.video.deviceId?.ideal,
         stop() { this.readyState = 'ended'; stopped++; }, addEventListener(name, fn) { trackEvents.set(name, fn); },
         getSettings() { return cameraSettings ? cameraSettings(this) : { frameRate: this.fps }; } };
+      if (cameraCapabilities) track.getCapabilities = () => cameraCapabilities(track);
       if (cameraConstraintsSupported || applyCameraConstraints) track.applyConstraints = async constraints => {
         cameraConstraintCalls.push({ track, constraints: clean(constraints) });
         await applyCameraConstraints?.(constraints, track);
-        if (track.readyState !== 'ended') track.fps = constraints.frameRate.ideal;
+        if (track.readyState !== 'ended' && Number.isFinite(constraints.frameRate?.ideal)) track.fps = constraints.frameRate.ideal;
       };
       cameraTracks.push(track);
       return { getTracks: () => [track], getVideoTracks: () => [track] };
-    } } },
+    }, ...(cameraDevices ? { enumerateDevices: async () => cameraDevices(cameraTracks) } : {}) } },
     window: { addEventListener(name, fn) { windowEvents.set(name, fn); }, removeEventListener(name) { windowEvents.delete(name); }, webkit: { messageHandlers: { scanResult: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } } }
   };
   const context = vm.createContext(sandbox);
@@ -96,7 +102,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     videoFrames,
     emitVideoFrame(metadata) { const pending = [...videoFrames.values()]; videoFrames.clear(); for (const fn of pending) fn(now, metadata); },
     get overlayDestroyed() { return overlayDestroyed; }, advance(ms) { now += ms; },
-    packOptions, cameraTracks, cameraConstraintCalls, photoCalls, bitmaps, photoDraws, get activeLoops() { return activeLoops; }, get scannerOptions() { return scannerOptions; }, get scannerStarts() { return scannerStarts; }, get cameraRequests() { return cameraRequests; }, get captureOptions() { return captureOptions; }, get stopped() { return stopped; }, get disposed() { return disposed; }, get packSets() { return packSets; } };
+    packOptions, cameraTracks, cameraRequestOptions, cameraConstraintCalls, photoCalls, bitmaps, photoDraws, get activeLoops() { return activeLoops; }, get scannerOptions() { return scannerOptions; }, get scannerStarts() { return scannerStarts; }, get cameraRequests() { return cameraRequests; }, get captureOptions() { return captureOptions; }, get stopped() { return stopped; }, get disposed() { return disposed; }, get packSets() { return packSets; } };
 }
 const tuple = (id = 123, variants = [{ id: 10, label: 'Normal', nm: 1.25, primary: true }, { id: 11, label: 'Holofoil', nm: 2.5 }]) =>
   [`p:${id}`, `Sample ${id}`, '1/10', 'DEMO', 'Demo Set', '', 'https://cdn.tcgtracking.com/test.jpg', variants];
@@ -268,7 +274,7 @@ test('diagnostics report startup stages, sampled timings and safe camera errors'
   const denied = harness({ denyCamera: true }); await denied.bridge.install({ nonce: 'n', game: 'tcgp:3' });
   await denied.elements.find(e => e.tag === 'button').onclick();
   const failure = denied.messages.find(m => m.kind === 'diagnostic' && m.event === 'startup_failed');
-  assert.equal(failure.stage, 'camera'); assert.equal(failure.errorKind, 'Error');
+  assert.equal(failure.stage, 'camera'); assert.equal(failure.errorKind, 'NotAllowedError');
   assert.equal('message' in failure, false);
   settle(h, { ref: tuple(), confidence: 96, accepted: true });
   assert.ok(h.messages.some(m => m.kind === 'scan' && m.candidates[0].name === 'Sample 123'));
@@ -955,6 +961,329 @@ test('cooling recovery preserves an unresolved manual-search prompt until its ex
 
 const cameraWorkloads = h => h.messages.filter(message => message.event === 'camera_workload');
 const finishCameraWork = () => new Promise(resolve => setImmediate(resolve));
+const focusRequests = h => h.cameraConstraintCalls.filter(({ constraints }) =>
+  constraints.advanced?.some(option => option.focusMode === 'continuous'));
+const lensHistory = h => h.messages.filter(message => message.event === 'video_playing').map(message => message.photoLens);
+
+test('photo capture prefers one exact native rear lens label and keeps that lens on retake', async () => {
+  const nativeLabel = 'Caméra arrière principale';
+  const deviceId = 'physical-rear-trusted';
+  const h = harness({ cameraDevices: () => [
+    { kind: 'videoinput', deviceId: 'rear-virtual', label: 'Caméra arrière' },
+    { kind: 'videoinput', deviceId: 'rear-wider', label: nativeLabel + ' large' },
+    { kind: 'audioinput', deviceId: 'microphone', label: nativeLabel },
+    { kind: 'videoinput', deviceId, label: nativeLabel }
+  ], cameraSettings: track => ({ frameRate: track.fps, deviceId: track.requestedDeviceId, facingMode: 'environment' }) });
+  const nonce = 'preferred-lens';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', preferredPhotoCameraLabel: nativeLabel });
+  assert.equal(h.cameraRequests, 1);
+  assert.deepEqual(h.cameraRequestOptions[0].video.deviceId, { exact: deviceId });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(h.cameraRequests, 2);
+  assert.deepEqual(h.cameraRequestOptions[1].video.deviceId, { exact: deviceId });
+  assert.deepEqual(lensHistory(h), ['native_preferred', 'native_preferred']);
+  assert.ok(!JSON.stringify(h.messages).includes(nativeLabel));
+  assert.ok(!JSON.stringify(h.messages).includes(deviceId));
+  h.bridge.stop();
+});
+
+test('ambiguous native photo lens labels fall back to rear capture and affinity to the playing track', async () => {
+  const nativeLabel = 'Caméra arrière principale';
+  const h = harness({ cameraDevices: () => [
+    { kind: 'videoinput', deviceId: 'candidate-1', label: nativeLabel },
+    { kind: 'videoinput', deviceId: 'candidate-2', label: nativeLabel }
+  ], cameraSettings: track => ({ frameRate: track.fps, deviceId: 'observed-rear', facingMode: 'environment' }) });
+  const nonce = 'ambiguous-lens';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', preferredPhotoCameraLabel: nativeLabel });
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(h.cameraRequestOptions[0].video.deviceId, undefined);
+  assert.deepEqual(h.cameraRequestOptions[0].video.facingMode, { ideal: 'environment' });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(h.cameraRequests, 2);
+  assert.deepEqual(h.cameraRequestOptions[1].video.deviceId, { ideal: 'observed-rear' });
+  assert.deepEqual(lensHistory(h), ['system_selected', 'previous_rear']);
+  h.bridge.stop();
+});
+
+test('a named photo camera reported as front-facing is stopped before a generic rear preview opens', async () => {
+  const nativeLabel = 'Caméra arrière principale';
+  const wrongID = 'misreported-front', rearID = 'available-rear';
+  const h = harness({
+    cameraDevices: () => [{ kind: 'videoinput', deviceId: wrongID, label: nativeLabel }],
+    cameraSettings: track => track.requestedDeviceId === wrongID
+      ? { frameRate: track.fps, deviceId: wrongID, facingMode: 'user' }
+      : { frameRate: track.fps, deviceId: rearID, facingMode: 'environment' }
+  });
+  const nonce = 'incorrect-named-lens';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', preferredPhotoCameraLabel: nativeLabel });
+  assert.deepEqual(h.cameraRequestOptions.map(request => request.video.deviceId), [{ exact: wrongID }, undefined]);
+  assert.equal(h.cameraTracks[0].readyState, 'ended');
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.deepEqual(h.cameraRequestOptions[2].video.deviceId, { ideal: rearID });
+  h.bridge.stop();
+});
+
+test('a lens revealed by permission replaces the generic camera before photo framing', async () => {
+  const nativeLabel = 'Caméra arrière principale', deviceId = 'wide-back-after-permission';
+  for (const captureMode of ['photo', 'live']) {
+    const h = harness({ cameraDevices: tracks => [
+      { kind: 'videoinput', deviceId: tracks.length ? deviceId : '', label: tracks.length ? nativeLabel : '' }
+    ], cameraSettings: track => ({ frameRate: track.fps, deviceId: track.requestedDeviceId ?? 'generic-back', facingMode: 'environment' }) });
+    const nonce = 'first-photo-lens';
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode, preferredPhotoCameraLabel: nativeLabel });
+    if (captureMode === 'live') {
+      assert.equal(h.cameraRequests, 1);
+      assert.equal(h.activeLoops, 1);
+      assert.equal(h.bridge.setCaptureMode('photo', nonce), true);
+      await waitForCameraReady(h, 2);
+    }
+    assert.equal(h.cameraRequests, 2);
+    assert.equal(h.cameraRequestOptions[0].video.deviceId, undefined);
+    assert.deepEqual(h.cameraRequestOptions[1].video.deviceId, { exact: deviceId });
+    assert.equal(h.cameraTracks[0].readyState, 'ended');
+    assert.equal(h.cameraTracks[1].readyState, 'live');
+    assert.equal(h.activeLoops, 0);
+    assert.equal(photoStates(h).filter(state => state === 'framing').length, 1);
+    assert.equal(photoStates(h).at(-1), 'framing');
+    h.bridge.stop();
+  }
+});
+
+test('a generic live restart cannot replace the saved photo lens affinity', async () => {
+  const photoRear = 'observed-photo-rear', liveRear = 'other-live-rear';
+  let acquisitions = 0;
+  const h = harness({
+    acquireCamera() { acquisitions++; },
+    cameraSettings: track => ({ frameRate: track.fps, facingMode: 'environment',
+      deviceId: track.requestedDeviceId ?? (acquisitions === 1 ? photoRear : liveRear) })
+  });
+  const nonce = 'photo-affinity-mode';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  assert.equal(h.bridge.setCaptureMode('live', nonce), true);
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(h.activeLoops, 1);
+  h.bridge.setResourceMode('normal', nonce, false);
+  h.bridge.setResourceMode('normal', nonce, true);
+  await waitForCameraReady(h, 2);
+  assert.equal(h.cameraRequestOptions[1].video.deviceId, undefined);
+
+  assert.equal(h.bridge.setCaptureMode('photo', nonce), true);
+  await waitForCameraReady(h, 3);
+  assert.deepEqual(h.cameraRequestOptions[2].video.deviceId, { ideal: photoRear });
+  assert.equal(h.cameraTracks[1].readyState, 'ended');
+  assert.equal(h.activeLoops, 0);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.deepEqual(lensHistory(h), ['system_selected', undefined, 'previous_rear']);
+  h.bridge.stop();
+});
+
+test('backgrounding stops the provisional camera while its private lens list is still pending', { timeout: 5000 }, async () => {
+  const lookupEntered = deferred(), releaseLookup = deferred();
+  const nativeLabel = 'Caméra arrière principale', deviceId = 'approved-physical-lens';
+  const matched = [{ kind: 'videoinput', label: nativeLabel, deviceId }];
+  let lookups = 0;
+  const h = harness({ cameraDevices() {
+    if (++lookups === 1) return [];
+    if (lookups === 2) { lookupEntered.resolve(); return releaseLookup.promise; }
+    return matched;
+  }, cameraSettings: track => ({ frameRate: track.fps, deviceId: track.requestedDeviceId, facingMode: 'environment' }) });
+  const nonce = 'pending-lens-lookup';
+  const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', preferredPhotoCameraLabel: nativeLabel });
+  await lookupEntered.promise;
+  assert.equal(h.cameraTracks[0].readyState, 'live');
+  assert.ok(!photoStates(h).includes('framing'));
+  h.bridge.setResourceMode('normal', nonce, false);
+  assert.equal(h.cameraTracks[0].readyState, 'ended');
+  await startup;
+  assert.equal(h.cameraRequests, 1, 'The inactive camera does not wait for its old enumeration');
+  assert.ok(!photoStates(h).includes('framing'));
+
+  h.bridge.setResourceMode('normal', nonce, true);
+  await waitForCameraReady(h, 1); await finishCameraWork();
+  assert.equal(h.cameraRequests, 2);
+  assert.deepEqual(h.cameraRequestOptions[1].video.deviceId, { exact: deviceId });
+  assert.equal(photoStates(h).at(-1), 'framing');
+  releaseLookup.resolve(matched); await finishCameraWork();
+  assert.equal(h.cameraRequests, 2, 'A late enumeration cannot replace the current camera');
+  h.bridge.stop();
+});
+
+test('photo preview focuses after playing and reopens the same rear lens across matches and manual search', { timeout: 5000 }, async () => {
+  const playing = deferred(), finishFirstPlayback = deferred();
+  let plays = 0;
+  const rearID = 'private-rear-lens';
+  const h = harness({ cameraConstraintsSupported: true,
+    cameraSettings: track => ({ frameRate: track.fps, facingMode: 'environment', deviceId: rearID }),
+    cameraCapabilities: () => ({ focusMode: ['continuous', 'single-shot'] }),
+    playVideo() { if (++plays === 1) { playing.resolve(); return finishFirstPlayback.promise; } }
+  });
+  const nonce = 'photo-focus';
+  const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', resourceMode: 'reduced' });
+  await playing.promise;
+  assert.equal(h.cameraRequestOptions[0].video.deviceId, undefined);
+  assert.equal(focusRequests(h).length, 0, 'Focus constraints wait for video playback');
+  finishFirstPlayback.resolve(); await startup; await finishCameraWork();
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.deepEqual(focusRequests(h).map(({ track }) => track), [h.cameraTracks[0]]);
+  assert.deepEqual(focusRequests(h)[0].constraints.frameRate, { ideal: 10, max: 10 });
+
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  assert.equal(h.cameraTracks[0].readyState, 'ended');
+  assert.equal(h.bridge.suspendForManualSearch(nonce), true);
+  assert.equal(await h.bridge.resumeAfterManualSearch(nonce), true);
+  assert.equal(h.cameraRequests, 1, 'Manual search cannot restart capture behind a reviewed photo');
+
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  await finishCameraWork();
+  assert.equal(h.cameraRequests, 2);
+  assert.equal(h.bridge.suspendForManualSearch(nonce), true);
+  assert.equal(h.cameraTracks[1].readyState, 'ended');
+  assert.equal(await h.bridge.resumeAfterManualSearch(nonce), true);
+  await finishCameraWork();
+  assert.equal(h.cameraRequests, 3);
+  for (const request of h.cameraRequestOptions.slice(1)) {
+    assert.deepEqual(request.video.deviceId, { ideal: rearID });
+    assert.deepEqual(request.video.facingMode, { ideal: 'environment' });
+    assert.deepEqual(request.video.frameRate, { ideal: 10, max: 10 });
+    assert.equal(request.audio, false);
+  }
+  assert.deepEqual(focusRequests(h).map(({ track }) => track), h.cameraTracks);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.deepEqual(lensHistory(h), ['system_selected', 'previous_rear', 'previous_rear']);
+  assert.equal(h.scannerStarts, 0);
+  assert.equal(h.packOptions.length, 1);
+  assert.ok(!JSON.stringify(h.messages).includes(rearID), 'The private camera identifier stays in the bridge');
+  h.bridge.stop();
+});
+
+test('live review and manual search reapply focus only when recognition can resume', async () => {
+  const h = harness({ cameraConstraintsSupported: true, cameraCapabilities: () => ({ focusMode: ['continuous'] }) });
+  const nonce = 'live-focus';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true });
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 0, 'The initial live camera keeps its existing settings');
+  assert.deepEqual(lensHistory(h), [undefined]);
+
+  settle(h, { ref: tuple(), accepted: true, confidence: 96 });
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 0, 'Showing the matched card does not refocus');
+  h.bridge.releaseReview(); h.bridge.releaseReview();
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 1, 'Only the real return requests autofocus');
+
+  h.bridge.suspendForManualSearch(nonce);
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 1);
+  await h.bridge.resumeAfterManualSearch(nonce);
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 2);
+
+  await waitOnCard(h);
+  assert.equal(manualSuggestions(h).length, 1);
+  assert.equal(focusRequests(h).length, 2);
+  h.bridge.resumeAfterManualSearchPrompt();
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 3);
+  assert.equal(h.cameraRequests, 1, 'Live review and manual entry reuse the streaming camera');
+  assert.ok(focusRequests(h).every(({ track }) => track === h.cameraTracks[0]));
+  h.bridge.stop();
+});
+
+test('optional autofocus rejection leaves photo framing, capped FPS and capture available', async () => {
+  const h = harness({ cameraCapabilities: () => ({ focusMode: ['continuous'] }),
+    applyCameraConstraints(constraints) {
+      if (constraints.advanced?.length) throw Object.assign(new Error('Focus not supported'), {
+        name: 'OverconstrainedError', constraint: 'focusMode'
+      });
+    }
+  });
+  const nonce = 'focus-fallback';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', resourceMode: 'reduced' });
+  await finishCameraWork();
+  assert.equal(focusRequests(h).length, 1, 'Unsupported focus does not enter a retry loop');
+  assert.ok(h.cameraConstraintCalls.some(({ constraints }) => !constraints.advanced && constraints.frameRate?.max === 10));
+  assert.equal(h.cameraTracks[0].fps, 10);
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.photoCalls.length, 1);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  assert.equal(h.messages.some(message => message.event === 'startup_failed'), false);
+  h.bridge.stop();
+});
+
+test('a missing remembered rear lens retries with generic rear capture while permission failures stay terminal', async () => {
+  const lensID = 'private-prior-rear-id', lensLabel = 'Private Native Camera Label';
+  const replacementID = 'private-new-rear-id';
+  for (const failure of [
+    { name: 'NotFoundError', retries: true },
+    { name: 'OverconstrainedError', constraint: 'deviceId', retries: true },
+    { name: 'NotAllowedError', retries: false }
+  ]) {
+    let attempts = 0;
+    const h = harness({ cameraSettings: track => ({ frameRate: track.fps, facingMode: 'environment',
+      deviceId: attempts === 1 ? lensID : replacementID }),
+      acquireCamera() {
+        if (++attempts === 2) throw Object.assign(new Error(`Camera unavailable: ${lensLabel} ${lensID}`), failure);
+      }
+    });
+    const nonce = 'lens-fallback';
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', resourceMode: 'reduced' });
+    assert.equal(await h.bridge.capturePhoto(nonce), true);
+    assert.equal(await h.bridge.retakePhoto(nonce), true);
+    assert.deepEqual(h.cameraRequestOptions[1].video.deviceId, { ideal: lensID });
+    assert.equal(h.cameraRequests, failure.retries ? 3 : 2, failure.name);
+    if (failure.retries) {
+      const fallback = h.cameraRequestOptions[2];
+      assert.equal(fallback.video.deviceId, undefined);
+      assert.deepEqual(fallback.video.facingMode, { ideal: 'environment' });
+      assert.deepEqual(fallback.video.frameRate, { ideal: 10, max: 10 });
+      assert.equal(fallback.audio, false);
+      assert.equal(photoStates(h).at(-1), 'framing');
+      assert.deepEqual(lensHistory(h), ['system_selected', 'different_rear']);
+    } else assert.equal(photoStates(h).at(-1), 'failed');
+    const messages = JSON.stringify(h.messages);
+    assert.ok([lensLabel, lensID, replacementID].every(value => !messages.includes(value)),
+      'Raw browser errors cannot expose the private lens in status or diagnostics');
+    h.bridge.stop();
+  }
+});
+
+test('backgrounding retires an outstanding autofocus change and the fresh photo preview can focus', { timeout: 5000 }, async () => {
+  const focusEntered = deferred(), releaseFocus = deferred();
+  let focusCount = 0;
+  const h = harness({ cameraCapabilities: () => ({ focusMode: ['continuous'] }),
+    async applyCameraConstraints(constraints) {
+      if (constraints.advanced?.length && ++focusCount === 1) { focusEntered.resolve(); await releaseFocus.promise; }
+    }
+  });
+  const nonce = 'background-focus';
+  const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  await focusEntered.promise;
+  await waitForCameraReady(h, 1);
+  h.bridge.setResourceMode('normal', nonce, false);
+  assert.equal(h.cameraTracks[0].readyState, 'ended');
+  assert.equal(await h.bridge.capturePhoto(nonce), false);
+  assert.equal(h.photoCalls.length, 0);
+  h.bridge.setResourceMode('reduced', nonce, true);
+  await waitForCameraReady(h, 2); await finishCameraWork();
+  assert.deepEqual(focusRequests(h).map(({ track }) => track), h.cameraTracks);
+  assert.equal(h.cameraTracks[1].fps, 10);
+  const workloadMessages = cameraWorkloads(h).length;
+  releaseFocus.resolve(); await startup; await finishCameraWork();
+  assert.equal(cameraWorkloads(h).length, workloadMessages, 'Retired focus must not publish camera state for the new preview');
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.photoCalls.length, 1);
+  h.bridge.stop();
+});
 
 test('camera acquisition bounds actual frame-rate requests without changing resolution or normal recognition scheduling', async () => {
   for (const [mode, fps] of [['normal', 30], ['reduced', 10]]) {
@@ -1208,6 +1537,14 @@ test('cooling or terminal stop during unsupported camera acquisition cannot trig
 
 const photoStates = h => h.messages.filter(message => message.kind === 'photoState').map(message => message.photoState);
 
+async function waitForPhotoPlayback(h, count = 1) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (h.messages.filter(message => message.event === 'video_playing').length >= count) return;
+    await finishCameraWork();
+  }
+  assert.fail(`Photo playback ${count} did not start`);
+}
+
 test('price tag capture is opt-in and crops only the frame that settles live review', async () => {
   const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
   const nonce = 'price-tag-live';
@@ -1283,6 +1620,146 @@ test('photo mode scans one bounded frozen frame with camera stopped and retains 
   assert.equal(h.messages.filter(message => message.kind === 'scan').length, 2);
   assert.ok(h.messages.filter(message => message.kind === 'hide').length >= 2, 'Every explicit photo begins a fresh recognition episode');
   h.bridge.stop();
+});
+
+test('photo shutter waits for two fresh frames and the playback settling interval on every preview', async t => {
+  const h = harness({ videoFrameCallbacks: true });
+  t.after(() => h.bridge.stop());
+  const nonce = 'fresh-photo-frames';
+  const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', diagnosticsEnabled: false });
+  await waitForPhotoPlayback(h);
+  assert.notEqual(photoStates(h).at(-1), 'framing');
+  assert.equal(await h.bridge.capturePhoto(nonce), false);
+
+  h.advance(240);
+  h.emitVideoFrame({ presentedFrames: 1, mediaTime: 0.24 });
+  assert.notEqual(photoStates(h).at(-1), 'framing', 'Elapsed time and a single frame cannot enable the shutter');
+  assert.equal(await h.bridge.capturePhoto(nonce), false);
+  assert.equal(h.photoDraws.length, 0);
+  h.advance(35);
+  h.emitVideoFrame({ presentedFrames: 2, mediaTime: 0.275 });
+  await startup;
+  await finishCameraWork();
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+
+  const retake = h.bridge.retakePhoto(nonce);
+  await waitForPhotoPlayback(h, 2);
+  h.advance(30);
+  h.emitVideoFrame({ presentedFrames: 1, mediaTime: 0.03 });
+  h.advance(35);
+  h.emitVideoFrame({ presentedFrames: 2, mediaTime: 0.065 });
+  assert.notEqual(photoStates(h).at(-1), 'framing', 'Two frames immediately after replay still need time to settle');
+  assert.equal(await h.bridge.capturePhoto(nonce), false);
+  h.advance(175);
+  h.emitVideoFrame({ presentedFrames: 3, mediaTime: 0.24 });
+  assert.equal(await retake, true);
+  await finishCameraWork();
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.photoCalls.length, 2);
+});
+
+test('stopping, backgrounding, manual search and switching to Live retire pending photo shutter frames', async t => {
+  for (const action of ['stop', 'background', 'manual', 'live']) {
+    const h = harness({ videoFrameCallbacks: true });
+    t.after(() => h.bridge.stop());
+    const nonce = `retired-photo-frames-${action}`;
+    const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', diagnosticsEnabled: false });
+    await waitForPhotoPlayback(h);
+    h.advance(30);
+    h.emitVideoFrame({ presentedFrames: 1, mediaTime: 0.03 });
+    const staleFrame = [...h.videoFrames.values()][0];
+    const staleTimers = [...h.timers.values()];
+    assert.equal(typeof staleFrame, 'function');
+    if (action === 'stop') h.bridge.stop();
+    if (action === 'background') {
+      h.document.hidden = true;
+      h.events.get('visibilitychange')();
+    }
+    if (action === 'manual') assert.equal(h.bridge.suspendForManualSearch(nonce), true);
+    if (action === 'live') assert.equal(h.bridge.setCaptureMode('live', nonce), true);
+    await startup;
+    assert.equal(h.cameraTracks[0].readyState, action === 'live' ? 'live' : 'ended');
+    assert.equal(h.videoFrames.size, 0);
+    assert.equal(h.timers.size, 0);
+    h.advance(3000);
+    staleFrame(3000, { presentedFrames: 100, mediaTime: 3 });
+    for (const timer of staleTimers) timer.fn();
+    await finishCameraWork();
+    assert.notEqual(photoStates(h).at(-1), 'framing');
+    assert.equal(await h.bridge.capturePhoto(nonce), false);
+    assert.equal(h.photoCalls.length, 0);
+
+    if (action === 'live') assert.equal(h.activeLoops, 1);
+    if (action === 'stop' || action === 'live') continue;
+    let resume;
+    if (action === 'background') {
+      h.document.hidden = false;
+      h.events.get('visibilitychange')();
+    } else {
+      resume = h.bridge.resumeAfterManualSearch(nonce);
+    }
+    await waitForPhotoPlayback(h, 2);
+    h.advance(240);
+    staleFrame(3300, { presentedFrames: 200, mediaTime: 3.3 });
+    h.emitVideoFrame({ presentedFrames: 1, mediaTime: 0.24 });
+    assert.equal(await h.bridge.capturePhoto(nonce), false, 'An ended stream cannot lend a frame to its replacement');
+    h.advance(35);
+    h.emitVideoFrame({ presentedFrames: 2, mediaTime: 0.275 });
+    await resume;
+    await finishCameraWork();
+    assert.equal(photoStates(h).at(-1), 'framing');
+    assert.equal(await h.bridge.capturePhoto(nonce), true);
+    assert.equal(h.packOptions.length, 1);
+  }
+});
+
+test('stalled photo frame callbacks require proof that the video itself advanced', async t => {
+  for (const playing of [false, true]) {
+    const h = harness({ videoFrameCallbacks: true });
+    t.after(() => h.bridge.stop());
+    const nonce = `stalled-photo-${playing}`;
+    const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', diagnosticsEnabled: false });
+    await waitForPhotoPlayback(h);
+    const video = h.elements.find(element => element.tag === 'video');
+    assert.equal(await h.bridge.capturePhoto(nonce), false);
+    if (playing) video.currentTime = 0.8;
+    h.advance(2000);
+    h.flushTimers();
+    await finishCameraWork();
+    assert.equal(photoStates(h).at(-1), playing ? 'framing' : 'failed');
+    assert.equal(await h.bridge.capturePhoto(nonce), playing);
+    h.bridge.stop();
+    await startup;
+    assert.equal(h.videoFrames.size, 0);
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test('photo preview without frame callbacks permits capture only after playback has current pixels', async t => {
+  for (const readyState of [1, 2]) {
+    const played = deferred(), release = deferred();
+    const h = harness({ playVideo: () => { played.resolve(); return release.promise; } });
+    t.after(() => h.bridge.stop());
+    const nonce = `legacy-photo-playback-${readyState}`;
+    const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', diagnosticsEnabled: false });
+    await played.promise;
+    assert.equal(await h.bridge.capturePhoto(nonce), false);
+    h.elements.find(element => element.tag === 'video').readyState = readyState;
+    release.resolve();
+    await waitForPhotoPlayback(h);
+    if (readyState === 1) {
+      assert.notEqual(photoStates(h).at(-1), 'framing', 'Playback with metadata alone has no pixels to copy');
+      h.advance(1200);
+      h.flushTimers();
+    }
+    await startup;
+    assert.equal(photoStates(h).at(-1), readyState === 2 ? 'framing' : 'failed');
+    assert.equal(h.videoFrames.size, 0);
+    assert.equal(h.timers.size, 0);
+    assert.equal(await h.bridge.capturePhoto(nonce), readyState === 2);
+  }
 });
 
 test('photo review handoff starts one warm camera while dismissal repeats the request', async () => {
@@ -1555,11 +2032,15 @@ test('unsupported or unavailable delivery counters keep camera-on timing without
 
 test('photo framing delivery stops at capture and a stale callback cannot add camera-off dwell or enter a later stream', async () => {
   const h = harness({ videoFrameCallbacks: true });
-  await h.bridge.install({ nonce: 'photo-delivery', game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
-  h.advance(500); h.emitVideoFrame({ presentedFrames: 1 });
-  h.advance(2000); h.emitVideoFrame({ presentedFrames: 61 });
+  const startup = h.bridge.install({ nonce: 'photo-delivery', game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  await waitForPhotoPlayback(h);
+  h.advance(500); h.emitVideoFrame({ presentedFrames: 1, mediaTime: 0.5 });
+  h.advance(2000); h.emitVideoFrame({ presentedFrames: 61, mediaTime: 2.5 });
+  await startup;
+  await finishCameraWork();
+  assert.equal(photoStates(h).at(-1), 'framing');
   const stale = [...h.videoFrames.values()][0];
-  await h.bridge.capturePhoto('photo-delivery');
+  assert.equal(await h.bridge.capturePhoto('photo-delivery'), true);
   const first = deliveryEvents(h).at(-1);
   assert.equal(first.captureMode, 'photo'); assert.equal(first.cameraOnMS, 2500);
   assert.equal(first.deliveredFrames, 60); assert.equal(first.frameWindowMS, 2000);
@@ -1567,9 +2048,13 @@ test('photo framing delivery stops at capture and a stale callback cannot add ca
   const events = deliveryEvents(h).length;
   h.advance(30000); stale(0, { presentedFrames: 999999 });
   assert.equal(deliveryEvents(h).length, events); assert.equal(h.videoFrames.size, 0);
-  await h.bridge.retakePhoto('photo-delivery');
-  h.advance(500); h.emitVideoFrame({ presentedFrames: 1001 });
-  h.advance(1000); h.emitVideoFrame({ presentedFrames: 1031 });
+  const retake = h.bridge.retakePhoto('photo-delivery');
+  await waitForPhotoPlayback(h, 2);
+  h.advance(500); h.emitVideoFrame({ presentedFrames: 1001, mediaTime: 0.5 });
+  h.advance(1000); h.emitVideoFrame({ presentedFrames: 1031, mediaTime: 1.5 });
+  assert.equal(await retake, true);
+  await finishCameraWork();
+  assert.equal(photoStates(h).at(-1), 'framing');
   h.bridge.stop();
   assert.equal(deliveryEvents(h).at(-1).deliveredFrames, 30);
   assert.equal(deliveryEvents(h).at(-1).cameraOnMS, 1500);
@@ -1644,16 +2129,25 @@ test('delivery diagnostic opt-out cancels observers without a final log and re-e
 
 test('re-enabling delivery diagnostics while photo capture is off never opens the camera or records its idle dwell', async () => {
   const h = harness({ videoFrameCallbacks: true });
-  await h.bridge.install({ nonce: 'photo-optout', game: 'tcgp:3', autoStart: true, captureMode: 'photo', diagnosticsEnabled: false });
-  await h.bridge.capturePhoto('photo-optout');
+  const startup = h.bridge.install({ nonce: 'photo-optout', game: 'tcgp:3', autoStart: true, captureMode: 'photo', diagnosticsEnabled: false });
+  await waitForPhotoPlayback(h);
+  h.advance(35); h.emitVideoFrame({ presentedFrames: 1, mediaTime: 0.035 });
+  h.advance(220); h.emitVideoFrame({ presentedFrames: 7, mediaTime: 0.255 });
+  await startup;
+  await finishCameraWork();
+  assert.equal(await h.bridge.capturePhoto('photo-optout'), true);
   assert.equal(h.videoFrames.size, 0); assert.equal(h.timers.size, 0);
   h.advance(30000);
   assert.equal(h.bridge.setDeliveryDiagnostics(true, 'photo-optout'), true);
   assert.equal(h.cameraRequests, 1); assert.equal(h.videoFrames.size, 0); assert.equal(h.timers.size, 0);
   assert.equal(deliveryEvents(h).length, 0);
-  await h.bridge.retakePhoto('photo-optout');
+  const retake = h.bridge.retakePhoto('photo-optout');
+  await waitForPhotoPlayback(h, 2);
+  h.emitVideoFrame({ presentedFrames: 5, mediaTime: 0 });
+  h.advance(1000); h.emitVideoFrame({ presentedFrames: 35, mediaTime: 1 });
+  assert.equal(await retake, true);
+  await finishCameraWork();
   assert.equal(h.cameraRequests, 2); assert.equal(h.videoFrames.size, 1);
-  h.emitVideoFrame({ presentedFrames: 5 }); h.advance(1000); h.emitVideoFrame({ presentedFrames: 35 });
   h.bridge.stop();
   assert.equal(deliveryEvents(h).at(-1).cameraOnMS, 1000);
   assert.equal(deliveryEvents(h).at(-1).deliveredFPS, 30);

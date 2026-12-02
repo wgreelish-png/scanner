@@ -14,7 +14,8 @@ function harness({ width = 1920, height = 1080, image = 'PRIVATE_IMAGE' } = {}) 
   let starts = 0, activeLoops = 0, scannerOptions;
   const element = tag => {
     const node = { tag, style: {}, children: [], videoWidth: width, videoHeight: height,
-      append(...children) { this.children.push(...children); }, setAttribute() {}, remove() { this.removed = true; }, async play() {},
+      append(...children) { this.children.push(...children); }, setAttribute() {}, remove() { this.removed = true; },
+      async play() { this.readyState = 2; },
       getContext() { return { drawImage(input, ...bounds) { snapshots.push({ node, input, bounds }); } }; },
       toDataURL(type, quality) { assert.equal(type, 'image/jpeg'); assert.equal(quality, 0.88); return 'data:image/jpeg;base64,' + image; } };
     elements.push(node); return node;

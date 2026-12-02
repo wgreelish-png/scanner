@@ -137,10 +137,13 @@ enum DiagnosticScanFields {
 /// must never grow a made-up zero or requested FPS measurement.
 enum DiagnosticCameraDeliveryFields {
     static let keys: Set<String> = ["delivery_state", "delivery_window_ms", "camera_on_ms",
-        "delivered_frames", "frame_window_ms", "delivered_fps", "capture_mode"]
+        "delivered_frames", "frame_window_ms", "delivered_fps", "capture_mode", "photo_lens"]
 
     static func accepts(_ key: String, _ value: String, event: String) -> Bool {
         guard keys.contains(key) else { return true }
+        if key == "photo_lens" {
+            return event == "web.video_playing" && ["native_preferred", "previous_rear", "different_rear", "system_selected"].contains(value)
+        }
         guard event == "web.camera_delivery" else { return false }
         switch key {
         case "capture_mode": return ["live", "photo"].contains(value)

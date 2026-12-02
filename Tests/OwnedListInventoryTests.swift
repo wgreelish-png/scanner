@@ -146,6 +146,11 @@ import SwiftData
         legacyRows[0].removeValue(forKey: "comparedTagsToMarket")
         legacyAdditions[0]["rows"] = legacyRows
         legacy["inventoryListAdditions"] = legacyAdditions
+        // Older sticker reads had no saved finished-scan totals.
+        var legacyMutations = try XCTUnwrap(legacy["costMutations"] as? [[String: Any]])
+        let additionMutation = try XCTUnwrap(legacyMutations.firstIndex { $0["kind"] as? String == "listAddition" })
+        XCTAssertNotNil(legacyMutations[additionMutation].removeValue(forKey: "finishedScan"))
+        legacy["costMutations"] = legacyMutations
         let legacyDisk = Disk()
         legacyDisk.data = try JSONSerialization.data(withJSONObject: legacy)
         let oldLedger = store(legacyDisk)
