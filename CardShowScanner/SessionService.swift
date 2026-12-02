@@ -141,6 +141,9 @@ enum ListQuantityFailure: LocalizedError {
         // Save a clean baseline so a failed row edit cannot roll back unrelated pending work.
         if context.hasChanges { try context.save() }
         let previousPrice = updateFields == nil ? nil : item.snapshot.marketPrice
+        let previousDetails = updateFields == nil ? nil :
+            (item.data, item.cashOverrideText, item.tradeOverrideText, item.maximumOverrideText)
+        var previousTotals: (session: ScanSession, quantity: Int, knownValue: String, unpriced: Int)?
         do {
             try updateFields?()
             if changed { item.quantity = quantity }
@@ -149,12 +152,29 @@ enum ListQuantityFailure: LocalizedError {
                 let sessions = try context.fetch(FetchDescriptor<ScanSession>(predicate: #Predicate { $0.listID == listID },
                     sortBy: [SortDescriptor(\ScanSession.startedAt, order: .reverse)]))
                 if let index = sessions.firstIndex(where: { item.addedAt >= $0.startedAt }) {
-                    updateScanTotals(sessions[index], from: list, until: index > 0 ? sessions[index - 1].startedAt : nil)
+                    let session = sessions[index]
+                    previousTotals = (session, session.addedQuantity, session.knownValueText, session.unpricedQuantity)
+                    updateScanTotals(session, from: list, until: index > 0 ? sessions[index - 1].startedAt : nil)
                 }
             }
             try save(context)
         } catch {
+            context.processPendingChanges()
             context.rollback()
+            // A failed save can leave SwiftData's live objects displaying the attempted edit.
+            if item.quantity != expectedQuantity { item.quantity = expectedQuantity }
+            if let (data, cash, trade, maximum) = previousDetails {
+                if item.data != data { item.data = data }
+                if item.cashOverrideText != cash { item.cashOverrideText = cash }
+                if item.tradeOverrideText != trade { item.tradeOverrideText = trade }
+                if item.maximumOverrideText != maximum { item.maximumOverrideText = maximum }
+            }
+            if let (session, quantity, known, unpriced) = previousTotals {
+                if session.addedQuantity != quantity { session.addedQuantity = quantity }
+                if session.knownValueText != known { session.knownValueText = known }
+                if session.unpricedQuantity != unpriced { session.unpricedQuantity = unpriced }
+            }
+            context.processPendingChanges()
             throw error
         }
     }

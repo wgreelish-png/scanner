@@ -160,6 +160,11 @@ import SwiftData
         XCTAssertEqual(session.knownValue, 8)
         XCTAssertEqual(session.unpricedQuantity, 1)
         XCTAssertEqual(session.savedOffersData, savedOffer)
+        let reader = ModelContext(container)
+        let persisted = try XCTUnwrap(reader.fetch(FetchDescriptor<ScanSession>()).first)
+        XCTAssertEqual(persisted.addedQuantity, 4)
+        XCTAssertEqual(persisted.knownValue, 8)
+        XCTAssertEqual(persisted.unpricedQuantity, 1)
         try SessionService.setRowQuantity(selected, in: list, to: 3, expectedQuantity: 1, context: context)
         try SessionService.setRowQuantity(unknown, in: list, to: 2, expectedQuantity: 1, context: context)
         try SessionService.setRowQuantity(original, in: list, to: 4, expectedQuantity: 1, context: context)
@@ -208,6 +213,20 @@ import SwiftData
         XCTAssertEqual(row.snapshot.marketPrice, 7)
         XCTAssertEqual(list.knownValue, 21)
         XCTAssertEqual(session.knownValue, 21)
+
+        let savedData = row.data
+        var anotherCard = changed
+        anotherCard.marketPrice = nil
+        XCTAssertThrowsError(try SessionService.editRow(row, in: list, to: 4, expectedQuantity: 3, context: context,
+            save: { _ in throw InjectedFailure.saveRefused }) {
+            try row.update(anotherCard)
+            row.cashOverrideText = "2.50"
+        })
+        XCTAssertEqual(row.data, savedData)
+        XCTAssertNil(row.cashOverrideText)
+        XCTAssertEqual(row.quantity, 3)
+        XCTAssertEqual(session.knownValue, 21)
+        XCTAssertEqual(session.unpricedQuantity, 0)
 
         try CardListService.edit(row, card: changed, quantity: 4, cashOverride: nil,
             tradeOverride: nil, maximumOverride: nil, context: context, expectedQuantity: 3)
