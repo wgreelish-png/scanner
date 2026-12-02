@@ -10,7 +10,7 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerTests/NiimbotRollReadCoordinatorTests|CardShowScannerTests/NiimbotLabelCatalogTests|CardShowScannerTests/NiimbotLabelProductResolverTests) ;;
     CardShowScannerTests/LabelPrintQueueTests|CardShowScannerTests/LabelPrintRunOutcomeTests|CardShowScannerTests/CustomPriceTagTests) ;;
     CardShowScannerTests/InventoryLabelTests|CardShowScannerTests/AdaptiveLabelRenderingTests|CardShowScannerTests/CustomLabelQueueTests) ;;
-    CardShowScannerTests/ShowInventorySortTests|CardShowScannerTests/InventoryLabelBatchTests|CardShowScannerTests/MissingListPricesTests) ;;
+    CardShowScannerTests/ShowInventorySortTests|CardShowScannerTests/InventoryLabelBatchTests|CardShowScannerTests/MissingListPricesTests|CardShowScannerTests/TagPricingContextTests) ;;
     CardShowScannerUITests/InventoryLabelsUITests/testTagPreviewsKeepTheSelectedListAndItsExactCopies|CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory) ;;
     CardShowScannerUITests/InventoryLabelsUITests/testExplicitlySelectedCardQueuesReplacementAfterKeepingExistingStickerAcrossRelaunch) ;;
     CardShowScannerTests/ShowBudgetTests|CardShowScannerTests/ShowBudgetStoreTests|CardShowScannerTests/ShowCostLedgerTests) ;;
@@ -24,7 +24,7 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerTests/ManualCatalogFilterTests|CardShowScannerTests/LocalScannerServerTests) ;;
     CardShowScannerTests/OpportunitiesTests|CardShowScannerTests/MarketActivityPresentationTests|CardShowScannerTests/MarketEvidenceTests|CardShowScannerTests/MarketInsightsTests) ;;
     CardShowScannerTests/CardResearchModelTests|CardShowScannerTests/ResearchEvidenceTests|CardShowScannerTests/ResearchTests) ;;
-    CardShowScannerTests/CardImageQualityTests|CardShowScannerUITests/CardImageQualityUITests) ;;
+    CardShowScannerTests/CardImageQualityTests|CardShowScannerUITests/CardImageQualityUITests|CardShowScannerTests/CardShowScannerTests/testBridgeKeepsExactCandidateArtworkAndIgnoresUnusableOptionalArtwork) ;;
     CardShowScannerTests/ScannerDownloadPreviewTests|CardShowScannerTests/ScannerDownloadGateTests) ;;
     CardShowScannerTests/ScannerDatabaseCacheTests|CardShowScannerTests/ScannerDatabaseUpdaterTests|CardShowScannerTests/ScannerGameCatalogTests) ;;
     CardShowScannerUITests/ScannerDownloadPreviewUITests) ;;
@@ -52,6 +52,7 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerUITests/ScanConfirmationUITests/testTopVisualMatchesShowBothVariantsAndConfirmSecond) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testMixedScanDestinationsSurviveRelaunchAndAddToTheirInventories) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testChangingShowAddScanLocationKeepsPreviousDraftAndAddsOnlyToBinder|CardShowScannerUITests/ShowTransactionsUITests/testChangingRescanLocationKeepsPreviousCountAndReplacesOnlyBinder) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft) ;;
     CardShowScannerTests/ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen) ;;

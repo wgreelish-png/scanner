@@ -1,5 +1,9 @@
 import Foundation
 
+extension ShowInventoryItem {
+    var hasPartialRescanSKU: Bool { observedRescanSKU != nil && recountedSKU == nil }
+}
+
 /// A local stock list for one physical storage location.
 struct PhysicalInventoryCSVExport {
     let rows: [ExportRow]
@@ -7,7 +11,7 @@ struct PhysicalInventoryCSVExport {
     init(inventory: [ShowInventoryItem], location: ShowInventoryLocation) {
         rows = inventory.compactMap { item in
             let quantity = item.quantity(in: location)
-            return quantity > 0 ? ExportRow(card: item.card, quantity: quantity) : nil
+            return quantity > 0 ? ExportRow(card: item.recountCard, quantity: quantity) : nil
         }
     }
 
@@ -52,10 +56,12 @@ struct ShowInventoryCSVExport: Sendable {
         hasWebsiteBaseline = source != nil
         let websiteBySKU = resolvedSKUs.isEmpty ? [:] : Dictionary(grouping: source ?? []) { $0.card.identity.skuID ?? "" }
         let counts = inventory.filter { $0.quantity != 0 }.sorted { $0.id.uuidString < $1.id.uuidString }.map { item in
-            var card = item.card
-            if let reviewed = resolvedSKUs[item.id] {
+            var card = item.recountCard
+            let override = resolvedSKUs[item.id]
+            let reviewedSKU = Self.canonicalSKU(override)
+            if let override {
                 // A manual correction still has to agree with the website and every other lot.
-                let sku = Self.canonicalSKU(reviewed) ?? reviewed
+                let sku = reviewedSKU ?? override
                 if Self.hasNativeCatalogID(card), let matches = websiteBySKU[sku], matches.count == 1,
                    let website = matches.first?.card, MarketplaceLinks.tcgplayerProductID(website.identity.productID) != nil,
                    LeftoverStockReconciliation.matchesWebsiteVariant(card, website) {
@@ -67,7 +73,8 @@ struct ShowInventoryCSVExport: Sendable {
             } else if let sku = Self.storedSKU(for: card) {
                 card.identity.skuID = sku
             }
-            return LeftoverStockCountRow(id: item.id, card: card, quantity: item.quantity)
+            return LeftoverStockCountRow(id: item.id, card: card, quantity: item.quantity,
+                requiresExplicitSKU: item.hasPartialRescanSKU && reviewedSKU == nil)
         }
         let comparison = LeftoverStockReconciliation.compareRows(source: source ?? [], counts: counts, purpose: .workingInventory)
         issues = comparison.issues

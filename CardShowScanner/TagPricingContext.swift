@@ -21,10 +21,18 @@ struct TagSaleSuggestion: Equatable {
         let source = list.orderedCards.compactMap { try? JSONDecoder().decode(CardCandidate.self, from: $0.data) }
         let grouped = Dictionary(grouping: source, by: key)
         var result: [UUID: TagMarketQuote] = [:]
-        for item in inventory {
-            guard let matches = grouped[key(item.card)] else { continue }
-            let exact = item.card.identity.skuID.map { sku in matches.filter { $0.identity.skuID == sku } } ?? []
-            let chosen = exact.isEmpty ? matches : exact
+        for item in inventory where !item.hasPartialRescanSKU {
+            let card = item.recountCard
+            guard let matches = grouped[key(card)] else { continue }
+            let chosen: [CardCandidate]
+            if let sku = item.recountedSKU {
+                // An identified variant cannot inherit a quote for another SKU.
+                chosen = matches.filter { ShowInventoryCSVExport.storedSKU(for: $0) == sku }
+                guard !chosen.isEmpty else { continue }
+            } else {
+                let exact = card.identity.skuID.map { sku in matches.filter { $0.identity.skuID == sku } } ?? []
+                chosen = exact.isEmpty ? matches : exact
+            }
             let prices = Set(chosen.map(\.marketPrice))
             // Conflicting snapshots are unavailable rather than a guessed quote.
             result[item.id] = TagMarketQuote(market: prices.count == 1 ? chosen.first?.marketPrice : nil,
@@ -36,7 +44,7 @@ struct TagSaleSuggestion: Equatable {
     static func draft(for item: ShowInventoryItem, marketQuotes: [UUID: TagMarketQuote] = [:],
                       store: TagApprovalStore = .shared) -> InventoryLabelDraft {
         var snapshot = item
-        if let quote = marketQuotes[item.id] {
+        if !item.hasPartialRescanSKU, let quote = marketQuotes[item.id] {
             let hasNewerSavedQuote = quote.observedAt.map { importedAt in
                 item.card.marketPriceMetadata.map { $0.fetchedAt > importedAt } ?? false
             } ?? false
@@ -151,7 +159,8 @@ struct TagSaleSuggestion: Equatable {
 
     private static func key(_ card: CardCandidate) -> String {
         let identity = card.identity
-        return [identity.game, identity.productID, identity.printing, identity.language, identity.condition]
+        let product = MarketplaceLinks.tcgplayerProductID(identity.productID).map { "p:" + $0 } ?? identity.productID
+        return [identity.game, product, identity.printing, identity.language, identity.condition]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")) }
             .joined(separator: "\u{1f}")
     }

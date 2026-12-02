@@ -11,7 +11,7 @@ function deferred() {
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
   cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices,
-  scanPhoto, createPhotoBitmap, videoSize,
+  scanPhoto, createPhotoBitmap, videoSize, packRefs,
   videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
@@ -47,7 +47,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
       if (game !== 'tcgp:3') throw new Error('No downloadable pack is available for this game.');
       progress(1, 1, { downloaded: 0, total: 0, cache: cacheState, cachedHashShards: 1, cachedMetaShards: 1, storage: { persisted: false } });
       await beforePackReady?.();
-      return { game, refs: Array.from({ length: 8 }, (_, index) => tuple(123 + index)) };
+      return { game, refs: packRefs ?? Array.from({ length: 8 }, (_, index) => tuple(123 + index)) };
     } },
     'app/desk-results.js': { candidatesFrom(pack, result, max) {
       return (result.mockCands || result.top || [result.best]).slice(0, max).map(row => ({
@@ -142,8 +142,31 @@ test('five-candidate limit and product deduplication', () => {
 });
 test('unknown prices remain null; unsafe image URLs are rejected', () => {
   const { bridge } = harness(); const card = tuple(123, [{ label: 'Normal', nm: null }]); card[6] = 'javascript:alert(1)';
+  card[0] = 'u:123';
   const result = bridge.normalizeView({ ref: card });
   assert.equal(result.candidates[0].marketPrice, null); assert.equal(result.candidates[0].imageURL, null);
+});
+test('photo matches carry their exact artwork and use the documented fallback for TCGplayer products only', async t => {
+  const artwork = [
+    ['p:123', 'https://unexpected:credentials@catalog.example/private.jpg'],
+    ['t:124', 'https://catalog.example/124.webp?variant=normal'],
+    ['ts:125', '/catalog/images/custom-125.jpg'],
+    ['u:126', 'https://catalog.example/local-126.jpg'],
+    ['t:127', 'http://catalog.example/127.jpg']
+  ];
+  const packRefs = artwork.map(([ref, url], i) => {
+    const card = tuple(123 + i); card[0] = ref; card[6] = url; return card;
+  });
+  const h = harness({ packRefs }); t.after(() => h.bridge.stop());
+  const nonce = 'exact-photo-artwork';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  const scan = h.messages.find(message => message.kind === 'scan');
+  assert.deepEqual(scan.candidates.map(({ ref, imageURL }) => [ref, imageURL]), [
+    ['p:123', 'https://cdn.tcgtracking.com/product/123_200w.jpg'],
+    ['t:124', artwork[1][1]], ['ts:125', 'https://tcgtracking.com/catalog/images/custom-125.jpg'],
+    ['u:126', artwork[3][1]], ['t:127', null]
+  ]);
 });
 test('invalid refs, numeric strings and nonfinite values are not trusted', () => {
   const { bridge } = harness(); const card = tuple(123, [{ label: 'Normal', nm: '0', id: 'not-a-sku' }]);

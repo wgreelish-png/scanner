@@ -572,24 +572,20 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             throw ShowTransactionFailure.invalidInventory
         }
 
-        var remaining = Dictionary(grouping: rows, by: { $0.card.showRescanIdentity })
-            .mapValues { $0.reduce(0) { $0 + $1.quantity } }
         guard !hasInventoryRescan(operationID) else { throw ShowBudgetStoreFailure.conflictingEntry }
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
+        let eligible = inventory.filter { $0.quantity(in: location) > 0 }
+        let matching = ShowRescanMatching(scanned: rows, inventory: eligible)
+        let plan = matching.plan(scanned: rows, inventory: eligible, location: location)
+        let positions = Dictionary(uniqueKeysWithValues: inventory.indices.map { (inventory[$0].id, $0) })
         var next = book
         var changedIDs: [UUID] = []
-        let lotOrder = inventory.indices.filter { inventory[$0].quantity(in: location) > 0 }.sorted {
-            let lhs = inventory[$0], rhs = inventory[$1]
-            if (lhs.remainingCostCents == nil) != (rhs.remainingCostCents == nil) { return lhs.remainingCostCents != nil }
-            if lhs.acquiredAt != rhs.acquiredAt { return lhs.acquiredAt < rhs.acquiredAt }
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
-        for index in lotOrder {
-            let item = inventory[index], key = item.card.showRescanIdentity
-            let available = item.quantity(in: location)
-            let quantity = min(available, remaining[key, default: 0])
-            remaining[key] = remaining[key, default: 0] - quantity
-            let removed = available - quantity
+        for retained in plan.retained {
+            let item = retained.lot
+            guard let index = positions[item.id] else { throw ShowBudgetFailure.invalidBook }
+            if let sku = plan.confirmations[item.id] { next.inventory[index].recountedSKU = sku }
+            if let sku = plan.observations[item.id] { next.inventory[index].observedRescanSKU = sku }
+            let removed = item.quantity(in: location) - retained.quantity
             guard removed > 0 else { continue }
             let removedCost = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
                 quantity: item.quantity, consumedQuantity: removed)
@@ -599,15 +595,9 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             }
             changedIDs.append(item.id)
         }
-        for row in rows {
-            let key = row.card.showRescanIdentity
-            let quantity = min(row.quantity, remaining[key, default: 0])
-            guard quantity > 0 else { continue }
-            guard next.inventory.count < ShowBudgetBook.maximumInventoryItems else {
-                throw ShowBudgetFailure.capacityExceeded
-            }
-            remaining[key] = remaining[key, default: 0] - quantity
-            var item = ShowInventoryItem(card: row.card, quantity: quantity, acquiredAt: timestamp, location: location)
+        for row in plan.additions {
+            guard next.inventory.count < ShowBudgetBook.maximumInventoryItems else { throw ShowBudgetFailure.capacityExceeded }
+            var item = ShowInventoryItem(card: row.card, quantity: row.quantity, acquiredAt: timestamp, location: location)
             item.acquiredByRescanID = operationID
             next.inventory.append(item)
             changedIDs.append(item.id)
@@ -616,22 +606,22 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             recordedAt: timestamp, itemIDs: changedIDs, before: inventory, after: next.inventory)
         mutation.physicalLocation = location
         mutation.baselineCountAtRescan = book.costLedgerBaseline.count
-        if let sourceListID, let sourceListName {
-            var printedPrices: [UUID: StickerPrice] = [:]
-            if let tagCheck {
-                for row in rows {
-                    if case let .detected(price)? = tagCheck.readings[row.id],
-                       ShowOwnedInventoryAddition.TagRead.detected(price).isValid { printedPrices[row.id] = price }
-                }
+        mutation.confirmedRescanSKUs = plan.confirmations.isEmpty ? nil : plan.confirmations
+        mutation.observedRescanSKUs = plan.observations.isEmpty ? nil : plan.observations
+        var printedPrices: [UUID: StickerPrice] = [:]
+        if let tagCheck {
+            for row in rows {
+                if case let .detected(price)? = tagCheck.readings[row.id],
+                   ShowOwnedInventoryAddition.TagRead.detected(price).isValid { printedPrices[row.id] = price }
             }
-            mutation.scanSource = ShowInventoryScanSnapshot(listID: sourceListID, name: sourceListName,
-                game: sourceGame, rows: rows, printedPrices: printedPrices.isEmpty ? nil : printedPrices, location: location)
         }
+        mutation.scanSource = ShowInventoryScanSnapshot(listID: sourceListID ?? operationID, name: sourceListName ?? "Show inventory rescan",
+            game: sourceGame, rows: rows, printedPrices: printedPrices.isEmpty ? nil : printedPrices, location: location, matchingPolicy: .skuAware)
         let report = tagCheck.map { tagCheck in
-            let retained = lotOrder.map { next.inventory[$0] }
+            let retained = plan.retained.compactMap { positions[$0.lot.id].map { next.inventory[$0] } }
             let added = next.inventory.dropFirst(inventory.count)
             return tagCheck.report(rescanID: operationID, scanned: rows,
-                inventory: (retained + Array(added)).compactMap { $0.projected(in: location) })
+                inventory: (retained + Array(added)).compactMap { $0.projected(in: location) }, matching: matching)
         }
         if location == .binder { next.binderRescanTagReport = report }
         else { next.rescanTagReport = report }
@@ -934,10 +924,14 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         let receipt = book.transactions[index]
         guard receipt.reversedAt == nil else { return }
         let affectedLocations = receipt.draft.stockLocations
-        if let rescanIndex = book.costMutations.lastIndex(where: { $0.kind == .rescan && affectedLocations.contains($0.location) }),
-           !book.costMutations.dropFirst(rescanIndex + 1).contains(where: { $0.kind == .record && $0.operationID == id }) {
-            throw ShowTransactionFailure.inventoryRescanned
-        }
+        let affectedLots = Set((receipt.incoming + receipt.outgoing).map(\.inventoryID))
+        let recordedPosition = book.costMutations.lastIndex { $0.kind == .record && $0.operationID == id }
+        let later = book.costMutations.dropFirst((recordedPosition ?? -1) + 1)
+        if later.contains(where: { mutation in
+            guard mutation.kind == .rescan else { return false }
+            return affectedLocations.contains(mutation.location) ||
+                mutation.confirmedRescanSKUs?.keys.contains(where: affectedLots.contains) == true
+        }) { throw ShowTransactionFailure.inventoryRescanned }
         guard !book.reconciliationPreventsUndo(of: receipt) else { throw ShowTransactionFailure.inventoryReconciled }
         let acquired = Set(receipt.incoming.map(\.inventoryID))
         guard !book.transactions.contains(where: { $0.id != id && $0.reversedAt == nil &&
@@ -1009,7 +1003,10 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         defer { isSaving = false }
         do {
             var next = next
-            if next.version == 6 && next.usesPhysicalLocations { next.version = 7 }
+            if next.version < 8, next.usesSKURecounts {
+                next.firstSKURecountPosition = next.costMutations.firstIndex { $0.scanSource?.matchingPolicy == .skuAware }
+                next.version = 8
+            } else if next.version == 6 && next.usesPhysicalLocations { next.version = 7 }
             try next.validate()
             let data = try JSONEncoder().encode(next)
             guard data.count <= Self.maximumBytes else { throw ShowBudgetStoreFailure.fileTooLarge }

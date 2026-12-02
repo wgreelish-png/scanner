@@ -50,6 +50,20 @@ import XCTest
         try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(disk.data)) as? [String: Any])
     }
 
+    private func writeHistoricalCountWithoutSnapshot(_ operation: UUID, to disk: Disk, version: Int) throws {
+        var json = try object(disk)
+        var mutations = try XCTUnwrap(json["costMutations"] as? [[String: Any]])
+        let index = try XCTUnwrap(mutations.firstIndex { ($0["operationID"] as? String)?.lowercased() == operation.uuidString.lowercased() })
+        mutations[index].removeValue(forKey: "scanSource")
+        if version == 6 { mutations[index].removeValue(forKey: "physicalLocation") }
+        json["costMutations"] = mutations
+        json["version"] = version
+        json.removeValue(forKey: "firstSKURecountPosition")
+        json.removeValue(forKey: "rescanMatchingSchema")
+        if version == 6 { json.removeValue(forKey: "inventoryLocationSchema") }
+        disk.data = try JSONSerialization.data(withJSONObject: json)
+    }
+
     private func assertRejected(_ value: [String: Any], file: StaticString = #filePath,
                                 line: UInt = #line) throws {
         let disk = Disk()
@@ -98,8 +112,8 @@ import XCTest
         let purchase = try ledger.recordTransaction(.init(kind: .purchase,
             incoming: [.init(card: card(), quantity: 3)], incomingValueCents: 2_101), showID: showID)
         let lotID = try XCTUnwrap(purchase.incoming.first?.inventoryID)
-        try ledger.seedInventory([seed(1, card: card("removed"), quantity: 2),
-                                  seed(2, card: card("retained"), quantity: 1)], sourceLocationID: 9)
+        try ledger.seedInventory([seed(1, card: card("removed", sku: "200"), quantity: 2),
+                                  seed(2, card: card("retained", sku: "300"), quantity: 1)], sourceLocationID: 9)
         let sources = ledger.book.shows
         let original = ledger.inventory
         var foil = card(sku: nil)
@@ -179,6 +193,9 @@ import XCTest
         let operation = UUID()
         try ledger.replaceWithOwnedCount([.init(card: card("old"), quantity: 21)], expectedInventory: [],
             expectedRescanID: nil, operationID: operation)
+        try writeHistoricalCountWithoutSnapshot(operation, to: disk, version: 6)
+        ledger.reload()
+        XCTAssertTrue(ledger.isLoaded)
         disk.now.addTimeInterval(10)
         try ledger.seedInventory([seed(1, card: card("later website"), quantity: 5)], sourceLocationID: 9)
         try ledger.addOwnedInventory(listID: UUID(), listName: "Ordinary saved list", rows: [.init(card: card("personal scan"))])
@@ -237,7 +254,7 @@ import XCTest
         let keep = ShowIncomingCard(card: card(price: Decimal(string: "2.99"), sku: nil))
         let replace = ShowIncomingCard(card: card(price: Decimal(string: "6.01"), sku: nil))
         let extraCopies = ShowIncomingCard(card: card(sku: nil), quantity: 2)
-        let new = ShowIncomingCard(card: card("unpriced", price: nil))
+        let new = ShowIncomingCard(card: card("unpriced", price: nil, sku: "200"))
         let rows = [keep, replace, extraCopies, new]
         let check = ShowRescanTagCheck(readings: [
             keep.id: .detected(.individual(200)),
@@ -305,6 +322,193 @@ import XCTest
         let differingApprovals = conflict.report(rescanID: id, scanned: [row], inventory: [first, second])
         XCTAssertEqual(differingApprovals.rows.map(\.keep), [1, 0])
         XCTAssertEqual(differingApprovals.rows.map(\.review), [0, 2])
+    }
+
+    func testCheckedRecountRoutesExactSKUReadsAndDoesNotRepeatAReadForExtraCopies() throws {
+        let disk = Disk(), ledger = store(disk)
+        let firstCard = card("p:42", price: 5, sku: "100")
+        let secondCard = card("p:42", price: 8, sku: "200")
+        try ledger.seedInventory([seed(1, card: firstCard), seed(2, card: secondCard)], sourceLocationID: 9)
+        let firstLot = try XCTUnwrap(ledger.inventory.first { $0.card.identity.skuID == "100" })
+        let secondLot = try XCTUnwrap(ledger.inventory.first { $0.card.identity.skuID == "200" })
+        try ledger.setInventoryCost(itemID: firstLot.id, totalCostCents: 375)
+        let second = ShowIncomingCard(card: secondCard, quantity: 2)
+        let first = ShowIncomingCard(card: firstCard)
+        let check = ShowRescanTagCheck(readings: [
+            second.id: .detected(.individual(400)), first.id: .detected(.individual(500))
+        ], approvedTags: [:])
+        let source = UUID()
+        try ledger.replaceWithOwnedCount([second, first], expectedInventory: ledger.inventory,
+            expectedRescanID: nil, tagCheck: check, sourceListID: source, sourceListName: "SKU count")
+
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertEqual(reopened.scanSourceRows(for: source), [second, first])
+        XCTAssertEqual(try item(firstLot.id, in: reopened).remainingCostCents, 375)
+        let added = try XCTUnwrap(reopened.inventory.first { $0.acquiredByRescanID != nil })
+        XCTAssertEqual(added.card.identity.skuID, "200")
+        XCTAssertEqual(added.quantity, 1)
+        let report = try XCTUnwrap(reopened.book.rescanTagReport)
+        let firstResult = try XCTUnwrap(report.rows.first { $0.id == firstLot.id })
+        let secondResult = try XCTUnwrap(report.rows.first { $0.id == secondLot.id })
+        let addedResult = try XCTUnwrap(report.rows.first { $0.id == added.id })
+        XCTAssertEqual(firstResult.matchingStickers, [.init(tag: .individual(500), copies: 1)])
+        XCTAssertEqual(secondResult.replacementStickers, [.init(tag: .individual(400), copies: 1)])
+        XCTAssertEqual([addedResult.keep, addedResult.replace, addedResult.review], [0, 0, 1])
+        XCTAssertNil(addedResult.detectedTags)
+    }
+
+    func testCheckedRecountRoutesMissingSKUOnlyToUnambiguousVariantStock() throws {
+        let disk = Disk(), ledger = store(disk)
+        let firstCard = card("p:42", price: 5, sku: "100")
+        try ledger.seedInventory([
+            seed(1, card: firstCard, quantity: 2),
+            seed(2, card: card("p:42", sku: "200")),
+            seed(3, card: card("p:43", sku: "300"))
+        ], sourceLocationID: 9)
+        let firstLot = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 1 })
+        let secondLot = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 2 })
+        let uniqueLot = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 3 })
+        let binderCard = card("p:43", sku: "400")
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Binder cards", rows: [.init(card: binderCard)],
+            location: .binder)
+        let ambiguous = ShowIncomingCard(card: card("p:42", price: 6, sku: nil))
+        let exact = ShowIncomingCard(card: firstCard)
+        let unique = ShowIncomingCard(card: card("p:43", price: 7, sku: nil))
+        let source = UUID()
+        try ledger.replaceWithOwnedCount([ambiguous, exact, unique], expectedInventory: ledger.inventory(in: .topLoaders),
+            expectedRescanID: nil, tagCheck: .init(readings: [
+                ambiguous.id: .detected(.individual(200)), exact.id: .detected(.individual(500)),
+                unique.id: .detected(.individual(700))
+            ], approvedTags: [:]), sourceListID: source, sourceListName: "Mixed SKU count")
+
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertEqual(reopened.scanSourceRows(for: source), [ambiguous, exact, unique])
+        XCTAssertEqual(try item(firstLot.id, in: reopened).quantity, 1)
+        XCTAssertEqual(try item(secondLot.id, in: reopened).quantity, 0)
+        XCTAssertEqual(try item(uniqueLot.id, in: reopened).quantity, 1)
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.card), [binderCard])
+        let unresolved = try XCTUnwrap(reopened.inventory.first { $0.acquiredByRescanID != nil })
+        XCTAssertEqual(unresolved.card.identity.productID, "p:42")
+        XCTAssertNil(unresolved.card.identity.skuID)
+        XCTAssertEqual(unresolved.quantity, 1)
+        let report = try XCTUnwrap(reopened.book.rescanTagReport)
+        XCTAssertEqual(report.rows.first { $0.id == firstLot.id }?.matchingStickers,
+            [.init(tag: .individual(500), copies: 1)])
+        XCTAssertEqual(report.rows.first { $0.id == uniqueLot.id }?.matchingStickers,
+            [.init(tag: .individual(700), copies: 1)])
+        XCTAssertEqual(report.rows.first { $0.id == unresolved.id }?.replacementStickers,
+            [.init(tag: .individual(200), copies: 1)])
+        XCTAssertFalse(report.rows.contains { $0.id == secondLot.id })
+    }
+
+    func testCheckedRecountGivesConfirmedCopyTheExistingLotAheadOfAnEarlierMissingSKU() throws {
+        let disk = Disk(), ledger = store(disk)
+        let known = card("p:42", price: 5, sku: "100")
+        try ledger.seedInventory([seed(card: known)], sourceLocationID: 9)
+        let existing = try XCTUnwrap(ledger.inventory.first)
+        let missing = ShowIncomingCard(card: card("p:42", price: 5, sku: nil))
+        let exact = ShowIncomingCard(card: known)
+        try ledger.replaceWithOwnedCount([missing, exact], expectedInventory: ledger.inventory,
+            expectedRescanID: nil, tagCheck: .init(readings: [
+                missing.id: .detected(.individual(100)), exact.id: .detected(.individual(500))
+            ], approvedTags: [:]), sourceListID: UUID(), sourceListName: "Exact copy first")
+
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        let added = try XCTUnwrap(reopened.inventory.first { $0.acquiredByRescanID != nil })
+        XCTAssertNil(added.card.identity.skuID)
+        let report = try XCTUnwrap(reopened.book.rescanTagReport)
+        XCTAssertEqual(report.rows.first { $0.id == existing.id }?.matchingStickers,
+            [.init(tag: .individual(500), copies: 1)])
+        XCTAssertEqual(report.rows.first { $0.id == added.id }?.replacementStickers,
+            [.init(tag: .individual(100), copies: 1)])
+    }
+
+    func testCheckedRecountsKeepStickerRoutingAfterAnOlderLotGainsAConfirmedSKU() throws {
+        let disk = Disk(), ledger = store(disk)
+        let original = card("p:42", sku: nil)
+        try ledger.seedInventory([seed(card: original)], sourceLocationID: 9)
+        let lot = try XCTUnwrap(ledger.inventory.first)
+        try ledger.setInventoryCost(itemID: lot.id, totalCostCents: 375)
+        let firstCard = card("p:42", price: 5, sku: "100")
+        let first = ShowIncomingCard(card: firstCard)
+        try ledger.replaceWithOwnedCount([first], expectedInventory: ledger.inventory,
+            expectedRescanID: nil, tagCheck: .init(readings: [first.id: .detected(.individual(500))], approvedTags: [:]),
+            sourceListID: UUID(), sourceListName: "Confirmed historical copy")
+
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        let confirmed = try item(lot.id, in: reopened)
+        XCTAssertEqual(confirmed.card, original)
+        XCTAssertEqual(confirmed.recountCard.identity.skuID, "100")
+        XCTAssertEqual(confirmed.remainingCostCents, 375)
+        XCTAssertEqual(reopened.book.rescanTagReport?.rows.first?.matchingStickers,
+            [.init(tag: .individual(500), copies: 1)])
+
+        let other = ShowIncomingCard(card: card("p:42", price: 8, sku: "200"))
+        let matched = ShowIncomingCard(card: firstCard)
+        try reopened.replaceWithOwnedCount([other, matched], expectedInventory: reopened.inventory,
+            expectedRescanID: reopened.lastInventoryRescanID, tagCheck: .init(readings: [
+                other.id: .detected(.individual(800)), matched.id: .detected(.individual(200))
+            ], approvedTags: [:]), sourceListID: UUID(), sourceListName: "Two confirmed SKUs")
+
+        let restored = store(disk)
+        XCTAssertTrue(restored.isLoaded)
+        XCTAssertEqual(try item(lot.id, in: restored).remainingCostCents, 375)
+        let added = try XCTUnwrap(restored.inventory.first { $0.card.identity.skuID == "200" })
+        let report = try XCTUnwrap(restored.book.rescanTagReport)
+        XCTAssertEqual(report.rows.first { $0.id == lot.id }?.replacementStickers,
+            [.init(tag: .individual(200), copies: 1)])
+        XCTAssertEqual(report.rows.first { $0.id == added.id }?.matchingStickers,
+            [.init(tag: .individual(800), copies: 1)])
+    }
+
+    func testOlderCheckedSnapshotRetainsHistoricalVariantOnlyMatching() throws {
+        let disk = Disk(), ledger = store(disk)
+        let counted = card("p:42", price: 5, sku: "200")
+        try ledger.seedInventory([seed(card: counted)], sourceLocationID: 9)
+        let kept = try XCTUnwrap(ledger.inventory.first)
+        let row = ShowIncomingCard(card: counted)
+        let source = UUID()
+        try ledger.replaceWithOwnedCount([row], expectedInventory: ledger.inventory,
+            expectedRescanID: nil, tagCheck: .init(readings: [row.id: .detected(.individual(500))], approvedTags: [:]),
+            sourceListID: source, sourceListName: "Older count")
+
+        var json = try object(disk)
+        var mutations = try XCTUnwrap(json["costMutations"] as? [[String: Any]])
+        let index = try XCTUnwrap(mutations.indices.last)
+        var storedSource = try XCTUnwrap(mutations[index]["scanSource"] as? [String: Any])
+        XCTAssertNotNil(storedSource["matchingPolicy"])
+        var rows = try XCTUnwrap(storedSource["rows"] as? [[String: Any]])
+        var storedCard = try XCTUnwrap(rows[0]["card"] as? [String: Any])
+        var identity = try XCTUnwrap(storedCard["identity"] as? [String: Any])
+        identity["skuID"] = "100"
+        storedCard["identity"] = identity
+        rows[0]["card"] = storedCard
+        storedSource["rows"] = rows
+        mutations[index]["scanSource"] = storedSource
+        json["costMutations"] = mutations
+        try assertRejected(json)
+
+        // Historical counters could retain a lot with a different SKU when the
+        // rest of the variant matched. Their stored report remains readable.
+        storedSource.removeValue(forKey: "matchingPolicy")
+        mutations[index]["scanSource"] = storedSource
+        json["costMutations"] = mutations
+        try assertRejected(json)
+        json["version"] = 6
+        for key in ["firstSKURecountPosition", "rescanMatchingSchema", "inventoryLocationSchema"] {
+            json.removeValue(forKey: key)
+        }
+        disk.data = try JSONSerialization.data(withJSONObject: json)
+        let historical = store(disk)
+        XCTAssertTrue(historical.isLoaded)
+        XCTAssertEqual(try item(kept.id, in: historical).card.identity.skuID, "200")
+        XCTAssertEqual(historical.scanSourceRows(for: source).first?.card.identity.skuID, "100")
+        XCTAssertEqual(historical.book.rescanTagReport?.rows.first?.matchingStickers,
+            [.init(tag: .individual(500), copies: 1)])
     }
 
     func testTagCheckGroupsObservedAmountsWithoutApprovingUnpricedStock() throws {
@@ -544,6 +748,7 @@ import XCTest
         try ledger.replaceWithOwnedCount([ShowIncomingCard(card: card())],
             expectedInventory: ledger.inventory(in: .binder), expectedRescanID: nil,
             operationID: operation, location: .binder)
+        try writeHistoricalCountWithoutSnapshot(operation, to: disk, version: 7)
         let reopened = store(disk)
         XCTAssertTrue(reopened.isLoaded)
         XCTAssertEqual(reopened.scanSources.first?.quantity, 1)
@@ -1384,6 +1589,38 @@ import XCTest
         XCTAssertEqual(try item(acquiredID, in: ledger).quantity, 0)
         XCTAssertEqual(total(ledger), 2)
         XCTAssertEqual(store(disk).book, ledger.book)
+    }
+
+    func testWebsiteMergeAdoptsRecountConfirmedPurchaseAndReplaysEarlierImport() throws {
+        let disk = Disk(), ledger = store(disk)
+        let show = try ledger.create(name: "Recount and import", startingCents: 10_000)
+        let unidentified = card("731", sku: nil)
+        let identified = card("p:731", sku: "9001")
+        let purchase = try ledger.recordTransaction(.init(kind: .purchase,
+            incoming: [.init(card: unidentified)], incomingValueCents: 2_000), showID: show)
+        let originalID = try XCTUnwrap(purchase.incoming.first?.inventoryID)
+        let earlier = try ledger.reconcileInventory([seed(card: identified)], sourceLocationID: 9,
+            snapshotID: snapshot("website card before the purchase SKU was confirmed"))
+        XCTAssertEqual(earlier.addedQuantity, 1)
+        XCTAssertEqual(earlier.totalQuantity, 2)
+        try ledger.reconcileInventory([], sourceLocationID: 9, snapshotID: snapshot("website card removed before recount"))
+        try ledger.replaceWithOwnedCount([.init(card: identified)], expectedInventory: ledger.inventory,
+            expectedRescanID: nil)
+        let merged = try ledger.reconcileInventory([seed(card: identified)], sourceLocationID: 9,
+            snapshotID: snapshot("website adds the physically counted card"))
+        XCTAssertEqual(merged.addedQuantity, 0)
+        XCTAssertEqual(merged.totalQuantity, 1)
+        let reopened = store(disk)
+        XCTAssertTrue(reopened.isLoaded)
+        let available = reopened.inventory.filter { $0.quantity > 0 }
+        XCTAssertEqual(available.count, 1)
+        XCTAssertEqual(available.first?.adoptedFromInventoryID, originalID)
+        XCTAssertEqual(available.first?.remainingCostCents, 2_000)
+        XCTAssertEqual(available.first?.card.identity.productID, "p:731")
+        XCTAssertEqual(available.first?.recountCard.identity.skuID, "9001")
+        XCTAssertEqual(try item(originalID, in: reopened).card, unidentified)
+        XCTAssertEqual(reopened.transactions.first?.incoming.first?.card.identity.productID, "731")
+        XCTAssertNil(reopened.transactions.first?.incoming.first?.card.identity.skuID)
     }
 
     func testMergeAdoptsNewWebsiteCopiesWithoutDuplicatingLocalStockOrLosingCost() throws {

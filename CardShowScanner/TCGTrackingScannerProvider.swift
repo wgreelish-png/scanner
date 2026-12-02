@@ -264,9 +264,10 @@ struct TCGBridgeCandidate: Decodable {
             value.map { $0.range(of: #"^[0-9]{1,20}$"#, options: .regularExpression) != nil } ?? true
         }
         guard validSKU(skuID), printings.allSatisfy({ validSKU($0.skuID) }) else { throw BridgeFailure.invalidPayload }
-        let image = imageURL.flatMap(URL.init(string:))
-        guard imageURL == nil || (image?.scheme == "https" && image?.host != nil && image?.user == nil && image?.password == nil) else {
-            throw BridgeFailure.invalidPayload
+        let image = imageURL.flatMap { raw -> URL? in
+            guard let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil else { return nil }
+            return url
         }
         return CardCandidate(identity: CardIdentity(game: game, productID: ref, skuID: skuID, printing: printing,
             language: TCGGameRegistry.defaultLanguage(for: game)),

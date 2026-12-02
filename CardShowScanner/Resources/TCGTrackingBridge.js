@@ -9,8 +9,11 @@
   const price = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
   const sku = value => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) || (typeof value === 'string' && /^\d{1,20}$/.test(value)) ? String(value) : null;
   const httpsImage = value => {
-    if (!value) return null;
-    try { const url = new URL(value, 'https://tcgtracking.com'); return url.protocol === 'https:' ? url.href : null; }
+    if (typeof value !== 'string' || !value.trim()) return null;
+    try {
+      const url = new URL(value, 'https://tcgtracking.com');
+      return url.protocol === 'https:' && url.hostname && !url.username && !url.password ? url.href : null;
+    }
     catch { return null; }
   };
   function candidateFromTuple(tuple, score, printingState) {
@@ -19,9 +22,11 @@
       label: text(v?.label) || 'Default', skuID: sku(v?.id), marketPrice: price(v?.nm), primary: v?.primary === true
     }));
     const primary = variants.find(v => v.primary) || variants[0] || { label: 'Default', skuID: null, marketPrice: null };
+    // The bundled catalog defines a generated CDN rendition only for p: references.
+    const imageURL = httpsImage(tuple[6]) ?? (/^p:/.test(tuple[0]) ? `https://cdn.tcgtracking.com/product/${tuple[0].slice(2)}_200w.jpg` : null);
     return {
       ref: tuple[0], name: text(tuple[1]) || tuple[0], number: text(tuple[2]), set: text(tuple[4]) || text(tuple[3]),
-      imageURL: httpsImage(tuple[6] || (/^p:/.test(tuple[0]) ? `https://cdn.tcgtracking.com/product/${tuple[0].slice(2)}_200w.jpg` : '')),
+      imageURL,
       confidence: confidence(score), printing: primary.label, skuID: primary.skuID,
       marketPrice: primary.marketPrice, printings: variants,
       requiresPrintingSelection: printingState === 'ambiguous'

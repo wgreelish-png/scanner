@@ -68,6 +68,7 @@ struct ScannerManualSearchPromptPolicy {
     private var additions: [SavedAddition] = []
     private let provider: any ScannerProvider
     private let pricing: any MarketPricing
+    let matchArtwork: ScannerMatchArtworkCache?
     private let conditionDefaults: UserDefaults
     private let inventoryLocationDefaults: UserDefaults
     private var preferredInventoryLocation: ShowInventoryLocation
@@ -97,12 +98,15 @@ struct ScannerManualSearchPromptPolicy {
          quickActionCooldown: Duration = .milliseconds(500),
          conditionDefaults: UserDefaults = .standard,
          inventoryLocationDefaults: UserDefaults = .standard,
+         matchArtwork: ScannerMatchArtworkCache? = nil,
          saveCard: @escaping SessionService.CardSave = {
              try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4, inventoryLocation: $5)
          }, undoCard: @escaping @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void = {
              try SessionService.undoScannerAdd($0, session: $1, list: $2, context: $3)
          }) {
-        self.provider = provider ?? TCGTrackingScannerProvider()
+        let scannerProvider = provider ?? TCGTrackingScannerProvider()
+        self.provider = scannerProvider
+        self.matchArtwork = matchArtwork ?? (scannerProvider is TCGTrackingScannerProvider ? .shared : nil)
         self.pricing = pricing; self.saveCard = saveCard; self.confirmationTimeout = confirmationTimeout
         self.quickActionCooldown = quickActionCooldown; self.undoCard = undoCard
         self.conditionDefaults = conditionDefaults
@@ -172,6 +176,7 @@ struct ScannerManualSearchPromptPolicy {
             waitingForRemoval = false; self.savedRecognitionRef = nil; savedRecognitionEpisode = nil
             DiagnosticLog.shared.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
+        matchArtwork?.prefetch(scan.candidates, quality: CardImageQuality.current())
         result = scan; candidatePrintings = [:]; chosenPrintings = [:]; restoredInventoryLocation = nil
         let card = first.withCondition(scanCondition)
         selected = card
@@ -479,6 +484,7 @@ struct ScannerManualSearchPromptPolicy {
             additions.removeLast()
             error = nil; coolDownQuickActions()
             if let review = last.review {
+                matchArtwork?.prefetch(review.candidates, quality: CardImageQuality.current())
                 confirmationDeadline?.cancel(); confirmationDeadline = nil; pendingConfirmation = nil
                 priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
                 result = review; selected = last.receipt.card; confirmed = true

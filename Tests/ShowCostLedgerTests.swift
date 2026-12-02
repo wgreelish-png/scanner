@@ -194,6 +194,63 @@ import XCTest
         XCTAssertEqual(store(value.disk).book, reopened.book)
     }
 
+    func testPartialSKUObservationPreservesTheLotAndCannotBeReassignedToAConflictingSKU() throws {
+        for split in [false, true] {
+            let disk = Disk(), ledger = store(disk)
+            let original = card("p:420")
+            var first = original, second = original
+            first.identity.skuID = "4201"
+            second.identity.skuID = "4202"
+            try ledger.seedInventory([.init(sourceInventoryID: 1, card: original, quantity: 3)], sourceLocationID: 4)
+            let id = try XCTUnwrap(ledger.inventory.first?.id)
+            try ledger.setInventoryCost(itemID: id, totalCostCents: 900)
+            if split { try ledger.moveInventory(itemID: id, quantity: 1, from: .topLoaders, to: .binder) }
+            let top = split ? 2 : 3
+            // All copies scanned in the split case are identified. The other
+            // bin still has an unobserved copy of this acquisition lot.
+            let scans: [ShowIncomingCard] = split ? [.init(card: first, quantity: top)]
+                : [.init(card: first), .init(card: original, quantity: top - 1)]
+            try ledger.replaceWithOwnedCount(scans, expectedInventory: ledger.inventory(in: .topLoaders),
+                expectedRescanID: nil, sourceListID: UUID(), sourceListName: "First count")
+            let reopened = store(disk)
+            let provisional = try item(id, in: reopened)
+            XCTAssertEqual(provisional.card, original)
+            XCTAssertNil(provisional.recountCard.identity.skuID)
+            XCTAssertEqual(provisional.observedRescanSKU, "4201")
+            XCTAssertEqual(provisional.remainingCostCents, 900)
+            XCTAssertEqual(provisional.quantity(in: .topLoaders), top)
+
+            let competing = ShowIncomingCard(card: second, quantity: top - 1), observed = ShowIncomingCard(card: first)
+            try reopened.replaceWithOwnedCount([competing, observed],
+                expectedInventory: reopened.inventory(in: .topLoaders), expectedRescanID: reopened.lastInventoryRescanID(in: .topLoaders),
+                tagCheck: .init(readings: [observed.id: .detected(.individual(1_000)),
+                    competing.id: .detected(.individual(400))], approvedTags: [:]),
+                sourceListID: UUID(), sourceListName: "Second count")
+            let checked = store(disk), retained = try item(id, in: checked)
+            XCTAssertEqual(retained.quantity(in: .topLoaders), 1)
+            XCTAssertEqual(retained.quantity(in: .binder), split ? 1 : 0)
+            XCTAssertEqual(retained.remainingCostCents, split ? 600 : 300)
+            XCTAssertEqual(retained.recountCard.identity.skuID, split ? nil : "4201")
+            let newLot = try XCTUnwrap(checked.inventory.first { $0.id != id })
+            XCTAssertEqual(newLot.card.identity.skuID, "4202")
+            XCTAssertEqual(newLot.quantity, top - 1)
+            XCTAssertNil(newLot.remainingCostCents)
+            let report = try XCTUnwrap(checked.book.rescanTagReport(in: .topLoaders))
+            XCTAssertEqual(report.rows.first { $0.id == id }?.matchingStickers, [.init(tag: .individual(1_000), copies: 1)])
+            XCTAssertEqual(report.rows.first { $0.id == newLot.id }?.replacementStickers, [.init(tag: .individual(400), copies: 1)])
+            XCTAssertNil(checked.book.rescanTagReport(in: .binder))
+            XCTAssertEqual(checked.book, reopened.book)
+
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(disk.data)) as? [String: Any])
+            var inventory = try XCTUnwrap(object["inventory"] as? [[String: Any]])
+            let before = try XCTUnwrap(inventory.firstIndex { ($0["id"] as? String)?.lowercased() == id.uuidString.lowercased() })
+            inventory[before]["observedRescanSKU"] = "4202"
+            object["inventory"] = inventory
+            disk.data = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertFalse(store(disk).isLoaded)
+        }
+    }
+
     func testOlderLedgerOpensWithoutWritingAndAssignsPreviouslyUnlocatedStockOnce() throws {
         let value = try fixture(quantity: 3)
         let legacy = try legacyVersionThreeBytes(value)

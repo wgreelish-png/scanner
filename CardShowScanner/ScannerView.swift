@@ -152,7 +152,7 @@ struct StockCountPricing: MarketPricing {
                   : (model.saving || model.selectionInProgress ? .saving : (model.quickActionCoolingDown ? .preparing : .ready)),
               cardCount: list.quantity)
     }
-    var body: some View {
+    private var cameraSurface: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let live = model.liveProvider {
@@ -209,6 +209,10 @@ struct StockCountPricing: MarketPricing {
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(false)
+    }
+
+    private var scannerPresentations: some View {
+        cameraSurface
         .sheet(isPresented: Binding(get: { model.selected != nil }, set: { _ in }), onDismiss: finishRecognitionReview) {
             confirmationReview
                 .presentationDetents([.large])
@@ -236,6 +240,10 @@ struct StockCountPricing: MarketPricing {
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
         }
+    }
+
+    private var scannerLifecycle: some View {
+        scannerPresentations
         .onAppear {
             visible = true
             DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState)
@@ -283,6 +291,10 @@ struct StockCountPricing: MarketPricing {
             guard visible, !showingManualSearch, !showingListReview, selectedRecentCard == nil else { return }
             DiagnosticLog.shared.activity(.state, screen: model.selected == nil ? .scanner : .scanReview, state: state)
         }
+    }
+
+    private var scannerDialogs: some View {
+        scannerLifecycle
         .confirmationDialog("Start a new scan for another game?", isPresented: $confirmGame) {
             Button("Start New Scan") {
                 guard let pendingGame else { return }
@@ -306,6 +318,10 @@ struct StockCountPricing: MarketPricing {
                 Text("Your current count is saved separately. Scan cards to add to \(destination.location.title).")
             }
         }
+    }
+
+    private var scannerNavigation: some View {
+        scannerDialogs
         .navigationDestination(item: $nextDraft) { draft in
             DraftScannerDestination(draft: draft)
         }
@@ -327,6 +343,10 @@ struct StockCountPricing: MarketPricing {
         .onChange(of: showingListReview) { _, showing in
             if !showing { startIfReady() }
         }
+    }
+
+    var body: some View {
+        scannerNavigation
         .onChange(of: mode) { _, _ in restart() }
         .onChange(of: captureMode) { _, selection in
             if let live = model.liveProvider, !live.setCaptureMode(selection) {
@@ -839,7 +859,7 @@ struct StockCountPricing: MarketPricing {
                         DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
                         model.selectAndAdd(candidate, list: list, context: context)
                     } label: {
-                        CandidateMatchTile(card: draft, matchRank: matchRank,
+                        CandidateMatchTile(card: draft, matchRank: matchRank, artwork: model.matchArtwork ?? .shared,
                             isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading)
                     }.buttonStyle(.plain)
                         .accessibilityIdentifier("scanReview.add." + productID)
@@ -1185,9 +1205,10 @@ private struct ScanReviewDropdown: View {
     }
 }
 
-private struct CandidateMatchTile: View {
+@MainActor private struct CandidateMatchTile: View {
     let card: CardCandidate
     let matchRank: String?
+    let artwork: ScannerMatchArtworkCache
     let isSelected: Bool
     let priceLoading: Bool
 
@@ -1229,10 +1250,7 @@ private struct CandidateMatchTile: View {
     private var thumbnail: some View {
         ZStack {
             Color.secondary.opacity(0.08)
-            CardImageView(url: card.imageURL, context: .thumbnail) { phase in
-                if let image = phase.image { image.resizable().scaledToFit() }
-                else { Image(systemName: "rectangle.portrait").font(.title2).foregroundStyle(.secondary) }
-            }.padding(4)
+            ScannerMatchArtworkView(card: card, cache: artwork).padding(4)
         }.clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
     }
 }

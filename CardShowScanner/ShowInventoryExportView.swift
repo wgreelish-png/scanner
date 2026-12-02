@@ -87,8 +87,8 @@ import UniformTypeIdentifiers
             conflictingIDs = Set(report.issues.filter { $0.kind == .conflictingSKU || $0.kind == .ambiguousIdentity }.flatMap(\.rowIDs))
             let missing = Set(report.issues.filter { $0.kind == .unresolvedCard || $0.kind == .invalidSKU }.flatMap(\.rowIDs))
             lookupRows = rows.filter {
-                missing.contains($0.id) && ShowInventoryCSVExport.storedSKU(for: $0.card) == nil &&
-                    ShowInventorySKUResolver.supportsLookup(for: $0.card)
+                missing.contains($0.id) && ShowInventoryCSVExport.storedSKU(for: $0.recountCard) == nil &&
+                    ShowInventorySKUResolver.supportsLookup(for: $0)
             }
         }
     }
@@ -372,14 +372,14 @@ import UniformTypeIdentifiers
                             if [.unresolvedCard, .invalidSKU, .ambiguousIdentity, .conflictingSKU].contains(issue.kind) {
                                 Button { editing = row } label: {
                                     HStack {
-                                        cardLabel(row.card)
+                                        cardLabel(row.recountCard)
                                         Spacer()
                                         Text("Enter SKU").font(.caption)
                                     }
                                 }.buttonStyle(.borderless).disabled(resolver.isResolving || websiteRequestID != nil)
                                     .accessibilityIdentifier("showExport.editSKU." + id.uuidString)
                             } else {
-                                cardLabel(row.card)
+                                cardLabel(row.recountCard)
                             }
                         }
                     }
@@ -398,7 +398,7 @@ import UniformTypeIdentifiers
                 ForEach(review.overriddenRows) { row in
                     if let sku = review.overrides[row.id] {
                         Button { editing = row } label: {
-                            LabeledContent(row.card.name, value: sku)
+                            LabeledContent(row.recountCard.name, value: sku)
                         }.disabled(resolver.isResolving || websiteRequestID != nil)
                     }
                 }
@@ -531,7 +531,7 @@ import UniformTypeIdentifiers
                         LabeledContent {
                             Text(item.quantity.formatted()).monospacedDigit()
                         } label: {
-                            cardLabel(item.card)
+                            cardLabel(item.recountCard)
                         }
                     }
                 }
@@ -634,8 +634,8 @@ private func cardLabel(_ card: CardCandidate) -> some View {
         NavigationStack {
             Form {
                 Section {
-                    cardLabel(item.card)
-                    if let savedSKU = ShowInventoryCSVExport.storedSKU(for: item.card) {
+                    cardLabel(item.recountCard)
+                    if let savedSKU = ShowInventoryCSVExport.storedSKU(for: item.recountCard) {
                         LabeledContent("Saved TCGplayer SKU", value: savedSKU)
                     }
                 }

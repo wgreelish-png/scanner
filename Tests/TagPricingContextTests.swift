@@ -92,6 +92,34 @@ import SwiftData
         XCTAssertFalse(context.hasChanges)
     }
 
+    func testRecountedSkuSelectsOnlyAnExactWebsiteQuoteAndKeepsTheOriginalMarketSnapshot() throws {
+        let container = try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        var stock = item("0042")
+        stock.recountedSKU = "80"
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let location = CardShowInventoryLocation(id: 9, name: "Card Show")
+        let other = CardShowInventoryRow(inventoryID: 1, card: card(market: 18, sku: "77"), quantity: 1)
+        let exact = CardShowInventoryRow(inventoryID: 2, card: card(market: 24, sku: "00080"), quantity: 1)
+        _ = try CardShowInventoryService.apply(.init(location: location, rows: [other, exact], fetchedAt: date), context: context)
+        let quotes = TagPricingContext.currentQuotes(inventory: [stock], context: context)
+        XCTAssertEqual(quotes[stock.id], TagMarketQuote(market: 24, observedAt: date))
+        XCTAssertEqual(TagPricingContext.draft(for: stock, marketQuotes: quotes, store: approvals()).marketValue, 24)
+
+        _ = try CardShowInventoryService.apply(.init(location: location, rows: [other],
+            fetchedAt: date.addingTimeInterval(1)), context: context)
+        XCTAssertNil(TagPricingContext.currentQuotes(inventory: [stock], context: context)[stock.id])
+        stock.observedRescanSKU = stock.recountedSKU
+        stock.recountedSKU = nil
+        XCTAssertNil(TagPricingContext.currentQuotes(inventory: [stock], context: context)[stock.id])
+        XCTAssertEqual(TagPricingContext.draft(for: stock, marketQuotes: quotes, store: approvals()).marketValue, 10.49)
+        XCTAssertNil(stock.card.identity.skuID)
+        XCTAssertEqual(stock.card.marketPrice, 10.49)
+        XCTAssertFalse(context.hasChanges)
+    }
+
     func testApprovedStickersBecomeCheckoutSuggestionsImmediatelyWithExactPerRowProceeds() throws {
         let first = item(), second = item("p:43", market: 5, quantity: 1, cost: nil)
         let store = approvals()

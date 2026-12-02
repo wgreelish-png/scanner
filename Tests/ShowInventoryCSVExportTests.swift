@@ -304,6 +304,81 @@ import XCTest
         XCTAssertEqual(store(disk).inventory.first { $0.id == foilLot.id }?.card.identity, foilWithWrongSavedSKU.identity)
     }
 
+    func testRecountedSKUReplacesStaleCorrectionInPhysicalAndWebsiteExports() throws {
+        let disk = Disk(), ledger = store(disk)
+        let unverified = card("421", sku: nil)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Before the show",
+            rows: [.init(card: unverified, quantity: 3)])
+        let lot = try XCTUnwrap(ledger.inventory.first)
+        let resolver = ShowInventorySKUResolver()
+        try resolver.setSKU("11111", for: lot, currentInventory: ledger.inventory)
+        XCTAssertEqual(resolver.skuOverrides(for: ledger.inventory), [lot.id: "11111"])
+
+        var verified = unverified
+        verified.identity.productID = "p:421"
+        verified.identity.skuID = "42101"
+        let rows = (0..<3).map { _ in ShowIncomingCard(card: verified) }
+        try ledger.replaceWithOwnedCount(rows, expectedInventory: ledger.inventory, expectedRescanID: nil)
+        let live = store(disk)
+        XCTAssertTrue(live.isLoaded)
+        let counted = try XCTUnwrap(live.inventory.first { $0.id == lot.id })
+        XCTAssertEqual(counted.recountedSKU, "42101")
+        XCTAssertEqual(counted.card, unverified)
+        let overrides = resolver.skuOverrides(for: live.inventory)
+        XCTAssertTrue(overrides.isEmpty)
+
+        let physical = PhysicalInventoryCSVExport(inventory: live.inventory, location: .topLoaders)
+        XCTAssertEqual(physical.quantity, 3)
+        XCTAssertEqual(physical.rows.first?.card.identity.skuID, "42101")
+        XCTAssertTrue(physical.csv.contains("\"42101\""))
+        XCTAssertFalse(physical.csv.contains("\"11111\""))
+        let website = ShowInventoryCSVExport(inventory: live.inventory, websiteRows: [seed(1, verified, 1)],
+            resolvedSKUs: overrides)
+        XCTAssertEqual(quantities(website, .allStock), ["42101": 3])
+        XCTAssertEqual(quantities(website, .additionsOnly), ["42101": 2])
+        let csv = try website.csv(for: .additionsOnly)
+        XCTAssertTrue(csv.contains("\"42101\""))
+        XCTAssertFalse(csv.contains("\"11111\""))
+    }
+
+    func testPartiallyObservedSKURequiresReviewWhenWebsiteHasADifferentSKU() throws {
+        let disk = Disk(), ledger = store(disk)
+        let unverified = card(sku: nil)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Original stock",
+            rows: [.init(card: unverified, quantity: 3)])
+        let original = try XCTUnwrap(ledger.inventory.first)
+        let resolver = ShowInventorySKUResolver()
+        let websiteSKU = "42102"
+        try resolver.setSKU(websiteSKU, for: original, currentInventory: ledger.inventory)
+
+        let observedSKU = "42101"
+        try ledger.replaceWithOwnedCount([.init(card: card(sku: observedSKU)), .init(card: unverified, quantity: 2)],
+            expectedInventory: ledger.inventory, expectedRescanID: nil)
+        let live = store(disk)
+        let partial = try XCTUnwrap(live.inventory.first { $0.id == original.id })
+        XCTAssertEqual(partial.observedRescanSKU, observedSKU)
+        XCTAssertNil(partial.recountCard.identity.skuID)
+        XCTAssertFalse(ShowInventorySKUResolver.supportsLookup(for: partial))
+        XCTAssertTrue(resolver.skuOverrides(for: live.inventory).isEmpty)
+        let website = [seed(1, card(sku: websiteSKU), 1)]
+        let blocked = ShowInventoryCSVExport(inventory: live.inventory, websiteRows: website)
+        XCTAssertEqual(blocked.availableQuantity, 3)
+        XCTAssertTrue(blocked.issues.contains { $0.kind == .unresolvedCard && $0.rowIDs == [partial.id] })
+        XCTAssertThrowsError(try blocked.csv(for: .allStock))
+        XCTAssertThrowsError(try blocked.csv(for: .additionsOnly))
+        let blank = ShowInventoryCSVExport(inventory: live.inventory, websiteRows: website, resolvedSKUs: [partial.id: ""])
+        XCTAssertThrowsError(try blank.csv(for: .additionsOnly))
+
+        try resolver.setSKU(websiteSKU, for: partial, currentInventory: live.inventory)
+        let reviewed = ShowInventoryCSVExport(inventory: live.inventory, websiteRows: website,
+            resolvedSKUs: resolver.skuOverrides(for: live.inventory))
+        XCTAssertTrue(reviewed.issues.isEmpty)
+        XCTAssertEqual(quantities(reviewed, .allStock), [websiteSKU: 3])
+        XCTAssertEqual(quantities(reviewed, .additionsOnly), [websiteSKU: 2])
+        XCTAssertFalse(try reviewed.csv(for: .additionsOnly).contains("\"\(observedSKU)\""))
+        XCTAssertNil(store(disk).inventory.first?.recountCard.identity.skuID)
+    }
+
     func testInvalidImmutableWebsiteRowsBlockAdditionsWhileIndependentWorkingStockCanExport() throws {
         let known = ShowInventoryItem(card: card("429", sku: "42901"), quantity: 2)
         let conflictingSKU = [seed(1, card(), 3), seed(2, card("422", sku: "42101"), 4)]

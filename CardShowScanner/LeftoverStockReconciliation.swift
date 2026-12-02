@@ -28,6 +28,7 @@ struct LeftoverStockCountRow: Equatable, Sendable, Identifiable {
     let id: UUID
     let card: CardCandidate
     let quantity: Int
+    var requiresExplicitSKU = false
 }
 
 enum LeftoverStockFailure: LocalizedError, Equatable {
@@ -120,7 +121,7 @@ enum LeftoverStockReconciliation {
     static let maximumQuantity = 1_000_000
     static let maximumTotalQuantity = 100_000_000_000
 
-    private struct Identity: Hashable {
+    struct Identity: Hashable, Sendable {
         let game: String
         let product: String
         let printing: String
@@ -141,6 +142,7 @@ enum LeftoverStockReconciliation {
             condition = LeftoverStockReconciliation.normalized(value.condition)
         }
 
+        var isComplete: Bool { !game.isEmpty && !product.isEmpty && !printing.isEmpty && !language.isEmpty && !condition.isEmpty }
         var token: String { [game, product, printing, language, condition].map { "\($0.utf8.count):\($0)" }.joined() }
     }
 
@@ -227,7 +229,7 @@ enum LeftoverStockReconciliation {
         for row in counts.prefix(maximumCountRows) where validIdentity(row.card, purpose: purpose) {
             let identity = Identity(row.card.identity, purpose: purpose)
             countIDsByIdentity[identity, default: []].append(row.id)
-            if let sku = validSKU(row.card.identity.skuID) {
+            if !row.requiresExplicitSKU, let sku = validSKU(row.card.identity.skuID) {
                 identitiesBySKU[sku, default: []].insert(identity)
                 allSKUsByIdentity[identity, default: []].insert(sku)
                 countIDsBySKU[sku, default: []].append(row.id)
@@ -253,6 +255,9 @@ enum LeftoverStockReconciliation {
             else { issue(.invalidQuantity, "count-total", "The quantity exceeds the supported total.") }
             guard validIdentity(row.card, purpose: purpose) else {
                 issue(.invalidCount, row.id.uuidString, "Choose a complete game, product, printing, language and condition for this card.", rows: [row.id]); continue
+            }
+            guard !row.requiresExplicitSKU else {
+                issue(.unresolvedCard, row.id.uuidString, "Only some copies in this lot had a confirmed SKU. Verify the SKU for every copy before exporting.", rows: [row.id]); continue
             }
             let identity = Identity(row.card.identity, purpose: purpose), sku: String
             if let raw = row.card.identity.skuID, !raw.isEmpty {

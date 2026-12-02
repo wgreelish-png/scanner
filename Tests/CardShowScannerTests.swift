@@ -150,6 +150,22 @@ import SwiftData
         candidate.ref = "p:123"; wire.candidates = Array(repeating: candidate, count: 6)
         XCTAssertThrowsError(try normalizer.receive(wire, game: "Pokémon"))
     }
+
+    func testBridgeKeepsExactCandidateArtworkAndIgnoresUnusableOptionalArtwork() throws {
+        let exact = "https://catalog.example/card-124.png?printing=regular"
+        let winner = TCGBridgeCandidate(ref: "t:123", name: "First match", number: "1", set: "Example",
+            imageURL: "https://user:private@catalog.example/123.jpg", confidence: 96,
+            printing: "Normal", printings: [], requiresPrintingSelection: false)
+        let alternate = TCGBridgeCandidate(ref: "ts:124", name: "Second match", number: "2", set: "Example",
+            imageURL: exact, confidence: 95, printing: "Normal", printings: [], requiresPrintingSelection: false)
+        let wire = TCGBridgeEnvelope(nonce: "n", kind: "scan", same: false, accepted: true,
+            confidence: 96, candidates: [winner, alternate])
+        var normalizer = TCGBridgeNormalizer()
+        let result = try XCTUnwrap(normalizer.receive(wire, game: "Pokémon"))
+        XCTAssertEqual(result.candidates.map(\.identity.productID), ["t:123", "ts:124"])
+        XCTAssertNil(result.candidates[0].imageURL)
+        XCTAssertEqual(result.candidates[1].imageURL?.absoluteString, exact)
+    }
     func testPrintingQuotesAndAmbiguityConfirmation() async {
         let model = ScannerViewModel()
         var card = MockScannerProvider.samples(game: "Pokémon", index: 0)[0]

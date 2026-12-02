@@ -500,12 +500,14 @@ struct ShowInventoryFinishedScan: Identifiable, Equatable {
 /// Replacement counts can retain existing lots. The cost ledger alone cannot
 /// reconstruct their original camera row identities, order or sticker reads.
 struct ShowInventoryScanSnapshot: Codable, Equatable, Sendable {
+    enum MatchingPolicy: String, Codable, Sendable { case skuAware }
     let listID: UUID
     let name: String
     let game: String?
     let rows: [ShowIncomingCard]
     let printedPrices: [UUID: StickerPrice]?
     var location: ShowInventoryLocation? = nil
+    var matchingPolicy: MatchingPolicy? = nil
 
     func validate() throws {
         let rowIDs = Set(rows.map(\.id))
@@ -521,7 +523,7 @@ struct ShowInventoryScanSnapshot: Codable, Equatable, Sendable {
         else { throw ShowBudgetFailure.invalidBook }
     }
 
-    func validateQuantities(stock: [UUID: ShowCostStockState], lots: [UUID: ShowInventoryItem]) throws {
+    func validateHistoricalQuantities(stock: [UUID: ShowCostStockState], lots: [UUID: ShowInventoryItem]) throws {
         var available: [CardIdentity: Int] = [:]
         for state in stock.values where state.quantity > 0 {
             guard let lot = lots[state.id] else { throw ShowBudgetFailure.invalidBook }

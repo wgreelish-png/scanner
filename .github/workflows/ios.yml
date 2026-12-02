@@ -245,6 +245,10 @@ jobs:
               CardShowScannerTests/ScannerManualSearchLifecycleTests
           elif [ "$SCANNER_TEST_SCOPE" = show_readiness ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/CardImageQualityTests \
+              CardShowScannerTests/CardShowScannerTests/testBridgeKeepsExactCandidateArtworkAndIgnoresUnusableOptionalArtwork \
+              CardShowScannerTests/TagPricingContextTests \
+              CardShowScannerTests/ShowInventorySortTests \
               CardShowScannerTests/ShowBudgetTests \
               CardShowScannerTests/ShowBudgetStoreTests \
               CardShowScannerTests/ShowCostLedgerTests \
@@ -341,6 +345,7 @@ jobs:
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
               CardShowScannerUITests/ShowTransactionsUITests/testMovingOneCopyFromTopLoadersToBinderPersistsWithoutChangingShowStock \
+              CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate \
               CardShowScannerUITests/ShowTransactionsUITests/testChangingShowAddScanLocationKeepsPreviousDraftAndAddsOnlyToBinder \
               CardShowScannerUITests/ShowTransactionsUITests/testChangingRescanLocationKeepsPreviousCountAndReplacesOnlyBinder \
               CardShowScannerUITests/ScanConfirmationUITests/testMixedScanDestinationsSurviveRelaunchAndAddToTheirInventories \

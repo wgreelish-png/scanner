@@ -299,8 +299,15 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     static let maximumInventoryMoves = 50_000
     static let maximumQuantity = 1_000_000
     var version: Int
-    /// Earlier app versions must reject a split-stock book rather than reading
-    /// all its physical copies as Top Loaders and losing their placement on save.
+    /// Index of the first mutation written with SKU-aware physical counts.
+    /// Earlier snapshots use their original variant-only matching rule.
+    var firstSKURecountPosition: Int? = nil
+    var usesSKURecounts: Bool {
+        costMutations.contains { $0.scanSource?.matchingPolicy != nil || $0.confirmedRescanSKUs != nil || $0.observedRescanSKUs != nil } ||
+            inventory.contains { $0.recountedSKU != nil || $0.observedRescanSKU != nil }
+    }
+
+    /// A book with split stock requires a reader that preserves both locations on save.
     var usesPhysicalLocations: Bool {
         inventory.contains { $0.binderQuantity != nil } ||
             costLedgerBaseline.contains { $0.binderQuantity != nil } ||
@@ -342,7 +349,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
          costMutations: [ShowCostLedgerMutation] = [], legacyTransactionIDs: [UUID] = [],
          legacyReversedTransactionIDs: [UUID] = [], inventoryReconciliations: [ShowInventoryReconciliation] = [],
          inventoryListAdditions: [ShowOwnedInventoryAddition] = []) {
-        self.version = version; self.shows = shows; self.activeShowID = activeShowID
+        self.version = version; firstSKURecountPosition = version == 8 ? 0 : nil; self.shows = shows; self.activeShowID = activeShowID
         self.listOutcomeUpdates = listOutcomeUpdates
         self.inventory = inventory; self.transactions = transactions; self.inventorySourceLocationID = inventorySourceLocationID
         self.costAdjustments = costAdjustments
@@ -353,7 +360,15 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard version == 7 || (version == 6 && !usesPhysicalLocations) else { throw ShowBudgetFailure.invalidVersion }
+        guard version == 8 || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
+        if version == 8 {
+            guard let start = firstSKURecountPosition, (0...costMutations.count).contains(start),
+                  costMutations.enumerated().allSatisfy({ index, mutation in
+                      mutation.kind != .rescan || (mutation.scanSource?.matchingPolicy == .skuAware) == (index >= start)
+                  }) else { throw ShowBudgetFailure.invalidBook }
+        } else if firstSKURecountPosition != nil {
+            throw ShowBudgetFailure.invalidVersion
+        }
         guard shows.count <= Self.maximumStoredShows,
               shows.filter({ $0.deletedAt == nil }).count <= Self.maximumShows,
               shows.reduce(0, { $0 + $1.entries.count }) <= Self.maximumEntriesTotal else { throw ShowBudgetFailure.capacityExceeded }
@@ -390,7 +405,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, inventoryLocationSchema, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
+        case version, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
              costLedgerBaseline, costMutations, legacyTransactionIDs, legacyReversedTransactionIDs, inventoryReconciliations, inventoryListAdditions,
              rescanTagReport, retainedInventoryTagResults, binderRescanTagReport, binderRetainedInventoryTagResults
     }
@@ -398,7 +413,10 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try values.decode(Int.self, forKey: .version)
         let locationSchema = try values.decodeIfPresent(Int.self, forKey: .inventoryLocationSchema)
-        guard (1...7).contains(storedVersion), locationSchema == (storedVersion == 7 ? 1 : nil) else {
+        let rescanSchema = try values.decodeIfPresent(Int.self, forKey: .rescanMatchingSchema)
+        firstSKURecountPosition = try values.decodeIfPresent(Int.self, forKey: .firstSKURecountPosition)
+        guard (1...8).contains(storedVersion), locationSchema == (storedVersion >= 7 ? 1 : nil),
+              rescanSchema == (storedVersion == 8 ? 1 : nil) else {
             throw ShowBudgetFailure.invalidVersion
         }
         rescanTagReport = try values.decodeIfPresent(ShowRescanTagReport.self, forKey: .rescanTagReport)
@@ -408,7 +426,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         guard storedVersion >= 6 || (rescanTagReport == nil && retainedInventoryTagResults == nil) else {
             throw ShowBudgetFailure.invalidVersion
         }
-        guard storedVersion == 7 || (binderRescanTagReport == nil && binderRetainedInventoryTagResults == nil) else {
+        guard storedVersion >= 7 || (binderRescanTagReport == nil && binderRetainedInventoryTagResults == nil) else {
             throw ShowBudgetFailure.invalidVersion
         }
         shows = try values.decode([ShowBudgetEvent].self, forKey: .shows)
@@ -481,7 +499,11 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         try validate()
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(version, forKey: .version)
-        if version == 7 { try values.encode(1, forKey: .inventoryLocationSchema) }
+        if version >= 7 { try values.encode(1, forKey: .inventoryLocationSchema) }
+        if version == 8 {
+            try values.encode(1, forKey: .rescanMatchingSchema)
+            try values.encode(firstSKURecountPosition, forKey: .firstSKURecountPosition)
+        }
         try values.encode(shows, forKey: .shows)
         try values.encodeIfPresent(activeShowID, forKey: .activeShowID)
         try values.encodeIfPresent(listOutcomeUpdates, forKey: .listOutcomeUpdates)
@@ -584,7 +606,8 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             if let adoptedFrom = item.adoptedFromInventoryID {
                 guard adoptedFrom != item.id, item.acquiredByReconciliationID != nil,
                       item.acquiredByTransactionID == nil, let origin = stock[adoptedFrom],
-                      origin.isLocalAcquisition, origin.card.identity == item.card.identity else {
+                      origin.isLocalAcquisition,
+                      origin.card.identity == item.card.identity || ShowInventoryReconciliationMath.confirmedVariantMatches(origin, website: item.card) else {
                     throw ShowTransactionFailure.invalidInventory
                 }
             }

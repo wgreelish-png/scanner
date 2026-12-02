@@ -12,6 +12,8 @@ In the scan window, tap **Scan location** and choose **Top Loaders** or **Binder
 
 Open **Show → Inventory** and choose **Top Loaders** or **Binder**. Existing inventory starts in **Top Loaders**. Tap **Move Cards**, choose a card, then enter how many copies to transfer.
 
+Matching copies with a confirmed SKU show one quantity in the selected inventory. Filter by a source list to count only its copies. Expand a grouped row to see each lot’s source, purchase cost and last printed tag, or to choose which copies to move or sell.
+
 If a previous scan doubled your inventory, choose **Top Loaders → Source → Clear and Rescan**, scan the cards physically in your top loaders, then tap **Finish Rescan**. Repeat from **Binder** for the cards in your binder. You can leave and resume a count before finishing. Finishing replaces the selected inventory’s quantities, while **Scan More Cards** adds copies.
 
 ## Scan and confirm
@@ -36,6 +38,8 @@ preference is remembered.
 See [Photo Scan and phone checks](docs/PhotoScan112.md).
 
 Live scanning uses an edge-to-edge camera with floating controls. Matches use a two-column grid with large full-card artwork (one column at accessibility text sizes). A short consistency check filters early guesses before opening a full-height list of possible matches. Tap the correct match to save it and return to the camera; Discard stays pinned. Tentative names and cached prices never flash over the camera. The camera is no longer confined to a small embedded window.
+
+When a scan finds a match, the app starts loading artwork for the first candidates. A thumbnail can appear while the larger image loads. You can select the card as soon as you recognize it.
 
 The app bundles camera capture, recognition JavaScript, worker/module dependencies and scalar/SIMD OpenCV (embedded WASM) in `Resources/ScannerRuntime`. A loopback-only asset server supplies a stable local WebKit origin. The selected game’s database is saved to native Application Support files with atomic writes, independently of WebKit quota/eviction. A complete validated database is reused when the camera reopens; existing valid IndexedDB data migrates without redownloading. Scanner options → Check Database Updates explicitly checks updates; missing/damaged files are repaired, and storage failures are shown. Market pricing uses the public Open API for exact-condition SKU quotes. Open API can reuse previously downloaded exact-SKU prices from up to four recent sets during connectivity failures, with cached/offline labels and original timestamps.
 

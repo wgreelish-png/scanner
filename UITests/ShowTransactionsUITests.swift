@@ -54,6 +54,49 @@ import XCTest
         assertAdditiveScannerOpened(app)
     }
 
+    func testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--inventory-label-source-scope-fixture"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        let top = app.buttons["showInventory.location.topLoaders"], binder = app.buttons["showInventory.location.binder"]
+        tap(top, app: app)
+        let group = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "showInventory.group.801.")).firstMatch
+        reveal(group, app: app)
+        assertContains("Shared SKU", element: group)
+        assertContains("Qty 5", element: group)
+        assertContains("2 acquisition lots", element: group)
+        assertContains("SKU 801", element: group)
+        tap(group, app: app)
+        let lots = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                  "showInventory.item.", "Shared SKU"))
+        let two = lots.matching(NSPredicate(format: "label CONTAINS %@", "Qty 2")).firstMatch
+        let three = lots.matching(NSPredicate(format: "label CONTAINS %@", "Qty 3")).firstMatch
+        reveal(two, app: app)
+        let twoID = two.identifier
+        reveal(three, app: app)
+        XCTAssertNotEqual(three.identifier, twoID)
+
+        let source = app.buttons["showInventory.sourceFilter"]
+        tap(source, app: app)
+        tap(app.buttons["Label List A"], app: app)
+        XCTAssertFalse(group.exists)
+        reveal(app.buttons[twoID], app: app)
+        assertContains("Qty 2", element: app.buttons[twoID])
+        tap(app.buttons["showInventory.moveCards"], app: app)
+        tap(app.buttons[twoID], app: app)
+        tap(app.buttons["showInventory.move.confirm"], app: app)
+        tap(binder, app: app)
+        assertContains("Qty 1", element: app.buttons[twoID])
+        XCTAssertEqual(binder.value as? String, "1 card")
+        tap(top, app: app)
+        assertContains("Qty 1", element: app.buttons[twoID])
+        tap(source, app: app)
+        tap(app.buttons["All Working Inventory"], app: app)
+        reveal(group, app: app)
+        assertContains("Qty 4", element: group)
+    }
+
     func testMovingOneCopyFromTopLoadersToBinderPersistsWithoutChangingShowStock() {
         continueAfterFailure = false
         let app = launch()

@@ -67,9 +67,40 @@ enum ShowInventoryReconciliationMath {
         return result
     }
 
-    static func totals(_ items: [ShowInventoryItem]) throws -> [CardIdentity: Int] {
+    /// A whole-lot recount can confirm a legacy product reference against a
+    /// TCGplayer SKU. Keep the website's exact identity as the import key.
+    private struct WebsiteIdentities {
+        private var matchedLots: [UUID: CardIdentity] = [:]
+
+        init(seeds: [ShowInventorySeed], inventory: [ShowInventoryItem]) {
+            guard inventory.contains(where: { $0.recountedSKU != nil }) else { return }
+            var bySKU: [String: CardCandidate] = [:]
+            var ambiguous: Set<String> = []
+            for seed in seeds {
+                guard let sku = ShowInventoryCSVExport.storedSKU(for: seed.card) else { continue }
+                if let prior = bySKU[sku], prior.identity != seed.card.identity { ambiguous.insert(sku) }
+                else { bySKU[sku] = seed.card }
+            }
+            for item in inventory where item.recountedSKU != nil {
+                guard let sku = ShowInventoryCSVExport.storedSKU(for: item.recountCard), !ambiguous.contains(sku),
+                      let website = bySKU[sku], ShowInventoryReconciliationMath.confirmedVariantMatches(item, website: website) else { continue }
+                matchedLots[item.id] = website.identity
+            }
+        }
+
+        func identity(for item: ShowInventoryItem) -> CardIdentity { matchedLots[item.id] ?? item.recountCard.identity }
+    }
+
+    static func confirmedVariantMatches(_ item: ShowInventoryItem, website: CardCandidate) -> Bool {
+        guard item.recountedSKU != nil, let sku = ShowInventoryCSVExport.storedSKU(for: item.recountCard),
+              sku == ShowInventoryCSVExport.storedSKU(for: website) else { return false }
+        return LeftoverStockReconciliation.Identity(item.recountCard.identity, purpose: .workingInventory) ==
+            LeftoverStockReconciliation.Identity(website.identity, purpose: .workingInventory)
+    }
+
+    private static func totals(_ items: [ShowInventoryItem], identities: WebsiteIdentities) throws -> [CardIdentity: Int] {
         var result: [CardIdentity: Int] = [:]
-        for item in items { try add(item.quantity, identity: item.card.identity, to: &result) }
+        for item in items { try add(item.quantity, identity: identities.identity(for: item), to: &result) }
         return result
     }
 
@@ -90,9 +121,9 @@ enum ShowInventoryReconciliationMath {
 
     private static func removals(desired: [CardIdentity: Int], inventory: [ShowInventoryItem],
                                  mode: ShowInventoryImportMode,
-                                 legacyLocalOverlap: [UUID: Int]) throws -> [Removal] {
+                                 legacyLocalOverlap: [UUID: Int], identities: WebsiteIdentities) throws -> [Removal] {
         let managed = managedInventory(inventory, mode: mode, legacyLocalOverlap: legacyLocalOverlap)
-        let current = try totals(managed)
+        let current = try totals(managed, identities: identities)
         var excess: [CardIdentity: Int] = [:]
         for (identity, count) in current { excess[identity] = max(0, count - (desired[identity] ?? 0)) }
         // Preserve known basis wherever possible. Unknown lots go first, then
@@ -104,10 +135,11 @@ enum ShowInventoryReconciliationMath {
         }
         var result: [Removal] = []
         for item in order {
-            let quantity = min(item.quantity, excess[item.card.identity] ?? 0)
+            let identity = identities.identity(for: item)
+            let quantity = min(item.quantity, excess[identity] ?? 0)
             guard quantity > 0 else { continue }
             result.append(.init(inventoryID: item.id, quantity: quantity))
-            excess[item.card.identity] = (excess[item.card.identity] ?? 0) - quantity
+            excess[identity, default: 0] -= quantity
         }
         return result
     }
@@ -118,15 +150,16 @@ enum ShowInventoryReconciliationMath {
     private static func additions(seeds: [ShowInventorySeed], inventory: [ShowInventoryItem],
                                   mode: ShowInventoryImportMode?,
                                   previousSourceRows: [ShowInventorySeed],
-                                  legacyLocalOverlap: [UUID: Int]) throws -> [Addition] {
+                                  legacyLocalOverlap: [UUID: Int], identities: WebsiteIdentities) throws -> [Addition] {
         let desired = try totals(seeds), previous = try totals(previousSourceRows)
-        let current = try totals(managedInventory(inventory, mode: mode ?? .replace, legacyLocalOverlap: legacyLocalOverlap))
+        let current = try totals(managedInventory(inventory, mode: mode ?? .replace, legacyLocalOverlap: legacyLocalOverlap),
+                                 identities: identities)
         let removed: [UUID: Int]
         if mode != nil {
             removed = Dictionary(uniqueKeysWithValues: try removals(desired: desired, inventory: inventory,
-                mode: mode ?? .replace, legacyLocalOverlap: legacyLocalOverlap).map { ($0.inventoryID, $0.quantity) })
+                mode: mode ?? .replace, legacyLocalOverlap: legacyLocalOverlap, identities: identities).map { ($0.inventoryID, $0.quantity) })
         } else { removed = [:] }
-        let local = Dictionary(grouping: inventory.filter { $0.isLocalAcquisition && $0.quantity > 0 }, by: { $0.card.identity })
+        let local = Dictionary(grouping: inventory.filter { $0.isLocalAcquisition && $0.quantity > 0 }, by: identities.identity(for:))
         var visited = Set<CardIdentity>(), result: [Addition] = []
         for source in seeds.sorted(by: { $0.sourceInventoryID < $1.sourceInventoryID }) {
             let identity = source.card.identity
@@ -164,7 +197,7 @@ enum ShowInventoryReconciliationMath {
                             previousSourceRows: [ShowInventorySeed] = [],
                             legacyLocalOverlap: [UUID: Int] = [:]) throws -> Int {
         try additions(seeds: seeds, inventory: inventory, mode: mode, previousSourceRows: previousSourceRows,
-            legacyLocalOverlap: legacyLocalOverlap).count
+            legacyLocalOverlap: legacyLocalOverlap, identities: WebsiteIdentities(seeds: seeds, inventory: inventory)).count
     }
 
     static func plan(_ event: ShowInventoryReconciliation, inventory: [ShowInventoryItem],
@@ -172,9 +205,10 @@ enum ShowInventoryReconciliationMath {
                      legacyLocalOverlap: [UUID: Int] = [:]) throws -> Plan {
         try event.validate()
         let mode = event.effectiveMode
+        let identities = WebsiteIdentities(seeds: event.sourceRows, inventory: inventory)
         let desired = try totals(event.sourceRows)
         let additions = try additions(seeds: event.sourceRows, inventory: inventory, mode: event.mode,
-            previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap)
+            previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, identities: identities)
         guard event.createdInventoryIDs.count == additions.count,
               event.createdInventoryIDs.count <= ShowBudgetBook.maximumInventoryItems - inventory.count,
               Set(event.createdInventoryIDs).isDisjoint(with: Set(inventory.map(\.id))) else {
@@ -183,7 +217,8 @@ enum ShowInventoryReconciliationMath {
         var result = inventory, changed: [UUID] = [], changedSet = Set<UUID>()
         let positions = Dictionary(uniqueKeysWithValues: result.indices.map { (result[$0].id, $0) })
         var removedQuantity = 0, addedQuantity = 0
-        for removal in try removals(desired: desired, inventory: inventory, mode: mode, legacyLocalOverlap: legacyLocalOverlap) {
+        for removal in try removals(desired: desired, inventory: inventory, mode: mode,
+                                    legacyLocalOverlap: legacyLocalOverlap, identities: identities) {
             guard let index = positions[removal.inventoryID] else { throw ShowTransactionFailure.invalidInventory }
             let item = result[index], count = removal.quantity
             let consumed = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
@@ -198,7 +233,7 @@ enum ShowInventoryReconciliationMath {
             var binderCopies = event.location == .binder ? addition.quantity : 0
             if let origin = addition.adoptedFrom {
                 guard let index = positions[origin], result[index].isLocalAcquisition,
-                      result[index].card.identity == addition.source.card.identity,
+                      identities.identity(for: result[index]) == addition.source.card.identity,
                       result[index].quantity >= addition.quantity else { throw ShowTransactionFailure.invalidInventory }
                 let item = result[index]
                 cost = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
@@ -215,7 +250,7 @@ enum ShowInventoryReconciliationMath {
             result.append(adopted)
             changed.append(id)
         }
-        let actual = try totals(managedInventory(result, mode: mode)).filter { $0.value != 0 }
+        let actual = try totals(managedInventory(result, mode: mode), identities: identities).filter { $0.value != 0 }
         guard actual == desired.filter({ $0.value != 0 }) else { throw ShowTransactionFailure.invalidInventory }
         return Plan(inventory: result, changedIDs: changed,
             summary: .init(addedQuantity: addedQuantity, removedQuantity: removedQuantity,
@@ -305,22 +340,37 @@ extension ShowBudgetBook {
     /// removed copies or erase imported stock. Merge covers source identities
     /// and any directly adopted lot; Replace covers the complete card group.
     func reconciliationPreventsUndo(of receipt: ShowTransactionReceipt) -> Bool {
-        let affected = Set(receipt.incoming.map { $0.card.identity } + receipt.outgoing.map { $0.card.identity })
+        guard !inventoryReconciliations.isEmpty else { return false }
+        let lines = receipt.incoming + receipt.outgoing
         let stock = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
-        let sourceAffected = Set((receipt.incoming + receipt.outgoing).compactMap { line -> CardIdentity? in
-            guard let item = stock[line.inventoryID], !item.isLocalAcquisition else { return nil }
-            return line.card.identity
-        })
-        let affectedIDs = Set((receipt.incoming + receipt.outgoing).map(\.inventoryID))
+        let affectedIDs = Set(lines.map(\.inventoryID))
         let events = Dictionary(uniqueKeysWithValues: inventoryReconciliations.map { ($0.id, $0) })
-        let position = costMutations.lastIndex { $0.kind == .record && $0.operationID == receipt.id }
-        return costMutations.enumerated().contains { index, mutation in
-            guard index > (position ?? -1), mutation.kind == .reconciliation else { return false }
-            let identities = events[mutation.operationID]?.effectiveMode == .merge ? sourceAffected : affected
-            return mutation.changes.contains { change in
-                affectedIDs.contains(change.after.id) ||
-                    (stock[change.after.id].map { identities.contains($0.card.identity) } ?? false)
-            }
+        let position = costMutations.lastIndex { $0.kind == .record && $0.operationID == receipt.id } ?? -1
+        var confirmed: [UUID: String] = [:]
+        var affected = Set(lines.map { $0.card.identity })
+        var sourceAffected = Set(lines.filter { stock[$0.inventoryID]?.isLocalAcquisition == false }.map { $0.card.identity })
+        func identity(_ id: UUID, _ snapshot: CardIdentity) -> CardIdentity {
+            guard let sku = confirmed[id] else { return snapshot }
+            var result = snapshot
+            result.skuID = sku
+            return result
         }
+        for (index, mutation) in costMutations.enumerated() {
+            if let confirmations = mutation.confirmedRescanSKUs {
+                confirmed.merge(confirmations) { _, latest in latest }
+            }
+            if index == position && !confirmed.isEmpty {
+                affected = Set(lines.map { identity($0.inventoryID, $0.card.identity) })
+                sourceAffected = Set(lines.filter { stock[$0.inventoryID]?.isLocalAcquisition == false }
+                    .map { identity($0.inventoryID, $0.card.identity) })
+            }
+            guard index > position, mutation.kind == .reconciliation else { continue }
+            let identities = events[mutation.operationID]?.effectiveMode == .merge ? sourceAffected : affected
+            if mutation.changes.contains(where: { change in
+                let id = change.after.id
+                return affectedIDs.contains(id) || stock[id].map { identities.contains(identity(id, $0.card.identity)) } == true
+            }) { return true }
+        }
+        return false
     }
 }

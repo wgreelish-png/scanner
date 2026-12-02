@@ -74,6 +74,32 @@ import XCTest
         XCTAssertTrue(resolver.message?.contains("stopped") == true)
     }
 
+    func testSKUConfirmedDuringLookupRequiresASeparateExplicitExportCorrection() async throws {
+        let pricing = SuspendedSKUFixturePricing()
+        let resolver = ShowInventorySKUResolver(pricing: pricing)
+        let original = item("p:5")
+        var current = [original]
+        let pending = Task { await resolver.resolveMissing(in: current, currentInventory: { current }) }
+        try await waitForRequest(1, pricing: pricing)
+        current[0].recountedSKU = "555"
+        await pricing.finish(sku: "123")
+        await pending.value
+
+        XCTAssertEqual(resolver.skuOverrides(for: current), [:])
+        XCTAssertTrue(resolver.unresolvedRows(in: current).isEmpty)
+        XCTAssertThrowsError(try resolver.setSKU("123", for: original, currentInventory: current,
+            allowSavedSKUReplacement: true)) {
+            XCTAssertEqual($0 as? ShowInventorySKULookupFailure, .stockChanged)
+        }
+        XCTAssertThrowsError(try resolver.setSKU("123", for: current[0], currentInventory: current)) {
+            XCTAssertEqual($0 as? ShowInventorySKULookupFailure, .savedSKUExists)
+        }
+        try resolver.setSKU("123", for: current[0], currentInventory: current, allowSavedSKUReplacement: true)
+        XCTAssertEqual(resolver.skuOverrides(for: current), [original.id: "123"])
+        XCTAssertEqual(current[0].recountCard.identity.skuID, "555")
+        XCTAssertNil(current[0].card.identity.skuID)
+    }
+
     func testManualSKURequiresAnExactCurrentRowAndExplicitPermissionToReplaceSavedSKU() throws {
         let resolver = ShowInventorySKUResolver()
         let original = item("manual:8", sku: "malformed")

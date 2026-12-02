@@ -125,6 +125,7 @@ private struct ShowHomeRouteCard: View {
     @State private var pendingScans: [ShowInventoryLocation: Int] = [:]
     @State private var choosingMove = false
     @State private var movingItem: ShowInventoryItem?
+    @State private var expandedGroups: Set<ShowInventoryGroup.ID> = []
     @State private var transactionQuantities: [UUID: Int] = [:]
 
     init(store: ShowBudgetStore = .shared, initialGame: String? = nil, initialSourceID: ShowInventorySource.ID? = nil,
@@ -149,15 +150,6 @@ private struct ShowHomeRouteCard: View {
         InventoryGameFilter.filtered(available, game: selectedInventoryGame)
     }
 
-    private var filtered: [ShowInventoryItem] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = gameInventory.filter { item in
-            query.isEmpty || [item.card.name, item.card.set, item.card.number, item.card.identity.printing,
-             item.card.identity.condition, item.card.identity.language].joined(separator: " ")
-                .localizedCaseInsensitiveContains(query)
-        }
-        return selectedSort.sorted(matches)
-    }
     private var activityState: DiagnosticActivityState {
         .init(selectedCount: transactionQuantities.values.reduce(0, +),
             canProceed: store.isLoaded && !store.isSaving && store.eligibleActiveShow != nil && (!selectingTransaction || selectionIsAvailable),
@@ -240,9 +232,9 @@ private struct ShowHomeRouteCard: View {
     }
 
     private var inventoryList: some View {
-        let matchingItems = filtered
+        let groups = selectedSort.groups(gameInventory, search: search)
         let lastPrinted = InventoryLabelBatch.lastPrintedTexts(in: store, location: selectedLocation, sourceID: selectedSourceID,
-            items: matchingItems, approvals: .shared, queueEntries: LabelPrintQueue.shared.entries)
+            items: groups.flatMap(\.lots), approvals: .shared, queueEntries: LabelPrintQueue.shared.entries)
         return List {
             if hasSavedScan && pendingQuantity > 0 {
                 Section("Unfinished scan") {
@@ -313,7 +305,7 @@ private struct ShowHomeRouteCard: View {
                         }.accessibilityIdentifier("showInventory.emptySource")
                     }
                 }
-            } else if store.isLoaded && matchingItems.isEmpty {
+            } else if store.isLoaded && groups.isEmpty {
                 Section {
                     if gameInventory.isEmpty {
                         ContentUnavailableView("No cards for this game", systemImage: "rectangle.stack",
@@ -322,25 +314,16 @@ private struct ShowHomeRouteCard: View {
                 }
             } else if store.isLoaded {
                 Section {
-                    ForEach(matchingItems) { item in
-                        let row = ShowWorkingInventoryRow(item: item, origin: store.inventorySource(forLotID: item.id)?.name ?? item.originTitle,
-                                                          lastPrinted: lastPrinted[item.id])
-                        if selectingTransaction {
-                            transactionSelectionRow(item, row: row)
-                        } else if choosingMove {
-                            Button { movingItem = item } label: { row }.buttonStyle(.plain)
-                                .accessibilityHint("Choose how many copies to move to \(moveDestination.title).")
-                                .accessibilityIdentifier("showInventory.item." + item.id.uuidString)
+                    ForEach(groups) { group in
+                        if group.lots.count == 1 {
+                            lotRow(group.representative, skuLabel: group.skuLabel, lastPrinted: lastPrinted[group.representative.id])
                         } else {
-                            NavigationLink {
-                                CardResearchView(card: item.card, initialSection: .market,
-                                    context: .showInventory(item.id, store, selectedLocation))
-                            } label: { row }.accessibilityIdentifier("showInventory.item." + item.id.uuidString)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button { movingItem = item } label: {
-                                        Label("Move to \(moveDestination.title)", systemImage: "arrow.left.arrow.right")
-                                    }.tint(.indigo)
+                            groupHeader(group, lastPrinted: lastPrinted)
+                            if expandedGroups.contains(group.id) {
+                                ForEach(group.lots) { item in
+                                    lotRow(item, skuLabel: nil, lastPrinted: lastPrinted[item.id], showsLotDetails: true)
                                 }
+                            }
                         }
                     }
                 } header: {
@@ -375,6 +358,51 @@ private struct ShowHomeRouteCard: View {
         }
     }
 
+    private func groupHeader(_ group: ShowInventoryGroup, lastPrinted: [UUID: String]) -> some View {
+        let expanded = expandedGroups.contains(group.id)
+        let selected = group.lots.reduce(0) { $0 + (transactionQuantities[$1.id] ?? 0) }
+        let selectedText = selectingTransaction && selected > 0 ? " · \(selected.formatted()) selected" : ""
+        let tags = group.lots.compactMap { lastPrinted[$0.id] }
+        let commonTag = tags.count == group.lots.count && Set(tags).count == 1 ? tags.first : nil
+        let sticker = commonTag ?? (tags.isEmpty ? nil : "See acquisition lots")
+        return Button {
+            if expanded { expandedGroups.remove(group.id) } else { expandedGroups.insert(group.id) }
+        } label: {
+            HStack(spacing: 10) {
+                ShowWorkingInventoryRow(item: group.representative,
+                    origin: "\(group.lots.count.formatted()) acquisition lots" + selectedText,
+                    lastPrinted: sticker, lastPrintedTitle: "Last printed per lot", skuLabel: group.skuLabel, displayedQuantity: group.quantity,
+                    accessibilitySuffix: "group." + group.accessibilityID)
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(expanded ? "Hide the acquisition lots." : "Show each acquisition lot and its available copies.")
+            .accessibilityIdentifier("showInventory.group." + group.accessibilityID)
+    }
+
+    @ViewBuilder private func lotRow(_ item: ShowInventoryItem, skuLabel: String?, lastPrinted: String?, showsLotDetails: Bool = false) -> some View {
+        let row = ShowWorkingInventoryRow(item: item, origin: store.inventorySource(forLotID: item.id)?.name ?? item.originTitle,
+                                          lastPrinted: lastPrinted, skuLabel: skuLabel, showsLotDetails: showsLotDetails)
+        if selectingTransaction {
+            transactionSelectionRow(item, row: row)
+        } else if choosingMove {
+            Button { movingItem = item } label: { row }.buttonStyle(.plain)
+                .accessibilityHint("Choose how many copies to move to \(moveDestination.title).")
+                .accessibilityIdentifier("showInventory.item." + item.id.uuidString)
+        } else {
+            NavigationLink {
+                CardResearchView(card: item.recountCard, initialSection: .market, context: .showInventory(item.id, store, selectedLocation))
+            } label: { row }.accessibilityIdentifier("showInventory.item." + item.id.uuidString)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button { movingItem = item } label: {
+                        Label("Move to \(moveDestination.title)", systemImage: "arrow.left.arrow.right")
+                    }.tint(.indigo)
+                }
+        }
+    }
+
     private var sourcePriceTags: some View {
         PriceTagsView(store: store, initialSourceID: selectedSourceID, initialGame: selectedInventoryGame,
                       initialSourceName: selectedSourceName, inventoryLocation: selectedLocation)
@@ -385,6 +413,7 @@ private struct ShowHomeRouteCard: View {
             locationPicker
             Picker("Game", selection: Binding(get: { selectedInventoryGame }, set: { game in
                 endSearchEditing()
+                expandedGroups.removeAll()
                 initialGameOverride = nil
                 gamePreferences.selectedGame = game
             })) {
@@ -395,6 +424,7 @@ private struct ShowHomeRouteCard: View {
             }.pickerStyle(.menu).accessibilityIdentifier("showInventory.game")
             InventorySourcePicker(sources: store.availableInventorySources(in: selectedLocation), selection: Binding(get: { selectedSourceID }, set: { id in
                 endSearchEditing()
+                expandedGroups.removeAll()
                 selectedSourceName = id.flatMap { store.inventorySource(id: $0)?.name }
                 selectedSourceID = id
             }), unavailableName: selectedSourceName, identifier: "showInventory.sourceFilter")
@@ -432,6 +462,7 @@ private struct ShowHomeRouteCard: View {
                 Button {
                     endSearchEditing()
                     choosingMove = false
+                    expandedGroups.removeAll()
                     selectedLocation = location
                 } label: {
                     VStack(spacing: 1) {
@@ -454,7 +485,7 @@ private struct ShowHomeRouteCard: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Name, set, or card number", text: $search)
+            TextField("Name, set, card number, or SKU", text: $search)
                 .frame(minHeight: 44)
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -618,6 +649,8 @@ private struct ShowHomeRouteCard: View {
                           item.card.identity.language].joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                     LabeledContent("From", value: from.title)
                     LabeledContent("To", value: to.title)
+                    LabeledContent("Acquisition lot", value: String(item.id.uuidString.prefix(8)))
+                    LabeledContent("Source", value: store.inventorySource(forLotID: item.id)?.name ?? item.originTitle)
                     LabeledContent("Available to move", value: available.formatted())
                 }
                 Section("Copies to move") {
@@ -662,6 +695,11 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
     let item: ShowInventoryItem
     let origin: String
     let lastPrinted: String?
+    var lastPrintedTitle = "Last printed"
+    var skuLabel: String? = nil
+    var displayedQuantity: Int? = nil
+    var accessibilitySuffix: String? = nil
+    var showsLotDetails = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -669,24 +707,30 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.card.name).font(.subheadline.weight(.semibold))
                 Text(showCardSetLabel(item.card)).font(.caption).foregroundStyle(.secondary)
-                Text([item.card.identity.printing, item.card.identity.condition, item.card.identity.language].joined(separator: " · "))
+                Text([item.card.identity.printing, item.card.identity.condition, item.card.identity.language, skuLabel]
+                    .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary)
                 Text(origin)
                     .font(.caption2.weight(.medium)).foregroundStyle(.indigo)
-                    .accessibilityIdentifier("showInventory.origin." + item.id.uuidString)
+                    .accessibilityIdentifier("showInventory.origin." + (accessibilitySuffix ?? item.id.uuidString))
+                if showsLotDetails {
+                    let cost = item.remainingCostCents.map { "Cost " + ShowBudgetMoney.decimal($0).money + " for these copies" } ?? "Cost unknown"
+                    Text("Lot \(String(item.id.uuidString.prefix(8))) · \(item.acquiredAt.formatted(date: .abbreviated, time: .shortened)) · \(cost)")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 HStack {
                     Text(item.card.marketPrice?.money ?? "Market unavailable").font(.caption.weight(.medium)).monospacedDigit()
                     Spacer(minLength: 8)
-                    Text("Qty \(item.quantity.formatted())").font(.caption.weight(.semibold)).monospacedDigit()
+                    Text("Qty \((displayedQuantity ?? item.quantity).formatted())").font(.caption.weight(.semibold)).monospacedDigit()
                         .foregroundStyle(.indigo)
                 }
                 if let lastPrinted {
-                    Label("Last printed: \(lastPrinted)", systemImage: "tag")
+                    Label("\(lastPrintedTitle): \(lastPrinted)", systemImage: "tag")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
-                        .accessibilityIdentifier("showInventory.lastPrintedTag." + item.id.uuidString)
+                        .accessibilityIdentifier("showInventory.lastPrintedTag." + (accessibilitySuffix ?? item.id.uuidString))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.vertical, 5)
+        }.padding(.vertical, 5).padding(.leading, showsLotDetails ? 16 : 0)
     }
 }
 
@@ -727,6 +771,9 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
                         }
                     }.padding(.vertical, 5)
                     LabeledContent("Stock location", value: location.title)
+                    if let sku = ShowInventoryCSVExport.storedSKU(for: item.recountCard) {
+                        LabeledContent("SKU", value: sku)
+                    }
                     LabeledContent("Available quantity", value: item.quantity(in: location).formatted())
                     if let printed = lastPrinted(for: item) {
                         LabeledContent("Last printed tag", value: printed)
