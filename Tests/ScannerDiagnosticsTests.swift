@@ -142,6 +142,149 @@ import SwiftUI
         }
     }
 
+    private final class ShowDayClock {
+        // December 1, 2026, 23:58 in the fixture's local timezone.
+        var date = Date(timeIntervalSince1970: 1_796_187_480)
+    }
+
+    private func withShowDayLog(_ body: (ShowBudgetStore, URL, ShowDayClock, () -> DiagnosticLog) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "ShowDayDiagnostics." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = directory.appendingPathComponent("budget.json")
+        let clock = ShowDayClock()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: -5 * 3600))
+        func openStore() -> ShowBudgetStore {
+            ShowBudgetStore(url: url, now: { clock.date }, calendar: calendar)
+        }
+        func openLog() -> DiagnosticLog {
+            DiagnosticLog(directory: directory.appendingPathComponent("Diagnostics"), maximumBytes: 1024,
+                defaults: defaults, showStore: { openStore() }, wallNow: { clock.date })
+        }
+        try body(openStore(), url, clock, openLog)
+    }
+
+    private func showDayRow(_ product: String, quantity: Int = 1) -> ShowIncomingCard {
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: product, skuID: nil,
+            printing: "Normal", language: "English", condition: "Near Mint"), name: "PRIVATE_CARD",
+            set: "PRIVATE_SET", number: "1", marketPrice: 5, confidence: 100, printings: ["Normal"])
+        return ShowIncomingCard(card: card, quantity: quantity)
+    }
+
+    private func showDayExport(_ log: DiagnosticLog, copied: Bool = false) throws -> [[String: Any]] {
+        let file = try copied ? log.exportForCopy() : log.export()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let contents = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(contents.contains("PRIVATE_"))
+        return try diagnosticRows(contents)
+    }
+
+    private func fields(for event: String, in rows: [[String: Any]]) -> [[String: String]] {
+        rows.filter { $0["event"] as? String == event }.compactMap { $0["fields"] as? [String: String] }
+    }
+
+    func testShowDayTotalsSurviveRotationAndLedgerReload() throws {
+        try withShowDayLog { store, _, clock, openLog in
+            let log = openLog()
+            log.record("fixture.before_camera_rotation")
+            clock.date.addTimeInterval(10)
+            let keep = showDayRow("PRIVATE_KEEP"), replace = showDayRow("PRIVATE_REPLACE")
+            let unread = showDayRow("PRIVATE_UNREAD"), skipped = showDayRow("PRIVATE_SKIPPED", quantity: 2)
+            let sourceID = UUID()
+            let check = ShowRescanTagCheck(readings: [keep.id: .detected(.individual(400)),
+                replace.id: .detected(.individual(300)), unread.id: .uncertain], approvedTags: [:])
+            try store.replaceWithOwnedCount([keep, replace, unread], expectedInventory: [], expectedRescanID: nil,
+                tagCheck: check, sourceListID: sourceID, sourceListName: "PRIVATE_SOURCE")
+            for _ in 0..<2 {
+                try store.addOwnedInventory(listID: sourceID, listName: "PRIVATE_SOURCE", rows: [skipped], source: .showScan)
+            }
+            let showID = try store.create(name: "PRIVATE_SHOW", startingCents: 0)
+            let lotID = try XCTUnwrap(store.inventory.first?.id)
+            let sale = ShowTransactionDraft(kind: .sale,
+                outgoing: [.init(inventoryID: lotID, quantity: 1)], saleReceivedCents: 500)
+            for _ in 0..<2 { try store.recordTransaction(sale, showID: showID) }
+            clock.date.addTimeInterval(180)
+            try store.undoTransaction(sale.id)
+            for _ in 0..<60 { log.record("scanner.camera_frame", ["frames": "1"]) }
+
+            let rows = try showDayExport(openLog())
+            XCTAssertFalse(rows.contains { $0["event"] as? String == "fixture.before_camera_rotation" })
+            let days = fields(for: "show.day_totals", in: rows)
+            XCTAssertEqual(days.map { $0["local_day"] }, ["2026-12-01", "2026-12-02"])
+            let first = try XCTUnwrap(days.first), second = try XCTUnwrap(days.last)
+            XCTAssertEqual(first, ["local_day": "2026-12-01", "completed_scans": "2", "additive_scans": "1",
+                "replacement_scans": "1", "scanned_copies": "5", "known_scan_rows": "4", "scans_without_row_count": "0",
+                "tags_keep": "1", "tags_replace": "1", "tags_review": "1", "tags_unchecked": "2", "tags_unknown": "0",
+                "sales_recorded": "1", "trades_recorded": "0", "purchases_recorded": "0", "transactions_reversed": "0"])
+            XCTAssertEqual(second["completed_scans"], "0")
+            XCTAssertEqual(second["sales_recorded"], "0")
+            XCTAssertEqual(second["transactions_reversed"], "1")
+            XCTAssertEqual(fields(for: "show.inventory_snapshot", in: rows),
+                [["inventory_rows": "4", "inventory_quantity": "5"]])
+            XCTAssertEqual(fields(for: "show.day_totals", in: try showDayExport(log, copied: true)), days)
+            clock.date.addTimeInterval(7 * 24 * 3600)
+            XCTAssertTrue(fields(for: "show.day_totals", in: try showDayExport(openLog())).isEmpty)
+        }
+    }
+
+    func testShowDayTotalsRespectRecordingWindowsAndClear() throws {
+        try withShowDayLog { store, _, clock, openLog in
+            @MainActor func scan(_ quantity: Int) throws {
+                try store.addOwnedInventory(listID: UUID(), listName: "PRIVATE_SOURCE",
+                    rows: [showDayRow("PRIVATE_CARD", quantity: quantity)], source: .showScan)
+            }
+            try scan(20) // Pre-upgrade stock has no diagnostic opt-in history.
+            let log = openLog()
+            clock.date.addTimeInterval(1)
+            try scan(2)
+            clock.date.addTimeInterval(1)
+            log.setRecordingEnabled(false)
+            clock.date.addTimeInterval(1)
+            try scan(7)
+            let disabledRows = try showDayExport(openLog(), copied: true)
+            XCTAssertEqual(fields(for: "show.day_totals", in: disabledRows).first?["scanned_copies"], "2")
+            XCTAssertTrue(fields(for: "show.inventory_snapshot", in: disabledRows).isEmpty)
+            clock.date.addTimeInterval(1)
+            log.setRecordingEnabled(true)
+            clock.date.addTimeInterval(1)
+            try scan(3)
+            XCTAssertEqual(fields(for: "show.day_totals", in: try showDayExport(openLog())).first?["tags_unchecked"], "5")
+            try log.clear()
+            XCTAssertTrue(fields(for: "show.day_totals", in: try showDayExport(openLog())).isEmpty)
+            clock.date.addTimeInterval(1)
+            try scan(1)
+            XCTAssertEqual(fields(for: "show.day_totals", in: try showDayExport(openLog())).first?["scanned_copies"], "1")
+            XCTAssertEqual(store.inventory.reduce(0) { $0 + $1.quantity }, 33)
+        }
+    }
+
+    func testShowDayTotalsKeepMissingHistoricalClassificationsSeparateFromUncheckedCopies() throws {
+        try withShowDayLog { store, url, clock, openLog in
+            let log = openLog()
+            clock.date.addTimeInterval(1)
+            try store.replaceWithOwnedCount([showDayRow("PRIVATE_OLD", quantity: 3)],
+                expectedInventory: [], expectedRescanID: nil)
+            // Older counts could preserve the stock mutation without original
+            // camera rows or any proof that sticker checking was on or off.
+            var book = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var mutations = try XCTUnwrap(book["costMutations"] as? [[String: Any]])
+            mutations[0].removeValue(forKey: "finishedScan")
+            book["costMutations"] = mutations
+            try JSONSerialization.data(withJSONObject: book).write(to: url)
+            let days = fields(for: "show.day_totals", in: try showDayExport(log))
+            let day = try XCTUnwrap(days.first)
+            XCTAssertEqual(day["scanned_copies"], "3")
+            XCTAssertEqual(day["known_scan_rows"], "0")
+            XCTAssertEqual(day["scans_without_row_count"], "1")
+            XCTAssertEqual(day["tags_unknown"], "3")
+            XCTAssertEqual(day["tags_unchecked"], "0")
+            XCTAssertEqual(day["tags_review"], "0")
+        }
+    }
+
     private func withActivityLog(maximumBytes: Int = 262144,
                                  _ body: (DiagnosticLog, UserDefaults, URL, DiagnosticActivityTestClock) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

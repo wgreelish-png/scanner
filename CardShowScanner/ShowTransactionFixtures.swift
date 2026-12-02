@@ -14,6 +14,11 @@ import SwiftData
         return ScannerViewModel(provider: ShowInventorySourceFixtureProvider(card: card), pricing: ShowInventorySourceFixturePricing())
     }
 
+    static func inventoryExportWebsiteProvider() -> (any CardShowInventoryProviding)? {
+        guard ProcessInfo.processInfo.arguments.contains("--show-working-inventory-export-fixture") else { return nil }
+        return ShowInventoryExportFixtureProvider()
+    }
+
     var body: some View {
         NavigationStack {
             ShowHomeView(store: fixture.store)
@@ -45,8 +50,19 @@ import SwiftData
         let schema = Schema([CardList.self, InventoryCard.self, ScanSession.self])
         container = try! ModelContainer(for: schema, configurations: [ModelConfiguration(url: directory.appendingPathComponent("scans.store"))])
         store = ShowBudgetStore(url: directory.appendingPathComponent("budget.json"))
-        if store.book.shows.isEmpty { _ = try! store.create(name: "Synthetic show", startingCents: 30_000) }
-        if store.inventorySourceLocationID == nil {
+        if store.book.shows.isEmpty {
+            if ProcessInfo.processInfo.arguments.contains("--show-recording-setup-fixture") {
+                let future = store.calendar.date(byAdding: .day, value: 7, to: store.currentDate)!
+                _ = try! store.create(name: "Upcoming show", startingCents: 20_000, startDate: future, endDate: future)
+                try! store.select(showID: nil)
+            } else {
+                _ = try! store.create(name: "Synthetic show", startingCents: 30_000)
+            }
+        }
+        if store.inventorySourceLocationID == nil,
+           ProcessInfo.processInfo.arguments.contains("--show-working-inventory-export-fixture") {
+            seedWorkingInventoryExportFixture()
+        } else if store.inventorySourceLocationID == nil {
             var inventory: [ShowInventorySeed] = [
                 .init(sourceInventoryID: 1, card: Self.card("Stock A", price: 35), quantity: 2),
                 .init(sourceInventoryID: 2, card: Self.card("Stock B", price: 5), quantity: 1)
@@ -93,6 +109,9 @@ import SwiftData
                 context.insert(row); list.cards.append(row)
             }
             try! context.save()
+            if ProcessInfo.processInfo.arguments.contains("--inventory-label-source-scope-fixture") {
+                seedScopedLabelSources()
+            }
             if ProcessInfo.processInfo.arguments.contains("--show-market-sticker-fixture") {
                 // Both A copies belong to the same stock lot. Its older $35
                 // inventory quote differs from the $5 quote on this scan.
@@ -113,7 +132,9 @@ import SwiftData
             }
             let sourcePriceFixture = ProcessInfo.processInfo.arguments.contains("--show-inventory-source-price-fixture")
             if sourcePriceFixture || ProcessInfo.processInfo.arguments.contains("--show-unfinished-inventory-scan") {
-                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: sourcePriceFixture, mode: .add)
+                let replacing = ProcessInfo.processInfo.arguments.contains("--show-inventory-replacement-summary-fixture")
+                let draft = try! ShowInventoryScanDraft.start(game: "Pokémon", store: store, checkPriceTags: sourcePriceFixture,
+                                                               mode: replacing ? .replace : .add)
                 try! SessionService.commitDraft(draft.batch, card: Self.card("Staged Show Card", price: 5),
                                                 context: draft.container.mainContext)
                 if sourcePriceFixture {
@@ -146,11 +167,72 @@ import SwiftData
             }
         }
     }
-    fileprivate static func card(_ name: String, price: Decimal?, game: String = "Pokémon") -> CardCandidate {
-        CardCandidate(identity: .init(game: game, productID: "mock:" + name, printing: "Normal"),
+
+    private func seedScopedLabelSources() {
+        let shared = Self.card("Shared SKU", price: 8, numericSKU: "801")
+        let changed = Self.card("Changed in List A", price: 7, numericSKU: "802")
+        let onlyB = Self.card("Only in List B", price: 6, numericSKU: "803")
+        try! store.addOwnedInventory(listID: UUID(), listName: "Label List A", rows: [
+            .init(card: shared, quantity: 2), .init(card: changed, quantity: 1)
+        ], source: .showScan)
+        try! store.addOwnedInventory(listID: UUID(), listName: "Label List B", rows: [
+            .init(card: shared, quantity: 3), .init(card: onlyB, quantity: 1)
+        ], source: .showScan)
+        let changedID = store.inventory.first { $0.card.identity == changed.identity }!.id
+        try! TagApprovalStore.shared.approve([.init(id: changedID, approvedTag: .individual(500), currentMarket: 5)],
+                                            keepingExistingStickerIDs: [changedID])
+        try! TagApprovalStore.shared.approve([.init(id: changedID, approvedTag: .individual(700), currentMarket: 7)])
+    }
+
+    private func seedWorkingInventoryExportFixture() {
+        let baseline = Self.exportWebsiteRows(otherGameQuantity: 2).map {
+            ShowInventorySeed(sourceInventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity)
+        }
+        try! store.reconcileInventory(baseline, sourceLocationID: 9001, snapshotID: Data("fixture-export-website".utf8))
+        let remainingLot = store.inventory.first { $0.sourceInventoryID == 1 }!
+        let soldLot = store.inventory.first { $0.sourceInventoryID == 2 }!
+        _ = try! store.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: remainingLot.id, quantity: 1), .init(inventoryID: soldLot.id, quantity: 1)],
+            saleReceivedCents: 1_500), showID: store.activeShow!.id)
+        try! store.addOwnedInventory(listID: UUID(), listName: "Local Show Scan",
+            rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan)
+    }
+
+    fileprivate static var exportLocalAddition: CardCandidate {
+        card("Local Show Addition", price: 20, numericSKU: "104")
+    }
+
+    fileprivate static func exportWebsiteRows(otherGameQuantity: Int) -> [CardShowInventoryRow] {
+        [
+            .init(inventoryID: 1, card: card("Export Pokémon", price: 5, numericSKU: "101"), quantity: 3),
+            .init(inventoryID: 2, card: card("Sold Out On Show Day", price: 10, numericSKU: "102"), quantity: 1),
+            .init(inventoryID: 3, card: card("Export Yu-Gi-Oh!", price: 15, game: "Yu-Gi-Oh!", numericSKU: "103"),
+                  quantity: otherGameQuantity)
+        ]
+    }
+
+    fileprivate static func card(_ name: String, price: Decimal?, game: String = "Pokémon",
+                                 numericSKU: String? = nil) -> CardCandidate {
+        CardCandidate(identity: .init(game: game, productID: numericSKU.map { "p:2" + $0 } ?? "mock:" + name,
+            skuID: numericSKU, printing: "Normal"),
             name: name, set: "Synthetic set", number: "1", marketPrice: price,
             confidence: 100, printings: ["Normal"])
     }
+}
+
+@MainActor private struct ShowInventoryExportFixtureProvider: CardShowInventoryProviding {
+    func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        guard expectedLocationID == 9001 else { throw CardShowInventoryFailure.locationChanged }
+        // The remote YGO increase must not enter working stock, and two of the
+        // three scanned copies are already on the website after an upload.
+        let rows = ShowTransactionFixtureStore.exportWebsiteRows(otherGameQuantity: 4) + [
+            CardShowInventoryRow(inventoryID: 4, card: ShowTransactionFixtureStore.exportLocalAddition, quantity: 2)
+        ]
+        return .init(location: .init(id: 9001, name: "Card Show"),
+                     rows: rows, fetchedAt: Date())
+    }
+
+    func cancel() {}
 }
 
 /// Emits one known match per opening of the real inventory scanner.

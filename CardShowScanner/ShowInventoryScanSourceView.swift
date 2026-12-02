@@ -10,18 +10,23 @@ import SwiftUI
     let pendingRows: [ShowIncomingCard]
     let printedTags: [UUID: StickerPrice]
     let pendingMode: ShowInventoryScanDraft.Mode?
+    let labelStore: ShowBudgetStore?
+    let labelSourceID: UUID?
     let canContinue: Bool
     let onContinue: () -> Void
     let onFinish: () throws -> Void
 
     init(title: String, savedRows: [ShowIncomingCard], pendingRows: [ShowIncomingCard],
-         printedTags: [UUID: StickerPrice], pendingMode: ShowInventoryScanDraft.Mode?, canContinue: Bool,
+         printedTags: [UUID: StickerPrice], pendingMode: ShowInventoryScanDraft.Mode?,
+         labelStore: ShowBudgetStore? = nil, labelSourceID: UUID? = nil, canContinue: Bool,
          onContinue: @escaping () -> Void, onFinish: @escaping () throws -> Void) {
         self.title = title
         self.savedRows = savedRows
         self.pendingRows = pendingRows
         self.printedTags = printedTags
         self.pendingMode = pendingMode
+        self.labelStore = labelStore
+        self.labelSourceID = labelSourceID
         self.canContinue = canContinue
         self.onContinue = onContinue
         self.onFinish = onFinish
@@ -30,6 +35,13 @@ import SwiftUI
     var body: some View {
         NavigationStack {
             List {
+                if let labelStore, let labelSourceID {
+                    NavigationLink {
+                        PriceTagsView(store: labelStore, initialSourceID: .list(labelSourceID), initialSourceName: title)
+                    } label: { Label("Print Price Tags for This Source", systemImage: "printer") }
+                        .accessibilityIdentifier("scanSource.printTags")
+                        .accessibilityHint("Review labels for copies from this source that are available in inventory.")
+                }
                 if !savedRows.isEmpty { rowSection("In this source", rows: savedRows) }
                 if !pendingRows.isEmpty {
                     rowSection(pendingMode == .replace ? "Counted for rescan" : "Waiting to add", rows: pendingRows)

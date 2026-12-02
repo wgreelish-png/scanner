@@ -106,14 +106,17 @@ import SwiftData
 
     /// Editing never coalesces physical rows, even when their identities become equal.
     static func edit(_ item: InventoryCard, card: CardCandidate, quantity: Int,
-                     cashOverride: String?, tradeOverride: String?, maximumOverride: String?, context: ModelContext) throws {
-        guard item.sourceInventoryID == nil, item.list?.isCardShowInventory != true else { throw CardShowInventoryFailure.readOnlyList }
-        guard quantity > 0 else { throw BatchFailure.invalidQuantity }
-        do {
-            try item.update(card); item.quantity = quantity
+                     cashOverride: String?, tradeOverride: String?, maximumOverride: String?, context: ModelContext,
+                     expectedQuantity: Int? = nil) throws {
+        guard let list = item.list else { throw ScannerRowRemovalFailure.missingRow }
+        let original = expectedQuantity ?? item.quantity
+        // Saving only card details should preserve a newer quantity saved elsewhere.
+        let changingQuantity = quantity != original
+        try SessionService.editRow(item, in: list, to: changingQuantity ? quantity : item.quantity,
+                                   expectedQuantity: changingQuantity ? original : item.quantity, context: context) {
+            try item.update(card)
             item.cashOverrideText = cashOverride; item.tradeOverrideText = tradeOverride; item.maximumOverrideText = maximumOverride
-            try context.save()
-        } catch { context.rollback(); throw error }
+        }
     }
 
     static func duplicate(_ list: CardList, context: ModelContext) throws {

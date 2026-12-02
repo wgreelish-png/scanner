@@ -21,7 +21,8 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
     @State private var rescan: ShowInventoryScanDraft?
     @State private var previousSourceRows: [ShowIncomingCard] = []
     @State private var previousSourcePrices: [UUID: StickerPrice] = [:]
-    @State private var completedReplacement = false
+    @State private var finishedScanAwaitingDismissal: FinishedScanRoute?
+    @State private var presentedSummary: FinishedScanRoute?
     @State private var hasPendingScan = false
     @State private var pendingScanMode: ShowInventoryScanDraft.Mode?
     @State private var pendingPriceTagPreference: Bool?
@@ -57,6 +58,11 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
         let title: String
         let saved: ShowInventoryScanSource?
         let pending: ShowInventoryPendingScanPreview?
+    }
+
+    private struct FinishedScanRoute: Identifiable {
+        let id: UUID
+        let labelCleanupFailed: Bool
     }
 
     @ViewBuilder private var scanLists: some View {
@@ -219,6 +225,19 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                 try commitScan(draft)
             }
         }
+        .sheet(item: $presentedSummary, onDismiss: returnFromScan) { route in
+            NavigationStack {
+                FinishedInventoryScanSummaryView(store: model.workingStore, operationID: route.id,
+                    paperPreferences: .shared, onClose: { presentedSummary = nil })
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if route.labelCleanupFailed {
+                            Text("Stock was saved. Open the print queue to review outdated inventory labels. Printing those labels is blocked.")
+                                .font(.footnote).padding().frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.bar)
+                        }
+                    }
+            }
+        }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: {
             visible = true; model.setActive(scenePhase == .active)
             if scenePhase == .active { requestRefresh() }
@@ -306,7 +325,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
     }
 
     private func activateSource() {
-        let active = visible && scenePhase == .active && !showingConnection && rescan == nil
+        let active = visible && scenePhase == .active && !showingConnection && rescan == nil && presentedSummary == nil
         model.setActive(active)
         if active && !handledScannerShortcut {
             handledScannerShortcut = true
@@ -330,6 +349,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
         let tags = stock.scanSourcePrices(for: selection.id).merging(selection.pending?.printedTags ?? [:]) { _, pending in pending }
         return ShowInventoryScanSourceView(title: selection.title, savedRows: savedRows, pendingRows: selection.pending?.rows ?? [],
             printedTags: tags, pendingMode: selection.pending?.mode,
+            labelStore: stock, labelSourceID: selection.saved?.id,
             canContinue: canRescan && (!hasPendingScan || selection.pending != nil), onContinue: {
                 continueAfterPreview = selection
                 viewedList = nil
@@ -381,23 +401,32 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
     }
 
     private func commitScan(_ draft: ShowInventoryScanDraft) throws {
+        if finishedScanAwaitingDismissal?.id == draft.id { return }
         guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
         guard !model.isRefreshing else { throw ShowBudgetStoreFailure.saving }
         try draft.finish(in: model.workingStore)
-        completedReplacement = draft.mode == .replace
+        var labelCleanupFailed = false
+        if draft.mode == .replace, let currentID = model.workingStore.lastInventoryRescanID {
+            do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: currentID) }
+            catch { labelCleanupFailed = true }
+        }
+        finishedScanAwaitingDismissal = FinishedScanRoute(id: draft.id, labelCleanupFailed: labelCleanupFailed)
     }
 
     private func finishRescan() {
         refreshPendingScan()
-        model.setActive(visible && scenePhase == .active && !showingConnection)
-        if completedReplacement, let id = model.workingStore.lastInventoryRescanID {
-            completedReplacement = false
-            do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: id) }
-            catch {
-                actionError = "Stock was saved. Outdated inventory labels are blocked from printing. Open the print queue to review them."
-                return
-            }
+        // Present only after the scanner or source-detail sheet has fully closed.
+        if let completed = finishedScanAwaitingDismissal {
+            finishedScanAwaitingDismissal = nil
+            model.setActive(false)
+            presentedSummary = completed
+        } else {
+            returnFromScan()
         }
+    }
+
+    private func returnFromScan() {
+        model.setActive(visible && scenePhase == .active && !showingConnection)
         if entry != .sources { dismiss() }
     }
 

@@ -374,13 +374,19 @@ class UIRunnerFlowTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         expected = {
             "native": tuple("CardShowScannerTests/" + name for name in (
-                "ManualCardSearchTests", "ManualCatalogFilterTests", "LocalScannerServerTests", "ScannerDiagnosticsTests",
+                "ScannerQuickActionTests", "ScannerUndoTests", "OwnedListInventoryTests", "ShowTransactionListServiceTests",
+                "ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen",
+                "ManualCardSearchTests", "CardEditorPricingTests",
+                "ManualCatalogFilterTests", "LocalScannerServerTests", "ScannerDiagnosticsTests",
                 "ScannerManualSearchLifecycleTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests")),
-            "ui": tuple("CardShowScannerUITests/ReviewPresentationUITests/" + name for name in (
-                "testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",
-                "testCancellingManualConfirmationKeepsSearchAndDoesNotSave",
-                "testManualFiltersAndQuerySurviveConfirmationBack")) + (
-                    "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",)
+            "ui": (
+                "CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft",
+                "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",
+                "CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",
+                "CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave",
+                "CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack",
+                "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",
+            )
         }
         for name, block in jobs.items():
             self.assertEqual("inputs.job_scope == 'scanner_polish'" in block.splitlines()[0], name in expected)

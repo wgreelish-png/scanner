@@ -860,6 +860,7 @@ struct ShowCostLedgerMutation: Codable, Equatable, Sendable {
     let operationID: UUID
     let recordedAt: Date
     let changes: [ShowCostStockChange]
+    var finishedScan: ShowInventoryScanCompletion? = nil
     var scanSource: ShowInventoryScanSnapshot? = nil
     var baselineCountAtRescan: Int? = nil
 
@@ -934,6 +935,7 @@ extension ShowBudgetBook {
             let maximumChanges = (mutation.kind == .reconciliation || mutation.kind == .rescan) ? Self.maximumInventoryItems : Self.maximumTransactionCards * 2
             guard mutation.recordedAt.timeIntervalSince1970.isFinite,
                   mutation.kind == .rescan || (mutation.scanSource == nil && mutation.baselineCountAtRescan == nil),
+                  mutation.kind == .rescan || mutation.kind == .listAddition || mutation.finishedScan == nil,
                   mutation.baselineCountAtRescan.map({ (0...costLedgerBaseline.count).contains($0) }) ?? true,
                   mutation.changes.count <= maximumChanges,
                   Set(mutation.changes.map { $0.after.id }).count == mutation.changes.count else {
@@ -951,6 +953,13 @@ extension ShowBudgetBook {
                 guard addedLists.insert(mutation.operationID).inserted,
                       let addition = listAdditions[mutation.operationID], addition.recordedAt == mutation.recordedAt else {
                     throw ShowBudgetFailure.invalidBook
+                }
+                if let finished = mutation.finishedScan {
+                    guard addition.source == .showScan else { throw ShowBudgetFailure.invalidBook }
+                    try finished.validate(rowCount: addition.rows.count, copies: addition.rows.reduce(0) { $0 + $1.quantity })
+                    guard finished.tags == ShowInventoryFinishedTagCounts(addition: addition) else {
+                        throw ShowBudgetFailure.invalidBook
+                    }
                 }
                 expected = addition.rows.map { row in
                     .init(before: nil, after: .init(id: row.inventoryID, quantity: row.quantity, remainingCostCents: nil))
@@ -1108,7 +1117,7 @@ extension ShowBudgetBook {
             for change in mutation.changes { states[change.after.id] = change.after }
             if mutation.kind == .rescan {
                 let report = rescanTagReport.flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
-                if report != nil || mutation.scanSource != nil {
+                if report != nil || mutation.scanSource != nil || mutation.finishedScan != nil {
                     let reportedIDs = Set(report?.rows.map(\.inventoryID) ?? [])
                     let countedStates = states.filter { id, _ in
                         guard let index = baselinePositions[id] else { return true }
@@ -1121,6 +1130,14 @@ extension ShowBudgetBook {
                     }
                     try report?.validate(stock: countedStates)
                     try mutation.scanSource?.validateQuantities(stock: countedStates, lots: stock)
+                    if let finished = mutation.finishedScan {
+                        let copies = countedStates.values.reduce(0) { $0 + $1.quantity }
+                        try finished.validate(rowCount: mutation.scanSource?.rows.count, copies: copies)
+                        if mutation.operationID == latestRescanID {
+                            let expected = report.map(ShowInventoryFinishedTagCounts.init(report:)) ?? .init(unchecked: copies)
+                            guard finished.tags == expected else { throw ShowBudgetFailure.invalidBook }
+                        }
+                    }
                 }
             }
         }

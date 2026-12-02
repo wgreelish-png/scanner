@@ -149,6 +149,93 @@ import XCTest
         XCTAssertTrue(share.waitForExistence(timeout: 5)); XCTAssertTrue(share.isHittable); XCTAssertTrue(share.isEnabled)
     }
 
+    func testTopVisualMatchesShowBothVariantsAndConfirmSecond() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(compareMatches: true)
+        defer { app.terminate() }
+
+        let first = app.buttons["scanReview.add.mock:compare:1"]
+        let second = app.buttons["scanReview.add.mock:compare:2"]
+        for (match, rank, set, number) in [(first, "Closest match", "Alpha Set", "101/200"),
+                                         (second, "Second match", "Beta Set", "201/250")] {
+            XCTAssertTrue(match.waitForExistence(timeout: 5))
+            XCTAssertTrue(match.isHittable)
+            for detail in [rank, set, number, "Normal"] { XCTAssertTrue(match.label.contains(detail), match.label) }
+        }
+        XCTAssertLessThan(first.frame.midX, second.frame.midX)
+
+        let condition = app.buttons["scanReview.condition"]
+        tapFixedControl(condition, in: app); tapMenuItem("Lightly Played", in: app)
+        let firstPrinting = app.buttons["scanReview.printing.mock:compare:1"]
+        let secondPrinting = app.buttons["scanReview.printing.mock:compare:2"]
+        tapFixedControl(firstPrinting, in: app); tapMenuItem("Holofoil", in: app)
+        tapFixedControl(secondPrinting, in: app); tapMenuItem("Reverse Holofoil", in: app)
+        XCTAssertTrue(waitForValue("Holofoil", of: firstPrinting))
+        XCTAssertTrue(waitForValue("Reverse Holofoil", of: secondPrinting))
+        XCTAssertTrue(waitForValue("Lightly Played", of: condition))
+
+        let other = app.buttons["scanReview.add.mock:compare:3"]
+        XCTAssertTrue(UITestInteraction.reveal(other, in: app))
+        XCTAssertTrue(other.label.contains("Gamma Set"))
+        XCTAssertTrue(UITestInteraction.reveal(second, in: app, towardTopWhenMissing: true))
+        tapFixedControl(second, in: app)
+
+        let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.recentCard.")).firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        for detail in ["Beta Set", "201/250", "Reverse Holofoil", "Lightly Played", "$7.00"] {
+            XCTAssertTrue(recent.label.contains(detail), recent.label)
+        }
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "Only the selected match is saved")
+    }
+
+    func testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(preferredConditionFlow: true)
+        defer { app.terminate() }
+
+        let details = app.buttons["scanner.detailsToggle"]
+        XCTAssertTrue(waitForValue("Collapsed", of: details))
+        let preferred = app.buttons["scanner.preferredCondition"]
+        XCTAssertTrue(waitForValue("Near Mint", of: preferred))
+        tapFixedControl(preferred, in: app)
+        tapMenuItem("Lightly Played", in: app)
+        XCTAssertTrue(waitForValue("Lightly Played", of: preferred))
+
+        let pause = app.buttons["scanner.pause"]
+        let reviewed = app.buttons["scanReview.condition"]
+        tapFixedControl(pause, in: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("Lightly Played", of: reviewed))
+        tapFixedControl(reviewed, in: app)
+        tapMenuItem("Moderately Played", in: app)
+        XCTAssertTrue(waitForValue("Moderately Played", of: reviewed))
+        tapFixedControl(app.buttons["scanReview.add.mock:compare:2"], in: app)
+
+        // Resume the deterministic fixture for the next camera result only
+        // after the previous review has saved and released the scanner.
+        XCTAssertTrue(waitForValue("Lightly Played", of: preferred))
+        tapFixedControl(pause, in: app)
+        let paused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Resume camera"), object: pause)
+        XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 5), .completed)
+        tapFixedControl(pause, in: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("Lightly Played", of: reviewed))
+        tapFixedControl(app.buttons["scanReview.add.mock:compare:1"], in: app)
+
+        tapFixedControl(app.buttons["scanner.viewList"], in: app)
+        XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
+        let quantity = app.staticTexts["list.quantity"]
+        XCTAssertTrue(quantity.waitForExistence(timeout: 5))
+        XCTAssertEqual(quantity.label, "2 cards")
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.card."))
+        for (set, grade) in [("Beta Set", "Moderately Played"), ("Alpha Set", "Lightly Played")] {
+            let row = cards.matching(NSPredicate(format: "label CONTAINS %@", set)).firstMatch
+            XCTAssertTrue(UITestInteraction.reveal(row, in: app))
+            let recorded = ([row.label] + row.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
+            XCTAssertTrue(recorded.contains(grade), "\(set) must store \(grade), received \(recorded)")
+        }
+    }
+
     func testRecentCardsShowNewestFirstAndOpenTheExistingCardEditor() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture()
@@ -217,6 +304,81 @@ import XCTest
         XCTAssertFalse(app.buttons["list.card." + deletingID].exists)
     }
 
+    func testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(duplicateCopy: true)
+        defer { app.terminate() }
+
+        let viewList = app.buttons["scanner.viewList"]
+        tapFixedControl(viewList, in: app)
+        let list = app.navigationBars["Review & Offer"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let total = app.staticTexts["list.quantity"]
+        XCTAssertEqual(total.label, "3 cards")
+        XCTAssertTrue(app.staticTexts["$50.00 market"].exists)
+
+        let first = "20000000-0000-0000-0000-000000000001"
+        let second = "20000000-0000-0000-0000-000000000002"
+        let firstQuantity = app.buttons["list.cardQuantity." + first]
+        let secondQuantity = app.buttons["list.cardQuantity." + second]
+        for id in [first, second] {
+            let card = app.buttons["list.card." + id]
+            XCTAssertTrue(UITestInteraction.reveal(card, in: app))
+            XCTAssertTrue(card.label.contains("Synthetic scan 1"), "The fixture rows must be the same card")
+        }
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertTrue(waitForValue("1", of: secondQuantity))
+
+        XCTAssertTrue(UITestInteraction.tap(secondQuantity, in: app))
+        let edit = app.navigationBars["Edit Quantity"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        let input = app.textFields["list.quantityInput"]
+        XCTAssertTrue(waitForValue("1", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityIncrease"], in: app))
+        XCTAssertTrue(waitForValue("2", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityDecrease"], in: app))
+        XCTAssertTrue(waitForValue("1", of: input))
+
+        XCTAssertTrue(UITestInteraction.tap(input, in: app))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let save = app.buttons["list.quantitySave"]
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "3")
+        XCTAssertTrue(waitForValue("3", of: input))
+        XCTAssertTrue(save.isEnabled)
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "0")
+        XCTAssertTrue(waitForValue("0", of: input))
+        XCTAssertFalse(save.isEnabled, "Zero cannot be saved as a row quantity")
+        input.typeText(XCUIKeyboardKey.delete.rawValue + "3")
+        XCTAssertTrue(waitForValue("3", of: input))
+        XCTAssertTrue(UITestInteraction.tapToolbar(save, in: app))
+        XCTAssertTrue(waitForValue("3", of: secondQuantity))
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertEqual(total.label, "5 cards")
+        XCTAssertTrue(app.staticTexts["$70.00 market"].exists)
+
+        XCTAssertTrue(UITestInteraction.tap(firstQuantity, in: app))
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("1", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityIncrease"], in: app))
+        XCTAssertTrue(waitForValue("2", of: input))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityCancel"], in: app))
+        let canceled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: edit)
+        XCTAssertEqual(XCTWaiter.wait(for: [canceled], timeout: 5), .completed)
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertTrue(waitForValue("3", of: secondQuantity))
+
+        XCTAssertTrue(UITestInteraction.tapToolbar(list.buttons.element(boundBy: 0), in: app))
+        let scannerTotal = app.staticTexts["scanner.totals"]
+        XCTAssertTrue(scannerTotal.waitForExistence(timeout: 5))
+        XCTAssertTrue(scannerTotal.label.contains("5 cards"))
+        tapFixedControl(viewList, in: app)
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForValue("1", of: firstQuantity))
+        XCTAssertTrue(waitForValue("3", of: secondQuantity))
+        XCTAssertEqual(total.label, "5 cards")
+        XCTAssertTrue(app.staticTexts["$70.00 market"].exists)
+    }
+
     func testRecentCardDrawerKeepsActionsOnScreenAtAccessibilityTextSize() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture(largeText: true)
@@ -232,18 +394,28 @@ import XCTest
         assertFixedScanActions(in: app)
     }
 
-    private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false) -> XCUIApplication {
+    private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false,
+                                          compareMatches: Bool = false, preferredConditionFlow: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
-        app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", "NO"]
+        // A launch-argument default stays in force while the fixture is running.
+        app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", preferredConditionFlow ? "YES" : "NO"]
         if duplicateCopy { app.launchArguments.append("--scanner-recents-duplicate-copy") }
+        if compareMatches || preferredConditionFlow {
+            app.launchArguments += ["--scanner-top-matches-fixture", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
+        }
+        if preferredConditionFlow { app.launchArguments.append("--scanner-preferred-condition-fixture") }
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
         app.launch()
-        XCTAssertTrue(app.buttons["scanner.detailsToggle"].waitForExistence(timeout: 10))
+        if compareMatches {
+            XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
+        } else {
+            XCTAssertTrue(app.buttons["scanner.detailsToggle"].waitForExistence(timeout: 10))
+        }
         return app
     }
 

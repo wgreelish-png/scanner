@@ -28,6 +28,17 @@ struct CardCandidate: Identifiable, Codable, Hashable, Sendable {
     var printingQuotes: [CardPrinting]? = nil
     var requiresPrintingSelection: Bool? = nil
     var marketPriceMetadata: MarketPriceMetadata? = nil
+
+    func withCondition(_ condition: String) -> Self {
+        guard identity.condition != condition else { return self }
+        var card = self
+        card.identity.condition = condition
+        card.identity.skuID = nil
+        card.marketPrice = nil
+        card.marketPriceMetadata = nil
+        card.printingQuotes = nil
+        return card
+    }
 }
 
 enum ScannerRecognitionSource: String { case visual, text }

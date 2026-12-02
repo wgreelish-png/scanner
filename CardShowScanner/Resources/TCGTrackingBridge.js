@@ -115,6 +115,7 @@
   let setCaptureMode = () => false;
   let capturePhoto = async () => false;
   let retakePhoto = async () => false;
+  let holdPhotoReview = () => false;
   let captureTextImage = async () => null;
   let finishTextRecognition = () => false;
   async function install(config) {
@@ -135,6 +136,7 @@
     let photoRestState = ['ready', 'noMatch', 'failed'].includes(config.photoReviewState) ? config.photoReviewState : 'failed';
     let photoFramingRequested = captureMode === 'photo' && !['ready', 'noMatch', 'failed'].includes(config.photoReviewState);
     let photoGeneration = 0, photoOperation = null, photoState = 'off', imageCandidates = null;
+    let cameraGeneration = 0, cameraModules = null;
     let textCapture = null, textPhotoGeneration = null;
 
     const validResourceMode = value => ['normal', 'reduced', 'cooling'].includes(value);
@@ -142,7 +144,7 @@
     let foreground = config.foreground !== false;
     let deliveryDiagnosticsEnabled = typeof config.diagnosticsEnabled === 'boolean' ? config.diagnosticsEnabled : true;
     let thermalResumePending = resourceMode === 'cooling' || !foreground;
-    let resumeRequested = false, startupFailed = false, retiredPlayback = false, retiredResourceAcquisition = false, preserveRetiredReview = false, loopGeneration = 0;
+    let resumeRequested = false, startupFailed = false, loopGeneration = 0;
     let pack = null, backendPack = null, cacheWarning = false;
     let latestScan = null, heldScan = null;
     let running = true, stopLoop = null, stream = null, backend = null, overlay = null, starting = false, held = false, awaitingRemoval = false, beginLoop = null;
@@ -437,6 +439,7 @@
 
     const report = value => { value = cooling() ? coolingMessage : value; hint.hidden = config.autoStart === true || !!stream; hint.textContent = text(value); post({ kind: 'status', message: text(value) }); };
     const stopCamera = (preserveReview = false) => {
+      cameraGeneration++;
       cancelTextCapture();
       stopDelivery();
       deliveryPlaybackStream = null;
@@ -478,10 +481,10 @@
       if (captureMode === 'photo') {
         cancelPhoto(); if (photoState === 'processing') photoRestState = 'failed';
         stopCamera(); emitPhotoState(photoFramingRequested ? 'off' : photoRestState);
+      } else if (starting) {
+        // Retire a pending acquisition. A ready live preview remains mounted.
+        stopCamera();
       }
-      // Startup can still be awaiting camera playback. Retire that acquisition;
-      // a ready preview stays mounted and keeps its already-authorized stream.
-      if (starting) { retiredPlayback = stream !== null; stopCamera(); }
       return true;
     };
     resumeAfterManualSearch = async expectedNonce => {
@@ -495,8 +498,8 @@
       if (starting) { resumeRequested = true; return true; }
       if (stream && beginLoop && backend) {
         stopRecognition(); backend.reset?.(); if (recognitionEligible()) stopLoop = beginLoop(); updateCameraWorkload();
-        if (captureMode === 'photo') emitPhotoState('framing');
-      } else await button.onclick();
+        if (captureMode === 'photo') { clearStill(); emitPhotoState('framing'); }
+      } else await button.onclick({ warmPhoto: captureMode === 'photo' });
       return true;
     };
     setResourceMode = (mode, expectedNonce, isForeground = foreground) => {
@@ -509,8 +512,6 @@
           emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
         }
         thermalResumePending = true; pending = null;
-        if (starting) retiredResourceAcquisition = true;
-        if (starting && stream) { retiredPlayback = true; preserveRetiredReview = true; }
         stopCamera(true); backend?.reset?.(); if (cooling()) report(coolingMessage);
       } else if ((previous === 'cooling' || !wasForeground) && thermalResumePending) {
         if (eligible() && !startupFailed) void resumeAfterManualSearch(config.nonce);
@@ -635,7 +636,7 @@
     retakePhoto = async expectedNonce => {
       if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || photoOperation || startupFailed) return false;
       if (photoFramingRequested) return true;
-      cancelPhoto(); clearStill(); photoFramingRequested = true;
+      cancelPhoto(); photoFramingRequested = true;
       held = false; heldRef = removalRef = null; awaitingRemoval = false; pending = null; clearManualAttempt();
       post({ kind: 'hide' }); backend?.reset?.();
       // Native review dismissal can lead the foreground/visibility event.
@@ -645,10 +646,18 @@
         emitPhotoState(cooling() ? 'cooling' : 'off');
         return true;
       }
-      if (stream) { emitPhotoState('framing'); return true; }
+      if (stream) { clearStill(); emitPhotoState('framing'); return true; }
       emitPhotoState('off');
-      await button.onclick();
+      await button.onclick({ warmPhoto: true });
       // A camera startup error has its own typed failure diagnostic.
+      return true;
+    };
+    holdPhotoReview = expectedNonce => {
+      if (!running || expectedNonce !== config.nonce || captureMode !== 'photo') return false;
+      photoFramingRequested = false; resumeRequested = false; photoRestState = 'ready';
+      cancelPhoto(); clearStill(); held = true; pending = null;
+      stopCamera(true);
+      emitPhotoState(cooling() ? 'cooling' : 'ready');
       return true;
     };
     setCaptureMode = (mode, expectedNonce) => {
@@ -683,50 +692,52 @@
       if (starting || !running) return;
       if (cooling()) { thermalResumePending = true; report(coolingMessage); return; }
       if (!foreground || document.hidden) { thermalResumePending = true; return; }
-      starting = true; startupFailed = false; retiredPlayback = false; retiredResourceAcquisition = false; preserveRetiredReview = false; button.disabled = true; button.hidden = true;
-      let stage = 'modules', began = clock(), lastStats = -Infinity;
+      starting = true; startupFailed = false; button.disabled = true; button.hidden = true;
+      let stage = 'modules', began = clock(), lastStats = -Infinity, acquisitionGeneration;
       diagnostic('startup_started');
       try {
-        report('Loading scanner modules…');
-        const base = '/newscanplus/assets/js/';
-        const [packs, backends, overlays, quick, shared, imageResults] = await Promise.all([
-          import(base + 'core/pack.js'), import(base + 'app/scan-backends.js'), import(base + 'core/overlay.js'),
-          import(base + 'app/quickscan.js'), import(base + 'app/shared.js'), import(base + 'app/desk-results.js')
-        ]);
-        if (!running) { pack = null; return; }
-        diagnostic('modules_ready', { elapsedMS: clock() - began });
-        shared.useScope('price'); imageCandidates = imageResults.candidatesFrom;
-        if (!pack || options.refreshDatabase) {
-          stage = 'pack'; began = clock();
-          report(options.refreshDatabase ? 'Checking for database updates…' : 'Opening saved game database…');
-          let packStats = null;
-          pack = await packs.loadPack(config.game, (loaded, total, stats) => {
-            if (!running) return;
-            if (stats) packStats = { ...stats };
-            if (stats?.downloaded === 0 && stats?.total === 0) report('Using saved game database');
-            else report(stats?.label || `Downloading database: ${Math.round(100 * loaded / Math.max(1, total))}%`);
-          }, { cacheFirst: !options.refreshDatabase });
+        if (!(options.warmPhoto && captureMode === 'photo' && cameraModules && backend && backendPack === pack)) {
+          report('Loading scanner modules…');
+          const base = '/newscanplus/assets/js/';
+          const [packs, backends, overlays, quick, shared, imageResults] = await Promise.all([
+            import(base + 'core/pack.js'), import(base + 'app/scan-backends.js'), import(base + 'core/overlay.js'),
+            import(base + 'app/quickscan.js'), import(base + 'app/shared.js'), import(base + 'app/desk-results.js')
+          ]);
           if (!running) { pack = null; return; }
-          const cachedShards = (packStats?.cachedHashShards || 0) + (packStats?.cachedMetaShards || 0);
-          const cacheFields = {
-            downloadedBytes: Number.isFinite(packStats?.downloaded) ? packStats.downloaded : 0,
-            cachedShards,
-            cacheState: ['ok', 'failed', 'unavailable'].includes(packStats?.cache) ? packStats.cache : 'unknown',
-            cacheSource: !packStats ? 'unknown' : !packStats.downloaded ? 'cache' : cachedShards ? 'mixed' : 'download',
-            storagePersisted: packStats?.storage?.persisted === true,
-            cacheBackend: packStats?.cacheBackend === 'native' ? 'native' : 'indexeddb'
-          };
-          diagnostic('pack_ready', { elapsedMS: clock() - began, ...cacheFields });
-          cacheWarning = ['failed', 'unavailable'].includes(cacheFields.cacheState);
-          if (cacheWarning) diagnostic('pack_cache_warning', cacheFields);
+          diagnostic('modules_ready', { elapsedMS: clock() - began });
+          shared.useScope('price'); imageCandidates = imageResults.candidatesFrom;
+          if (!pack || options.refreshDatabase) {
+            stage = 'pack'; began = clock();
+            report(options.refreshDatabase ? 'Checking for database updates…' : 'Opening saved game database…');
+            let packStats = null;
+            pack = await packs.loadPack(config.game, (loaded, total, stats) => {
+              if (!running) return;
+              if (stats) packStats = { ...stats };
+              if (stats?.downloaded === 0 && stats?.total === 0) report('Using saved game database');
+              else report(stats?.label || `Downloading database: ${Math.round(100 * loaded / Math.max(1, total))}%`);
+            }, { cacheFirst: !options.refreshDatabase });
+            if (!running) { pack = null; return; }
+            const cachedShards = (packStats?.cachedHashShards || 0) + (packStats?.cachedMetaShards || 0);
+            const cacheFields = {
+              downloadedBytes: Number.isFinite(packStats?.downloaded) ? packStats.downloaded : 0,
+              cachedShards,
+              cacheState: ['ok', 'failed', 'unavailable'].includes(packStats?.cache) ? packStats.cache : 'unknown',
+              cacheSource: !packStats ? 'unknown' : !packStats.downloaded ? 'cache' : cachedShards ? 'mixed' : 'download',
+              storagePersisted: packStats?.storage?.persisted === true,
+              cacheBackend: packStats?.cacheBackend === 'native' ? 'native' : 'indexeddb'
+            };
+            diagnostic('pack_ready', { elapsedMS: clock() - began, ...cacheFields });
+            cacheWarning = ['failed', 'unavailable'].includes(cacheFields.cacheState);
+            if (cacheWarning) diagnostic('pack_cache_warning', cacheFields);
+          }
+          stage = 'backend'; began = clock();
+          if (!backend) { backend = await backends.createBackend(); backendPack = null; }
+          if (!running) { backend.dispose(); return; }
+          if (backendPack !== pack) { backend.setPack(pack); backendPack = pack; }
+          diagnostic('backend_ready', { elapsedMS: clock() - began, backend: backend.kind });
+          cameraModules = { overlays, quick };
         }
-        stage = 'backend'; began = clock();
-        if (!backend) { backend = await backends.createBackend(); backendPack = null; }
-        if (!running) { backend.dispose(); return; }
-        // A retained backend already owns its pack. Reopening the framing
-        // camera must not recopy all recognition shards for each photo.
-        if (backendPack !== pack) { backend.setPack(pack); backendPack = pack; }
-        diagnostic('backend_ready', { elapsedMS: clock() - began, backend: backend.kind });
+        const { overlays, quick } = cameraModules;
         if (!eligible()) { if (cooling()) { report(coolingMessage); if (captureMode === 'photo') emitPhotoState('cooling'); } return; }
         if (captureMode === 'photo' && !photoFramingRequested) {
           emitPhotoState(photoRestState); diagnostic('scanner_ready');
@@ -734,6 +745,8 @@
         }
         stage = 'camera'; began = clock(); diagnostic('camera_requested');
         report('Starting rear camera…');
+        acquisitionGeneration = cameraGeneration;
+        const currentCamera = () => acquisitionGeneration === cameraGeneration && eligible() && (captureMode !== 'photo' || photoFramingRequested);
         const acquisitionFPS = previewFPS();
         const cameraOptions = { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: acquisitionFPS, max: acquisitionFPS } } };
         let captured;
@@ -742,11 +755,11 @@
           // Older camera implementations may reject a maximum frame rate. Only
           // that constraint may relax; permission/device failures still fail.
           if (error?.name !== 'OverconstrainedError' || error.constraint !== 'frameRate') throw error;
-          if (!eligible()) return;
+          if (!currentCamera()) return;
           captured = await navigator.mediaDevices.getUserMedia({ ...cameraOptions,
             video: { ...cameraOptions.video, frameRate: { ideal: acquisitionFPS } } });
         }
-        if (!eligible()) { captured.getTracks().forEach(t => t.stop()); return; }
+        if (!currentCamera()) { captured.getTracks().forEach(t => t.stop()); return; }
         diagnostic('camera_acquired', { elapsedMS: clock() - began });
         stage = 'video'; began = clock();
         stream = captured; updateCameraWorkload();
@@ -755,7 +768,10 @@
           diagnostic('camera_interrupted'); recover();
         }, { once: true });
         video.srcObject = stream; await video.play();
-        if (!eligible() || stream !== captured) { stopCamera(preserveRetiredReview || cooling()); return; }
+        if (!currentCamera() || stream !== captured) {
+          if (stream === captured) stopCamera(cooling());
+          return;
+        }
         diagnostic('video_playing', { elapsedMS: clock() - began });
         deliveryPlaybackStream = captured;
         startDelivery(captured);
@@ -903,11 +919,10 @@
         updateCameraWorkload();
         thermalResumePending = false;
         diagnostic('scanner_ready');
-        if (captureMode === 'photo') emitPhotoState('framing');
+        if (captureMode === 'photo') { clearStill(); emitPhotoState('framing'); }
         button.hidden = true; report(cacheWarning ? 'Camera ready. Database could not be saved; it may download again next time.' : captureMode === 'photo' ? 'Frame one card, then take a photo.' : 'Live camera ready — hold a card steady.'); hint.hidden = true;
       } catch (error) {
-        if (!running || (retiredPlayback && stage === 'video' && error?.name === 'AbortError') ||
-            (retiredResourceAcquisition && stage === 'camera' && error?.name === 'NotAllowedError')) return;
+        if (!running || (acquisitionGeneration !== undefined && acquisitionGeneration !== cameraGeneration)) return;
         startupFailed = true; resumeRequested = false;
         diagnostic('startup_failed', { stage, errorKind: errorKind(error), elapsedMS: clock() - began });
         stopCamera(); backend?.dispose(); backend = null;
@@ -919,7 +934,7 @@
         if (!running || stream) resumeRequested = false;
         if ((resumeRequested || thermalResumePending) && eligible() && !stream && !startupFailed && (captureMode !== 'photo' || photoFramingRequested)) {
           resumeRequested = false;
-          await button.onclick();
+          await button.onclick({ warmPhoto: captureMode === 'photo' });
         }
       }
     };
@@ -932,5 +947,5 @@
     if (captureMode === 'photo') emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
     if (config.autoStart) await button.onclick();
   }
-  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
+  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
 })();

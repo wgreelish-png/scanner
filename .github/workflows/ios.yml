@@ -183,7 +183,7 @@ jobs:
           if [ "$SCANNER_TEST_SCOPE" = printer_transport ] || [ "$SCANNER_TEST_SCOPE" = label_controls ]; then
             bash scripts/run_ios_tests.sh CardShowScannerTests/NiimbotProtocolTests CardShowScannerTests/ScannerDiagnosticsTests CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/NiimbotImageTransferPreferencesTests CardShowScannerTests/NiimbotRollReadCoordinatorTests CardShowScannerTests/NiimbotLabelCatalogTests CardShowScannerTests/NiimbotLabelProductResolverTests
           elif [ "$SCANNER_TEST_SCOPE" = label_preview ]; then
-            bash scripts/run_ios_tests.sh CardShowScannerTests/InventoryLabelTests CardShowScannerTests/AdaptiveLabelRenderingTests CardShowScannerTests/CustomPriceTagTests CardShowScannerTests/CustomLabelQueueTests CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/NiimbotImageTransferPreferencesTests CardShowScannerTests/NiimbotRollReadCoordinatorTests CardShowScannerTests/NiimbotLabelCatalogTests CardShowScannerTests/ScannerDiagnosticsTests CardShowScannerTests/NiimbotLabelProductResolverTests CardShowScannerTests/ShowInventorySortTests CardShowScannerTests/InventoryLabelBatchTests
+            bash scripts/run_ios_tests.sh CardShowScannerTests/InventoryLabelTests CardShowScannerTests/AdaptiveLabelRenderingTests CardShowScannerTests/CustomPriceTagTests CardShowScannerTests/CustomLabelQueueTests CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/NiimbotImageTransferPreferencesTests CardShowScannerTests/NiimbotRollReadCoordinatorTests CardShowScannerTests/NiimbotLabelCatalogTests CardShowScannerTests/ScannerDiagnosticsTests CardShowScannerTests/NiimbotLabelProductResolverTests CardShowScannerTests/ShowInventorySortTests CardShowScannerTests/InventoryLabelBatchTests CardShowScannerTests/TagApprovalStoreTests CardShowScannerTests/ShowInventoryReconciliationTests
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
             bash scripts/run_ios_tests.sh CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/LabelPrintRunOutcomeTests CardShowScannerTests/CustomPriceTagTests
           elif [ "$SCANNER_TEST_SCOPE" = download_preview ]; then
@@ -216,7 +216,13 @@ jobs:
               CardShowScannerTests/ScannerDiagnosticsTests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ScannerQuickActionTests \
+              CardShowScannerTests/ScannerUndoTests \
+              CardShowScannerTests/OwnedListInventoryTests \
+              CardShowScannerTests/ShowTransactionListServiceTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen \
               CardShowScannerTests/ManualCardSearchTests \
+              CardShowScannerTests/CardEditorPricingTests \
               CardShowScannerTests/ManualCatalogFilterTests \
               CardShowScannerTests/LocalScannerServerTests \
               CardShowScannerTests/ScannerDiagnosticsTests \
@@ -244,11 +250,17 @@ jobs:
               CardShowScannerTests/ShowCostLedgerTests \
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ShowInventoryCSVExportTests \
+              CardShowScannerTests/ShowInventorySKUResolverTests \
+              CardShowScannerTests/LeftoverStockReconciliationTests \
+              CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/ScannerUndoTests \
               CardShowScannerTests/CardShowScannerTests/testWarmScannerUsesPromotedSessionAfterManualFirstCard \
               CardShowScannerTests/TagApprovalStoreTests \
               CardShowScannerTests/InventoryLabelBatchTests \
+              CardShowScannerTests/PhotoScanStateTests \
+              CardShowScannerTests/PhotoScanProviderPreferenceTests \
               CardShowScannerTests/ScannerTextRecognitionTests \
               CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
@@ -312,7 +324,10 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testReselectedInventoryIsReadyImmediatelyWithoutLayoutChanges \
               CardShowScannerUITests/InventoryLabelsUITests/testPrintAllIsReadyImmediatelyWithoutLayoutChanges \
               CardShowScannerUITests/InventoryLabelsUITests/testInventoryPrintOrderSortsNumericPricesAndRemembersSelection \
-              CardShowScannerUITests/InventoryLabelsUITests/testGameFilterCarriesFromInventoryIntoPrintedLabelBatch
+              CardShowScannerUITests/InventoryLabelsUITests/testGameFilterCarriesFromInventoryIntoPrintedLabelBatch \
+              CardShowScannerUITests/InventoryLabelsUITests/testTagPreviewsKeepTheSelectedListAndItsExactCopies \
+              CardShowScannerUITests/InventoryLabelsUITests/testExplicitlySelectedCardQueuesReplacementAfterKeepingExistingStickerAcrossRelaunch \
+              CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/InventoryLabelsUITests/testLeavingUnprintedInventoryQueueClearsItAndAllowsPreparingAgain \
@@ -323,12 +338,18 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
+              CardShowScannerUITests/ShowTransactionsUITests/testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryOpensAdditiveScanWithOneTap \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch \
               CardShowScannerUITests/ShowTransactionsUITests/testShowSourceRestoresPrintedPriceAndAppendsCardsToTheSameList \
+              CardShowScannerUITests/ShowTransactionsUITests/testFinishingReplacementScanShowsSummaryBeforeReturningToShowInventory \
+              CardShowScannerUITests/ShowTransactionsUITests/testChooseShowAndReviewDatesFromInventoryPreservesGameFilter \
+              CardShowScannerUITests/ScanConfirmationUITests/testTopVisualMatchesShowBothVariantsAndConfirmSecond \
+              CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
               CardShowScannerUITests/ScanConfirmationUITests/testSwipeDeletesOneScannedCopyFromThePreviewAndSavedList \
               CardShowScannerUITests/InventoryLabelsUITests/testPriceChangedShowsOnlyMismatchedScannedCopiesAndKeepsPrintedPriceAtBoundary \
+              CardShowScannerUITests/InventoryLabelsUITests/testReopenedFinishedScanPreviewsOnlyItsReplacementLabels \
               CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
               CardShowScannerUITests/InventoryLabelsUITests/testCustomPrintingShowsProgressWaitsForFinalAcknowledgementAndReturnsToPriceTags
           elif [ "$SCANNER_TEST_SCOPE" = label_controls ]; then
@@ -347,6 +368,8 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ScannerDownloadPreviewUITests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft \
+              CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \
               CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave \
               CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack \

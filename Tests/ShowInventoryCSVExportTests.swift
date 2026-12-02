@@ -1,0 +1,367 @@
+import XCTest
+@testable import CardShowScanner
+
+@MainActor final class ShowInventoryCSVExportTests: XCTestCase {
+    private final class Disk {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        var bytes: Data?
+    }
+
+    private final class WebsiteProvider: CardShowInventoryProviding {
+        private var responses: [Result<CardShowInventorySnapshot, CardShowInventoryFailure>]
+        private(set) var expectedLocations: [Int?] = []
+
+        init(_ responses: [Result<CardShowInventorySnapshot, CardShowInventoryFailure>]) {
+            self.responses = responses
+        }
+
+        func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+            expectedLocations.append(expectedLocationID)
+            return try XCTUnwrap(responses.isEmpty ? nil : responses.removeFirst()).get()
+        }
+
+        func cancel() {}
+    }
+
+    private let header = "tcgplayer_sku,name,set_name,collector_number,condition,foil,language,quantity,location"
+
+    private func store(_ disk: Disk) -> ShowBudgetStore {
+        ShowBudgetStore(url: disk.url, read: { _ in disk.bytes }, write: { bytes, _ in disk.bytes = bytes },
+            now: { Date(timeIntervalSince1970: 1_800_000_000) })
+    }
+
+    private func card(_ product: String = "p:421", sku: String? = "42101", game: String = "Pokémon",
+                      printing: String = "Normal", condition: String = "Near Mint", language: String = "English") -> CardCandidate {
+        CardCandidate(identity: .init(game: game, productID: product, skuID: sku, printing: printing,
+            language: language, condition: condition), name: "Fixture card " + product, set: "Fixture set", number: "1",
+            marketPrice: Decimal(string: "734.12"), confidence: 100, printings: [printing])
+    }
+
+    private func seed(_ id: Int, _ card: CardCandidate, _ quantity: Int) -> ShowInventorySeed {
+        ShowInventorySeed(sourceInventoryID: id, card: card, quantity: quantity)
+    }
+
+    private func quantities(_ export: ShowInventoryCSVExport, _ mode: ShowInventoryCSVExport.Mode) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: export.rows(for: mode).map { ($0.skuID, $0.quantity) })
+    }
+
+    func testAllAndAdditionsUseAvailableStockAcrossImportedAndLocalLotsAfterSaleAndUndo() throws {
+        let disk = Disk(), ledger = store(disk)
+        let shared = card(), soldOut = card("422", sku: "42201")
+        let declining = card("423", sku: "42301"), noCopies = card("424", sku: "42401")
+        let new = card("425", sku: "42501")
+        let website = [seed(1, shared, 3), seed(2, soldOut, 1), seed(3, declining, 2), seed(4, noCopies, 0)]
+        try ledger.seedInventory(website, sourceLocationID: 9)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "New stock",
+            rows: [.init(card: shared, quantity: 4), .init(card: new, quantity: 2)])
+        let show = try ledger.create(name: "Show", startingCents: 10_000)
+        let importedShared = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 1 })
+        let localShared = try XCTUnwrap(ledger.inventory.first { $0.isLocalAcquisition && $0.card.identity == shared.identity })
+        let soldLot = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 2 })
+        let decliningLot = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 3 })
+        let sale = try ledger.recordTransaction(.init(kind: .sale, outgoing: [
+            .init(inventoryID: importedShared.id, quantity: 2), .init(inventoryID: localShared.id, quantity: 1),
+            .init(inventoryID: soldLot.id, quantity: 1), .init(inventoryID: decliningLot.id, quantity: 1)
+        ], saleReceivedCents: 500), showID: show)
+
+        let reopened = store(disk)
+        XCTAssertEqual(reopened.book.websiteRowsForExport, website)
+        let beforeExport = disk.bytes
+        let saleExport = ShowInventoryCSVExport(inventory: reopened.inventory, websiteRows: reopened.book.websiteRowsForExport)
+        XCTAssertTrue(saleExport.issues.isEmpty)
+        XCTAssertEqual(saleExport.availableQuantity, 7)
+        XCTAssertEqual(quantities(saleExport, .allStock), ["42101": 4, "42301": 1, "42501": 2])
+        XCTAssertEqual(quantities(saleExport, .additionsOnly), ["42101": 1, "42501": 2])
+        XCTAssertEqual(saleExport.quantity(for: .additionsOnly), 3)
+        XCTAssertFalse(try saleExport.csv(for: .allStock).contains("42201"))
+        XCTAssertEqual(disk.bytes, beforeExport)
+        XCTAssertEqual(reopened.transactions, [sale])
+
+        try reopened.undoTransaction(sale.id)
+        let undone = store(disk)
+        let restored = ShowInventoryCSVExport(inventory: undone.inventory, websiteRows: undone.book.websiteRowsForExport)
+        XCTAssertEqual(quantities(restored, .allStock), ["42101": 7, "42201": 1, "42301": 2, "42501": 2])
+        XCTAssertEqual(quantities(restored, .additionsOnly), ["42101": 4, "42501": 2])
+    }
+
+    func testWebsiteBaselineFollowsLatestSuccessfulRefreshAndDistinguishesKnownEmptyFromUnavailable() throws {
+        let disk = Disk(), ledger = store(disk), original = card()
+        XCTAssertNil(ledger.book.websiteRowsForExport)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Local stock", rows: [.init(card: original, quantity: 2)])
+        let local = ShowInventoryCSVExport(inventory: ledger.inventory, websiteRows: ledger.book.websiteRowsForExport)
+        XCTAssertFalse(local.hasWebsiteBaseline)
+        XCTAssertEqual(quantities(local, .allStock), ["42101": 2])
+        XCTAssertNoThrow(try local.csv(for: .allStock))
+        XCTAssertThrowsError(try local.csv(for: .additionsOnly))
+
+        try ledger.seedInventory([], sourceLocationID: 9)
+        XCTAssertEqual(store(disk).book.websiteRowsForExport, [])
+        let knownEmpty = ShowInventoryCSVExport(inventory: ledger.inventory, websiteRows: ledger.book.websiteRowsForExport)
+        XCTAssertTrue(knownEmpty.hasWebsiteBaseline)
+        XCTAssertEqual(quantities(knownEmpty, .additionsOnly), ["42101": 2])
+        XCTAssertEqual(try knownEmpty.csv(for: .additionsOnly), try knownEmpty.csv(for: .allStock))
+
+        let fetched = [seed(11, original, 2), seed(12, card("422", sku: "42201"), 1)]
+        try ledger.reconcileInventory(fetched, sourceLocationID: 9, snapshotID: Data("first website refresh".utf8), mode: .replace)
+        let reopened = store(disk)
+        XCTAssertEqual(reopened.book.websiteRowsForExport, fetched)
+        let matching = ShowInventoryCSVExport(inventory: reopened.inventory, websiteRows: reopened.book.websiteRowsForExport)
+        XCTAssertEqual(quantities(matching, .allStock), ["42101": 2, "42201": 1])
+        XCTAssertTrue(matching.rows(for: .additionsOnly).isEmpty)
+        XCTAssertThrowsError(try matching.csv(for: .additionsOnly))
+    }
+
+    func testReadOnlyWebsiteRefreshSuppressesUploadedAdditionsWithoutChangingWorkingStock() async throws {
+        let disk = Disk(), ledger = store(disk)
+        let normal = card()
+        let wrongFoil = card(sku: "42101", printing: "Holofoil")
+        let correctFoil = card(sku: "42102", printing: "Holofoil")
+        try ledger.seedInventory([seed(1, normal, 2)], sourceLocationID: 9)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Foils for the show",
+            rows: [.init(card: wrongFoil, quantity: 3)])
+        let show = try ledger.create(name: "Show", startingCents: 10_000)
+        let soldLot = try XCTUnwrap(ledger.inventory.first { $0.sourceInventoryID == 1 })
+        let foilLot = try XCTUnwrap(ledger.inventory.first { $0.isLocalAcquisition })
+        let sale = try ledger.recordTransaction(.init(kind: .sale,
+            outgoing: [.init(inventoryID: soldLot.id, quantity: 2)], saleReceivedCents: 500), showID: show)
+
+        let resolver = ShowInventorySKUResolver()
+        try resolver.setSKU("42102", for: foilLot, currentInventory: ledger.inventory, allowSavedSKUReplacement: true)
+        let overrides = resolver.skuOverrides(for: ledger.inventory)
+        let cached = ShowInventoryCSVExport(inventory: ledger.inventory, websiteRows: ledger.book.websiteRowsForExport,
+            resolvedSKUs: overrides)
+        XCTAssertEqual(quantities(cached, .additionsOnly), ["42102": 3])
+        let fullBefore = try cached.csv(for: .allStock)
+        let beforeBook = ledger.book
+        let beforeBytes = disk.bytes
+
+        let snapshot = CardShowInventorySnapshot(location: .init(id: 9, name: "Card Show"), rows: [
+            .init(inventoryID: 91, card: normal, quantity: 5),
+            .init(inventoryID: 92, card: correctFoil, quantity: 3),
+            .init(inventoryID: 93, card: card("p:427", sku: "42701"), quantity: 20)
+        ], fetchedAt: Date(timeIntervalSince1970: 1_900_000_000))
+        let provider = WebsiteProvider([.success(snapshot)])
+        let refreshed = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider,
+            expectedLocationID: ledger.inventorySourceLocationID)
+        XCTAssertEqual(provider.expectedLocations, [9])
+        XCTAssertEqual(refreshed.location, snapshot.location)
+        XCTAssertEqual(refreshed.fetchedAt, snapshot.fetchedAt)
+        XCTAssertEqual(refreshed.seeds.map(\.sourceInventoryID), [91, 92, 93])
+
+        XCTAssertEqual(resolver.skuOverrides(for: ledger.inventory), [foilLot.id: "42102"])
+        let export = ShowInventoryCSVExport(inventory: ledger.inventory, websiteRows: refreshed.seeds,
+            resolvedSKUs: resolver.skuOverrides(for: ledger.inventory))
+        XCTAssertEqual(quantities(export, .allStock), ["42102": 3])
+        XCTAssertEqual(try export.csv(for: .allStock), fullBefore)
+        XCTAssertEqual(export.quantity(for: .additionsOnly), 0)
+        XCTAssertThrowsError(try export.csv(for: .additionsOnly))
+        XCTAssertEqual(ledger.inventory.first { $0.id == soldLot.id }?.quantity, 0)
+        XCTAssertEqual(ledger.inventory.first { $0.id == foilLot.id }?.card.identity.skuID, "42101")
+        XCTAssertEqual(ledger.transactions, [sale])
+        XCTAssertEqual(ledger.book, beforeBook)
+        XCTAssertEqual(disk.bytes, beforeBytes)
+    }
+
+    func testRejectedWebsiteExportRefreshReturnsNoComparisonForWrongLocationOrIncompleteStock() async throws {
+        let date = Date(timeIntervalSince1970: 1_900_000_000)
+        let location = CardShowInventoryLocation(id: 10, name: "Card Show")
+        let row = CardShowInventoryRow(inventoryID: 91, card: card(), quantity: 2)
+        let incomplete = CardShowInventorySnapshot(location: location, rows: [row, row], fetchedAt: date)
+        let wrongLocation = CardShowInventorySnapshot(location: .init(id: 10, name: "Card Show Need To Price"),
+            rows: [row], fetchedAt: date)
+        let changedLocation = CardShowInventorySnapshot(location: .init(id: 11, name: "Card Show"),
+            rows: [row], fetchedAt: date)
+        let empty = CardShowInventorySnapshot(location: location, rows: [], fetchedAt: date)
+        let provider = WebsiteProvider([.failure(.signInRequired), .failure(.networkUnavailable),
+            .success(wrongLocation), .success(incomplete), .success(changedLocation), .success(empty)])
+
+        let failures: [CardShowInventoryFailure] = [.signInRequired, .networkUnavailable,
+            .invalidResponse, .invalidResponse, .locationChanged]
+        for expected in failures {
+            do {
+                _ = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, expectedLocationID: 10)
+                XCTFail("A rejected website response must not publish a comparison.")
+            } catch {
+                XCTAssertEqual(error as? CardShowInventoryFailure, expected)
+            }
+        }
+        let result = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, expectedLocationID: nil)
+        XCTAssertTrue(result.seeds.isEmpty)
+        XCTAssertTrue(ShowInventoryCSVExport(inventory: [], websiteRows: result.seeds).hasWebsiteBaseline)
+        XCTAssertEqual(provider.expectedLocations, [10, 10, 10, 10, 10, nil])
+    }
+
+    func testGamePrintingConditionAndLanguageAllParticipateInUniqueSKUResolution() throws {
+        let variants = [
+            card(sku: "50001"), card(sku: "50002", printing: "Holofoil"),
+            card(sku: "50003", condition: "Lightly Played"), card(sku: "50004", language: "Japanese"),
+            card(sku: "50005", game: "Yu-Gi-Oh!")
+        ]
+        let website = variants.enumerated().map { seed($0.offset + 1, $0.element, 1) }
+        var missingFoil = variants[1]
+        missingFoil.identity.skuID = nil
+        missingFoil.identity.game = "Pokemon"
+        missingFoil.identity.productID = "421"
+        let stock = variants.filter { $0.identity.printing != "Holofoil" }
+            .map { ShowInventoryItem(card: $0, quantity: 1) } + [ShowInventoryItem(card: missingFoil, quantity: 3)]
+        let export = ShowInventoryCSVExport(inventory: stock, websiteRows: website)
+        XCTAssertTrue(export.issues.isEmpty)
+        XCTAssertEqual(quantities(export, .allStock), ["50001": 1, "50002": 3, "50003": 1, "50004": 1, "50005": 1])
+        XCTAssertEqual(quantities(export, .additionsOnly), ["50002": 2])
+        let foil = try XCTUnwrap(export.rows(for: .additionsOnly).first)
+        XCTAssertEqual(foil.card.identity.printing, "Holofoil")
+        XCTAssertEqual(foil.card.identity.language, "English")
+        XCTAssertEqual(foil.card.identity.condition, "Near Mint")
+    }
+
+    func testMissingSKURequiresUniqueEvidenceAndMalformedOrConflictingSKUsBlockExport() throws {
+        let missing = ShowInventoryItem(card: card("12345", sku: nil), quantity: 2)
+        let unresolved = ShowInventoryCSVExport(inventory: [missing], websiteRows: nil)
+        XCTAssertTrue(unresolved.issues.contains { $0.kind == .unresolvedCard && $0.rowIDs.contains(missing.id) })
+        XCTAssertThrowsError(try unresolved.csv(for: .allStock))
+
+        let known = ShowInventoryItem(card: card("12345", sku: "94001"), quantity: 1)
+        let inferred = ShowInventoryCSVExport(inventory: [missing, known], websiteRows: nil)
+        XCTAssertTrue(inferred.issues.isEmpty)
+        XCTAssertEqual(quantities(inferred, .allStock), ["94001": 3])
+        let resolved = ShowInventoryCSVExport(inventory: [missing], websiteRows: nil, resolvedSKUs: [missing.id: "94001"])
+        XCTAssertTrue(resolved.issues.isEmpty)
+        XCTAssertEqual(quantities(resolved, .allStock), ["94001": 2])
+
+        let another = ShowInventoryItem(card: card("12345", sku: "94002"), quantity: 1)
+        let ambiguous = ShowInventoryCSVExport(inventory: [missing, known, another], websiteRows: nil)
+        XCTAssertTrue(ambiguous.issues.contains { $0.kind == .ambiguousIdentity })
+        XCTAssertThrowsError(try ambiguous.csv(for: .allStock))
+
+        let differentCondition = ShowInventoryItem(card: card("12345", sku: "94001", condition: "Lightly Played"), quantity: 1)
+        let conflicting = ShowInventoryCSVExport(inventory: [known, differentCondition], websiteRows: nil)
+        XCTAssertTrue(conflicting.issues.contains { $0.kind == .conflictingSKU })
+        XCTAssertThrowsError(try conflicting.csv(for: .allStock))
+
+        for sku in ["0", "1e3", " 94001", "123456789012345678901"] {
+            let bad = ShowInventoryItem(card: card("12345", sku: sku), quantity: 1)
+            let invalid = ShowInventoryCSVExport(inventory: [known, bad], websiteRows: nil)
+            XCTAssertTrue(invalid.issues.contains { $0.kind == .invalidSKU && $0.rowIDs.contains(bad.id) }, sku)
+            XCTAssertThrowsError(try invalid.csv(for: .allStock))
+        }
+    }
+
+    func testExportOnlyCorrectionOfWrongSavedSKULeavesWorkingStockAndLedgerUntouched() throws {
+        let disk = Disk(), ledger = store(disk)
+        let normal = card(sku: "42101")
+        let foilWithWrongSavedSKU = card(sku: "42101", printing: "Holofoil")
+        try ledger.seedInventory([seed(1, normal, 2)], sourceLocationID: 9)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Wrong saved variant",
+            rows: [.init(card: foilWithWrongSavedSKU, quantity: 3)])
+        let foilLot = try XCTUnwrap(ledger.inventory.first { $0.isLocalAcquisition })
+        let beforeExport = disk.bytes
+        let conflicting = ShowInventoryCSVExport(inventory: ledger.inventory, websiteRows: ledger.book.websiteRowsForExport)
+        XCTAssertTrue(conflicting.issues.contains { $0.kind == .conflictingSKU && $0.rowIDs.contains(foilLot.id) })
+        XCTAssertThrowsError(try conflicting.csv(for: .allStock))
+
+        let corrected = ShowInventoryCSVExport(inventory: ledger.inventory, websiteRows: ledger.book.websiteRowsForExport,
+            resolvedSKUs: [foilLot.id: "42102"])
+        let additions = try corrected.csv(for: .additionsOnly)
+        XCTAssertTrue(additions.contains("\"42102\""))
+        XCTAssertFalse(additions.contains("\"42101\""))
+        XCTAssertEqual(quantities(corrected, .allStock), ["42101": 2, "42102": 3])
+        XCTAssertEqual(quantities(corrected, .additionsOnly), ["42102": 3])
+        XCTAssertEqual(disk.bytes, beforeExport)
+        XCTAssertEqual(store(disk).inventory.first { $0.id == foilLot.id }?.card.identity, foilWithWrongSavedSKU.identity)
+    }
+
+    func testInvalidImmutableWebsiteRowsBlockAdditionsWhileIndependentWorkingStockCanExport() throws {
+        let known = ShowInventoryItem(card: card("429", sku: "42901"), quantity: 2)
+        let conflictingSKU = [seed(1, card(), 3), seed(2, card("422", sku: "42101"), 4)]
+        let missingSKU = [seed(1, card("423", sku: nil), 3)]
+        for website in [conflictingSKU, missingSKU] {
+            let export = ShowInventoryCSVExport(inventory: [known], websiteRows: website)
+            XCTAssertFalse(export.hasWebsiteBaseline)
+            XCTAssertEqual(quantities(export, .allStock), ["42901": 2])
+            XCTAssertNoThrow(try export.csv(for: .allStock))
+            XCTAssertThrowsError(try export.csv(for: .additionsOnly))
+        }
+        let reviewed = ShowInventoryCSVExport(inventory: [known], websiteRows: conflictingSKU,
+            resolvedSKUs: [known.id: "42902"])
+        XCTAssertEqual(quantities(reviewed, .allStock), ["42902": 2])
+        XCTAssertThrowsError(try reviewed.csv(for: .additionsOnly))
+    }
+
+    func testTrackingCatalogIDsRequireAnIndependentlyConfirmedTCGplayerSKU() throws {
+        for product in ["t:710", "ts:710", "u:710"] {
+            let stock = ShowInventoryItem(card: card(product, sku: "71001"), quantity: 1)
+            let export = ShowInventoryCSVExport(inventory: [stock], websiteRows: nil)
+            XCTAssertThrowsError(try export.csv(for: .allStock), product)
+
+            let confirmed = ShowInventoryCSVExport(inventory: [stock], websiteRows: nil,
+                resolvedSKUs: [stock.id: "88001"])
+            let csv = try confirmed.csv(for: .allStock)
+            XCTAssertTrue(csv.contains("\"88001\""))
+            XCTAssertFalse(csv.contains("\"71001\""))
+        }
+    }
+
+    func testReviewedTrackingCatalogSKUCanMatchTheExactWebsiteVariant() throws {
+        let disk = Disk(), ledger = store(disk)
+        let websiteCard = card(sku: "88001")
+        let website = [seed(1, websiteCard, 2)]
+        var nativeCard = websiteCard
+        nativeCard.identity.productID = "t:710"
+        nativeCard.identity.skuID = "71001"
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Local cards",
+            rows: [.init(card: nativeCard, quantity: 3)])
+        let native = try XCTUnwrap(ledger.inventory.first)
+        let stock = ledger.inventory
+        let before = disk.bytes
+
+        let missing = ShowInventoryCSVExport(inventory: stock, websiteRows: website)
+        XCTAssertThrowsError(try missing.csv(for: .allStock))
+        XCTAssertThrowsError(try missing.csv(for: .additionsOnly))
+
+        let overrides = [native.id: "88001"]
+        let confirmed = ShowInventoryCSVExport(inventory: stock, websiteRows: website, resolvedSKUs: overrides)
+        XCTAssertEqual(quantities(confirmed, .allStock), ["88001": 3])
+        XCTAssertEqual(quantities(confirmed, .additionsOnly), ["88001": 1])
+        XCTAssertTrue(try confirmed.csv(for: .additionsOnly).contains("\"88001\""))
+
+        var wrongNumber = native
+        wrongNumber.card.number = "2"
+        var wrongCondition = native
+        wrongCondition.card.identity.condition = "Lightly Played"
+        for different in [wrongNumber, wrongCondition] {
+            let conflict = ShowInventoryCSVExport(inventory: [different], websiteRows: website, resolvedSKUs: overrides)
+            XCTAssertTrue(conflict.issues.contains { $0.kind == .conflictingSKU && $0.rowIDs.contains(native.id) })
+            XCTAssertThrowsError(try conflict.csv(for: .allStock))
+            XCTAssertThrowsError(try conflict.csv(for: .additionsOnly))
+        }
+        XCTAssertEqual(store(disk).inventory.first?.card, nativeCard)
+        XCTAssertEqual(disk.bytes, before)
+    }
+
+    func testCSVIsDeterministicAcrossGamesAndEscapesMetadataWithoutPriceColumns() throws {
+        var pokemon = card("420", sku: "0004200", printing: "Holofoil")
+        pokemon.name = "=Fixture, \"quoted\""
+        pokemon.set = "  +Fixture set"
+        let magic = card("520", sku: "52001", game: "Magic: The Gathering")
+        let working = [ShowInventoryItem(card: magic, quantity: 1), ShowInventoryItem(card: pokemon, quantity: 2)]
+        var websitePokemon = pokemon
+        websitePokemon.identity.skuID = "4200"
+        let website = [seed(2, magic, 0), seed(1, websitePokemon, 1)]
+        let forward = ShowInventoryCSVExport(inventory: working, websiteRows: website)
+        let reverse = ShowInventoryCSVExport(inventory: Array(working.reversed()), websiteRows: Array(website.reversed()))
+        let full = try forward.csv(for: .allStock)
+        XCTAssertEqual(forward.rows(for: .allStock).map(\.skuID), ["4200", "52001"])
+        XCTAssertEqual(quantities(forward, .additionsOnly), ["4200": 1, "52001": 1])
+        XCTAssertEqual(full, try reverse.csv(for: .allStock))
+        XCTAssertEqual(try forward.csv(for: .additionsOnly), try reverse.csv(for: .additionsOnly))
+        let lines = full.components(separatedBy: "\r\n")
+        XCTAssertEqual(lines.first, header)
+        XCTAssertEqual(lines.count, 4)
+        XCTAssertEqual(lines.last, "")
+        XCTAssertTrue(full.contains("\"4200\",\"'=Fixture, \"\"quoted\"\"\""))
+        XCTAssertTrue(full.contains("\"'  +Fixture set\""))
+        XCTAssertTrue(full.contains("\"Holofoil\",\"English\",\"2\",\"Card Show\""))
+        XCTAssertFalse(full.contains("734.12"))
+        XCTAssertFalse(full.lowercased().contains("market_price"))
+    }
+}

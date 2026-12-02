@@ -161,8 +161,15 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
               saved.transactionOutcomeData == nil || saved.outcomeRecord?.kind == .nothingHappened else {
             throw ShowTransactionListFailure.alreadyRecorded
         }
-        let result = try store.addOwnedInventory(listID: listID, listName: saved.name,
-            rows: ShowTransactionListService.incomingCards(for: saved))
+        let committedRows = Dictionary(uniqueKeysWithValues: store.inventoryListAdditions.filter { $0.listID == listID }
+            .flatMap(\.rows).map { ($0.sourceRowID, $0) })
+        let rows = try ShowTransactionListService.incomingCards(for: saved).map { row in
+            // A saved-list edit changes its own row. Replay the receipt for an
+            // acquired row so only new rows can add physical stock.
+            guard let committed = committedRows[row.id] else { return row }
+            return ShowIncomingCard(id: row.id, card: committed.card, quantity: committed.quantity)
+        }
+        let result = try store.addOwnedInventory(listID: listID, listName: saved.name, rows: rows)
         DiagnosticLog.shared.record("show_inventory.list_added", ["quantity": String(result.addedQuantity),
             "records": String(result.addedLots), "reason": "owned_cards"])
         return result

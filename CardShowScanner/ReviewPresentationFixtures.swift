@@ -143,6 +143,17 @@ private struct ManualAddFixturePricing: MarketPricing {
         session.listID = list.id; session.game = "Pokémon"; session.statusRaw = "active"
         let context = container.mainContext
         context.insert(list); context.insert(session)
+        if ProcessInfo.processInfo.arguments.contains("--scanner-top-matches-fixture") {
+            try! context.save()
+            let conditionFlow = ProcessInfo.processInfo.arguments.contains("--scanner-preferred-condition-fixture")
+            let defaults = conditionFlow ? UserDefaults(suiteName: "ScannerConditionFixture-" + UUID().uuidString)! : .standard
+            model = ScannerViewModel(provider: ScannerTopMatchesFixtureProvider(), pricing: ScannerTopMatchesFixturePricing(),
+                                     conditionDefaults: defaults)
+            // Starting each fixture recognition from the Resume button avoids
+            // a timer that might open the review while its grade menu is used.
+            model.paused = conditionFlow
+            return
+        }
         let duplicateCopy = ProcessInfo.processInfo.arguments.contains("--scanner-recents-duplicate-copy")
         for index in 1...3 {
             let cardIndex = duplicateCopy && index == 2 ? 1 : index
@@ -157,6 +168,33 @@ private struct ManualAddFixturePricing: MarketPricing {
         try! context.save()
         model = ScannerViewModel(provider: MockScannerProvider())
         model.paused = true
+    }
+}
+
+@MainActor private final class ScannerTopMatchesFixtureProvider: ScannerProvider {
+    let label = "Scanner top matches fixture"
+    private(set) var results = AsyncStream<ScanResult> { $0.finish() }
+
+    func start(game: String) {
+        let metadata = [("Alpha Set", "101/200"), ("Beta Set", "201/250"), ("Gamma Set", "003/300")]
+        let candidates = metadata.enumerated().map { index, details in
+            CardCandidate(identity: .init(game: game, productID: "mock:compare:\(index + 1)", printing: "Normal"),
+                name: "Comparable card", set: details.0, number: details.1, marketPrice: nil,
+                confidence: Double(96 - index * 12), printings: ["Normal", "Holofoil", "Reverse Holofoil"])
+        }
+        results = AsyncStream { stream in
+            stream.yield(ScanResult(id: UUID(), candidates: candidates, accepted: true, same: false))
+            stream.finish()
+        }
+    }
+
+    func stop() {}
+    func clearCache() async throws {}
+}
+
+private struct ScannerTopMatchesFixturePricing: MarketPricing {
+    func quote(for card: CardCandidate) async throws -> MarketQuote? {
+        MarketQuote(marketPrice: card.identity.productID == "mock:compare:2" ? 7 : 11, skuID: nil)
     }
 }
 

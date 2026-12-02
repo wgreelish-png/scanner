@@ -309,6 +309,12 @@ struct ListDeletionConfirmationView: View {
         let id = UUID()
         let context: ShowTransactionOfferContext
     }
+    private struct QuantitySelection: Identifiable {
+        let id: UUID
+        let card: CardCandidate
+        let openingQuantity: Int
+        let hasShowTransfer: Bool
+    }
     @Bindable var list: CardList
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -334,6 +340,7 @@ struct ListDeletionConfirmationView: View {
     @State private var name = ""
     @State private var error: String?
     @State private var selectedCard: InventoryCard?
+    @State private var editingQuantity: QuantitySelection?
     @State private var showingCatalogSearch = false
     @State private var showingInventoryImport = false
     @State private var showingOfferRates = false
@@ -536,7 +543,8 @@ struct ListDeletionConfirmationView: View {
                     context: list.isCardShowInventory ? .importedCard(item) : .savedCard(item))
             }
             .navigationDestination(isPresented: $showingWorkingInventory) {
-                ShowWorkingInventoryView(store: transactionStore, initialGame: "")
+                ShowWorkingInventoryView(store: transactionStore, initialGame: "", initialSourceID: .list(list.id),
+                                         initialSourceName: list.name)
             }
             .confirmationDialog("Add cards you already own?", isPresented: $confirmingOwnedInventory) {
                 Button("Add \(ownedInventoryPendingQuantity.formatted()) \(ownedInventoryPendingQuantity == 1 ? "Card" : "Cards") to Inventory") { addOwnedInventory() }
@@ -545,6 +553,18 @@ struct ListDeletionConfirmationView: View {
             }
             .sheet(isPresented: $showingOfferRates) {
                 if let session = reviewSession { SessionRatesView(session: session) }
+            }
+            .sheet(item: $editingQuantity) { selection in
+                ListRowQuantityEditor(card: selection.card, openingQuantity: selection.openingQuantity,
+                    hasShowTransfer: selection.hasShowTransfer) { count in
+                    guard list.modelContext === context,
+                          !context.deletedModelsArray.contains(where: { ObjectIdentifier($0) == ObjectIdentifier(list) }),
+                          let row = list.cards.first(where: { $0.id == selection.id }) else {
+                        throw ScannerRowRemovalFailure.missingRow
+                    }
+                    try SessionService.setRowQuantity(row, in: list, to: count, expectedQuantity: selection.openingQuantity,
+                                                     context: context)
+                }
             }
             .sheet(item: $offerCheckoutRoute) { route in
                 ShowTransactionForm(store: transactionStore, initialKind: route.context.kind, initialListID: list.id,
@@ -575,6 +595,15 @@ struct ListDeletionConfirmationView: View {
             }.failureAlert($error)
     }
     @ViewBuilder private var cardRows: some View {
+        if !transactionEditing, let labelSource = SavedListLabelSource.forList(list, store: transactionStore) {
+            NavigationLink {
+                switch labelSource {
+                case let .inventory(id): PriceTagsView(store: transactionStore, initialSourceID: id, initialSourceName: list.name)
+                case .standalone: SavedListPriceTagsView(list: list, store: transactionStore)
+                }
+            } label: { Label("Print Price Tags", systemImage: "printer") }
+                .accessibilityIdentifier("list.printPriceTags")
+        }
         if list.isCardShowInventory {
             Section("TCGTracking inventory") {
                 if let link = list.cardShowInventory {
@@ -589,35 +618,7 @@ struct ListDeletionConfirmationView: View {
         if list.cards.isEmpty { ContentUnavailableView("No cards yet", systemImage: "rectangle.stack", description: Text(list.isCardShowInventory ? "Your last imported location is empty. Refresh inventory to check for changes." : "Open the scanner to add cards.")) }
         else if filtered.isEmpty { ContentUnavailableView.search(text: search) }
         ForEach(filtered) { item in
-            Button {
-                DiagnosticLog.shared.activity(.action, screen: .listReview, action: .openCard,
-                    state: .init(cardCount: list.quantity))
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                selectedCard = item
-            } label: {
-                HStack(alignment: .top, spacing: 12) {
-                    CardImageView(url: item.snapshot.imageURL, context: .thumbnail) { phase in
-                        if let image = phase.image { image.resizable().scaledToFit() }
-                        else {
-                            RoundedRectangle(cornerRadius: 5).fill(.quaternary)
-                                .overlay { Image(systemName: "rectangle.portrait").foregroundStyle(.secondary) }
-                        }
-                    }.frame(width: 52, height: 74).clipShape(RoundedRectangle(cornerRadius: 5))
-                        .accessibilityIdentifier("list.cardThumbnail").accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 5) {
-                    Text(item.snapshot.name).font(.headline)
-                    Text("\(item.snapshot.set) • \(item.snapshot.number)").font(.caption)
-                    Text("\(item.snapshot.identity.printing) • \(item.snapshot.identity.condition) • \(item.snapshot.identity.language)").font(.caption)
-                    Text("Qty \(item.quantity) • \(item.snapshot.marketPrice.map { ($0 * Decimal(item.quantity)).money } ?? "Price unavailable")")
-                    if item.cashOverrideText != nil || item.tradeOverrideText != nil || item.maximumOverrideText != nil {
-                        Text(OfferOverrideFeedback.badge(hasOverrides: true, marketPrice: item.snapshot.marketPrice) == "Applied"
-                             ? "Per-copy offer overrides applied" : "Offer overrides saved · excluded while unpriced")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    }.foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
-            }.accessibilityIdentifier("list.card." + item.id.uuidString)
-            .swipeActions {
+            cardRow(item).swipeActions {
                 if !list.isCardShowInventory {
                     Button("Remove", role: .destructive) {
                         do {
@@ -626,6 +627,62 @@ struct ListDeletionConfirmationView: View {
                         } catch { self.error = error.localizedDescription }
                     }
                 }
+            }
+        }
+    }
+
+    private func cardRow(_ item: InventoryCard) -> some View {
+        let card = item.snapshot
+        let canEdit = SessionService.canEditQuantity(of: item, in: list)
+        let subtotal = card.marketPrice.map { ($0 * Decimal(item.quantity)).money + " total" } ?? "Price unavailable"
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return layout {
+            Button {
+                DiagnosticLog.shared.activity(.action, screen: .listReview, action: .openCard,
+                    state: .init(cardCount: list.quantity))
+                endListSearchEditing()
+                selectedCard = item
+            } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    CardImageView(url: card.imageURL, context: .thumbnail) { phase in
+                        if let image = phase.image { image.resizable().scaledToFit() }
+                        else {
+                            RoundedRectangle(cornerRadius: 5).fill(.quaternary)
+                                .overlay { Image(systemName: "rectangle.portrait").foregroundStyle(.secondary) }
+                        }
+                    }.frame(width: 52, height: 74).clipShape(RoundedRectangle(cornerRadius: 5))
+                        .accessibilityIdentifier("list.cardThumbnail").accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(card.name).font(.headline)
+                        Text("\(card.set) • \(card.number)").font(.caption)
+                        Text("\(card.identity.printing) • \(card.identity.condition) • \(card.identity.language)").font(.caption)
+                        Text(canEdit ? subtotal : "Qty \(item.quantity.formatted()) • " + subtotal)
+                        if item.cashOverrideText != nil || item.tradeOverrideText != nil || item.maximumOverrideText != nil {
+                            Text(OfferOverrideFeedback.badge(hasOverrides: true, marketPrice: card.marketPrice) == "Applied"
+                                 ? "Per-copy offer overrides applied" : "Offer overrides saved · excluded while unpriced")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, minHeight: 74, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("list.card." + item.id.uuidString)
+
+            if canEdit {
+                Button {
+                    endListSearchEditing()
+                    editingQuantity = .init(id: item.id, card: card, openingQuantity: item.quantity,
+                        hasShowTransfer: transactionStore.inventorySource(id: .list(list.id)) != nil)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Qty \(item.quantity.formatted())").monospacedDigit()
+                        Image(systemName: "pencil")
+                    }.font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 8).frame(minHeight: 44)
+                        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.borderless)
+                    .accessibilityLabel("Edit quantity for \(card.name)").accessibilityValue(item.quantity.formatted())
+                    .accessibilityIdentifier("list.cardQuantity." + item.id.uuidString)
             }
         }
     }
@@ -972,6 +1029,86 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
+@MainActor private struct ListRowQuantityEditor: View {
+    let card: CardCandidate
+    let openingQuantity: Int
+    let hasShowTransfer: Bool
+    let save: (Int) throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var error: String?
+
+    init(card: CardCandidate, openingQuantity: Int, hasShowTransfer: Bool, save: @escaping (Int) throws -> Void) {
+        self.card = card
+        self.openingQuantity = openingQuantity
+        self.hasShowTransfer = hasShowTransfer
+        self.save = save
+        _text = State(initialValue: String(openingQuantity))
+    }
+
+    private var range: ClosedRange<Int> { SessionService.editableQuantityRange(for: openingQuantity) }
+    private var count: Int? {
+        let digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !digits.isEmpty, digits.unicodeScalars.allSatisfy({ CharacterSet.decimalDigits.contains($0) }),
+              let count = Int(digits.compactMap(\.wholeNumberValue).map(String.init).joined()), range.contains(count) else { return nil }
+        return count
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(card.name).font(.headline)
+                    Text([card.set, card.number, card.identity.printing, card.identity.condition, card.identity.language]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Section {
+                    HStack {
+                        Button {
+                            if let count, count > range.lowerBound { text = String(count - 1) }
+                        } label: { Image(systemName: "minus").frame(minWidth: 44, minHeight: 44) }
+                            .buttonStyle(.borderless).disabled(count.map { $0 <= range.lowerBound } ?? true)
+                            .accessibilityLabel("Decrease quantity").accessibilityIdentifier("list.quantityDecrease")
+                        TextField("Quantity", text: $text)
+                            .keyboardType(.numberPad).multilineTextAlignment(.center).monospacedDigit()
+                            .frame(minWidth: 60, minHeight: 44)
+                            .accessibilityLabel("Quantity").accessibilityIdentifier("list.quantityInput")
+                        Button {
+                            if let count, count < range.upperBound { text = String(count + 1) }
+                        } label: { Image(systemName: "plus").frame(minWidth: 44, minHeight: 44) }
+                            .buttonStyle(.borderless).disabled(count.map { $0 >= range.upperBound } ?? true)
+                            .accessibilityLabel("Increase quantity").accessibilityIdentifier("list.quantityIncrease")
+                    }
+                } header: {
+                    Text("Copies on this row")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Enter a whole number from 1 to \(range.upperBound.formatted()).")
+                        if hasShowTransfer { Text("This edits the saved list only. Copies already transferred to Show inventory keep their recorded quantities.") }
+                    }
+                }
+            }
+            .navigationTitle("Edit Quantity").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.accessibilityIdentifier("list.quantityCancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let count, count != openingQuantity else { return }
+                        do { try save(count); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }.disabled(count == nil || count == openingQuantity)
+                        .accessibilityIdentifier("list.quantitySave")
+                }
+            }
+            .failureAlert($error)
+        }
+    }
+}
+
 struct CardEditorView: View {
     private enum Sheet: String, Identifiable { case artwork, correction; var id: Self { self } }
     private enum Field: Hashable { case market, cash, trade, maximum }
@@ -981,6 +1118,7 @@ struct CardEditorView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var pricing: CardEditorPricingModel
     @State private var quantity: Int
+    @State private var openingQuantity: Int
     @State private var error: String?
     @State private var cashOverride: String
     @State private var tradeOverride: String
@@ -995,6 +1133,7 @@ struct CardEditorView: View {
         self.item = item
         _pricing = State(initialValue: CardEditorPricingModel(card: item.snapshot))
         _quantity = State(initialValue: item.quantity)
+        _openingQuantity = State(initialValue: item.quantity)
         _cashOverride = State(initialValue: item.cashOverrideText ?? "")
         _tradeOverride = State(initialValue: item.tradeOverrideText ?? "")
         _maximumOverride = State(initialValue: item.maximumOverrideText ?? "")
@@ -1043,9 +1182,13 @@ struct CardEditorView: View {
                 }.disabled(pricing.languages.isEmpty).accessibilityIdentifier("cardEditor.language")
             }
             Section("Your inventory") {
-                Stepper(value: $quantity, in: 1...100_000) {
+                if let list = item.list, SessionService.canEditQuantity(of: item, in: list) {
+                    Stepper(value: $quantity, in: SessionService.editableQuantityRange(for: openingQuantity)) {
+                        LabeledContent("Quantity", value: quantity.formatted())
+                    }.accessibilityIdentifier("cardEditor.quantity")
+                } else {
                     LabeledContent("Quantity", value: quantity.formatted())
-                }.accessibilityIdentifier("cardEditor.quantity")
+                }
                 if quantity > 1, let price = pricing.card.marketPrice {
                     LabeledContent("Total market value", value: (price * Decimal(quantity)).money)
                         .foregroundStyle(.secondary).accessibilityIdentifier("cardEditor.totalValue")
@@ -1254,13 +1397,14 @@ struct CardEditorView: View {
             }
             pricing.card.marketPrice = text.isEmpty ? nil : parsed
             try CardListService.edit(item, card: pricing.card, quantity: quantity,
-                cashOverride: cashText, tradeOverride: tradeText, maximumOverride: maximumText, context: context)
+                cashOverride: cashText, tradeOverride: tradeText, maximumOverride: maximumText, context: context,
+                expectedQuantity: openingQuantity)
             DiagnosticLog.shared.record("inventory.edited")
             DiagnosticLog.shared.activity(.outcome, screen: .cardEditor, action: .saveSucceeded, state: activityState)
             dismiss()
         } catch {
             DiagnosticLog.shared.activity(.outcome, screen: .cardEditor, action: .saveFailed, state: activityState)
-            context.rollback(); self.error = "The card could not be saved. Your changes are kept; try Save again."
+            self.error = (error as? LocalizedError)?.errorDescription ?? "The card could not be saved. Your changes are kept; try Save again."
         }
     }
 }

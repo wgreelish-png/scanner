@@ -100,6 +100,7 @@ struct StockCountPricing: MarketPricing {
     @State private var showingListReview = false
     @State private var showingManualSearchPrompt = false
     @State private var showingManualSearch = false
+    @State private var manualSearchReviewCondition: String?
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
     @State private var reopenPhotoPreview = false
@@ -200,11 +201,22 @@ struct StockCountPricing: MarketPricing {
                 .presentationDragIndicator(.visible)
                 .interactiveDismissDisabled()
         }
+        .onChange(of: model.selected != nil) { _, presenting in
+            guard captureMode == .photo else { return }
+            if presenting {
+                model.liveProvider?.holdRestoredPhotoReview()
+            } else if !pendingManualSearchFromReview, !model.manualSearchSuspended {
+                // The saved or discarded review has released its still. Camera
+                // startup can overlap the outgoing sheet animation.
+                requestPhotoPreview()
+            }
+        }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: finishConnection) { connectionView }
         .sheet(isPresented: $showingManualSearch, onDismiss: finishManualSearch) {
             ManualCardSearchView(list: list, game: session.game ?? game, allowsGameChange: false, draft: draft,
                                  focusSearchOnAppear: true, pricing: scannerPricing,
-                                 usesIsolatedDraft: purpose.updatesShowInventory)
+                                 usesIsolatedDraft: purpose.updatesShowInventory,
+                                 initialCondition: manualSearchReviewCondition ?? model.scanCondition)
         }
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
@@ -434,6 +446,11 @@ struct StockCountPricing: MarketPricing {
                             .accessibilityIdentifier("scanner.unpriced")
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
+                if let live = model.liveProvider {
+                    scanConditionMenu.modifier(ScanConditionCaptureAvailability(provider: live))
+                } else {
+                    scanConditionMenu
+                }
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { detailsCollapsed.toggle() }
                 } label: {
@@ -456,6 +473,36 @@ struct StockCountPricing: MarketPricing {
             footerNavigationActions
         }.foregroundStyle(.white).tint(.white).padding(detailsCollapsed ? 12 : 16)
             .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var scanConditionMenu: some View {
+        Menu {
+            Picker("Preferred scan condition", selection: Binding(get: { model.scanCondition }, set: { condition in
+                guard session.isActive, model.selected == nil, !model.saving, !model.selectionInProgress,
+                      model.liveProvider?.photoState != .processing, model.liveProvider?.textRecognitionBusy != true else { return }
+                model.setScanCondition(condition)
+                DiagnosticLog.shared.activity(.action, screen: .scanner, action: .changeCondition, state: activityState)
+            })) {
+                ForEach(CatalogOptions.conditions, id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Scan condition").font(.caption2)
+                    ViewThatFits(in: .horizontal) {
+                        Text(model.scanCondition).fixedSize()
+                        Text(InventoryLabelDraft.shortCondition(model.scanCondition))
+                    }.font(.subheadline.weight(.semibold))
+                }
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }.padding(.horizontal, 8).frame(minHeight: 44)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Preferred scan condition")
+            .accessibilityValue(model.scanCondition)
+            .accessibilityHint("Sets the starting condition for new scans.")
+            .accessibilityIdentifier("scanner.preferredCondition")
+            .disabled(!session.isActive || model.selected != nil || model.saving || model.selectionInProgress)
     }
 
     private func scannerTotal(_ totals: OfferTotals?) -> String {
@@ -583,6 +630,11 @@ struct StockCountPricing: MarketPricing {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let card = model.selected {
+                        let matches = Array((model.result?.candidates ?? []).prefix(5))
+                        let showsTopMatches = model.result?.source == .visual
+                        if showsTopMatches {
+                            matchGrid(Array(matches.prefix(2)), showsRank: true)
+                        }
                         if model.result?.source == .text {
                             Label("Found from card text. Check the name, number, printing and condition before adding.", systemImage: "text.viewfinder")
                                 .font(.subheadline).foregroundStyle(.secondary)
@@ -607,29 +659,13 @@ struct StockCountPricing: MarketPricing {
                                 model.refreshPrice()
                             }.disabled(model.priceLoading || model.selectionInProgress)
                         }
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), alignment: .leading, spacing: 16) {
-                            ForEach(Array((model.result?.candidates ?? []).prefix(5))) { candidate in
-                                let draft = card.identity.productID == candidate.identity.productID ? card : candidate
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ScanReviewDropdown(title: "Type / printing", value: draft.identity.printing,
-                                        options: model.printings(for: candidate),
-                                        accessibilityID: "scanReview.printing." + candidate.identity.productID,
-                                        accessibilityContext: candidate.name,
-                                        onChange: {
-                                            DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .changePrinting, state: activityState)
-                                            model.changePrinting($0, for: candidate)
-                                        })
-                                    Button {
-                                        DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
-                                        model.selectAndAdd(candidate, list: list, context: context)
-                                    } label: {
-                                        CandidateMatchTile(candidate: candidate, selected: card, priceLoading: model.priceLoading)
-                                    }.buttonStyle(.plain)
-                                        .accessibilityIdentifier("scanReview.add." + candidate.identity.productID)
-                                        .accessibilityElement(children: .combine)
-                                        .accessibilityHint("Adds this match using its displayed printing and condition. Use the dropdowns to change them first.")
-                                }.disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
+                        if showsTopMatches {
+                            if matches.count > 2 {
+                                Text("Other matches").font(.headline).accessibilityAddTraits(.isHeader)
+                                matchGrid(Array(matches.dropFirst(2)))
                             }
+                        } else {
+                            matchGrid(matches)
                         }
                         if model.priceLoading && !model.selectionInProgress { ProgressView("Checking market value…") }
                         NavigationLink {
@@ -656,7 +692,7 @@ struct StockCountPricing: MarketPricing {
                                     model.changeCondition($0)
                                 })
                                 .disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
-                            Text("Applies to the card you add. Each new scan starts at Near Mint.")
+                            Text("Applies to this card only. New scans start at \(model.scanCondition).")
                                 .font(.caption).foregroundStyle(.secondary)
                         }.padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity)
                             .background(.regularMaterial)
@@ -677,6 +713,38 @@ struct StockCountPricing: MarketPricing {
                     }.padding().frame(maxWidth: .infinity).background(.regularMaterial)
                 }
                 .failureAlert($model.error)
+        }
+    }
+
+    private func matchGrid(_ candidates: [CardCandidate], showsRank: Bool = false) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+            ForEach(candidates) { candidate in
+                let draft = model.reviewCandidate(candidate)
+                let productID = candidate.identity.productID
+                let matchRank = showsRank ? (candidate.id == candidates.first?.id ? "Closest match" : "Second match") : nil
+                VStack(alignment: .leading, spacing: 8) {
+                    ScanReviewDropdown(title: "Type / printing", value: draft.identity.printing,
+                        options: model.printings(for: candidate),
+                        accessibilityID: "scanReview.printing." + productID,
+                        accessibilityContext: candidate.name,
+                        onChange: {
+                            DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .changePrinting, state: activityState)
+                            model.changePrinting($0, for: candidate)
+                        })
+                    Button {
+                        DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
+                        model.selectAndAdd(candidate, list: list, context: context)
+                    } label: {
+                        CandidateMatchTile(card: draft, matchRank: matchRank,
+                            isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading)
+                    }.buttonStyle(.plain)
+                        .accessibilityIdentifier("scanReview.add." + productID)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Adds this match using its displayed printing and condition. Use the dropdowns to change them first.")
+                }.disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
+            }
         }
     }
 
@@ -715,7 +783,9 @@ struct StockCountPricing: MarketPricing {
     }
     private func openManualSearchFromReview() {
         guard session.isActive, !showingManualSearch, !pendingManualSearchFromReview,
+              let condition = model.selected?.identity.condition,
               model.suspendForManualSearch(discardSelection: true) else { return }
+        manualSearchReviewCondition = condition
         showingManualSearchPrompt = false
         DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .openManualSearch, state: activityState)
         // Clearing the held result dismisses its sheet. Present the catalog only
@@ -729,11 +799,15 @@ struct StockCountPricing: MarketPricing {
             manualSearchTransitionReady = true
             startIfReady()
         } else if captureMode == .photo {
-            reopenPhotoPreview = true
-            startIfReady()
+            requestPhotoPreview()
         }
     }
+    private func requestPhotoPreview() {
+        reopenPhotoPreview = true
+        startIfReady()
+    }
     private func finishManualSearch() {
+        manualSearchReviewCondition = nil
         if visible { DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState) }
         if captureMode == .photo { reopenPhotoPreview = true }
         startIfReady()
@@ -798,6 +872,13 @@ struct StockCountPricing: MarketPricing {
         if mode == "Live" { provider = TCGTrackingScannerProvider() } else { provider = MockScannerProvider() }
         model = ScannerViewModel(provider: provider)
         startIfReady()
+    }
+}
+
+private struct ScanConditionCaptureAvailability: ViewModifier {
+    @ObservedObject var provider: TCGTrackingScannerProvider
+    func body(content: Content) -> some View {
+        content.disabled(provider.photoState == .processing || provider.textRecognitionBusy)
     }
 }
 
@@ -998,38 +1079,55 @@ private struct ScanReviewDropdown: View {
     }
 }
 
-/// Full artwork at the available column width; metadata stays readable below it.
-struct CandidateMatchTile: View {
-    let candidate: CardCandidate
-    let selected: CardCandidate
+private struct CandidateMatchTile: View {
+    let card: CardCandidate
+    let matchRank: String?
+    let isSelected: Bool
     let priceLoading: Bool
-    private var isSelected: Bool { candidate.identity.productID == selected.identity.productID }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Color.secondary.opacity(0.08)
-                CardImageView(url: candidate.imageURL, context: .thumbnail) { phase in
-                    if let image = phase.image { image.resizable().scaledToFit() }
-                    else { Image(systemName: "rectangle.portrait").font(.largeTitle).foregroundStyle(.secondary) }
-                }.padding(4)
-            }.aspectRatio(5.0 / 7.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
-            Text(candidate.name).font(.headline).foregroundStyle(.primary)
-            Text("\(candidate.set) • \(candidate.number)").font(.caption).foregroundStyle(.secondary)
-            Text("\(isSelected ? selected.identity.printing : candidate.identity.printing) • \(selected.identity.condition)")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack(alignment: .top) {
-                if isSelected {
-                    Text(priceLoading ? "Checking market value…" : (selected.marketPrice?.money ?? "Price unavailable"))
-                        .font(.caption.bold()).foregroundStyle(.primary)
+            if let matchRank {
+                Text(matchRank).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                thumbnail.frame(height: 86)
+            } else {
+                thumbnail.aspectRatio(5.0 / 7.0, contentMode: .fit)
+            }
+            Text(card.name).font(.headline).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                if !card.set.isEmpty { Text(card.set) }
+                if !card.number.isEmpty { Text(card.number).monospacedDigit() }
+                Text("\(card.identity.printing) • \(card.identity.condition)")
+            }.font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if isSelected {
+                Text(priceLoading ? "Checking market value…" : (card.marketPrice?.money ?? "Price unavailable"))
+                    .font(.caption.bold()).foregroundStyle(.primary)
+            }
+            HStack {
+                if matchRank != nil {
+                    Text("Add").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                Spacer()
+                Image(systemName: "plus.circle.fill").font(.title3)
+                    .foregroundStyle(Color.accentColor).accessibilityHidden(true)
             }
         }.padding(10).frame(maxWidth: .infinity, alignment: .topLeading)
             .background(.background, in: RoundedRectangle(cornerRadius: 14))
             .overlay { RoundedRectangle(cornerRadius: 14).stroke(.secondary.opacity(0.25), lineWidth: 1) }
             .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var thumbnail: some View {
+        ZStack {
+            Color.secondary.opacity(0.08)
+            CardImageView(url: card.imageURL, context: .thumbnail) { phase in
+                if let image = phase.image { image.resizable().scaledToFit() }
+                else { Image(systemName: "rectangle.portrait").font(.title2).foregroundStyle(.secondary) }
+            }.padding(4)
+        }.clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
     }
 }
 

@@ -881,9 +881,8 @@ enum ScannerResourceMode: String, Equatable {
         prepareNextPhoto()
     }
 
-    /// Close a still only after its review or manual picker has dismissed.
-    /// Recording intent even before the bridge installs lets a replacement
-    /// page reopen framing after a background transition.
+    /// Once the review releases its still, begin the next preview while its
+    /// sheet is closing. A bridge that is still hidden defers camera access.
     func prepareNextPhoto() {
         guard captureMode == .photo, !documentFailed, photoAwaitingRetake || photoState.isResting else { return }
         invalidateTextRecognition()
@@ -895,6 +894,18 @@ enum ScannerResourceMode: String, Equatable {
             status = "Starting camera for another photo…"
         }
         dispatchPhotoCommand("retakePhoto")
+    }
+
+    /// Undo can reopen a saved selection after the next preview already began.
+    func holdRestoredPhotoReview() {
+        guard captureMode == .photo, !documentFailed, !photoAwaitingRetake else { return }
+        invalidatePhotoCommand()
+        photoAwaitingRetake = true; photoRestingState = .ready
+        recognitionReviewHeld = true
+        if resourceMode != .cooling, resourceForeground {
+            updatePhotoState(.ready)
+        }
+        dispatchPhotoCommand("holdPhotoReview")
     }
 
     /// An explicit retry discards an interrupted photo before the next page is
@@ -929,11 +940,12 @@ enum ScannerResourceMode: String, Equatable {
 
     private func dispatchPhotoCommand(_ operation: String, mode: ScannerCaptureMode? = nil) {
         guard active, bridgeInstalled, !documentFailed, Self.allowed(webView.url),
-              ["setCaptureMode", "capturePhoto", "retakePhoto"].contains(operation) else { return }
+              ["setCaptureMode", "capturePhoto", "retakePhoto", "holdPhotoReview"].contains(operation) else { return }
         invalidatePhotoCommand()
         let id = photoCommandID, requestNonce = nonce
+        let timeout: Duration = operation == "holdPhotoReview" ? .seconds(1) : .seconds(30)
         photoCommandDeadline = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            do { try await Task.sleep(for: timeout) } catch { return }
             guard let self, self.active, self.nonce == requestNonce, self.photoCommandID == id else { return }
             self.failPhotoCommand()
         }
@@ -1135,6 +1147,8 @@ enum ScannerResourceMode: String, Equatable {
                     self.dispatchPhotoCommand("setCaptureMode", mode: self.captureMode)
                 } else if installedPhotoReview && !self.photoAwaitingRetake {
                     self.dispatchPhotoCommand("retakePhoto")
+                } else if !installedPhotoReview && self.photoAwaitingRetake {
+                    self.dispatchPhotoCommand("holdPhotoReview")
                 }
                 // Pause/dismissal may have arrived after config was captured
                 // but before this document installed its bridge callbacks.

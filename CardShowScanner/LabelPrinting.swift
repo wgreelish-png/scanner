@@ -201,8 +201,8 @@ struct InventoryLabelSize: Codable, CaseIterable, Hashable, Identifiable, Sendab
     }
 }
 
-/// A local label draft is independent of quotes, inventory and financial data.
-/// Its identity points to an inventory lot; editing it never edits that lot.
+/// Edits stay in the draft. Its ID identifies the inventory lot or saved list row
+/// from which the user opened label preparation.
 struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let cardName: String
@@ -221,12 +221,21 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     static let blankPriceDescription = "Blank price · write in"
 
     init(item: ShowInventoryItem, preferences: TagPricingPreferences = .init(), approval: TagApprovalRecord? = nil) {
-        id = item.id
-        cardName = Self.singleLine(item.card.name, maximumCharacters: 500)
-        cardNumber = Self.singleLine(item.card.number, maximumCharacters: 100)
-        condition = Self.shortCondition(item.card.identity.condition)
-        marketValue = item.card.marketPrice
-        profitInputs = preferences.profitInputs(for: item)
+        self.init(id: item.id, card: item.card, inputs: preferences.profitInputs(for: item), approval: approval)
+    }
+
+    init(savedRowID: UUID, card: CardCandidate, preferences: TagPricingPreferences = .init()) {
+        self.init(id: savedRowID, card: card, inputs: preferences.profitInputs(acquisitionCost: nil), approval: nil)
+        style = .cardDetails
+    }
+
+    private init(id: UUID, card: CardCandidate, inputs: TagProfitInputs, approval: TagApprovalRecord?) {
+        self.id = id
+        cardName = Self.singleLine(card.name, maximumCharacters: 500)
+        cardNumber = Self.singleLine(card.number, maximumCharacters: 100)
+        condition = Self.shortCondition(card.identity.condition)
+        marketValue = card.marketPrice
+        profitInputs = inputs
         // A saved sticker takes precedence over a missing quote. Without one,
         // zero or unavailable prices leave room for a handwritten amount.
         let fallback = marketValue.map { $0 > 0 } == true

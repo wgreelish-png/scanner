@@ -44,6 +44,138 @@ import SwiftData
         return try XCTUnwrap(list.orderedCards.last)
     }
 
+    func testScanConditionAppliesToNewReviewsAndPersistsWithoutSavingOrOverridingAPerCardChoice() async throws {
+        let suite = "ScannerConditions-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pricing = QuickActionPricing(quote: .init(marketPrice: 5, skuID: "501"))
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing,
+            quickActionCooldown: .zero, conditionDefaults: defaults)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+
+        XCTAssertEqual(model.scanCondition, "Near Mint")
+        model.setScanCondition("Lightly Played")
+        model.setScanCondition("Unknown")
+        let first = card(101)
+        model.receive(.init(id: UUID(), candidates: [first], accepted: true, same: false))
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        try await waitForIdle(model)
+        XCTAssertEqual(list.quantity, 0, "A confident match still requires confirmation")
+        model.selectAndAdd(first, list: list, context: context)
+        try await waitForIdle(model)
+
+        let suggested = card(102), alternate = card(103)
+        model.receive(.init(id: UUID(), candidates: [suggested, alternate], accepted: false, same: false))
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        XCTAssertEqual(model.reviewCandidate(alternate).identity.condition, "Lightly Played")
+        try await waitForIdle(model)
+        model.changeCondition("Damaged")
+        try await waitForIdle(model)
+        model.setScanCondition("Heavily Played")
+        XCTAssertEqual(model.selected?.identity.condition, "Damaged")
+        XCTAssertEqual(model.reviewCandidate(alternate).identity.condition, "Damaged")
+        model.selectAndAdd(alternate, list: list, context: context)
+        try await waitForIdle(model)
+        model.addAnotherCopy(list: list, context: context)
+
+        let last = card(104)
+        model.receive(.init(id: UUID(), candidates: [last], accepted: false, same: false, source: .text))
+        XCTAssertEqual(model.selected?.identity.condition, "Heavily Played")
+        try await waitForIdle(model)
+        model.selectAndAdd(last, list: list, context: context)
+        try await waitForIdle(model)
+
+        XCTAssertEqual(list.orderedCards.map { $0.snapshot.identity.productID }, ["p:101", "p:103", "p:103", "p:104"])
+        XCTAssertEqual(list.orderedCards.map { $0.snapshot.identity.condition }, ["Lightly Played", "Damaged", "Damaged", "Heavily Played"])
+        XCTAssertEqual(session.addedQuantity, 4)
+        let requests = await pricing.identities
+        XCTAssertEqual(requests.map(\.condition), ["Lightly Played", "Lightly Played", "Damaged", "Damaged", "Heavily Played"])
+        let restored = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing, conditionDefaults: defaults)
+        XCTAssertEqual(restored.scanCondition, "Heavily Played")
+    }
+
+    func testConditionOverrideAndAlternateConfirmationDiscardOldPriceAndSKU() async throws {
+        let suite = "ScannerConditionPricing-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pricing = DeferredScannerConditionPricing()
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing,
+            confirmationTimeout: .seconds(10), quickActionCooldown: .zero, conditionDefaults: defaults)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer {
+            model.stop()
+            Task { await pricing.resolveRemaining() }
+        }
+
+        var first = card(101), alternate = card(102)
+        let originalMetadata = MarketPriceMetadata(source: .tcgTracking, fetchedAt: Date(timeIntervalSince1970: 1))
+        first.marketPrice = 99
+        first.identity.skuID = "9901"
+        first.marketPriceMetadata = originalMetadata
+        alternate.marketPrice = 89
+        alternate.identity.skuID = "8901"
+        alternate.marketPriceMetadata = originalMetadata
+        alternate.printingQuotes = [.init(label: "Normal", skuID: "8901", marketPrice: 89)]
+        model.setScanCondition("Lightly Played")
+        model.receive(.init(id: UUID(), candidates: [first, alternate], accepted: true, same: false))
+        try await waitForRequests(1, pricing: pricing)
+        XCTAssertEqual(model.result?.candidates, [first, alternate])
+        let otherReview = model.reviewCandidate(alternate)
+        XCTAssertNil(otherReview.identity.skuID)
+        XCTAssertNil(otherReview.marketPrice)
+        XCTAssertNil(otherReview.marketPriceMetadata)
+        XCTAssertTrue(otherReview.printingQuotes?.isEmpty ?? true)
+        await pricing.resolve(0, quote: .init(marketPrice: 6, skuID: "616"), metadata: originalMetadata)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.selected?.marketPrice, 6)
+        XCTAssertEqual(model.selected?.identity.skuID, "616")
+
+        model.changeCondition("Moderately Played")
+        XCTAssertNil(model.selected?.marketPrice)
+        XCTAssertNil(model.selected?.identity.skuID)
+        XCTAssertNil(model.selected?.marketPriceMetadata)
+        try await waitForRequests(2, pricing: pricing)
+        model.selectAndAdd(alternate, list: list, context: context)
+        try await waitForRequests(3, pricing: pricing)
+        let requests = await pricing.identities
+        XCTAssertEqual(requests.map(\.condition), ["Lightly Played", "Moderately Played", "Moderately Played"])
+        XCTAssertEqual(requests.map(\.productID), ["p:101", "p:101", "p:102"])
+        XCTAssertTrue(requests.allSatisfy { $0.skuID == nil })
+
+        await pricing.resolve(1, quote: .init(marketPrice: 64, skuID: "646"), metadata: originalMetadata)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(model.selectionInProgress)
+        XCTAssertNil(model.selected?.marketPrice)
+        XCTAssertNil(model.selected?.identity.skuID)
+        XCTAssertEqual(list.quantity, 0)
+        await pricing.resolve(2, quote: nil)
+        try await waitForIdle(model)
+
+        let saved = try XCTUnwrap(list.orderedCards.first?.snapshot)
+        XCTAssertEqual(saved.identity.productID, "p:102")
+        XCTAssertEqual(saved.identity.condition, "Moderately Played")
+        XCTAssertNil(saved.identity.skuID)
+        XCTAssertNil(saved.marketPrice)
+        XCTAssertNil(saved.marketPriceMetadata)
+        XCTAssertTrue(saved.printingQuotes?.isEmpty ?? true)
+        XCTAssertEqual(session.unpricedQuantity, 1)
+    }
+
+    private func waitForRequests(_ count: Int, pricing: DeferredScannerConditionPricing) async throws {
+        for _ in 0..<200 {
+            let requestCount = await pricing.identities.count
+            if requestCount >= count { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTFail("The scanner did not request a quote for the expected condition")
+        throw URLError(.timedOut)
+    }
+
     func testCopyUsesConfirmedPrintingConditionAndQuoteWithoutPricingOrCameraRestart() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)
@@ -439,11 +571,36 @@ import SwiftData
 
 private actor QuickActionPricing: MarketPricing {
     private var response: MarketQuote?
-    private(set) var count = 0
+    private(set) var identities: [CardIdentity] = []
+    var count: Int { identities.count }
     init(quote: MarketQuote?) { response = quote }
     func quote(for card: CardCandidate) async throws -> MarketQuote? {
-        count += 1
+        identities.append(card.identity)
         return response
     }
     func replaceQuote(_ quote: MarketQuote?) { response = quote }
+}
+
+private actor DeferredScannerConditionPricing: MarketPricing {
+    private(set) var identities: [CardIdentity] = []
+    private var pending: [Int: CheckedContinuation<MarketDetails, Never>] = [:]
+
+    func quote(for card: CardCandidate) async throws -> MarketQuote? {
+        await details(for: card, candidates: [card], forceRefresh: false).quote
+    }
+
+    func details(for card: CardCandidate, candidates: [CardCandidate], forceRefresh: Bool) async -> MarketDetails {
+        let index = identities.count
+        identities.append(card.identity)
+        return await withCheckedContinuation { pending[index] = $0 }
+    }
+
+    func resolve(_ index: Int, quote: MarketQuote?, metadata: MarketPriceMetadata? = nil) {
+        pending.removeValue(forKey: index)?.resume(returning: .init(quote: quote, metadata: metadata))
+    }
+
+    func resolveRemaining() {
+        for request in pending.values { request.resume(returning: .init(quote: nil)) }
+        pending.removeAll()
+    }
 }

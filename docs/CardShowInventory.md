@@ -17,6 +17,72 @@ $5.00 market value, a $4 or $6 sticker stays on the card. A $3 sticker on anothe
 copy puts just that copy in **Price Tags → Print Price Changed**. An unreadable
 sticker or missing market price appears under **Check Tags**.
 
+In Photo Scan, compare the top two matches by set, collector number and printing,
+then tap the card you want to add. The camera starts preparing for your next
+photo as the review closes. Use **Retake Photo** when there is no match.
+
+Finishing a show inventory scan opens its sticker summary. **Keep existing tag**,
+**Needs replacement** and **Check manually** count physical copies at the time
+you finished. The replacement preview uses current stock and print history.
+Reopen the summary under **Show → Price Tags → Finished Scans**. Continuing a
+source creates a summary for the copies added in that session.
+
+If **Record Transaction** is unavailable on show day, use **Choose Show** to
+select or set up a show, or **Review Show Dates** to update the selected show.
+Returning to Inventory keeps your filters and selected quantities.
+
+**Settings → Diagnostics → Export Diagnostic Log** includes daily scan, sticker
+and transaction counts for recorded periods in the last seven calendar days.
+These totals remain available after the detailed camera events rotate out.
+**Clear Log** clears the diagnostic history used for these totals.
+
+## Print tags for one list
+
+In **Show → Inventory**, choose the list in the source filter and open **Price
+Tags**. You can also choose the source directly in **Show → Price Tags**.
+
+- **Print Missing Tags** prepares copies with no known printed or detected
+  sticker. Check the physical card when a sticker could not be read.
+- **Print Price Changed** includes new prices and replacements for the selected
+  source. Tap **Choose Cards in This Batch** to narrow a missing or changed
+  batch further. **Select Individual Inventory** lets you pick cards and copy
+  counts directly, including reprints. Review the total before printing.
+
+If List A and List B both added the same card, choosing List A includes only
+its available copies. Continuing List A adds its new copies to that source.
+A full replacement rescan includes the surviving stock that it counted.
+
+For a saved scan you haven’t added to show inventory, open it in **Lists** and
+choose **Print Price Tags**. Select the cards and copies you want to label.
+You can keep the list off the show floor and add it to inventory later.
+
+## Export to TCGTracking
+
+Open **Show → Inventory → Export for TCGTracking** to export committed show
+stock across all games. Each row groups available copies of one exact TCGplayer
+SKU. Finish any open scan first if its pending cards belong in the export.
+
+- For a populated **Card Show** location, tap **Refresh Website Counts** and
+  choose **Additions only**. The refresh reads website quantities and keeps
+  your local inventory intact. Five available copies here and three on the
+  website produce a row with quantity two. If the website has five or more,
+  the file skips that SKU. Offline, you can compare with the last saved import.
+- For an empty destination, use **All available stock**. This file contains the
+  full quantity of each SKU. Adding it to a location that already has those
+  copies would count them twice.
+
+Review the copy count and resolve any missing SKUs. Tap **Look Up Missing
+SKUs** or enter the exact SKU for the card's printing, condition and language.
+SKU corrections apply to this export. Save the CSV to Files or share it.
+In TCGTracking's **Bulk Import**, upload the file, select
+**Card Show** and **Add**, then verify the matched SKUs, destination and total
+before confirming. Import each file once. After an upload, tap **Refresh
+Website Counts** before preparing another additions file. The CSV carries
+quantities and variants. Your listing prices stay under your control on
+TCGTracking.
+
+## Website inventory import
+
 Build 64 adds [inline transaction selection and Merge/Replace imports](InventorySelectionAndImportModes.md).
 Merge keeps unmatched local acquisitions and reconciles later matching website
 copies; Replace explicitly makes all available stock match TCGTracking. Origins

@@ -372,6 +372,126 @@ private enum BudgetDashboardSheet: Identifiable {
     }
 }
 
+/// Presents show setup in place so the inventory screen keeps its filters and selected cards.
+@MainActor struct ShowRecordingSetupAction: View {
+    let store: ShowBudgetStore
+    @State private var showingSetup = false
+    @State private var reviewShow: ShowBudgetEvent?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let show = store.activeShow, let dates = budgetShowDateLabel(show) {
+                Text("Recording for \(show.name) is available on \(dates).").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Select a show to record transactions.").font(.caption).foregroundStyle(.secondary)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { actions }
+                VStack(alignment: .leading) { actions }
+            }.buttonStyle(.bordered)
+            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $reviewShow) { show in
+            NavigationStack { ShowRecordingDatesForm(store: store, show: show) }
+        }
+        .sheet(isPresented: $showingSetup) {
+            NavigationStack { BudgetSetupForm(store: store, editing: nil) { _ in showingSetup = false } }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if let show = store.activeShow {
+            Button("Review Show Dates") { reviewShow = show }
+                .accessibilityIdentifier("showRecording.reviewDates")
+        }
+        if store.visibleShows.isEmpty {
+            Button("Choose Show") { showingSetup = true }
+                .accessibilityIdentifier("showRecording.chooseShow")
+        } else {
+            Menu("Choose Show") {
+                ForEach(store.visibleShows.reversed()) { show in
+                    Button(show.name) {
+                        do { try store.select(showID: show.id); error = nil }
+                        catch { self.error = budgetError(error) }
+                    }
+                }
+                Divider()
+                Button("Set Up New Show", systemImage: "plus") { showingSetup = true }
+                    .accessibilityIdentifier("showRecording.newShow")
+            }.accessibilityIdentifier("showRecording.chooseShow")
+        }
+    }
+}
+
+@MainActor private struct ShowRecordingDatesForm: View {
+    let store: ShowBudgetStore
+    let show: ShowBudgetEvent
+    @Environment(\.dismiss) private var dismiss
+    @State private var hasDates: Bool
+    @State private var startDate: Date
+    @State private var endDate: Date
+    @State private var error: String?
+
+    init(store: ShowBudgetStore, show: ShowBudgetEvent) {
+        self.store = store
+        self.show = show
+        let today = store.calendar.startOfDay(for: store.currentDate)
+        _hasDates = State(initialValue: show.startDate != nil)
+        _startDate = State(initialValue: show.startDate ?? today)
+        _endDate = State(initialValue: show.endDate ?? today)
+    }
+
+    var body: some View {
+        Form {
+            Section { LabeledContent("Show", value: show.name) }
+            BudgetDateSection(hasDates: $hasDates, startDate: $startDate, endDate: $endDate)
+            if let error { Text(error).foregroundStyle(.orange) }
+        }
+        .navigationTitle("Review Show Dates")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Save") { save() }.disabled(!store.isLoaded || store.isSaving)
+                    .accessibilityIdentifier("showRecording.saveDates")
+            }
+        }
+    }
+
+    private func save() {
+        do {
+            guard let current = store.visibleShows.first(where: { $0.id == show.id }) else {
+                throw ShowBudgetStoreFailure.showNotFound
+            }
+            try store.update(showID: current.id, name: current.name, startingCents: current.startingCents,
+                             startDate: hasDates ? store.calendar.startOfDay(for: startDate) : nil,
+                             endDate: hasDates ? store.calendar.startOfDay(for: endDate) : nil)
+            dismiss()
+        } catch { self.error = budgetError(error) }
+    }
+}
+
+private struct BudgetDateSection: View {
+    @Binding var hasDates: Bool
+    @Binding var startDate: Date
+    @Binding var endDate: Date
+
+    var body: some View {
+        Section("Show dates") {
+            Toggle("Set show dates", isOn: $hasDates).accessibilityIdentifier("budget.hasDates")
+            if hasDates {
+                DatePicker("Start date", selection: $startDate, displayedComponents: .date)
+                    .accessibilityIdentifier("budget.startDate")
+                    .onChange(of: startDate) { _, value in if endDate < value { endDate = value } }
+                DatePicker("End date", selection: $endDate, in: startDate..., displayedComponents: .date)
+                    .accessibilityIdentifier("budget.endDate")
+            }
+        }
+    }
+}
+
 @MainActor private struct BudgetSetupForm: View {
     let store: ShowBudgetStore
     let editing: ShowBudgetEvent?
@@ -416,16 +536,7 @@ private enum BudgetDashboardSheet: Identifiable {
                 Text("Enter the cash you bring to this show. This also sets your initial buying funds; the sale split applies only to new sale proceeds.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Show dates") {
-                Toggle("Set show dates", isOn: $hasDates).accessibilityIdentifier("budget.hasDates")
-                if hasDates {
-                    DatePicker("Start date", selection: $startDate, displayedComponents: .date)
-                        .accessibilityIdentifier("budget.startDate")
-                        .onChange(of: startDate) { _, value in if endDate < value { endDate = value } }
-                    DatePicker("End date", selection: $endDate, in: startDate..., displayedComponents: .date)
-                        .accessibilityIdentifier("budget.endDate")
-                }
-            }
+            BudgetDateSection(hasDates: $hasDates, startDate: $startDate, endDate: $endDate)
             Section("Your split") {
                 LabeledContent("Reinvest", value: "\(reinvestmentPercent)% of gross sales")
                 LabeledContent("Saved for you", value: "\(100 - reinvestmentPercent)% of gross sales")

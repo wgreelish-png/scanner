@@ -122,6 +122,195 @@ import SwiftData
         XCTAssertEqual(session.knownValue, 0)
     }
 
+    func testQuantityEditUpdatesActiveListAndBatchCopyTotalsWithoutRewritingSavedOffers() throws {
+        let container = try store(), context = container.mainContext
+        let list = CardList(name: "Continued personal list")
+        context.insert(list)
+        try CardListService.add(card("p:9", price: 9), to: list, context: context)
+        let original = try XCTUnwrap(list.orderedCards.first)
+        original.addedAt = .distantPast
+        try context.save()
+        let session = try SessionService.continueList(list, game: "Pokémon", context: context)
+        session.setRates(.init(cash: 70, trade: 80, maximum: 75))
+        let priced = card("p:4", price: 4)
+        let edited = try add(priced, session: session, list: list, context: context)
+        try add(priced, session: session, list: list, context: context)
+        try add(card("p:1", price: 0), session: session, list: list, context: context)
+        let unpriced = try add(card("p:2", price: nil), session: session, list: list, context: context)
+        let rows = list.orderedCards
+        let selected = try XCTUnwrap(rows.first { $0.id == edited.inventoryID })
+        let unknown = try XCTUnwrap(rows.first { $0.id == unpriced.inventoryID })
+        selected.cashOverrideText = "2.50"
+        selected.tradeOverrideText = "3.30"
+        selected.maximumOverrideText = "2.80"
+        try SessionService.saveOffer(session, list: list, context: context, customCashOffer: 7)
+        let savedOffer = session.savedOffersData
+        let ids = rows.map(\.id), cardData = rows.map(\.data), dates = rows.map(\.addedAt)
+        let recognition = session.lastConsumedRecognitionRef
+
+        var attemptedSave = false
+        XCTAssertThrowsError(try SessionService.setRowQuantity(selected, in: list, to: 3, expectedQuantity: 1,
+            context: context, save: { _ in
+                attemptedSave = true
+                throw InjectedFailure.saveRefused
+            }))
+        XCTAssertTrue(attemptedSave)
+        XCTAssertEqual(list.quantity, 5)
+        XCTAssertEqual(session.addedQuantity, 4)
+        XCTAssertEqual(session.knownValue, 8)
+        XCTAssertEqual(session.unpricedQuantity, 1)
+        XCTAssertEqual(session.savedOffersData, savedOffer)
+        try SessionService.setRowQuantity(selected, in: list, to: 3, expectedQuantity: 1, context: context)
+        try SessionService.setRowQuantity(unknown, in: list, to: 2, expectedQuantity: 1, context: context)
+        try SessionService.setRowQuantity(original, in: list, to: 4, expectedQuantity: 1, context: context)
+
+        XCTAssertEqual(list.orderedCards.map(\.id), ids)
+        XCTAssertEqual(list.orderedCards.map(\.data), cardData)
+        XCTAssertEqual(list.orderedCards.map(\.addedAt), dates)
+        XCTAssertEqual(list.orderedCards.map(\.quantity), [4, 3, 1, 1, 2])
+        XCTAssertEqual(list.quantity, 11)
+        XCTAssertEqual(list.knownValue, 52)
+        XCTAssertEqual(list.unpricedQuantity, 2)
+        XCTAssertEqual(session.addedQuantity, 7)
+        XCTAssertEqual(session.knownValue, 16)
+        XCTAssertEqual(session.unpricedQuantity, 2)
+        XCTAssertEqual(session.lastConsumedRecognitionRef, recognition)
+        XCTAssertFalse(SessionService.canUndoScannerAdd(unpriced, session: session, list: list))
+        XCTAssertEqual(session.savedOffersData, savedOffer)
+        XCTAssertEqual(selected.cashOverrideText, "2.50")
+        XCTAssertEqual(selected.tradeOverrideText, "3.30")
+        XCTAssertEqual(selected.maximumOverrideText, "2.80")
+
+        try SessionService.saveOffer(session, list: list, context: context)
+        let offers = try session.savedOffers()
+        XCTAssertEqual(offers.map { $0.totals.quantity }, [5, 11])
+        XCTAssertEqual(offers.first?.customCashOffer, 7)
+        XCTAssertEqual(offers.first?.lines.map(\.quantity), [1, 1, 1, 1, 1])
+        XCTAssertEqual(offers.last?.lines.map(\.quantity), [4, 3, 1, 1, 2])
+        XCTAssertEqual(offers.last?.totals.cash, Decimal(string: "35.50"))
+        XCTAssertEqual(offers.last?.totals.trade, Decimal(string: "41.90"))
+        XCTAssertEqual(offers.last?.totals.maximum, Decimal(string: "38.40"))
+    }
+
+    func testFullCardEditorPreservesANewerCountAndRecalculatesBatchTotalsWhenCountIsEdited() throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        try add(card("p:4", price: 4), session: session, list: list, context: context)
+        let row = try XCTUnwrap(list.orderedCards.first)
+        let openedQuantity = row.quantity
+        try SessionService.setRowQuantity(row, in: list, to: 3, expectedQuantity: openedQuantity, context: context)
+        var changed = row.snapshot
+        changed.marketPrice = 7
+
+        try CardListService.edit(row, card: changed, quantity: openedQuantity, cashOverride: nil,
+            tradeOverride: nil, maximumOverride: nil, context: context, expectedQuantity: openedQuantity)
+        XCTAssertEqual(row.quantity, 3)
+        XCTAssertEqual(row.snapshot.marketPrice, 7)
+        XCTAssertEqual(list.knownValue, 21)
+        XCTAssertEqual(session.knownValue, 21)
+
+        try CardListService.edit(row, card: changed, quantity: 4, cashOverride: nil,
+            tradeOverride: nil, maximumOverride: nil, context: context, expectedQuantity: 3)
+        XCTAssertEqual(list.quantity, 4)
+        XCTAssertEqual(session.addedQuantity, 4)
+        XCTAssertEqual(session.knownValue, 28)
+    }
+
+    func testCompletedListQuantityEditPersistsAndExportsOnlyTheEditedRowsNewCount() throws {
+        let container = try store(), context = container.mainContext
+        let (completed, list) = try batch(context)
+        let priced = card("p:44", price: Decimal(string: "4.25"))
+        let original = try add(priced, session: completed, list: list, context: context)
+        let duplicate = try add(priced, session: completed, list: list, context: context)
+        try add(card("p:99", price: nil), session: completed, list: list, context: context)
+        try SessionService.saveOffer(completed, list: list, context: context, customCashOffer: 5)
+        try SessionService.finish(completed, context: context)
+        let completedAt = completed.completedAt, savedOffer = completed.savedOffersData
+        let ids = list.orderedCards.map(\.id)
+        let (active, activeList) = try batch(context)
+        try add(card("p:55", price: 8), session: active, list: activeList, context: context)
+        let selected = try XCTUnwrap(list.orderedCards.first { $0.id == original.inventoryID })
+
+        try SessionService.setRowQuantity(selected, in: list, to: 7, expectedQuantity: 1, context: context)
+
+        let reopened = ModelContext(container)
+        let savedList = try XCTUnwrap(reopened.fetch(FetchDescriptor<CardList>()).first { $0.id == list.id })
+        let savedSession = try XCTUnwrap(reopened.fetch(FetchDescriptor<ScanSession>()).first { $0.id == completed.id })
+        XCTAssertEqual(savedList.orderedCards.map(\.id), ids)
+        XCTAssertEqual(savedList.orderedCards.map(\.quantity), [7, 1, 1])
+        XCTAssertEqual(savedList.orderedCards.first { $0.id == duplicate.inventoryID }?.snapshot, priced)
+        XCTAssertEqual(savedList.knownValue, 34)
+        XCTAssertEqual(savedList.unpricedQuantity, 1)
+        XCTAssertEqual(savedSession.addedQuantity, 9)
+        XCTAssertEqual(savedSession.knownValue, 34)
+        XCTAssertEqual(savedSession.unpricedQuantity, 1)
+        XCTAssertFalse(savedSession.isActive)
+        XCTAssertEqual(savedSession.completedAt, completedAt)
+        XCTAssertEqual(savedSession.savedOffersData, savedOffer)
+        XCTAssertEqual(active.addedQuantity, 1)
+        XCTAssertEqual(active.knownValue, 8)
+        XCTAssertTrue(active.isActive)
+
+        let csv = CSVExportService.render(savedList.orderedCards.map { .init(card: $0.snapshot, quantity: $0.quantity) })
+        let lines = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }
+        XCTAssertEqual(lines.count, 4)
+        XCTAssertTrue(lines.dropFirst().first?.hasSuffix("\"7\",\"4.25\",\"29.75\"") == true)
+        XCTAssertTrue(lines.dropFirst(2).first?.hasSuffix("\"1\",\"4.25\",\"4.25\"") == true)
+        XCTAssertTrue(lines.last?.hasSuffix("\"1\",\"\",\"\"") == true)
+    }
+
+    func testStandaloneListQuantityEditRejectsStaleAndInvalidCountsAndRollsBackFailedSave() throws {
+        let container = try store(), context = container.mainContext
+        let list = CardList(name: "Standalone list")
+        context.insert(list)
+        let row = try InventoryCard(card: card("p:legacy", price: 3), quantity: 120_000)
+        context.insert(row)
+        list.cards.append(row)
+        try context.save()
+        let id = row.id, data = row.data
+        let upper = SessionService.editableQuantityRange(for: row.quantity).upperBound
+
+        XCTAssertEqual(upper, 120_000)
+        for invalid in [0, upper + 1] {
+            XCTAssertThrowsError(try SessionService.setRowQuantity(row, in: list, to: invalid, expectedQuantity: upper, context: context)) {
+                guard case .outOfRange? = $0 as? ListQuantityFailure else { return XCTFail("Expected an out-of-range quantity") }
+            }
+        }
+        XCTAssertThrowsError(try SessionService.setRowQuantity(row, in: list, to: 5, expectedQuantity: upper,
+            context: context, save: { _ in throw InjectedFailure.saveRefused }))
+        XCTAssertEqual(row.quantity, 120_000)
+        XCTAssertEqual(list.quantity, 120_000)
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<InventoryCard>()).first?.quantity, 120_000)
+
+        try SessionService.setRowQuantity(row, in: list, to: 110_000, expectedQuantity: upper, context: context)
+        XCTAssertThrowsError(try SessionService.setRowQuantity(row, in: list, to: 9, expectedQuantity: upper, context: context)) {
+            guard case .changed? = $0 as? ListQuantityFailure else { return XCTFail("Expected a stale quantity") }
+        }
+        XCTAssertEqual(row.quantity, 110_000)
+        try SessionService.setRowQuantity(row, in: list, to: 5, expectedQuantity: 110_000, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.id), [id])
+        XCTAssertEqual(row.data, data)
+        XCTAssertEqual(list.quantity, 5)
+        XCTAssertEqual(list.knownValue, 15)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<ScanSession>()), 0)
+    }
+
+    func testQuantityEditRejectsTheImportedWebsiteMirror() throws {
+        let container = try store(), context = container.mainContext
+        let snapshot = CardShowInventorySnapshot(location: .init(id: 7, name: "Card Show"),
+            rows: [.init(inventoryID: 9, card: card("p:10", price: 3), quantity: 4)], fetchedAt: .now)
+        let mirror = try CardShowInventoryService.apply(snapshot, context: context)
+        let row = try XCTUnwrap(mirror.orderedCards.first)
+        let source = mirror.inventorySourceData, data = row.data
+        XCTAssertThrowsError(try SessionService.setRowQuantity(row, in: mirror, to: 5, expectedQuantity: 4, context: context)) {
+            XCTAssertEqual($0 as? CardShowInventoryFailure, .readOnlyList)
+        }
+        XCTAssertEqual(row.quantity, 4)
+        XCTAssertEqual(row.data, data)
+        XCTAssertEqual(mirror.inventorySourceData, source)
+        XCTAssertEqual(row.sourceInventoryID, 9)
+    }
+
     func testUndoUnpricedRowRestoresOnlyUnpricedCounter() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)

@@ -182,6 +182,47 @@ import SwiftData
         XCTAssertEqual(list.orderedCards.map(\.quantity), [1, 1]); XCTAssertNotEqual(list.orderedCards[0].id, list.orderedCards[1].id)
         XCTAssertEqual(next.pricing.card.identity.condition, "Near Mint")
     }
+    func testCameraSearchUsesItsConditionForEachCardAndSavesReviewOverride() async throws {
+        let container = try store(), context = container.mainContext, list = CardList(name: "Camera")
+        context.insert(list); try context.save()
+        var candidate = card(99)
+        candidate.marketPrice = 99; candidate.identity.skuID = "999"
+        candidate.printingQuotes = [.init(label: "Normal", skuID: "999", marketPrice: 99)]
+        let first = ManualCardAddModel(card: candidate, pricing: ExactManualPricing(), initialCondition: "Lightly Played")
+        XCTAssertEqual(first.pricing.card.identity.condition, "Lightly Played")
+        XCTAssertNil(first.pricing.card.marketPrice)
+        XCTAssertNil(first.pricing.card.identity.skuID)
+        XCTAssertNil(first.pricing.card.printingQuotes)
+        first.pricing.loadInitialPrice(); await priceIdle(first.pricing)
+        XCTAssertEqual(first.pricing.card.marketPrice, 0)
+        XCTAssertEqual(first.pricing.card.identity.skuID, "222")
+        first.pricing.changeIdentity { $0.condition = "Near Mint" }
+        await priceIdle(first.pricing)
+        XCTAssertTrue(first.add(to: list, context: context))
+        let second = ManualCardAddModel(card: candidate, pricing: ExactManualPricing(), initialCondition: "Lightly Played")
+        second.pricing.loadInitialPrice(); await priceIdle(second.pricing)
+        XCTAssertTrue(second.add(to: list, context: context))
+        let saved = list.orderedCards.map(\.snapshot)
+        XCTAssertEqual(saved.map(\.identity.condition), ["Near Mint", "Lightly Played"])
+        XCTAssertEqual(saved.map(\.identity.skuID), ["111", "222"])
+        XCTAssertEqual(saved.map(\.marketPrice), [10, 0])
+    }
+
+    func testManualCameraSearchRetainsConditionWithoutATCGplayerProduct() async throws {
+        let container = try store(), context = container.mainContext, list = CardList(name: "Unpriced")
+        context.insert(list); try context.save()
+        var candidate = card(99)
+        candidate.identity.productID = "t:99"
+        candidate.identity.skuID = "999"; candidate.marketPrice = 99
+        let add = ManualCardAddModel(card: candidate, initialCondition: "Heavily Played")
+        add.pricing.loadInitialPrice(); await priceIdle(add.pricing)
+        XCTAssertTrue(add.add(to: list, context: context))
+        let saved = try XCTUnwrap(list.orderedCards.first?.snapshot)
+        XCTAssertEqual(saved.identity.productID, "t:99")
+        XCTAssertEqual(saved.identity.condition, "Heavily Played")
+        XCTAssertNil(saved.marketPrice); XCTAssertNil(saved.identity.skuID)
+    }
+
     func testSearchingAndReviewingForAnUncommittedScanDoNotCreateSavedModels() async throws {
         let container = try store(), context = container.mainContext
         let draft = try SessionService.prepareDraft(game: "Pokémon")

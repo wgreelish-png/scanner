@@ -13,6 +13,7 @@ struct ManualCardSearchView: View {
     let focusSearchOnAppear: Bool
     private let pricing: any MarketPricing
     private let usesIsolatedDraft: Bool
+    private let initialCondition: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: ManualCardSearchModel
@@ -26,11 +27,12 @@ struct ManualCardSearchView: View {
          focusSearchOnAppear: Bool = false,
          catalog: any CardCatalogSearching = CachedCardCatalog.shared,
          pricing: any MarketPricing = StandardMarketPricing(),
-         usesIsolatedDraft: Bool = false) {
+         usesIsolatedDraft: Bool = false, initialCondition: String = "Near Mint") {
         self.list = list; self.allowsGameChange = allowsGameChange; self.draft = draft
         self.focusSearchOnAppear = focusSearchOnAppear
         self.pricing = pricing
         self.usesIsolatedDraft = usesIsolatedDraft
+        self.initialCondition = initialCondition
         _model = State(initialValue: ManualCardSearchModel(game: TCGGameRegistry.scannerKey(for: game) != nil ? game : "Pokémon", catalog: catalog))
     }
     private var activityState: DiagnosticActivityState {
@@ -117,7 +119,7 @@ struct ManualCardSearchView: View {
                 }
                 .navigationDestination(item: $selection) { selected in
                     ManualCardConfirmationView(card: selected.card, list: list, draft: draft, pricing: pricing,
-                        usesIsolatedDraft: usesIsolatedDraft,
+                        usesIsolatedDraft: usesIsolatedDraft, initialCondition: initialCondition,
                         onBack: { selection = nil }) { _ in
                             didAddCard = true; focusedField = nil; closeSearch()
                         }
@@ -198,11 +200,11 @@ private struct ManualCardConfirmationView: View {
     @State private var model: ManualCardAddModel
     @State private var hasRequestedPrice = false
     init(card: CardCandidate, list: CardList, draft: ScanBatchDraft?, pricing: any MarketPricing,
-         usesIsolatedDraft: Bool,
+         usesIsolatedDraft: Bool, initialCondition: String,
          onBack: @escaping () -> Void, onAdded: @escaping (CardCandidate) -> Void) {
         self.list = list; self.draft = draft; self.onAdded = onAdded; self.onBack = onBack
         self.usesIsolatedDraft = usesIsolatedDraft
-        _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing))
+        _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing, initialCondition: initialCondition))
     }
     private var validPrinting: Bool {
         model.pricing.card.printings.isEmpty || model.pricing.card.printings.contains(model.pricing.card.identity.printing)
@@ -223,7 +225,7 @@ private struct ManualCardConfirmationView: View {
                     }.pickerStyle(.menu)
                     Picker("Condition", selection: identityBinding(\.condition)) {
                         ForEach(CatalogOptions.conditions, id: \.self) { Text($0) }
-                    }
+                    }.accessibilityIdentifier("catalog.confirmCondition")
                     if !validPrinting { Text("Choose a printing returned for this card.").foregroundStyle(.orange) }
                     LabeledContent("Market value", value: model.pricing.priceLoading ? "Checking…" : (model.pricing.card.marketPrice?.money ?? "Price unavailable"))
                     if let metadata = model.pricing.card.marketPriceMetadata {

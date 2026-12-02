@@ -82,13 +82,14 @@ enum LabelPrintOrder: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum InventoryLabelBatchMode: String, CaseIterable, Identifiable, Sendable {
-    case all, priceChanged, custom
+    case all, priceChanged, unprinted, custom
 
     var id: Self { self }
     var title: String {
         switch self {
         case .all: return "Print All"
         case .priceChanged: return "Price Changed"
+        case .unprinted: return "Missing Tags"
         case .custom: return "Choose Cards"
         }
     }
@@ -110,30 +111,87 @@ struct InventoryScannedLabelPlan: Equatable {
         case original, keep(StickerPrice), replace, review
     }
 
+    struct Requirements {
+        var scannedLabels: [UUID: InventoryScannedLabelPlan] = [:]
+        var unprintedCopies: [UUID: Int] = [:]
+        var changedCopies: [UUID: Int] = [:]
+    }
+
+    static func requirements(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
+                             inventoryStore: ShowBudgetStore, sourceID: ShowInventorySource.ID?,
+                             approvals: TagApprovalStore, queueEntries: [LabelQueueEntry]) -> Requirements {
+        guard mode == .priceChanged || mode == .unprinted else { return Requirements() }
+        let quantities = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.quantity) })
+        let coverage = approvals.ordinaryLabelCoverage(in: inventoryStore, scopeID: sourceID,
+            scopedQuantities: quantities, queueEntries: queueEntries)
+        let results = inventoryStore.inventoryTagResults
+        let restocked = inventoryStore.restockedLotsAfterTagCheck
+        if mode == .unprinted {
+            return Requirements(unprintedCopies: unprintedCopies(inventory: inventory, results: results,
+                approvals: approvals, restockedLots: restocked, printedCopies: coverage.mapValues(\.printed),
+                printedBeyondScan: coverage.mapValues(\.printedBeyondScan)))
+        }
+        let changed = Dictionary(uniqueKeysWithValues: inventory.map { item in
+            (item.id, max(0, item.quantity - (coverage[item.id]?.currentPrice ?? 0)))
+        })
+        return Requirements(scannedLabels: scannedLabels(inventory: inventory, results: results, approvals: approvals,
+            queueEntries: queueEntries, restockedLots: restocked, liveInventory: inventoryStore.inventory), changedCopies: changed)
+    }
+
     static func selectedIDs(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
                             marketQuotes: [UUID: TagMarketQuote] = [:],
                             store: TagApprovalStore = .shared,
-                            scannedLabels: [UUID: InventoryScannedLabelPlan] = [:]) -> Set<UUID> {
-        guard mode != .custom else { return [] }
-        return Set(inventory.filter { item in
-            guard item.quantity > 0 else { return false }
-            guard mode == .priceChanged else { return true }
-            if let scan = scannedLabels[item.id] { return scan.pendingCopies > 0 }
-            guard let approval = store.record(for: item.id) else { return true }
-            return approval.needsLabels
-        }.map(\.id))
+                            scannedLabels: [UUID: InventoryScannedLabelPlan] = [:],
+                            unprintedCopies: [UUID: Int] = [:],
+                            changedCopies: [UUID: Int] = [:]) -> Set<UUID> {
+        Set(selectedCopies(mode: mode, inventory: inventory, store: store, scannedLabels: scannedLabels,
+                           unprintedCopies: unprintedCopies, changedCopies: changedCopies).keys)
+    }
+
+    static func selectedCopies(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
+                               store: TagApprovalStore, scannedLabels: [UUID: InventoryScannedLabelPlan],
+                               unprintedCopies: [UUID: Int], changedCopies: [UUID: Int]) -> [UUID: Int] {
+        guard mode != .custom else { return [:] }
+        return Dictionary(uniqueKeysWithValues: inventory.compactMap { item in
+            let copies = eligibleCopies(for: item, mode: mode, store: store, scannedLabels: scannedLabels,
+                                        unprintedCopies: unprintedCopies, changedCopies: changedCopies)
+            return copies > 0 ? (item.id, copies) : nil
+        })
     }
 
     static func drafts(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
                        marketQuotes: [UUID: TagMarketQuote] = [:],
                        store: TagApprovalStore = .shared,
-                       scannedLabels: [UUID: InventoryScannedLabelPlan] = [:]) -> [InventoryLabelDraft] {
-        let selected = selectedIDs(mode: mode, inventory: inventory, marketQuotes: marketQuotes, store: store,
-            scannedLabels: scannedLabels)
-        return inventory.filter { selected.contains($0.id) }.sorted { left, right in
+                       scannedLabels: [UUID: InventoryScannedLabelPlan] = [:],
+                       unprintedCopies: [UUID: Int] = [:],
+                       changedCopies: [UUID: Int] = [:]) -> [InventoryLabelDraft] {
+        let counts = selectedCopies(mode: mode, inventory: inventory, store: store, scannedLabels: scannedLabels,
+                                    unprintedCopies: unprintedCopies, changedCopies: changedCopies)
+        return inventory.filter { counts[$0.id] != nil }.sorted { left, right in
             let names = left.card.name.localizedStandardCompare(right.card.name)
             return names == .orderedSame ? left.id.uuidString < right.id.uuidString : names == .orderedAscending
-        }.map { draft(for: $0, mode: mode, marketQuotes: marketQuotes, store: store, scannedLabel: scannedLabels[$0.id]) }
+        }.map { item in
+            var draft = draft(for: item, mode: mode, marketQuotes: marketQuotes, store: store, scannedLabel: scannedLabels[item.id])
+            draft.copies = counts[item.id] ?? item.quantity
+            return draft
+        }
+    }
+
+    private static func eligibleCopies(for item: ShowInventoryItem, mode: InventoryLabelBatchMode,
+                                       store: TagApprovalStore, scannedLabels: [UUID: InventoryScannedLabelPlan],
+                                       unprintedCopies: [UUID: Int], changedCopies: [UUID: Int]) -> Int {
+        guard item.quantity > 0 else { return 0 }
+        switch mode {
+        case .custom: return 0
+        case .all: return item.quantity
+        case .unprinted:
+            if let copies = unprintedCopies[item.id] { return min(item.quantity, copies) }
+            return store.record(for: item.id)?.lastPrintedTag == nil ? item.quantity : 0
+        case .priceChanged:
+            if let scan = scannedLabels[item.id] { return min(item.quantity, scan.pendingCopies) }
+            if let copies = changedCopies[item.id] { return min(item.quantity, copies) }
+            return store.record(for: item.id)?.needsLabels != false ? item.quantity : 0
+        }
     }
 
     static func draft(for item: ShowInventoryItem, mode: InventoryLabelBatchMode,
@@ -155,8 +213,14 @@ struct InventoryScannedLabelPlan: Equatable {
 
     static func scannedLabels(inventory: [ShowInventoryItem], results: [ShowInventoryTagResult],
                               approvals: TagApprovalStore, queueEntries: [LabelQueueEntry],
-                              restockedLots: Set<UUID> = []) -> [UUID: InventoryScannedLabelPlan] {
-        let quantities = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.quantity) })
+                              restockedLots: Set<UUID> = [],
+                              liveInventory: [ShowInventoryItem]? = nil) -> [UUID: InventoryScannedLabelPlan] {
+        let scopedQuantities = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.quantity) })
+        let quantities = liveInventory.map { inventory in
+            Dictionary(uniqueKeysWithValues: inventory.compactMap { item in
+                scopedQuantities[item.id] == nil ? nil : (item.id, item.quantity)
+            })
+        } ?? scopedQuantities
         let classified = results.filter { result in
             guard result.row.marketReads != nil, result.row.checkedQuantity > 0,
                   let quantity = quantities[result.row.inventoryID],
@@ -179,7 +243,7 @@ struct InventoryScannedLabelPlan: Equatable {
         let physical = approvals.lastScannedReplacementTags(operationIDs: reducedOperations, queueEntries: queueEntries)
         return Dictionary(uniqueKeysWithValues: classified.compactMap { result in
             let row = result.row
-            guard let quantity = quantities[row.inventoryID] else { return nil }
+            guard let quantity = quantities[row.inventoryID], let scoped = scopedQuantities[row.inventoryID] else { return nil }
             let replacement = physical[result.operationID]?[row.inventoryID]
             let keep: Int, pending: Int, review: Int, comparisonAvailable: Bool
             switch scannedStock(row, quantity: quantity, replacement: replacement, wasRestocked: restockedLots.contains(row.inventoryID)) {
@@ -204,8 +268,33 @@ struct InventoryScannedLabelPlan: Equatable {
                 review = min(quantity, row.checkedQuantity)
                 comparisonAvailable = false
             }
-            return (row.inventoryID, InventoryScannedLabelPlan(result: result, stockQuantity: quantity, keepCopies: keep,
-                pendingCopies: pending, reviewCopies: review, comparisonAvailable: comparisonAvailable))
+            let outsideScope = max(0, quantity - scoped)
+            return (row.inventoryID, InventoryScannedLabelPlan(result: result, stockQuantity: quantity,
+                keepCopies: max(0, keep - outsideScope), pendingCopies: max(0, pending - outsideScope),
+                reviewCopies: min(scoped, review), comparisonAvailable: comparisonAvailable))
+        })
+    }
+
+    static func unprintedCopies(inventory: [ShowInventoryItem], results: [ShowInventoryTagResult],
+                                approvals: TagApprovalStore, restockedLots: Set<UUID> = [],
+                                printedCopies: [UUID: Int] = [:],
+                                printedBeyondScan: [UUID: Int] = [:]) -> [UUID: Int] {
+        let readings = Dictionary(uniqueKeysWithValues: results.map { result in
+            let row = result.row
+            let tagged = row.detectedTags?.reduce(0) { $0 + $1.copies } ?? 0
+            return (row.inventoryID, (count: max(tagged, row.keep + row.replace), quantity: row.stockQuantity))
+        })
+        return Dictionary(uniqueKeysWithValues: inventory.map { item in
+            let printed = printedCopies[item.id] ?? (approvals.record(for: item.id)?.lastPrintedTag == nil ? 0 : item.quantity)
+            let tagged: Int
+            if let reading = readings[item.id], !restockedLots.contains(item.id) {
+                let outsideScope = max(0, reading.quantity - item.quantity)
+                tagged = max(0, reading.count - outsideScope)
+            } else {
+                tagged = 0
+            }
+            let covered = max(printed, tagged + (printedBeyondScan[item.id] ?? 0))
+            return (item.id, max(0, item.quantity - covered))
         })
     }
 
