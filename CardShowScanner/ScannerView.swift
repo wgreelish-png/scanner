@@ -156,7 +156,9 @@ struct StockCountPricing: MarketPricing {
         ZStack {
             Color.black.ignoresSafeArea()
             if let live = model.liveProvider {
-                TCGScannerWebView(provider: live).ignoresSafeArea(.container).ignoresSafeArea(.keyboard)
+                TCGScannerWebView(provider: live)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(.container).ignoresSafeArea(.keyboard)
                     .accessibilityIdentifier("scanner.cameraSurface")
                     .onReceive(live.$manualSearchSuggested) { suggested in
                         guard suggested else { return }

@@ -30,7 +30,7 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerUITests/ScannerDownloadPreviewUITests) ;;
     CardShowScannerTests/ManualCardSearchTests|CardShowScannerTests/OpenAPIMarketPricingTests|CardShowScannerTests/TCGGameRegistryTests|CardShowScannerTests/TCGGamePricingTests|CardShowScannerTests/CardEditorPricingTests) ;;
     CardShowScannerTests/PhotoScanStateTests|CardShowScannerTests/PhotoScanProviderPreferenceTests|CardShowScannerTests/ScannerManualSearchLifecycleTests) ;;
-    CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode) ;;
+    CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode|CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch) ;;
     CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory) ;;
     CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack) ;;
     CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow|CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave) ;;

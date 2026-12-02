@@ -92,13 +92,17 @@ test('wrong nonces, malformed operations and untyped completions never change ca
   h.bridge.finishTextRecognition('text-test', operation, false); h.bridge.stop();
 });
 
-test('photo text fallback requires failed visual recognition and can run once per still', async () => {
-  const h = harness(); await start(h, 'photo');
+test('photo text fallback requires failed visual recognition and can run once per complete still', async () => {
+  const h = harness({ width: 4000, height: 3000 }); await start(h, 'photo');
   assert.equal(await h.bridge.captureTextImage('text-test', operation), null);
   assert.equal(await h.bridge.capturePhoto('text-test'), true);
   assert.equal(h.messages.filter(message => message.kind === 'photoState').at(-1).photoState, 'noMatch');
   assert.equal(h.tracks[0].readyState, 'ended');
   assert.deepEqual(clean(await h.bridge.captureTextImage('text-test', operation)), { source: 'photo', imageBase64: 'PRIVATE_IMAGE' });
+  const captured = h.snapshots.at(-2), textSnapshot = h.snapshots.at(-1);
+  assert.equal(textSnapshot.input, captured.node);
+  assert.deepEqual(captured.bounds, [0, 0, 2048, 1536]);
+  assert.deepEqual(textSnapshot.bounds, captured.bounds, 'The centered preview crop never clips the OCR image');
   assert.equal(h.bridge.finishTextRecognition('text-test', operation, false), true);
   assert.equal(await h.bridge.captureTextImage('text-test', replacement), null);
   assert.equal(await h.bridge.retakePhoto('text-test'), true);

@@ -181,7 +181,14 @@ private struct ManualAddFixturePricing: MarketPricing {
         session.listID = list.id; session.game = "Pokémon"; session.statusRaw = "active"
         let context = container.mainContext
         context.insert(list); context.insert(session)
-        if ProcessInfo.processInfo.arguments.contains("--scanner-top-matches-fixture") {
+        if arguments.contains("--scanner-photo-layout-fixture") {
+            try! context.save()
+            let provider = TCGTrackingScannerProvider()
+            provider.usesPhotoLayoutFixture = true
+            model = ScannerViewModel(provider: provider, pricing: ScannerTopMatchesFixturePricing())
+            return
+        }
+        if arguments.contains("--scanner-top-matches-fixture") {
             try! context.save()
             let conditionFlow = ProcessInfo.processInfo.arguments.contains("--scanner-preferred-condition-fixture")
             let defaults = conditionFlow ? UserDefaults(suiteName: "ScannerConditionFixture-" + UUID().uuidString)! : .standard
@@ -206,6 +213,25 @@ private struct ManualAddFixturePricing: MarketPricing {
         try! context.save()
         model = ScannerViewModel(provider: MockScannerProvider())
         model.paused = true
+    }
+}
+
+/// Supplies document content and recognition for the real scanner presentation
+/// on a simulator without a camera. The provider still owns review and framing.
+@MainActor enum ScannerPhotoLayoutFixture {
+    static let previewHTML = """
+        <!doctype html><html><head>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        </head><body style="margin:0;background:#284659;color:white">
+        <main aria-label="Photo preview"><p>Photo preview</p></main>
+        </body></html>
+        """
+
+    static func match(game: String) -> ScanResult {
+        let card = CardCandidate(identity: .init(game: game, productID: "mock:photo-layout", printing: "Normal"),
+            name: "Photo test card", set: "Photo test set", number: "1", marketPrice: nil,
+            confidence: 100, printings: ["Normal"])
+        return ScanResult(id: UUID(), candidates: [card], accepted: true, same: false)
     }
 }
 

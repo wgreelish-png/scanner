@@ -30,8 +30,9 @@ Played**. The camera remembers your choice when you reopen the app.
 
 **Photo Scan** is available in scanner Options → Scan Mode, alongside Live Scan.
 Tap **Take Photo** to capture one card, stop the camera and recognize the static
-image using the saved on-device database. The camera returns to framing after
-you add or discard a matched card. On return it requests the same rear lens
+image using the saved on-device database. The camera returns to full-screen
+framing after you add or discard a match. The frozen photo keeps the same
+framing until the next live picture arrives. On return the app requests the same rear lens
 and gives the preview time to refocus before enabling the shutter. If there is
 no match, choose **Take Another Photo** or search manually. The capture-mode
 preference is remembered.

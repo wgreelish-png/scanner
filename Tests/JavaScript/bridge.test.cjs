@@ -1816,6 +1816,57 @@ test('photo review handoff starts one warm camera while dismissal repeats the re
   h.bridge.stop();
 });
 
+test('photo and warm retake use the same full-bleed surface until new pixels arrive', async t => {
+  const h = harness({ videoFrameCallbacks: true, videoSize: [3840, 2160] });
+  t.after(() => h.bridge.stop());
+  const nonce = 'warm-full-bleed';
+  const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true,
+    captureMode: 'photo', diagnosticsEnabled: false });
+  await waitForPhotoPlayback(h);
+  const [video, , still] = h.elements.find(element => element.tag === 'section').children[0].children;
+  for (const property of ['inset:0', 'width:100%', 'height:100%', 'object-fit:cover', 'object-position:center']) {
+    assert.ok(video.style.cssText.split(';').includes(property));
+    assert.ok(still.style.cssText.split(';').includes(property));
+  }
+  const retiredFrame = [...h.videoFrames.values()][0];
+  h.advance(225);
+  h.emitVideoFrame({ presentedFrames: 1 });
+  h.advance(35);
+  h.emitVideoFrame({ presentedFrames: 2 });
+  await startup;
+
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  assert.ok(h.messages.some(message => message.kind === 'scan'));
+  assert.equal(still.hidden, false);
+  assert.deepEqual(h.photoDraws[0].args, [video, 0, 0, 2048, 1152], 'Full-bleed display keeps the complete captured image');
+  assert.equal(h.photoCalls[0].bitmap.width, 2048);
+  assert.equal(h.photoCalls[0].bitmap.height, 1152);
+
+  const retake = h.bridge.retakePhoto(nonce);
+  await waitForPhotoPlayback(h, 2);
+  assert.equal(still.hidden, false, 'Playback can start before the replacement has delivered its first frame');
+  retiredFrame(500, { presentedFrames: 20 });
+  assert.equal(still.hidden, false, 'An old frame cannot uncover the preview');
+  video.readyState = 1;
+  h.advance(40);
+  h.emitVideoFrame({ presentedFrames: 1 });
+  assert.equal(still.hidden, false, 'Frame notification without current pixels cannot uncover the preview');
+  assert.equal(await h.bridge.capturePhoto(nonce), false);
+
+  video.readyState = 2;
+  h.advance(40);
+  h.emitVideoFrame({ presentedFrames: 2 });
+  assert.equal(still.hidden, true, 'First fresh video pixels replace the old still');
+  assert.equal(still.width, 1);
+  assert.equal(await h.bridge.capturePhoto(nonce), false, 'Showing preview does not skip the shutter focus gate');
+  h.advance(150);
+  h.emitVideoFrame({ presentedFrames: 3 });
+  assert.equal(await retake, true);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.activeLoops, 0);
+});
+
 test('restored photo review retires an in-flight reframe and only later returns to camera', async () => {
   const requested = deferred(), allowAcquisition = deferred();
   let requestCount = 0;

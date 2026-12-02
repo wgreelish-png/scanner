@@ -105,7 +105,7 @@ import UniformTypeIdentifiers
                 }
             }
         }
-        .sheet(item: $scanRoute, onDismiss: scannerClosed) { route in
+        .fullScreenCover(item: $scanRoute, onDismiss: scannerClosed) { route in
             NavigationStack {
                 ScannerView(session: route.draft?.session ?? route.session, list: route.draft?.list ?? route.list,
                             draft: route.draft, purpose: .leftoverStock)

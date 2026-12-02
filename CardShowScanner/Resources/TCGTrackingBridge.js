@@ -403,10 +403,11 @@
     const video = document.createElement('video'); video.muted = true; video.autoplay = true; video.playsInline = true;
     // Resolve the preview box before metadata/first playback; intrinsic video
     // dimensions and the inline baseline must never size the camera surface.
-    video.style.cssText = 'position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center;background:#000';
+    const previewStyle = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;background:#000';
+    video.style.cssText = `${previewStyle};display:block`;
     const canvas = document.createElement('canvas'); canvas.style.cssText = 'position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none';
     const still = document.createElement('canvas'); still.hidden = true;
-    still.style.cssText = 'position:absolute;inset:0;display:none;width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none';
+    still.style.cssText = `${previewStyle};display:none;pointer-events:none`;
     frame.append(video, canvas, still); root.append(frame, button, hint); document.body.append(root);
     const clearStill = () => { still.hidden = true; still.style.display = 'none'; still.width = still.height = 1; };
 
@@ -414,10 +415,13 @@
     // Let its autofocus start tracking without running recognition on the preview.
     let cancelPreviewWait = null;
     const waitForPhotoPreview = captured => {
-      const hasPicture = () => video.srcObject === captured && video.readyState >= 2 &&
+      const hasPicture = () => eligible() && captureMode === 'photo' && video.srcObject === captured && video.readyState >= 2 &&
         video.videoWidth > 0 && video.videoHeight > 0;
+      const showLivePreview = () => { if (!still.hidden) clearStill(); };
       const supportsFrames = typeof video.requestVideoFrameCallback === 'function';
-      if (!supportsFrames && hasPicture()) return Promise.resolve(true);
+      if (!supportsFrames && hasPicture()) {
+        showLivePreview(); return Promise.resolve(true);
+      }
       const settleMS = 200, started = clock(), initialTime = video.currentTime;
       return new Promise(resolve => {
         let frameID, deadline, frames = 0;
@@ -428,6 +432,7 @@
           if (frameID !== undefined) {
             try { video.cancelVideoFrameCallback?.(frameID); } catch (_) { /* Already retired by WebKit. */ }
           }
+          if (ready) showLivePreview();
           resolve(ready);
         };
         const cancel = () => finish(false);
@@ -436,9 +441,13 @@
         };
         const onFrame = () => {
           if (cancelPreviewWait !== cancel) return;
-          frames++;
-          if (frames >= 2 && clock() - started >= settleMS && hasPicture()) finish(true);
-          else requestFrame();
+          if (hasPicture()) {
+            // Warm retakes keep the captured frame visible until the new
+            // stream delivers pixels. The shutter still waits for focus.
+            showLivePreview();
+            if (++frames >= 2 && clock() - started >= settleMS) { finish(true); return; }
+          }
+          requestFrame();
         };
         cancelPreviewWait = cancel;
         // An advancing playhead also supports WebKit versions that expose the
@@ -962,7 +971,6 @@
         updateCameraWorkload();
         startDelivery(captured);
         if (captureMode === 'photo') {
-          clearStill();
           const ready = await waitForPhotoPreview(captured);
           if (!currentCamera() || stream !== captured) return;
           if (!ready && captureMode === 'photo') throw new Error('No fresh camera preview. Retry Scanner.');
@@ -1112,7 +1120,7 @@
         updateCameraWorkload();
         thermalResumePending = false;
         diagnostic('scanner_ready');
-        if (captureMode === 'photo') { clearStill(); emitPhotoState('framing'); }
+        if (captureMode === 'photo') emitPhotoState('framing');
         button.hidden = true; report(cacheWarning ? 'Camera ready. Database could not be saved; it may download again next time.' : captureMode === 'photo' ? 'Frame one card, then take a photo.' : 'Live camera ready — hold a card steady.'); hint.hidden = true;
       } catch (error) {
         if (!running || (acquisitionGeneration !== undefined && acquisitionGeneration !== cameraGeneration)) return;

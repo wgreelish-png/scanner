@@ -386,7 +386,9 @@ jobs:
               CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack \
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
-            bash scripts/run_ios_tests.sh CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
+              CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch
           elif [ "$SCANNER_TEST_SCOPE" = leftover_stock ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory
           elif [ "$SCANNER_TEST_SCOPE" = show_polish ]; then

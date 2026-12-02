@@ -1,6 +1,42 @@
 import XCTest
 
 @MainActor final class PhotoScanUITests: XCTestCase {
+    func testPhotoPreviewFillsWindowAfterMatchAndManualSearch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
+                               "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
+                               "-scannerTextRecognitionEnabled", "NO",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
+                               "-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+        app.launch(); defer { app.terminate() }
+
+        let capture = app.buttons["photoScan.capture"]
+        let review = app.navigationBars["Choose the Card"]
+        assertFullPhotoPreview(in: app)
+
+        tapShutter(capture)
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        UITestInteraction.tap(app.buttons["scanReview.add.mock:photo-layout"], in: app)
+        waitToClose(review)
+        assertFullPhotoPreview(in: app)
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+
+        tapShutter(capture)
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        UITestInteraction.tap(app.buttons["scanReview.manualSearch"], in: app)
+        let search = app.navigationBars["Search & Add"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "The search keyboard exercises the resized presentation")
+        UITestInteraction.tapToolbar(search.buttons["Done"], in: app)
+        waitToClose(search)
+        waitToClose(app.keyboards.firstMatch)
+        assertFullPhotoPreview(in: app)
+    }
+
     func testUnmatchedPhotoOffersRetakeAndRemembersMode() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -29,5 +65,35 @@ import XCTest
         app.terminate(); app.launchArguments = args; app.launch()
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertTrue(picker.buttons["Photo Scan"].isSelected, "Photo mode preference survives reopening")
+    }
+
+    private func assertFullPhotoPreview(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let shutter = app.buttons["photoScan.capture"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: shutter)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, "The next photo is ready", file: file, line: line)
+
+        let camera = app.descendants(matching: .any)["scanner.cameraSurface"].firstMatch
+        let window = app.windows.firstMatch
+        XCTAssertTrue(camera.waitForExistence(timeout: 5) && window.exists, file: file, line: line)
+        let bounds = window.frame
+        let visible = camera.frame.intersection(bounds)
+        XCTAssertGreaterThan(bounds.width, 0, file: file, line: line)
+        XCTAssertGreaterThan(bounds.height, 0, file: file, line: line)
+        XCTAssertFalse(visible.isNull, file: file, line: line)
+        XCTAssertEqual(visible.width, bounds.width, accuracy: 2,
+                       "The preview fills the window's width", file: file, line: line)
+        XCTAssertEqual(visible.height, bounds.height, accuracy: 2,
+                       "The preview fills the window's height", file: file, line: line)
+        XCTAssertTrue(bounds.contains(shutter.frame), "The shutter remains on screen", file: file, line: line)
+    }
+
+    private func tapShutter(_ shutter: XCUIElement) {
+        // Native controls over WebKit can report false AX hit-testing.
+        shutter.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    private func waitToClose(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let didClose = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [didClose], timeout: 5), .completed, file: file, line: line)
     }
 }

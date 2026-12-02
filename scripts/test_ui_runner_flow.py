@@ -422,7 +422,10 @@ class UIRunnerFlowTests(unittest.TestCase):
             "native": tuple("CardShowScannerTests/" + name for name in (
                 "ScannerDiagnosticsTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests",
                 "ScannerPageRecoveryTests", "ScannerManualSearchLifecycleTests")),
-            "ui": ("CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",)
+            "ui": (
+                "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",
+                "CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch",
+            )
         }
         for name, block in jobs.items():
             self.assertEqual("inputs.job_scope == 'photo_scan'" in block.splitlines()[0], name in expected)
@@ -444,7 +447,8 @@ class UIRunnerFlowTests(unittest.TestCase):
                 self.assertFalse(any(value.startswith("-skip-testing:") for value in test))
                 if name == "ui": self.assert_shutdown(commands)
         source = (root / "UITests/PhotoScanUITests.swift").read_text()
-        self.assertRegex(source, r"\bfunc\s+testUnmatchedPhotoOffersRetakeAndRemembersMode\s*\(")
+        for target in expected["ui"]:
+            self.assertRegex(source, r"\bfunc\s+" + target.rsplit("/", 1)[1] + r"\s*\(")
         for target in ("CardShowScannerTests/PhotoScanStateTestsTypo", expected["ui"][0] + "Typo"):
             rejected, commands, _ = self.run_flow(target=target)
             self.assertEqual(rejected.returncode, 2); self.assertFalse(commands)
