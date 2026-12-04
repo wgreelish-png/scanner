@@ -74,6 +74,45 @@ import XCTest
         XCTAssertTrue(resolver.message?.contains("stopped") == true)
     }
 
+    func testDelayedBinderLookupCannotFollowACardIntoTopLoaders() async throws {
+        let pricing = SuspendedSKUFixturePricing()
+        let resolver = ShowInventorySKUResolver(pricing: pricing, location: .binder)
+        var original = item("p:510")
+        original.setBinderQuantity(1)
+        var current = [original]
+        let pending = Task { await resolver.resolveMissing(in: current, currentInventory: { current }) }
+        try await waitForRequest(1, pricing: pricing)
+        current[0].setBinderQuantity(0)
+        await pricing.finish(sku: "51001")
+        await pending.value
+
+        XCTAssertTrue(resolver.skuOverrides(for: [original]).isEmpty)
+        XCTAssertTrue(resolver.skuOverrides(for: current).isEmpty)
+        XCTAssertTrue(resolver.unresolvedRows(in: current).isEmpty)
+        XCTAssertThrowsError(try resolver.setSKU("51001", for: original, currentInventory: current)) {
+            XCTAssertEqual($0 as? ShowInventorySKULookupFailure, .stockChanged)
+        }
+    }
+
+    func testTemporarySKUsStayWithTheSelectedPhysicalExportEvenForOneSplitLot() throws {
+        var split = item("p:511")
+        split.quantity = 2
+        split.setBinderQuantity(1)
+        let binder = ShowInventorySKUResolver(location: .binder)
+        let top = ShowInventorySKUResolver(location: .topLoaders)
+        let binderPortion = try XCTUnwrap(split.projected(in: .binder))
+        let topPortion = try XCTUnwrap(split.projected(in: .topLoaders))
+        try binder.setSKU("51101", for: binderPortion, currentInventory: [split])
+        XCTAssertEqual(binder.skuOverrides(for: [split]), [split.id: "51101"])
+        XCTAssertTrue(binder.skuOverrides(for: [topPortion]).isEmpty)
+        XCTAssertTrue(top.skuOverrides(for: [split]).isEmpty)
+        XCTAssertThrowsError(try top.setSKU("51101", for: binderPortion, currentInventory: [split])) {
+            XCTAssertEqual($0 as? ShowInventorySKULookupFailure, .stockChanged)
+        }
+        XCTAssertEqual(top.unresolvedRows(in: [split]).map(\.id), [split.id])
+        XCTAssertNil(split.card.identity.skuID)
+    }
+
     func testSKUConfirmedDuringLookupRequiresASeparateExplicitExportCorrection() async throws {
         let pricing = SuspendedSKUFixturePricing()
         let resolver = ShowInventorySKUResolver(pricing: pricing)

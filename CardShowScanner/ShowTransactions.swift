@@ -1153,9 +1153,9 @@ extension ShowBudgetBook {
         var reconciled = Set<UUID>(), reconciliationOrder: [UUID] = []
         var addedLists = Set<UUID>(), additionOrder: [UUID] = []
         var recordPositions = Dictionary(uniqueKeysWithValues: legacy.map { ($0, -1) })
-        var lastReconciliationPositions: [CardIdentity: Int] = [:]
-        var lastSourceReconciliationPositions: [CardIdentity: Int] = [:]
-        var lastDirectReconciliationPositions: [UUID: Int] = [:]
+        var websiteUndoBoundaries: [ShowInventoryLocation?: ShowWebsiteUndoBoundary] = [:]
+        var scopedSourceRows: [ShowInventoryLocation: [ShowInventorySeed]] = [:]
+        var scopedOperations: [ShowInventoryLocation: Set<UUID>] = [:]
         var previousSourceRows = try initialWebsiteSourceRows()
         var legacyLocalOverlap: [UUID: Int] = [:]
         var latestRescans: [ShowInventoryLocation: UUID] = [:]
@@ -1259,23 +1259,23 @@ extension ShowBudgetBook {
                       let receipt = receipts[mutation.operationID], receipt.reversedAt == mutation.recordedAt, receipt.draft.location == mutation.location else {
                     throw ShowBudgetFailure.invalidBook
                 }
-                func effectiveIdentity(_ line: ShowTransactionCardLine) -> CardIdentity {
-                    var identity = line.card.identity
-                    if let sku = confirmedByLot[line.inventoryID] { identity.skuID = sku }
-                    return identity
+                func effectiveCard(_ line: ShowTransactionCardLine) -> CardCandidate {
+                    var card = line.card
+                    if let sku = confirmedByLot[line.inventoryID] { card.identity.skuID = sku }
+                    return card
                 }
-                let affected = (receipt.incoming + receipt.outgoing).map(effectiveIdentity)
-                let sourceAffected = (receipt.incoming + receipt.outgoing).compactMap { line -> CardIdentity? in
-                    guard let item = stock[line.inventoryID], !item.isLocalAcquisition else { return nil }
-                    return effectiveIdentity(line)
-                }
-                let affectedIDs = (receipt.incoming + receipt.outgoing).map(\.inventoryID)
                 guard let recordedPosition = recordPositions[receipt.id],
                       receipt.draft.stockLocations.allSatisfy({ (lastRescanPositions[$0] ?? -1) <= recordedPosition }),
-                      affected.allSatisfy({ (lastReconciliationPositions[$0] ?? -1) <= recordedPosition }),
-                      sourceAffected.allSatisfy({ (lastSourceReconciliationPositions[$0] ?? -1) <= recordedPosition }),
-                      affectedIDs.allSatisfy({ (lastDirectReconciliationPositions[$0] ?? -1) <= recordedPosition &&
-                          (confirmedPositions[$0] ?? -1) <= recordedPosition }) else {
+                      receipt.locatedStockLines.allSatisfy({ line, location in
+                          guard let item = stock[line.inventoryID] else { return false }
+                          let card = effectiveCard(line)
+                          let managedLocation = item.acquiredByReconciliationID.flatMap { reconciliations[$0]?.scope }
+                          return (confirmedPositions[item.id] ?? -1) <= recordedPosition &&
+                            websiteUndoBoundaries[nil]?.preventsUndo(of: line, card: card,
+                                isManaged: !item.isLocalAcquisition, after: recordedPosition) != true &&
+                            websiteUndoBoundaries[location]?.preventsUndo(of: line, card: card,
+                                isManaged: managedLocation == location, after: recordedPosition) != true
+                      }) else {
                     throw ShowBudgetFailure.invalidBook
                 }
                 var changes: [ShowCostStockChange] = []
@@ -1384,7 +1384,7 @@ extension ShowBudgetBook {
             case .reconciliation:
                 guard reconciled.insert(mutation.operationID).inserted,
                       let event = reconciliations[mutation.operationID], event.recordedAt == mutation.recordedAt,
-                      event.sourceLocationID == inventorySourceLocationID, event.location == mutation.location else { throw ShowBudgetFailure.invalidBook }
+                      event.location == mutation.location else { throw ShowBudgetFailure.invalidBook }
                 // Only lots that exist at this journal position participate;
                 // future purchases/import additions cannot influence the plan.
                 let beforeInventory = try states.keys.sorted(by: { $0.uuidString < $1.uuidString }).map { id -> ShowInventoryItem in
@@ -1396,7 +1396,9 @@ extension ShowBudgetBook {
                     return item
                 }
                 let plan = try ShowInventoryReconciliationMath.plan(event, inventory: beforeInventory,
-                    previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap)
+                    previousSourceRows: event.scope.map { scopedSourceRows[$0] ?? [] } ?? previousSourceRows,
+                    legacyLocalOverlap: event.scope == nil ? legacyLocalOverlap : [:],
+                    scopedOperations: event.scope.flatMap { scopedOperations[$0] } ?? [])
                 let planned = Dictionary(uniqueKeysWithValues: plan.inventory.map { ($0.id, $0) })
                 for id in event.createdInventoryIDs {
                     guard var durable = stock[id], let initial = planned[id] else { throw ShowBudgetFailure.invalidBook }
@@ -1411,16 +1413,17 @@ extension ShowBudgetBook {
                     after: plan.inventory).changes
                 for id in plan.changedIDs {
                     guard let item = planned[id] else { throw ShowBudgetFailure.invalidBook }
-                    if event.effectiveMode == .merge {
-                        lastSourceReconciliationPositions[item.recountCard.identity] = mutationIndex
-                    } else {
-                        lastReconciliationPositions[item.recountCard.identity] = mutationIndex
-                    }
-                    lastDirectReconciliationPositions[id] = mutationIndex
+                    websiteUndoBoundaries[event.scope, default: .init(scoped: event.scope != nil)].record(id: id, card: item.recountCard,
+                        mode: event.effectiveMode, position: mutationIndex)
                 }
-                previousSourceRows = event.sourceRows
-                legacyLocalOverlap = event.mode == nil ? Dictionary(uniqueKeysWithValues:
-                    plan.inventory.filter { $0.isLocalAcquisition && $0.quantity > 0 }.map { ($0.id, $0.quantity) }) : [:]
+                if let scope = event.scope {
+                    scopedSourceRows[scope] = event.sourceRows
+                    scopedOperations[scope, default: []].insert(event.id)
+                } else {
+                    previousSourceRows = event.sourceRows
+                    legacyLocalOverlap = event.mode == nil ? Dictionary(uniqueKeysWithValues:
+                        plan.inventory.filter { $0.isLocalAcquisition && $0.quantity > 0 }.map { ($0.id, $0.quantity) }) : [:]
+                }
                 reconciliationOrder.append(event.id)
             }
             guard mutation.changes == expected else { throw ShowBudgetFailure.invalidBook }

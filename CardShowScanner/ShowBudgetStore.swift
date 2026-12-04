@@ -83,6 +83,9 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     var transactions: [ShowTransactionReceipt] { book.transactions }
     var visibleShows: [ShowBudgetEvent] { book.shows.filter { $0.deletedAt == nil } }
     var inventorySourceLocationID: Int? { book.inventorySourceLocationID }
+    func inventorySourceLocationID(in location: ShowInventoryLocation) -> Int? {
+        book.inventorySourceLocationID(in: location)
+    }
     var costAdjustments: [ShowInventoryCostAdjustment] { book.costAdjustments }
     var inventoryReconciliations: [ShowInventoryReconciliation] { book.inventoryReconciliations }
     var inventoryListAdditions: [ShowOwnedInventoryAddition] { book.inventoryListAdditions }
@@ -201,7 +204,10 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             }
         }
     }
-    var lastInventorySnapshotID: Data? { book.inventoryReconciliations.last?.snapshotID }
+    var lastInventorySnapshotID: Data? { book.inventoryReconciliations.last { $0.scope == nil }?.snapshotID }
+    func lastInventorySnapshotID(in location: ShowInventoryLocation) -> Data? {
+        book.inventoryReconciliations.last { $0.scope == location }?.snapshotID
+    }
     var rescanDraftDirectory: URL { url.appendingPathExtension("inventory-scan") }
 
     private func additionsSinceRescan(in location: ShowInventoryLocation) -> [ShowOwnedInventoryAddition] {
@@ -669,12 +675,23 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
 
     /// Import a remote inventory mirror once. Keep sold-out lots so a later
     /// screen refresh cannot resurrect stock or overwrite local transactions.
-    func seedInventory(_ seeds: [ShowInventorySeed], sourceLocationID: Int, location: ShowInventoryLocation = .legacyDefault) throws {
+    func seedInventory(_ seeds: [ShowInventorySeed], sourceLocationID: Int,
+                       location: ShowInventoryLocation = .legacyDefault, scope: ShowInventoryLocation? = nil) throws {
         try requireWritable()
+        if let scope {
+            if let original = inventorySourceLocationID(in: scope) {
+                guard original == sourceLocationID else { throw ShowTransactionFailure.inventoryLocationConflict }
+                return
+            }
+            try reconcileInventory(seeds, sourceLocationID: sourceLocationID,
+                snapshotID: Data(UUID().uuidString.utf8), mode: .merge, scope: scope)
+            return
+        }
         if let original = book.inventorySourceLocationID {
             guard original == sourceLocationID else { throw ShowTransactionFailure.inventoryLocationConflict }
             return
         }
+        guard book.firstScopedWebsiteReconciliation == nil else { throw ShowTransactionFailure.inventoryLocationConflict }
         guard seeds.count <= ShowBudgetBook.maximumInventorySeeds,
               seeds.count <= ShowBudgetBook.maximumInventoryItems - book.inventory.count else {
             throw ShowBudgetFailure.capacityExceeded
@@ -702,48 +719,62 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     @discardableResult
     func reconcileInventory(_ seeds: [ShowInventorySeed], sourceLocationID: Int,
                             snapshotID: Data, mode: ShowInventoryImportMode = .merge,
-                            location: ShowInventoryLocation = .legacyDefault) throws -> ShowInventoryReconciliationSummary {
+                            location: ShowInventoryLocation = .legacyDefault, scope: ShowInventoryLocation? = nil) throws -> ShowInventoryReconciliationSummary {
         try requireWritable()
-        guard sourceLocationID > 0,
-              book.inventorySourceLocationID.map({ $0 == sourceLocationID }) ?? true else {
+        let existingSource: Int?
+        if let scope { existingSource = book.inventorySourceLocationID(in: scope) }
+        else { existingSource = book.inventorySourceLocationID }
+        guard sourceLocationID > 0, existingSource.map({ $0 == sourceLocationID }) ?? true,
+              scope.map({ book.inventorySourceLocationID(in: $0.other) != sourceLocationID }) ?? true else {
             throw ShowTransactionFailure.inventoryLocationConflict
         }
         let rows = seeds.sorted { $0.sourceInventoryID < $1.sourceInventoryID }
         // Check every committed marker, not just the last refresh. Reopening
         // an old source must never restore copies sold or corrected locally.
-        if let prior = book.inventoryReconciliations.first(where: { $0.snapshotID == snapshotID }) {
+        if let prior = book.inventoryReconciliations.first(where: { $0.scope == scope && $0.snapshotID == snapshotID }) {
             guard prior.sourceLocationID == sourceLocationID, prior.sourceRows == rows,
                   prior.effectiveMode == mode else {
                 throw ShowBudgetStoreFailure.conflictingEntry
             }
-            return .init(addedQuantity: 0, removedQuantity: 0, unchangedSnapshot: true,
-                totalQuantity: try ShowInventoryReconciliationMath.totalQuantity(book.inventory))
+            let total = try ShowInventoryReconciliationMath.totalQuantity(book.inventory, in: scope)
+            return .init(addedQuantity: 0, removedQuantity: 0, unchangedSnapshot: true, totalQuantity: total)
         }
+        guard scope != nil || book.firstScopedWebsiteReconciliation == nil else { throw ShowTransactionFailure.inventoryLocationConflict }
         // Validate the complete source before making a plan or changing state.
         try ShowInventoryReconciliationMath.validate(rows)
         guard !snapshotID.isEmpty, snapshotID.count <= 4_096 else { throw ShowTransactionFailure.invalidInventory }
         guard book.inventoryReconciliations.count < ShowBudgetBook.maximumInventoryReconciliations else {
             throw ShowBudgetFailure.capacityExceeded
         }
-        let previousSourceRows = try book.inventoryReconciliations.last?.sourceRows ?? book.initialWebsiteSourceRows()
-        let legacyLocalOverlap = book.legacyLocalOverlapForNextImport()
+        let previousSourceRows: [ShowInventorySeed]
+        if let scope { previousSourceRows = book.websiteSourceRows(in: scope) ?? [] }
+        else { previousSourceRows = try book.inventoryReconciliations.last?.sourceRows ?? book.initialWebsiteSourceRows() }
+        let legacyLocalOverlap = scope == nil ? book.legacyLocalOverlapForNextImport() : [:]
+        let scopedOperations = scope.map { bin in Set(book.inventoryReconciliations.lazy.filter { $0.scope == bin }.map(\.id)) } ?? []
+        let planScope = scope.map { ShowInventoryReconciliationMath.Scope(location: $0, sourceOperations: scopedOperations) }
         let count = try ShowInventoryReconciliationMath.newLotCount(seeds: rows, inventory: book.inventory,
-            mode: mode, previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap)
+            mode: mode, previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, scope: planScope)
         guard count <= ShowBudgetBook.maximumInventoryItems - book.inventory.count else { throw ShowBudgetFailure.capacityExceeded }
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         var event = ShowInventoryReconciliation(id: UUID(), sourceLocationID: sourceLocationID,
             snapshotID: snapshotID, recordedAt: timestamp, sourceRows: rows,
             createdInventoryIDs: (0..<count).map { _ in UUID() }, mode: mode)
-        event.location = location
+        event.scope = scope
+        event.location = scope ?? location
         let plan = try ShowInventoryReconciliationMath.plan(event, inventory: book.inventory,
-            previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap)
+            previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, scopedOperations: scopedOperations)
         var next = book
-        next.inventorySourceLocationID = sourceLocationID
+        if scope == nil { next.inventorySourceLocationID = sourceLocationID }
+        else if next.firstScopedWebsiteReconciliation == nil {
+            next.firstScopedWebsiteReconciliation = next.inventoryReconciliations.count
+            if next.firstSKURecountPosition == nil { next.firstSKURecountPosition = next.costMutations.count }
+            next.version = 9
+        }
         next.inventory = plan.inventory
         next.inventoryReconciliations.append(event)
         var mutation = try ShowCostLedgerMutation.capturing(kind: .reconciliation, operationID: event.id,
             recordedAt: timestamp, itemIDs: plan.changedIDs, before: book.inventory, after: next.inventory)
-        mutation.location = location
+        mutation.location = event.location
         next.costMutations.append(mutation)
         // Marker, provenance, quantity/cost deltas and event share one atomic
         // write. A failed write leaves the same snapshot available for retry.

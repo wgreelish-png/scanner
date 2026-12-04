@@ -307,7 +307,7 @@ final class ShowBudgetTests: XCTestCase {
         let event = show([entry(.sale, received: 10_000)])
         let data = try JSONEncoder().encode(ShowBudgetBook(shows: [event], activeShowID: event.id))
         let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        var version = initial; version["version"] = 9
+        var version = initial; version["version"] = 10
         XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: version)))
         for (key, value) in [("splitBasis", "estimated" as Any), ("kind", "unknown" as Any), ("paidCents", -1 as Any)] {
             var object = initial
@@ -316,6 +316,20 @@ final class ShowBudgetTests: XCTestCase {
             entries[0][key] = value; shows[0]["entries"] = entries; object["shows"] = shows
             XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self,
                 from: JSONSerialization.data(withJSONObject: object)))
+        }
+    }
+
+    func testScopedWebsiteFormatRequiresItsOwnSchemaAndCheckpoint() throws {
+        let book = ShowBudgetBook(version: 9)
+        let bytes = try JSONEncoder().encode(book)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(object["websiteLocationSchema"] as? Int, 1)
+        XCTAssertEqual(object["firstScopedWebsiteReconciliation"] as? Int, 0)
+        XCTAssertEqual(try JSONDecoder().decode(ShowBudgetBook.self, from: bytes), book)
+        for field in ["websiteLocationSchema", "firstScopedWebsiteReconciliation"] {
+            var damaged = object
+            damaged.removeValue(forKey: field)
+            XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: damaged)))
         }
     }
 
@@ -344,7 +358,7 @@ final class ShowBudgetTests: XCTestCase {
 
     func testBookAndEventBoundsRejectInvalidStateRatherThanTruncateHistory() throws {
         XCTAssertThrowsError(try ShowBudgetBook(activeShowID: UUID()).validate())
-        XCTAssertThrowsError(try ShowBudgetBook(version: 9).validate())
+        XCTAssertThrowsError(try ShowBudgetBook(version: 10).validate())
         XCTAssertThrowsError(try ShowBudgetEvent(name: "  ", startingCents: 0).validate())
         XCTAssertThrowsError(try ShowBudgetEvent(name: "Valid", startingCents: -1).validate())
         XCTAssertThrowsError(try ShowBudgetEvent(name: "Valid", startingCents: 0, reinvestmentPercent: 101).validate())

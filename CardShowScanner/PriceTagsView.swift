@@ -1,8 +1,10 @@
 import SwiftUI
+import SwiftData
 
 /// Opening this foreground workspace finds the printer; printing stays explicit.
 @MainActor struct PriceTagsView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.modelContext) private var context
     @State private var store: ShowBudgetStore
     @State private var approvals = TagApprovalStore.shared
     @State private var queue = LabelPrintQueue.shared
@@ -167,7 +169,10 @@ import SwiftUI
             }
         }
         .sheet(item: $batch) { request in
-            InventoryLabelFlowView(inventory: request.inventory, mode: request.mode, inventoryStore: store,
+            InventoryLabelFlowView(inventory: request.inventory,
+                marketQuotes: TagPricingContext.currentQuotes(inventory: request.inventory, context: context,
+                    location: request.inventoryLocation, store: store),
+                mode: request.mode, inventoryStore: store,
                 inventoryLocation: request.inventoryLocation, sourceID: request.sourceID, sourceName: request.sourceName,
                 ignoreGameFilter: true,
                 paperPreferences: paperPreferences, onPrintingCompleted: finishPrinting)
@@ -366,6 +371,7 @@ struct InventorySourcePicker: View {
             switch id {
             case .list(let uuid), .transaction(let uuid): suffix = String(uuid.uuidString.prefix(8))
             case .website(let id): suffix = "Location \(id)"
+            case .namedWebsite(let location, let id): suffix = "\(location.title) · \(id)"
             case .unattributed: suffix = "Other Stock"
             }
             return (id, name + " · " + suffix)

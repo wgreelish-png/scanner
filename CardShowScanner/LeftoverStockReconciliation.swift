@@ -14,6 +14,8 @@ struct LeftoverStockBaseline: Codable, Equatable, Sendable {
     let fetchedAt: Date
     let rows: [LeftoverStockSourceRow]
 
+    var isLegacyLocation: Bool { CardShowInventoryDecoder.isLocationName(location.name, for: nil) }
+
     init(location: CardShowInventoryLocation, fetchedAt: Date, rows: [LeftoverStockSourceRow]) {
         self.location = location; self.fetchedAt = fetchedAt; self.rows = rows
     }
@@ -37,7 +39,7 @@ enum LeftoverStockFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .invalidBaseline: return "The saved Card Show snapshot is incomplete or invalid. Fetch a complete snapshot before counting."
+        case .invalidBaseline: return "The saved website snapshot is incomplete or invalid. Fetch a complete snapshot before counting."
         case .invalidCounts: return "Some counted cards are invalid. Correct their identity and quantity before exporting."
         case .incompleteCount: return "Finish counting every remaining card and mark the count complete before exporting replacement stock."
         case .unresolvedCards: return "Resolve every card identity issue before exporting replacement stock."
@@ -197,7 +199,7 @@ enum LeftoverStockReconciliation {
         let maximumGroupedQuantity = purpose == .workingInventory ? maximumTotalQuantity : maximumQuantity
 
         if !validBaseline {
-            issue(.invalidBaseline, "snapshot", "The Card Show snapshot contains invalid or incomplete source rows.")
+            issue(.invalidBaseline, "snapshot", "The website snapshot contains invalid or incomplete source rows.")
         }
         if source.count > maximumSourceRows || counts.count > maximumCountRows {
             issue(.capacityExceeded, "rows", "There are too many source or counted rows to export safely.")
@@ -299,8 +301,8 @@ enum LeftoverStockReconciliation {
         return .init(rows: rows, issues: issues, baselineQuantity: baselineTotal, countedQuantity: countTotal)
     }
 
-    /// This file is uploaded with Add only after clearing the Card Show location.
-    /// Full Replace on the website affects other locations and is not this flow.
+    /// This file is uploaded with Add only after clearing the counted location.
+    /// Full Replace on the website affects other locations.
     static func replacementCSV(comparison: LeftoverStockComparison, countComplete: Bool) throws -> String {
         guard countComplete else { throw LeftoverStockFailure.incompleteCount }
         guard comparison.canExport else { throw LeftoverStockFailure.unresolvedCards }
@@ -354,8 +356,11 @@ enum LeftoverStockReconciliation {
     }
 
     static func validate(baseline: LeftoverStockBaseline) throws {
+        let supportedLocation = baseline.isLegacyLocation || ShowInventoryLocation.allCases.contains {
+            CardShowInventoryDecoder.isLocationName(baseline.location.name, for: $0)
+        }
         guard baseline.location.id > 0, validText(baseline.location.name, maximum: 200),
-              normalized(baseline.location.name) == "card show", baseline.fetchedAt.timeIntervalSince1970.isFinite
+              supportedLocation, baseline.fetchedAt.timeIntervalSince1970.isFinite
         else { throw LeftoverStockFailure.invalidBaseline }
         try validateSourceRows(baseline.rows)
     }

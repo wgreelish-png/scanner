@@ -272,7 +272,10 @@ import SwiftUI
             var book = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
             var mutations = try XCTUnwrap(book["costMutations"] as? [[String: Any]])
             mutations[0].removeValue(forKey: "finishedScan")
+            mutations[0].removeValue(forKey: "scanSource")
             book["costMutations"] = mutations
+            // This operation predates SKU-aware recounts in the migrated ledger.
+            book["firstSKURecountPosition"] = mutations.count
             try JSONSerialization.data(withJSONObject: book).write(to: url)
             let days = fields(for: "show.day_totals", in: try showDayExport(log))
             let day = try XCTUnwrap(days.first)

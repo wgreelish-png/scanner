@@ -168,9 +168,12 @@ import XCTest
         let guidance = app.staticTexts["showExport.importGuidance"]
         XCTAssertTrue(additions.waitForExistence(timeout: 5))
         XCTAssertTrue(additions.isSelected)
+        assertRevealedContains("Card Show - Toploaders", identifier: "showExport.websiteDestination", app: app)
         assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
         XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
         assertContains("Refresh Website Counts", element: guidance)
+        assertContains("Card Show - Toploaders", element: guidance)
+        assertRevealedContains("6", identifier: "showExport.websiteCopies", app: app)
         XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
 
         let refresh = app.buttons["showExport.refreshWebsite"]
@@ -184,6 +187,7 @@ import XCTest
         XCTAssertTrue(UITestInteraction.reveal(fetched, in: app, towardTopWhenMissing: true))
         XCTAssertFalse(app.staticTexts["showExport.refreshFailure"].exists)
         assertExportTotals(available: 7, copies: 1, skus: 1, app: app, towardTopWhenMissing: true)
+        assertRevealedContains("10", identifier: "showExport.websiteCopies", app: app)
         XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
 
         XCTAssertTrue(UITestInteraction.reveal(allStock, in: app, towardTopWhenMissing: true))
@@ -191,7 +195,7 @@ import XCTest
         XCTAssertTrue(allStock.isSelected)
         assertExportTotals(available: 7, copies: 7, skus: 3, app: app)
         XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
-        assertContains("empty or new location", element: guidance)
+        assertContains("Card Show - Toploaders is new or empty", element: guidance)
         XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
 
         XCTAssertTrue(UITestInteraction.reveal(additions, in: app, towardTopWhenMissing: true))
@@ -218,6 +222,82 @@ import XCTest
         tap(app.buttons["showInventory.exportTCGTracking"], app: app)
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
+    }
+
+    func testNamedWebsiteExportKeepsBinderAndTopLoaderCountsSeparate() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-working-inventory-export-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        let binder = app.buttons["showInventory.location.binder"]
+        let topLoaders = app.buttons["showInventory.location.topLoaders"]
+        tap(binder, app: app)
+        XCTAssertEqual(binder.value as? String, "6 cards")
+        XCTAssertEqual(topLoaders.value as? String, "7 cards")
+        tap(app.buttons["showInventory.exportTCGTracking"], app: app)
+        let export = app.navigationBars["Export for TCGTracking"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        assertRevealedContains("Card Show - Binder", identifier: "showExport.websiteDestination", app: app)
+        XCTAssertTrue(app.buttons["showExport.additionsOnly"].isSelected)
+        assertExportTotals(available: 6, copies: 3, skus: 1, app: app)
+        assertRevealedContains("3", identifier: "showExport.websiteCopies", app: app)
+
+        tap(app.buttons["showExport.refreshWebsite"], app: app)
+        let fetched = app.descendants(matching: .any).matching(identifier: "showExport.fetchedAt").firstMatch
+        if !fetched.waitForExistence(timeout: 3) {
+            XCTAssertTrue(UITestInteraction.reveal(app.buttons["showExport.refreshWebsite"], in: app))
+        }
+        XCTAssertTrue(UITestInteraction.reveal(fetched, in: app, towardTopWhenMissing: true))
+        XCTAssertFalse(app.staticTexts["showExport.refreshFailure"].exists)
+        assertExportTotals(available: 6, copies: 2, skus: 1, app: app, towardTopWhenMissing: true)
+        assertRevealedContains("7", identifier: "showExport.websiteCopies", app: app)
+
+        let allStock = app.buttons["showExport.allStock"]
+        XCTAssertTrue(UITestInteraction.reveal(allStock, in: app, towardTopWhenMissing: true))
+        tap(allStock, app: app)
+        assertExportTotals(available: 6, copies: 6, skus: 2, app: app)
+        XCTAssertTrue(UITestInteraction.reveal(app.staticTexts["Binder Only"], in: app))
+        XCTAssertFalse(app.staticTexts["Export Yu-Gi-Oh!"].exists)
+
+        XCTAssertTrue(UITestInteraction.tapToolbar(export.buttons.element(boundBy: 0), in: app))
+        tap(topLoaders, app: app)
+        tap(app.buttons["showInventory.exportTCGTracking"], app: app)
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        assertRevealedContains("Card Show - Toploaders", identifier: "showExport.websiteDestination", app: app)
+        assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
+        assertRevealedContains("6", identifier: "showExport.websiteCopies", app: app)
+        XCTAssertFalse(fetched.exists)
+    }
+
+    func testBinderExportWithoutItsWebsiteBaselineRequiresSignInForAdditions() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-working-inventory-export-fixture", "--show-export-binder-sign-in-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        tap(app.buttons["showInventory.location.binder"], app: app)
+        tap(app.buttons["showInventory.exportTCGTracking"], app: app)
+        XCTAssertTrue(app.navigationBars["Export for TCGTracking"].waitForExistence(timeout: 5))
+        assertRevealedContains("Card Show - Binder", identifier: "showExport.websiteDestination", app: app)
+        let additions = app.buttons["showExport.additionsOnly"]
+        XCTAssertTrue(additions.waitForExistence(timeout: 5))
+        XCTAssertFalse(additions.isEnabled, "Top Loaders' saved counts cannot enable Binder additions")
+        XCTAssertTrue(app.buttons["showExport.allStock"].isSelected)
+        assertExportTotals(available: 4, copies: 4, skus: 2, app: app)
+        XCTAssertFalse(app.descendants(matching: .any)["showExport.websiteCopies"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["showExport.save"].isEnabled)
+        let guidance = app.staticTexts["showExport.importGuidance"]
+        XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
+        assertContains("Card Show - Binder is new or empty", element: guidance)
+
+        tap(app.buttons["showExport.refreshWebsite"], app: app)
+        let failure = app.staticTexts["showExport.refreshFailure"]
+        XCTAssertTrue(UITestInteraction.reveal(failure, in: app))
+        assertContains("Sign in to TCGTracking", element: failure)
+        assertContains("Additions are unavailable", element: failure)
+        XCTAssertTrue(UITestInteraction.reveal(app.buttons["showExport.signIn"], in: app))
+        XCTAssertFalse(app.descendants(matching: .any)["showExport.fetchedAt"].firstMatch.exists)
     }
 
     private func assertExportTotals(available: Int, copies: Int, skus: Int, app: XCUIApplication,

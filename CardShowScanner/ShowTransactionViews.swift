@@ -194,7 +194,7 @@ import UIKit
             }
             .onChange(of: location) { _, _ in
                 outgoingQuantities.removeAll()
-                error = nil
+                error = prepareInventory()
             }
             .onChange(of: incomingListID) { _, _ in loadIncoming() }
             .onChange(of: kind) { previous, next in
@@ -701,12 +701,17 @@ import UIKit
         }
     }
 
+    private func prepareInventory() -> String? {
+        do {
+            try ShowInventoryBridge.seedFromImportedList(context: context, store: store, websiteLocation: location)
+            return nil
+        } catch { return error.localizedDescription }
+    }
+
     private func prepare() {
         guard !didPrepare else { return }
         didPrepare = true
-        var inventoryError: String?
-        do { try ShowInventoryBridge.seedFromImportedList(context: context, store: store) }
-        catch { inventoryError = error.localizedDescription }
+        let inventoryError = prepareInventory()
         showID = store.eligibleActiveShow?.id ?? store.visibleShows.first(where: { store.canRecord(showID: $0.id) })?.id
         if outgoingQuantities.isEmpty, let initialInventoryID,
            checkoutInventory.contains(where: { $0.id == initialInventoryID }) {

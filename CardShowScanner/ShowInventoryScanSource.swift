@@ -2,12 +2,20 @@ import Foundation
 
 struct ShowInventorySource: Identifiable, Equatable, Sendable {
     enum ID: Hashable, Codable, Sendable {
-        case list(UUID), website(Int), transaction(UUID), unattributed
+        case list(UUID), website(Int), namedWebsite(ShowInventoryLocation, Int), transaction(UUID), unattributed
+
+        var websiteLocationID: Int? {
+            switch self {
+            case .website(let id), .namedWebsite(_, let id): return id
+            default: return nil
+            }
+        }
 
         fileprivate var sortKey: String {
             switch self {
             case .list(let id): return "list-" + id.uuidString
             case .website(let id): return "website-" + String(id)
+            case .namedWebsite(let scope, let id): return "website-" + scope.rawValue + "-" + String(id)
             case .transaction(let id): return "transaction-" + id.uuidString
             case .unattributed: return "other"
             }
@@ -54,6 +62,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         let origin: SourceID
         let firstRecount: Int
         let fixedLocation: ShowInventoryLocation?
+        let website: SourceID?
         let websiteQuantity: Int
     }
 
@@ -62,12 +71,12 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         var counts = Counts()
         var byOrigin: [SourceID: Counts] = [:]
 
-        init(lots: [UUID: Counts], origins: [UUID: SourceID], items: [UUID: ShowInventoryItem]) {
+        init(lots: [UUID: Counts], origins: [UUID: SourceID]) {
             self.lots = lots
             for (id, copies) in lots {
                 counts.topLoaders += copies.topLoaders
                 counts.binder += copies.binder
-                if let origin = origins[items[id]?.adoptedFromInventoryID ?? id] {
+                if let origin = origins[id] {
                     byOrigin[origin, default: Counts()].topLoaders += copies.topLoaders
                     byOrigin[origin, default: Counts()].binder += copies.binder
                 }
@@ -80,7 +89,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
     private let recountLocations: [ShowInventoryLocation?]
     private let recountNumbers: [SourceID: Int]
     private let movedMemberships: [SourceID: MovedMembership]
-    private let website: SourceID?
+    private let legacyWebsite: SourceID?
     private let sourcesByID: [SourceID: ShowInventorySource]
     let sources: [ShowInventorySource]
     private lazy var allInventory = lots.map(\.item)
@@ -89,8 +98,8 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
     private let unlocatedWebsiteCopies: Int
 
     init(book: ShowBudgetBook) {
-        let site = book.inventorySourceLocationID.map(SourceID.website)
-        website = site
+        let legacySite = book.inventorySourceLocationID.map(SourceID.website)
+        self.legacyWebsite = legacySite
         var options: [SourceID: ShowInventorySource] = [:]
         func register(_ id: SourceID, name: String, symbol: String, date: Date? = nil, recount: Bool = false) {
             if let prior = options[id] {
@@ -99,7 +108,15 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
             }
             options[id] = .init(id: id, name: name, symbol: symbol, recordedAt: date, isReplacementScan: recount, quantity: 0)
         }
-        if let site { register(site, name: "TCGTracking Card Show", symbol: "globe") }
+        if let legacySite { register(legacySite, name: "TCGTracking Card Show", symbol: "globe") }
+        var namedSources: [UUID: SourceID] = [:]
+        for event in book.inventoryReconciliations {
+            if let scope = event.scope {
+                let source = SourceID.namedWebsite(scope, event.sourceLocationID)
+                register(source, name: scope.websiteName, symbol: "globe", date: event.recordedAt)
+                namedSources[event.id] = source
+            }
+        }
         register(.unattributed, name: "Other stock", symbol: "shippingbox")
         var origins: [UUID: SourceID] = [:]
         for addition in book.inventoryListAdditions {
@@ -116,7 +133,16 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         }
 
         let allLots = Dictionary(uniqueKeysWithValues: book.inventory.map { ($0.id, $0) })
-        func family(of id: UUID) -> UUID { allLots[id]?.adoptedFromInventoryID ?? id }
+        // The journal records parents before their children. Copies can be
+        // adopted again after moving to a different website location.
+        var roots: [UUID: UUID] = [:]
+        for mutation in book.costMutations where mutation.kind == .reconciliation {
+            for change in mutation.changes where change.before == nil {
+                let id = change.after.id
+                if let parent = allLots[id]?.adoptedFromInventoryID { roots[id] = roots[parent] ?? parent }
+            }
+        }
+        func family(of id: UUID) -> UUID { roots[id] ?? id }
         func isSplit(_ state: ShowCostStockState) -> Bool {
             state.quantity(in: .binder) > 0 && state.quantity(in: .topLoaders) > 0
         }
@@ -143,6 +169,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         recountLocations = recounts.map(\.location)
         let numbers = Dictionary(uniqueKeysWithValues: recounts.indices.map { (recounts[$0].id, $0) })
         recountNumbers = numbers
+        for (child, root) in roots { origins[child] = origins[root] }
         let baseline = Dictionary(uniqueKeysWithValues: book.costLedgerBaseline.enumerated().map { ($1.id, $0) })
         var moved: [SourceID: MovedMembership] = [:]
         if !movedFamilies.isEmpty, recounts.contains(where: { $0.location != nil }) {
@@ -152,7 +179,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
             moved = Self.membershipsForMovedLots(movingIDs, recounts: recounts, book: book, items: allLots, origins: origins)
         }
         movedMemberships = moved
-        let legacyWebsite = book.legacyLocalOverlapForNextImport()
+        let legacyOverlap = book.legacyLocalOverlapForNextImport()
         var memberships: [Lot] = []
         var totals: [SourceID: Int] = [:]
         var binderTotals: [SourceID: Int] = [:]
@@ -160,17 +187,18 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         var allStarts = Array(repeating: Counts(), count: recounts.count)
         var fixedStarts = Array(repeating: Counts(), count: recounts.count)
         for item in book.inventory where item.quantity > 0 {
-            // Reconciliation creates one child per adopted parent, even when several lots share a SKU.
-            let root = item.adoptedFromInventoryID.flatMap { allLots[$0] } ?? item
-            let origin = origins[root.id] ?? root.sourceLocationID.map(SourceID.website) ?? .unattributed
-            let websiteCopies = item.sourceLocationID == book.inventorySourceLocationID && site != nil
-                ? item.quantity : min(item.quantity, legacyWebsite[item.id] ?? 0)
+            let root = allLots[family(of: item.id)] ?? item
+            let websiteCopies = item.sourceLocationID != nil ? item.quantity : min(item.quantity, legacyOverlap[item.id] ?? 0)
+            let importedFrom = item.acquiredByReconciliationID.flatMap { namedSources[$0] } ?? item.sourceLocationID.map(SourceID.website)
+            let site = importedFrom ?? (websiteCopies > 0 ? legacySite : nil)
+            let origin = origins[root.id] ?? importedFrom ?? .unattributed
             let first = Self.firstRecount(of: root, in: recounts, baselineIndex: baseline[root.id],
                                           firstMutation: firstMutation[root.id])
             let binder = item.quantity(in: .binder)
             let currentLocation: ShowInventoryLocation = binder > 0 ? .binder : .topLoaders
             let fixed = movedFamilies.contains(root.id) ? nil : currentLocation
-            memberships.append(.init(item: item, origin: origin, firstRecount: first, fixedLocation: fixed, websiteQuantity: websiteCopies))
+            memberships.append(.init(item: item, origin: origin, firstRecount: first, fixedLocation: fixed,
+                                     website: site, websiteQuantity: websiteCopies))
             totals[origin, default: 0] += item.quantity
             binderTotals[origin, default: 0] += binder
             if let site, site != origin {
@@ -300,7 +328,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
                 if quantity > 0 { members[state.id, default: Counts()][location] = quantity }
             }
             let surviving = survivingCount(members, events: events[cursor...], items: items)
-            let membership = MovedMembership(lots: surviving, origins: origins, items: items)
+            let membership = MovedMembership(lots: surviving, origins: origins)
             cached[location] = (cursor, baselineCursor, membership)
             results[scan.id] = membership
         }
@@ -368,7 +396,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         sources.compactMap { source in
             var scoped = source
             let binder = binderTotals[source.id, default: 0]
-            let uncertain = source.id == website ? unlocatedWebsiteCopies : 0
+            let uncertain = source.id == legacyWebsite ? unlocatedWebsiteCopies : 0
             scoped.quantity = location == .binder ? binder : source.quantity - binder - uncertain
             return scoped.quantity > 0 ? scoped : nil
         }
@@ -401,7 +429,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
     private func quantity(in lot: Lot, source: SourceID?, location: ShowInventoryLocation?) -> Int {
         let available = location.map { lot.item.quantity(in: $0) } ?? lot.item.quantity
         guard let source, source != lot.origin else { return available }
-        if source == website {
+        if source == lot.website {
             guard let location else { return lot.websiteQuantity }
             // A legacy website checkpoint may cover part of a subsequently split lot.
             // Include only copies that can be placed in this physical inventory.

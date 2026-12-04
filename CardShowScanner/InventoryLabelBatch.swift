@@ -203,10 +203,10 @@ struct InventoryScannedLabelPlan: Equatable {
         if mode == .priceChanged, let scannedLabel {
             return scannedDraft(for: item, plan: scannedLabel, store: store)
         }
-        // Labels use the saved inventory snapshot and final stored sticker.
-        // New quote snapshots never reprice cards while preparing a print job.
-        var draft = InventoryLabelDraft(item: item, preferences: store.preferences,
-                                        approval: store.record(for: item.id))
+        // Local acquisitions keep their saved market. Imported lots can use the
+        // verified quote from their website row while retaining any approved sticker.
+        let websiteQuotes = item.sourceInventoryID == nil ? [:] : marketQuotes
+        var draft = TagPricingContext.draft(for: item, marketQuotes: websiteQuotes, store: store)
         // Do not clamp: existing copy/batch validation must expose oversized
         // requests instead of silently leaving physical cards unlabeled.
         draft.copies = mode == .custom ? 1 : item.quantity

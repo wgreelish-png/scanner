@@ -41,6 +41,7 @@ on:
           - label_preview
           - label_queue
           - show_readiness
+          - inventory_locations
           - navigation_price
           - camera_lifecycle
       image_session:
@@ -243,6 +244,24 @@ jobs:
               CardShowScannerTests/DeviceHealthValuesTests \
               CardShowScannerTests/ScannerPageRecoveryTests \
               CardShowScannerTests/ScannerManualSearchLifecycleTests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/CardShowInventoryClientTests \
+              CardShowScannerTests/CardShowInventoryServiceTests \
+              CardShowScannerTests/CardShowInventoryModelTests \
+              CardShowScannerTests/CardShowInventoryRoutingTests \
+              CardShowScannerTests/ScannerDiagnosticsTests \
+              CardShowScannerTests/ShowBudgetTests \
+              CardShowScannerTests/ShowInventoryBridgeTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ShowCostLedgerTests \
+              CardShowScannerTests/ShowInventoryCSVExportTests \
+              CardShowScannerTests/ShowInventorySKUResolverTests \
+              CardShowScannerTests/TagPricingContextTests \
+              CardShowScannerTests/InventoryLabelBatchTests \
+              CardShowScannerTests/LeftoverStockStoreTests \
+              CardShowScannerTests/LeftoverStockModelTests \
+              CardShowScannerTests/LeftoverStockReconciliationTests
           elif [ "$SCANNER_TEST_SCOPE" = show_readiness ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/CardImageQualityTests \
@@ -257,6 +276,7 @@ jobs:
               CardShowScannerTests/ShowInventoryCSVExportTests \
               CardShowScannerTests/ShowInventorySKUResolverTests \
               CardShowScannerTests/LeftoverStockReconciliationTests \
+              CardShowScannerTests/LeftoverStockModelTests \
               CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/ShowInventoryBridgeTests \
               CardShowScannerTests/MissingListPricesTests \
@@ -340,6 +360,13 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewRetainsUnprintedLabelsUntilQueueIsLeft \
               CardShowScannerUITests/InventoryLabelsUITests/testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences \
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/CardShowInventoryUITests \
+              CardShowScannerUITests/ShowTransactionsUITests/testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes \
+              CardShowScannerUITests/ShowTransactionsUITests/testNamedWebsiteExportKeepsBinderAndTopLoaderCountsSeparate \
+              CardShowScannerUITests/ShowTransactionsUITests/testBinderExportWithoutItsWebsiteBaselineRequiresSignInForAdditions \
+              CardShowScannerUITests/LeftoverStockFlowTests/testChoosesWebsiteLocationAndExplicitlyRestartsWithAnotherBaseline
           elif [ "$SCANNER_TEST_SCOPE" = show_readiness ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
@@ -390,7 +417,9 @@ jobs:
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
               CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch
           elif [ "$SCANNER_TEST_SCOPE" = leftover_stock ]; then
-            bash scripts/run_ios_tests.sh CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory \
+              CardShowScannerUITests/LeftoverStockFlowTests/testChoosesWebsiteLocationAndExplicitlyRestartsWithAnotherBaseline
           elif [ "$SCANNER_TEST_SCOPE" = show_polish ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/InventoryLabelsUITests/testCustomPrintStartsFromPreviewWithoutAQueueStepAndWaitsForFinalAcknowledgement \

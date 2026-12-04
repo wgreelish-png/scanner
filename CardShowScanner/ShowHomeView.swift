@@ -261,15 +261,16 @@ private struct ShowHomeRouteCard: View {
                         Label("Export \(selectedLocation.title) CSV", systemImage: "doc")
                     }.accessibilityIdentifier("showInventory.exportLocation")
                     NavigationLink {
-                        ShowInventoryExportView(store: store, pendingQuantity: pendingScans.isEmpty ? nil : pendingScans.values.reduce(0, +))
+                        ShowInventoryExportView(store: store, pendingQuantity: pendingScans[selectedLocation],
+                                                inventoryLocation: selectedLocation, format: .tcgTracking)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Label("Export for TCGTracking", systemImage: "square.and.arrow.up")
-                            Text("Top Loaders and Binder combined").font(.caption).foregroundStyle(.secondary)
+                            Text(selectedLocation.websiteName).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .accessibilityIdentifier("showInventory.exportTCGTracking")
-                    .accessibilityHint("Review stock from both locations across all games for the Card Show website inventory.")
+                    .accessibilityHint("Review stock across all games for \(selectedLocation.websiteName).")
                 }
             }
             if !store.isLoaded {
@@ -295,7 +296,7 @@ private struct ShowHomeRouteCard: View {
                     ContentUnavailableView {
                         Label("No cards in \(selectedLocation.title)", systemImage: "shippingbox")
                     } description: {
-                        Text(store.inventorySourceLocationID == nil
+                        Text(store.inventorySourceLocationID(in: selectedLocation) == nil
                              ? "Scan cards you own or open Source to import your TCGTracking snapshot."
                              : "Scan cards you own, or record a purchase or trade to add stock.")
                     } actions: {
@@ -464,6 +465,7 @@ private struct ShowHomeRouteCard: View {
                     choosingMove = false
                     expandedGroups.removeAll()
                     selectedLocation = location
+                    seedInventory()
                 } label: {
                     VStack(spacing: 1) {
                         Text(location.title).font(.subheadline.weight(.semibold))
@@ -604,8 +606,10 @@ private struct ShowHomeRouteCard: View {
     }
 
     private func seedInventory() {
-        do { try ShowInventoryBridge.seedFromImportedList(context: context, store: store); seedError = nil }
-        catch { seedError = showViewError(error) }
+        do {
+            try ShowInventoryBridge.seedFromImportedList(context: context, store: store, websiteLocation: selectedLocation)
+            seedError = nil
+        } catch { seedError = showViewError(error) }
     }
 
     private func refreshPendingScans() {
@@ -848,7 +852,7 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
         }) {
             let stock = store.inventory(in: location)
             InventoryLabelFlowView(inventory: stock, initialInventoryID: itemID,
-                marketQuotes: TagPricingContext.currentQuotes(inventory: stock, context: context),
+                marketQuotes: TagPricingContext.currentQuotes(inventory: stock, context: context, location: location, store: store),
                 inventoryStore: store, inventoryLocation: location,
                 onPrintingCompleted: {
                     returnToPriceTagsAfterPrinting = true

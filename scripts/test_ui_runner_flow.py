@@ -563,11 +563,14 @@ class UIRunnerFlowTests(unittest.TestCase):
         self.assertEqual(rejected.returncode, 2)
         self.assertFalse(rejected_commands)
 
-    def test_leftover_stock_runs_only_the_focused_case_and_preserves_runner_safety(self):
+    def test_leftover_stock_runs_only_the_focused_cases_and_preserves_runner_safety(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ios.yml").read_text()
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
-        target = "CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory"
+        targets = (
+            "CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory",
+            "CardShowScannerUITests/LeftoverStockFlowTests/testChoosesWebsiteLocationAndExplicitlyRestartsWithAnotherBaseline",
+        )
         for name, block in jobs.items():
             self.assertEqual("inputs.job_scope == 'leftover_stock'" in block.splitlines()[0], name in ("native", "ui"))
         options = workflow.split("      test_scope:\n", 1)[1].split("\n# PRs", 1)[0]
@@ -575,16 +578,17 @@ class UIRunnerFlowTests(unittest.TestCase):
         branch = re.search(r'elif \[ "\$SCANNER_TEST_SCOPE" = leftover_stock \]; then\n'
                            r'(.*?)(?=\n          (?:elif|else|fi)\b)', jobs["ui"], re.DOTALL)
         self.assertIsNotNone(branch)
-        self.assertEqual(branch.group(1).split(), ["bash", "scripts/run_ios_tests.sh", target])
-        result, commands, _ = self.run_flow(target=target)
+        self.assertEqual(branch.group(1).replace("\\\n", " ").split(), ["bash", "scripts/run_ios_tests.sh", *targets])
+        result, commands, _ = self.run_flow(target=targets[0], additional_targets=targets[1:])
         self.assertEqual(result.returncode, 0, result.stderr)
         test = next(row["args"] for row in commands if row["tool"] == "xcodebuild" and row["args"][0] == "test-without-building")
-        self.assertEqual([value for value in test if value.startswith("-only-testing:")], ["-only-testing:" + target])
+        self.assertEqual([value for value in test if value.startswith("-only-testing:")], ["-only-testing:" + target for target in targets])
         self.assertFalse(any(value.startswith("-skip-testing:") for value in test))
         self.assert_shutdown(commands)
         source = (root / "UITests/LeftoverStockFlowTests.swift").read_text()
-        self.assertRegex(source, r"\bfunc\s+" + target.rsplit("/", 1)[1] + r"\s*\(")
-        rejected, rejected_commands, _ = self.run_flow(target=target + "Typo")
+        for target in targets:
+            self.assertRegex(source, r"\bfunc\s+" + target.rsplit("/", 1)[1] + r"\s*\(")
+        rejected, rejected_commands, _ = self.run_flow(target=targets[0] + "Typo")
         self.assertEqual(rejected.returncode, 2)
         self.assertFalse(rejected_commands)
 

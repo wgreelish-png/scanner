@@ -82,6 +82,7 @@ struct StockCountPricing: MarketPricing {
     private let previousSourcePrices: [UUID: StickerPrice]
     private let previousSourceQuantity: Int
     private let rescanTagCheck: ShowInventoryScanDraft?
+    private let leftoverStockWebsiteLocation: CardShowInventoryLocation?
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -122,10 +123,15 @@ struct StockCountPricing: MarketPricing {
          onBackgroundSave: (() throws -> Void)? = nil,
          previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:],
          savedScanModeAtLocation: ((ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?)? = nil,
-         onSwitchInventoryLocation: ((ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void)? = nil) {
+         onSwitchInventoryLocation: ((ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void)? = nil,
+         leftoverStockWebsiteLocation: CardShowInventoryLocation? = nil) {
         self.session = session; self.list = list; self.draft = draft
-        let purpose: ScannerPurpose = LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true ? .leftoverStock : purpose
+        let savedCount = LeftoverStockStore.shared.active
+        let continuingCount = savedCount?.countListIDs.contains(list.id) == true
+        let purpose: ScannerPurpose = continuingCount ? .leftoverStock : purpose
         self.purpose = purpose
+        self.leftoverStockWebsiteLocation = purpose == .leftoverStock
+            ? (leftoverStockWebsiteLocation ?? (continuingCount ? savedCount?.baseline.location : nil)) : nil
         self.onFinishRescan = onFinishRescan
         self.onSaveAndClose = onSaveAndClose
         self.onBackgroundSave = onBackgroundSave
@@ -509,6 +515,11 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityIdentifier("scanner.detailsToggle")
             }
             if dynamicTypeSize.isAccessibilitySize { scanPreferences }
+            if let leftoverStockWebsiteLocation {
+                Text("Counting \(leftoverStockWebsiteLocation.name)")
+                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("scanner.leftoverStockLocation")
+            }
             if !detailsCollapsed {
                 ScannerRecentCards(list: list, onSelect: openRecentCard, onDelete: deleteRecentCard,
                     rescanTagCheck: rescanTagCheck, previousRows: previousSourceRows, previousPrices: previousSourcePrices)
@@ -533,12 +544,19 @@ struct StockCountPricing: MarketPricing {
     private var scanPreferenceMenus: some View {
         HStack(spacing: 6) {
             scanConditionMenu
-            if !purpose.updatesShowInventory || onSwitchInventoryLocation != nil { scanInventoryLocationMenu }
+            if purpose != .leftoverStock && (!purpose.updatesShowInventory || onSwitchInventoryLocation != nil) {
+                scanInventoryLocationMenu
+            }
         }
     }
 
     private var scanInventoryLocation: ShowInventoryLocation {
-        rescanTagCheck?.location ?? model.scanInventoryLocation
+        rescanTagCheck?.location ?? leftoverStockInventoryLocation ?? model.scanInventoryLocation
+    }
+
+    private var leftoverStockInventoryLocation: ShowInventoryLocation? {
+        guard let name = leftoverStockWebsiteLocation?.name else { return nil }
+        return ShowInventoryLocation.allCases.first { CardShowInventoryDecoder.isLocationName(name, for: $0) }
     }
 
     private var scanInventoryLocationMenu: some View {
@@ -816,8 +834,13 @@ struct StockCountPricing: MarketPricing {
                                 .disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
                             Text("Applies to this card only. New scans start at \(model.scanCondition).")
                                 .font(.caption).foregroundStyle(.secondary)
-                            LabeledContent("Inventory destination", value: scanInventoryLocation.title)
-                                .font(.caption).accessibilityIdentifier("scanReview.inventoryLocation")
+                            if let leftoverStockWebsiteLocation {
+                                LabeledContent("Website location", value: leftoverStockWebsiteLocation.name)
+                                    .font(.caption).accessibilityIdentifier("scanReview.leftoverStockLocation")
+                            } else if purpose != .leftoverStock {
+                                LabeledContent("Inventory destination", value: scanInventoryLocation.title)
+                                    .font(.caption).accessibilityIdentifier("scanReview.inventoryLocation")
+                            }
                         }.padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity)
                             .background(.regularMaterial)
                     }
@@ -991,7 +1014,7 @@ struct StockCountPricing: MarketPricing {
         }
         model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck?.checkPriceTags == true)
         model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft,
-            inventoryLocation: rescanTagCheck?.location)
+            inventoryLocation: rescanTagCheck?.location ?? leftoverStockInventoryLocation)
     }
 
     private func restart() {

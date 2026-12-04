@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
 
-/// A separate stocktake of the entire Card Show website location. The frozen
+/// A separate stocktake of one entire website location. The frozen
 /// source and independent count are kept on-device until the user exports them.
 @MainActor struct LeftoverStockView: View {
     @Environment(\.modelContext) private var context
@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
     @State private var showingConnection = false
     @State private var exporting = false
     @State private var exportText = ""
-    @State private var exportFilename = "Card-Show-counted-stock"
+    @State private var exportFilename = "Counted-stock"
     @State private var error: String?
 
     init(model: LeftoverStockModel? = nil) {
@@ -38,6 +38,10 @@ import UniformTypeIdentifiers
                     row.card.identity.printing, row.card.identity.condition, row.card.identity.language, row.skuID]
                     .joined(separator: " ").localizedCaseInsensitiveContains(search))
         }
+    }
+    private var websiteLocationName: String { model.session?.baseline.location.name ?? "Website location" }
+    private var exportLocationName: String {
+        websiteLocationName.split { $0.isWhitespace || $0 == "-" }.joined(separator: "-")
     }
 
     var body: some View {
@@ -61,18 +65,20 @@ import UniformTypeIdentifiers
                 Section {
                     Label("Count your leftover cards", systemImage: "checklist")
                         .font(.title3.bold())
-                    Text("Load the Card Show location, then count every card you still have across all games. Compare the saved website stock with your physical count and export its final quantities.")
-                    Button {
-                        Task { await model.startNewCount(context: context) }
-                    } label: {
-                        Label("Load Card Show & Start Count", systemImage: "arrow.down.doc")
-                    }.disabled(model.isBusy).accessibilityIdentifier("leftoverStock.start")
+                    Text("Choose the website location to count across all games. Compare the saved website stock with your physical count and export the final quantities for that location.")
+                    ForEach(ShowInventoryLocation.allCases) { location in
+                        Button {
+                            Task { await model.startNewCount(context: context, location: location) }
+                        } label: {
+                            Label("Start \(location.websiteName) Count", systemImage: "arrow.down.doc")
+                        }.disabled(model.isBusy).accessibilityIdentifier("leftoverStock.start." + location.rawValue)
+                    }
                 } footer: {
                     Text("This independent count does not change your local show inventory, acquisition costs or transactions. The website changes only when you import the CSV yourself.")
                 }
             }
             if model.isFetching {
-                Section { ProgressView("Loading the entire Card Show location…") }
+                Section { ProgressView("Loading the selected website location…") }
             }
             if let message = model.message {
                 Section { Text(message).font(.footnote).accessibilityIdentifier("leftoverStock.message") }
@@ -100,15 +106,17 @@ import UniformTypeIdentifiers
                             .accessibilityIdentifier("leftoverStock.exportComparison")
                         Button("Start a New Count", systemImage: "arrow.clockwise") { confirmingNew = true }
                             .disabled(model.isBusy)
+                            .accessibilityIdentifier("leftoverStock.restart")
                     } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Count options")
+                    .accessibilityIdentifier("leftoverStock.options")
                 }
             }
         }
         .fullScreenCover(item: $scanRoute, onDismiss: scannerClosed) { route in
             NavigationStack {
                 ScannerView(session: route.draft?.session ?? route.session, list: route.draft?.list ?? route.list,
-                            draft: route.draft, purpose: .leftoverStock)
+                            draft: route.draft, purpose: .leftoverStock, leftoverStockWebsiteLocation: route.websiteLocation)
             }
         }
         .sheet(item: $editingCard, onDismiss: { model.refresh(context: context) }) { card in
@@ -122,7 +130,7 @@ import UniformTypeIdentifiers
         .fullScreenCover(isPresented: $showingConnection) {
             TCGTrackingConnectionView(continueTitle: "Return to Count") { showingConnection = false }
         }
-        .confirmationDialog("Finish the entire Card Show count?", isPresented: $confirmingFinish, titleVisibility: .visible) {
+        .confirmationDialog("Finish the entire \(websiteLocationName) count?", isPresented: $confirmingFinish, titleVisibility: .visible) {
             Button("All Games Counted — Finish") {
                 do { try model.finishCount(context: context) } catch { self.error = error.localizedDescription }
             }.accessibilityIdentifier("leftoverStock.confirmFinish")
@@ -130,14 +138,21 @@ import UniformTypeIdentifiers
         } message: {
             Text("Confirm you counted every remaining card across all games. Source cards you have not counted will be excluded from the replacement stock. You can continue scanning or correct quantities afterward; that will reopen the count.")
         }
-        .confirmationDialog("Start a new leftover count?", isPresented: $confirmingNew, titleVisibility: .visible) {
-            Button("Fetch New Baseline & Start Count") {
-                let previous = model.session?.id
-                Task { await model.startNewCount(context: context, replacing: previous) }
+        .confirmationDialog("Start a new leftover count?", isPresented: $confirmingNew, titleVisibility: .visible,
+                            presenting: model.session) { session in
+            ForEach(ShowInventoryLocation.allCases) { location in
+                Button("Start \(location.websiteName) Count") {
+                    Task { await model.startNewCount(context: context, location: location, replacing: session.id) }
+                }.accessibilityIdentifier("leftoverStock.restart." + location.rawValue)
+            }
+            if session.baseline.isLegacyLocation {
+                Button("Restart \(session.baseline.location.name) Count") {
+                    Task { await model.startNewCount(context: context, location: nil, replacing: session.id) }
+                }.accessibilityIdentifier("leftoverStock.restart.legacy")
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("A successful fetch replaces this comparison and starts a fresh count. Your previously counted lists remain saved. If loading fails, this count is kept.")
+        } message: { session in
+            Text("A successful fetch closes the current \(session.baseline.location.name) count and starts a fresh one. Your counted lists stay saved. If loading fails, the current count stays open.")
         }
         .confirmationDialog("Remove missing count references?", isPresented: $confirmingMissing, titleVisibility: .visible) {
             Button("Remove Missing References", role: .destructive) {
@@ -165,7 +180,9 @@ import UniformTypeIdentifiers
 
     private func baselineSection(_ session: LeftoverStockSession) -> some View {
         Section {
-            LabeledContent("Website location", value: session.baseline.location.name)
+            LabeledContent("Website location") {
+                Text(session.baseline.location.name).accessibilityIdentifier("leftoverStock.websiteLocation")
+            }
             Text("Baseline saved \(session.baseline.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Resume this saved count offline. Its baseline stays fixed until you explicitly start a new count.")
@@ -278,23 +295,23 @@ import UniformTypeIdentifiers
 
     private var instructionsSection: some View {
         Section {
-            Text("1. Save a backup of the website's Card Show stock and export this comparison.")
+            Text("1. Save a backup of \(websiteLocationName) on the website and export this comparison.")
             if model.isComplete && model.comparison?.countedQuantity == 0 {
-                Text("2. Your completed count is zero. Clear Card Show only, or delete and recreate only that location. Do not import an empty CSV.")
+                Text("2. Your completed count is zero. Clear only \(websiteLocationName), or delete and recreate that location. No CSV import is needed.")
             } else {
                 Text("2. Save the Counted Stock CSV. Open its import preview using Add and check every column mapping, exact card and quantity before clearing anything. Cancel that preview without importing.")
-                Text("3. Clear only the Card Show location, or delete and recreate only that location.")
-                Text("4. Import the checked Counted Stock CSV using Add. Select Card Show as the destination for every row, verify the preview again, then complete the import.")
+                Text("3. Clear only \(websiteLocationName), or delete and recreate that location.")
+                Text("4. Import the checked Counted Stock CSV using Add. Select \(websiteLocationName) as the destination for every row, verify the preview again, then complete the import.")
             }
-            Text("Do not use account-wide Full Replace. This file contains final absolute stock quantities and no prices. It is for an empty Card Show location, not for adding on top of existing stock.")
+            Text("This CSV contains final absolute quantities and omits prices. Use Add after \(websiteLocationName) is empty. Account-wide Full Replace affects your other locations.")
                 .font(.caption).foregroundStyle(.secondary)
-        } header: { Text("Replace only Card Show on TCGTracking") }
+        } header: { Text("Replace stock in \(websiteLocationName)") }
     }
 
     private var countActions: some View {
         VStack(spacing: 6) {
             if model.isComplete && model.comparison?.countedQuantity == 0 {
-                Label("Card Show should be empty", systemImage: "checkmark.circle.fill")
+                Label("\(websiteLocationName) should be empty", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
                     .accessibilityIdentifier("leftoverStock.emptyComplete")
                 Text("Clear only that website location. No stock CSV import is needed.").font(.caption)
@@ -321,13 +338,13 @@ import UniformTypeIdentifiers
     private func exportReplacement() {
         do {
             exportText = try model.replacementCSV(context: context)
-            exportFilename = "Card-Show-counted-stock"; exporting = true
+            exportFilename = exportLocationName + "-counted-stock"; exporting = true
         } catch { self.error = error.localizedDescription }
     }
     private func exportComparison() {
         do {
             exportText = try model.comparisonCSV(context: context)
-            exportFilename = "Card-Show-stock-comparison"; exporting = true
+            exportFilename = exportLocationName + "-stock-comparison"; exporting = true
         } catch { self.error = error.localizedDescription }
     }
 }

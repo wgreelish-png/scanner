@@ -1,6 +1,39 @@
 import XCTest
 
 @MainActor final class LeftoverStockFlowTests: XCTestCase {
+    func testChoosesWebsiteLocationAndExplicitlyRestartsWithAnotherBaseline() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO",
+                               "--uitest-leftover-stock", "--leftover-location-fixture"]
+        app.launch(); defer { app.terminate() }
+        let binder = app.buttons["leftoverStock.start.binder"]
+        XCTAssertTrue(binder.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["leftoverStock.start.topLoaders"].exists)
+        UITestInteraction.tap(binder, in: app)
+
+        let location = app.staticTexts["leftoverStock.websiteLocation"]
+        XCTAssertTrue(location.waitForExistence(timeout: 5))
+        XCTAssertEqual(location.label, "Card Show - Binder")
+        XCTAssertFalse(binder.exists)
+
+        UITestInteraction.tapToolbar(app.buttons["leftoverStock.options"], in: app)
+        let restart = app.buttons["leftoverStock.restart"]
+        XCTAssertTrue(restart.waitForExistence(timeout: 5))
+        restart.tap()
+        let topLoaders = app.buttons["leftoverStock.restart.topLoaders"]
+        XCTAssertTrue(topLoaders.waitForExistence(timeout: 5))
+        topLoaders.tap()
+
+        let newBaseline = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Card Show - Toploaders"), object: location)
+        XCTAssertEqual(XCTWaiter.wait(for: [newBaseline], timeout: 5), .completed)
+        XCTAssertTrue(app.buttons["leftoverStock.finish"].exists)
+        XCTAssertFalse(app.buttons["leftoverStock.exportReplacement"].exists)
+    }
+
     func testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory() {
         continueAfterFailure = false
         let app = XCUIApplication()

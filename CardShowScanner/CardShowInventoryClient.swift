@@ -4,7 +4,14 @@ import WebKit
 
 @MainActor protocol CardShowInventoryProviding {
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot
     func cancel()
+}
+
+extension CardShowInventoryProviding {
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        throw CardShowInventoryFailure.locationNotFound
+    }
 }
 
 protocol CardShowInventoryHTTPDataLoading: Sendable {
@@ -38,6 +45,14 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
     }
 
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        try await fetch(expectedLocationID: expectedLocationID, inventoryLocation: nil)
+    }
+
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        try await fetch(expectedLocationID: expectedLocationID, inventoryLocation: location)
+    }
+
+    private func fetch(expectedLocationID: Int?, inventoryLocation: ShowInventoryLocation?) async throws -> CardShowInventorySnapshot {
         cancel()
         let id = generation
         try checkCurrent(id)
@@ -60,7 +75,8 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
             var requestedPage: Int?
             do {
                 let locations = try await load(Self.locationsURL, phase: "locations", loader: loader, id: id, deadline: deadline)
-                let location = try CardShowInventoryDecoder.location(locations, expectedID: expectedLocationID)
+                let location = try CardShowInventoryDecoder.location(locations, expectedID: expectedLocationID,
+                    inventoryLocation: inventoryLocation)
                 log.record("card_show_inventory.location_decoded", ["phase": "locations", "records": "1"])
                 phase = "stock"; requestedPage = 1
                 let firstBody = try await load(Self.stockURL(locationID: location.id, page: 1), phase: "stock", loader: loader,

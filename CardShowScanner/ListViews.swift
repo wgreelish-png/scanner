@@ -588,7 +588,17 @@ struct ListDeletionConfirmationView: View {
             }
             .sheet(isPresented: $showingInventoryImport) {
                 NavigationStack {
-                    CardShowInventoryView(workingStore: transactionStore)
+                    Group {
+                        if let location = list.cardShowInventory?.websiteLocation {
+                            CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
+                        } else {
+                            List(ShowInventoryLocation.allCases) { location in
+                                NavigationLink(location.websiteName) {
+                                    CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
+                                }
+                            }.navigationTitle("Website locations")
+                        }
+                    }
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showingInventoryImport = false } } }
                 }
             }
@@ -614,8 +624,17 @@ struct ListDeletionConfirmationView: View {
                     Text("Saved on this iPhone · Updated " + link.refreshedAt.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("This list mirrors your Card Show location. Use an editable copy to scan or change cards locally.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let location = list.cardShowInventory?.websiteLocation {
+                    Text("This snapshot mirrors \(location.websiteName). Use an editable copy to change cards locally.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("This is a saved snapshot from the former combined Card Show location.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if list.cardShowInventory?.pendingWorkingSync == true {
+                        Text("This snapshot has a pending inventory update. Use the current website locations for fresh counts.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         Picker("Sort", selection: $sort) { ForEach(["Scan Order", "Name", "Value"], id: \.self) { Text($0 == "Scan Order" && list.isCardShowInventory ? "Import Order" : $0).tag($0) } }
@@ -640,6 +659,12 @@ struct ListDeletionConfirmationView: View {
         case .standalone:
             NavigationLink {
                 SavedListPriceTagsView(list: list, store: transactionStore)
+            } label: {
+                Label("Print Price Tags", systemImage: "printer")
+            }.accessibilityIdentifier("list.printPriceTags")
+        case let .inventory(.namedWebsite(location, id)):
+            Button {
+                reviewDestination = .inventoryPriceTags(.namedWebsite(location, id), location)
             } label: {
                 Label("Print Price Tags", systemImage: "printer")
             }.accessibilityIdentifier("list.printPriceTags")
@@ -824,7 +849,7 @@ struct ListDeletionConfirmationView: View {
     @ViewBuilder private var reviewActions: some View {
         if list.isCardShowInventory {
             Button { showingInventoryImport = true } label: {
-                Label("Inventory Source", systemImage: "shippingbox")
+                Label(list.cardShowInventory?.websiteLocation == nil ? "Choose Website Location" : "Inventory Source", systemImage: "shippingbox")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("list.manageCardShowInventory")

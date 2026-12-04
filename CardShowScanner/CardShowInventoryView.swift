@@ -5,6 +5,30 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
 
 /// Choose a local physical count or a TCGTracking snapshot as the source for show stock.
 @MainActor struct CardShowInventoryView: View {
+    private let provider: (any CardShowInventoryProviding)?
+    private let workingStore: ShowBudgetStore
+    private let initialGame: String?
+    private let entry: ShowInventorySourceEntry
+    private let inventoryLocation: ShowInventoryLocation
+
+    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
+         initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
+         inventoryLocation: ShowInventoryLocation = .legacyDefault) {
+        self.provider = provider
+        self.workingStore = workingStore
+        self.initialGame = initialGame
+        self.entry = entry
+        self.inventoryLocation = inventoryLocation
+    }
+
+    var body: some View {
+        InventoryLocationSourceView(provider: provider, workingStore: workingStore, initialGame: initialGame,
+                                    entry: entry, inventoryLocation: inventoryLocation)
+            .id(inventoryLocation)
+    }
+}
+
+@MainActor private struct InventoryLocationSourceView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -47,7 +71,13 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
             inventoryLocation: inventoryLocation))
     }
 
-    private var savedList: CardList? { lists.first { $0.isCardShowInventory } }
+    private var savedList: CardList? { lists.first { $0.cardShowInventory?.websiteLocation == inventoryLocation } }
+    private var previousCombinedList: CardList? {
+        lists.first { list in
+            guard let link = list.cardShowInventory else { return false }
+            return link.websiteLocation == nil
+        }
+    }
 
     private var isPrinting: Bool {
         LabelPrintQueue.shared.isPrinting || NiimbotPrinter.shared.isPrinting || NiimbotPrinter.shared.isConfiguringPaper
@@ -137,12 +167,12 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
             Section {
                 Label("Website inventory", systemImage: "arrow.down.doc.fill")
                     .font(.title3.bold()).foregroundStyle(.indigo)
-                Text("TCGTracking · Card Show location")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(inventoryLocation.websiteName)
+                    .font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("cardShowInventory.websiteDestination")
                 if let list = savedList {
                     LabeledContent("Physical cards", value: list.quantity.formatted()).accessibilityIdentifier("cardShowInventory.quantity")
                     LabeledContent("Inventory rows", value: list.cards.count.formatted()).accessibilityIdentifier("cardShowInventory.rows")
-                    LabeledContent("Available in local stock", value: model.workingStore.inventory.reduce(0) { $0 + $1.quantity }.formatted())
+                    LabeledContent("Available in local stock", value: model.workingStore.inventory(in: inventoryLocation).reduce(0) { $0 + $1.quantity }.formatted())
                         .accessibilityIdentifier("cardShowInventory.workingQuantity")
                     LabeledContent("Imported market subtotal", value: list.knownValue.money)
                     if list.unpricedQuantity > 0 {
@@ -157,13 +187,24 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                     }.accessibilityIdentifier("cardShowInventory.open")
                     Button("Make an Editable Copy", systemImage: "doc.on.doc") { duplicate(list) }
                         .buttonStyle(.borderless).disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.copy")
-                    if let copyMessage { Text(copyMessage).font(.caption).foregroundStyle(.secondary) }
                 } else {
-                    Text("Import a snapshot of your TCGTracking Card Show location. The saved snapshot stays available offline.")
+                    Text("Import \(inventoryLocation.websiteName) from TCGTracking to save a copy on this iPhone.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
+            if let previous = previousCombinedList {
+                Section("Earlier website import") {
+                    NavigationLink {
+                        CardListView(list: previous, transactionStore: model.workingStore)
+                    } label: {
+                        Label("Previous combined Card Show snapshot", systemImage: "archivebox")
+                    }.accessibilityIdentifier("cardShowInventory.previousCombined")
+                    Button("Make an Editable Copy", systemImage: "doc.on.doc") { duplicate(previous) }
+                        .buttonStyle(.borderless).disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.copyPrevious")
+                }
+            }
             Section {
+                if let copyMessage { Text(copyMessage).font(.caption).foregroundStyle(.secondary) }
                 if let message = model.message {
                     Text(message).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("cardShowInventory.status")
                 }
@@ -173,7 +214,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                     Label(model.needsSignIn ? "Sign In to TCGTracking" : "TCGTracking Account", systemImage: "person.crop.circle")
                 }.buttonStyle(.borderless).disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.connect")
             } footer: {
-                Text("TCGTracking covers Top Loaders and Binder together. Merge keeps unmatched local cards. Replace sets combined stock to the website totals. Newly imported copies go to \(inventoryLocation.title). Transaction history and acquisition costs are retained.")
+                Text("Website imports update \(inventoryLocation.title) from \(inventoryLocation.websiteName). Merge keeps unmatched local cards. Replace sets this inventory to the website counts.")
             }
         }
     }
@@ -201,11 +242,11 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Your local working stock, transactions and budget are kept. Website inventory is unchanged.") }
-        .confirmationDialog("Replace available inventory in both locations?", isPresented: $confirmingReplace, titleVisibility: .visible) {
-            Button("Replace All Inventory", role: .destructive) { beginRefresh(mode: .replace) }
+        .confirmationDialog("Replace available inventory in \(inventoryLocation.title)?", isPresented: $confirmingReplace, titleVisibility: .visible) {
+            Button("Replace \(inventoryLocation.title)", role: .destructive) { beginRefresh(mode: .replace) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Top Loaders and Binder combined will match TCGTracking. Local cards missing from the website will be removed from available stock. Newly imported copies go to \(inventoryLocation.title).")
+            Text("Copies in \(inventoryLocation.title) will match \(inventoryLocation.websiteName), including removal of local copies missing from that website location.")
         }
         .alert("Clear and rescan \(inventoryLocation.title)?", isPresented: $confirmingRescan) {
             Button("Cancel", role: .cancel) {}
@@ -266,7 +307,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                 Text("Replace").tag(ShowInventoryImportMode.replace)
             }.pickerStyle(.segmented).disabled(model.isRefreshing)
                 .accessibilityIdentifier("cardShowInventory.importMode")
-            Text(importMode == .merge ? "Keep unmatched local cards in both locations." : "Match the combined stock to TCGTracking.")
+            Text(importMode == .merge ? "Keep unmatched \(inventoryLocation.title) cards." : "Match \(inventoryLocation.title) to its website counts.")
                 .font(.caption).foregroundStyle(.secondary)
             Button(action: requestRefresh) {
                 Label(savedList == nil ? "Import Inventory" : (importMode == .merge ? "Merge Inventory" : "Replace Inventory"),
@@ -288,7 +329,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                 ProgressView("Downloading complete inventory…").accessibilityIdentifier("cardShowInventory.loading")
             }
             if let link = savedList?.cardShowInventory, link.pendingWorkingSync == true && !model.requiresFreshInventoryRefresh {
-                Text("Pending \(link.effectiveImportMode.title) · New copies to \(link.effectiveWorkingDestination.title)")
+                Text("Pending \(link.effectiveImportMode.title) · \(link.effectiveWorkingDestination.title)")
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("cardShowInventory.pendingMode")
                 Button("Retry Inventory Update", systemImage: "arrow.triangle.2.circlepath") {
@@ -555,14 +596,21 @@ private struct ShowInventoryScanPresentation {
 @MainActor private final class CardShowInventoryFixtureFile { var data: Data? }
 
 @MainActor private final class CardShowInventoryFixtureProvider: CardShowInventoryProviding {
-    private var count = 0
+    private var counts: [ShowInventoryLocation: Int] = [:]
+
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        try Task.checkCancellation(); count += 1
+        throw CardShowInventoryFailure.locationNotFound
+    }
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        try Task.checkCancellation()
+        let locationID = location == .topLoaders ? 9001 : 9002
+        guard expectedLocationID == nil || expectedLocationID == locationID else { throw CardShowInventoryFailure.locationChanged }
+        counts[location, default: 0] += 1
         let card = CardCandidate(identity: CardIdentity(game: "Pokémon", productID: "p:42", skuID: "100", printing: "Holofoil"),
             name: "Synthetic show inventory", set: "Synthetic test set", number: "42", marketPrice: 10,
             confidence: 100, printings: ["Holofoil"])
-        return CardShowInventorySnapshot(location: .init(id: 9001, name: "Card Show"),
-            rows: [.init(inventoryID: 7001, card: card, quantity: count == 1 ? 2 : 3)], fetchedAt: .now)
+        return CardShowInventorySnapshot(location: .init(id: locationID, name: location.websiteName),
+            rows: [.init(inventoryID: 7001, card: card, quantity: counts[location] == 1 ? 2 : 3)], fetchedAt: .now)
     }
     func cancel() {}
 }

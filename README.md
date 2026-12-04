@@ -12,6 +12,8 @@ In the scan window, tap **Scan location** and choose **Top Loaders** or **Binder
 
 Open **Show → Inventory** and choose **Top Loaders** or **Binder**. Existing inventory starts in **Top Loaders**. Tap **Move Cards**, choose a card, then enter how many copies to transfer.
 
+In **Source**, the selected inventory determines which TCGTracking location the app imports. **Binder** uses **Card Show - Binder**. **Top Loaders** uses **Card Show - Toploaders**. You can refresh either location independently. **Export for TCGTracking** writes the selected location’s name into the CSV. Its **Additions Only** count compares that inventory against the same website location, even when the same SKU appears in both.
+
 Matching copies with a confirmed SKU show one quantity in the selected inventory. Filter by a source list to count only its copies. Expand a grouped row to see each lot’s source, purchase cost and last printed tag, or to choose which copies to move or sell.
 
 If a previous scan doubled your inventory, choose **Top Loaders → Source → Clear and Rescan**, scan the cards physically in your top loaders, then tap **Finish Rescan**. Repeat from **Binder** for the cards in your binder. You can leave and resume a count before finishing. Finishing replaces the selected inventory’s quantities, while **Scan More Cards** adds copies.

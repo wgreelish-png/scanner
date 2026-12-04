@@ -56,6 +56,7 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
     static let maximumLookupsPerBatch = 100
     private static let maximumConsecutiveFailures = 3
     private let pricing: any MarketPricing
+    private let location: ShowInventoryLocation
     private var overrides: [UUID: Override] = [:]
     @ObservationIgnored private var attemptedVariants: Set<Variant> = []
     @ObservationIgnored private var requestID: UUID?
@@ -66,8 +67,8 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
     private(set) var resolvedCount = 0
     private(set) var message: String?
 
-    init(pricing: any MarketPricing = StandardMarketPricing()) {
-        self.pricing = pricing
+    init(pricing: any MarketPricing = StandardMarketPricing(), location: ShowInventoryLocation = .legacyDefault) {
+        self.pricing = pricing; self.location = location
     }
 
     func skuOverrides(for rows: [ShowInventoryItem]) -> [UUID: String] {
@@ -80,7 +81,9 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
     }
 
     func unresolvedRows(in rows: [ShowInventoryItem]) -> [ShowInventoryItem] {
-        rows.filter { $0.quantity > 0 && ShowInventoryCSVExport.storedSKU(for: $0.recountCard) == nil && overrideSKU(for: $0) == nil }
+        rows.filter {
+            $0.quantity(in: location) > 0 && ShowInventoryCSVExport.storedSKU(for: $0.recountCard) == nil && overrideSKU(for: $0) == nil
+        }
     }
 
     func setSKU(_ input: String, for row: ShowInventoryItem, currentInventory: [ShowInventoryItem],
@@ -90,7 +93,8 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
             throw ShowInventorySKULookupFailure.invalidSKU
         }
         let stock = StockIdentity(row)
-        guard let current = currentInventory.first(where: { $0.id == row.id }), current.quantity > 0,
+        guard row.quantity(in: location) > 0,
+              let current = currentInventory.first(where: { $0.id == row.id }), current.quantity(in: location) > 0,
               StockIdentity(current) == stock else { throw ShowInventorySKULookupFailure.stockChanged }
         guard allowSavedSKUReplacement || ShowInventoryCSVExport.storedSKU(for: current.recountCard) == nil else {
             throw ShowInventorySKULookupFailure.savedSKUExists
@@ -100,7 +104,8 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
     }
 
     func clearSKU(for row: ShowInventoryItem) {
-        guard !isResolving, let entry = overrides[row.id], entry.stock == StockIdentity(row) else { return }
+        guard !isResolving, row.quantity(in: location) > 0,
+              let entry = overrides[row.id], entry.stock == StockIdentity(row) else { return }
         overrides.removeValue(forKey: row.id)
         attemptedVariants.remove(entry.stock.variant)
         message = nil
@@ -155,7 +160,7 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
                 if let sku = Self.validSKU(details.quote?.skuID) {
                     let originalStock = Dictionary(lots.map { ($0.id, StockIdentity($0)) },
                                                    uniquingKeysWith: { first, _ in first })
-                    for live in currentInventory() where live.quantity > 0 {
+                    for live in currentInventory() where live.quantity(in: location) > 0 {
                         guard let stock = originalStock[live.id], stock == StockIdentity(live),
                               ShowInventoryCSVExport.storedSKU(for: live.recountCard) == nil else { continue }
                         overrides[live.id] = Override(stock: stock, sku: sku)
@@ -197,7 +202,7 @@ enum ShowInventorySKULookupFailure: LocalizedError, Equatable {
     }
 
     private func overrideSKU(for row: ShowInventoryItem) -> String? {
-        guard row.quantity > 0, let entry = overrides[row.id], entry.stock == StockIdentity(row) else { return nil }
+        guard row.quantity(in: location) > 0, let entry = overrides[row.id], entry.stock == StockIdentity(row) else { return nil }
         return entry.sku
     }
 

@@ -178,7 +178,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
                   (copyNumber...ShowBudgetBook.maximumQuantity).contains(inventorySourceQuantity) else {
                 throw LabelPrintQueueFailure.invalidEntry
             }
-            if case let .website(location) = inventorySourceID, location <= 0 { throw LabelPrintQueueFailure.invalidEntry }
+            if let websiteID = inventorySourceID.websiteLocationID, websiteID <= 0 { throw LabelPrintQueueFailure.invalidEntry }
         } else if inventorySourceQuantity != nil {
             throw LabelPrintQueueFailure.invalidEntry
         }

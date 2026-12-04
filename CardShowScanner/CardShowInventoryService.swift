@@ -6,16 +6,31 @@ import SwiftData
 struct ShowInventorySyncRevision: Codable, Equatable, Sendable {
     let mutations: Int
     let lots: Int
+    private let scopedReconciliations: Int?
     let locationID: Int?
 
     init(mutations: Int, lots: Int, locationID: Int? = nil) {
         self.mutations = mutations; self.lots = lots; self.locationID = locationID
+        scopedReconciliations = nil
     }
 
-    @MainActor init(store: ShowBudgetStore) {
+    @MainActor init(store: ShowBudgetStore, websiteLocation: ShowInventoryLocation? = nil) {
+        if let location = websiteLocation {
+            mutations = store.book.costMutations.lazy.filter { mutation in
+                (mutation.kind == .rescan && mutation.location == location) || mutation.changes.contains {
+                    $0.changesQuantity(in: location) || (mutation.kind == .adjustment &&
+                        $0.after.quantity(in: location) > 0 && $0.before?.remainingCostCents != $0.after.remainingCostCents)
+                }
+            }.count
+            lots = store.inventory.lazy.filter { $0.quantity(in: location) > 0 }.count
+            locationID = store.inventorySourceLocationID(in: location)
+            scopedReconciliations = store.inventoryReconciliations.lazy.filter { $0.scope == location }.count
+            return
+        }
         mutations = store.book.costMutations.count
         lots = store.inventory.count
         locationID = store.inventorySourceLocationID
+        scopedReconciliations = nil
     }
 
     var isValid: Bool {
@@ -24,7 +39,8 @@ struct ShowInventorySyncRevision: Codable, Equatable, Sendable {
             ShowBudgetBook.maximumInventoryListAdditions + ShowBudgetBook.maximumInventoryMoves
         return (0...maximumMutations).contains(mutations) &&
             (0...ShowBudgetBook.maximumInventoryItems).contains(lots) &&
-            (locationID.map { $0 > 0 } ?? true)
+            (locationID.map { $0 > 0 } ?? true) &&
+            (scopedReconciliations.map { (0...ShowBudgetBook.maximumInventoryReconciliations).contains($0) } ?? true)
     }
 }
 
@@ -40,23 +56,25 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
     let workingRevision: ShowInventorySyncRevision?
     let workingImportMode: ShowInventoryImportMode?
     let workingDestination: ShowInventoryLocation?
+    let websiteLocation: ShowInventoryLocation?
 
     init(locationID: Int, locationName: String, refreshedAt: Date, version: Int = 1,
          syncID: UUID? = nil, pendingWorkingSync: Bool? = nil,
          workingRevision: ShowInventorySyncRevision? = nil, workingImportMode: ShowInventoryImportMode? = nil,
-         workingDestination: ShowInventoryLocation? = nil) {
+         workingDestination: ShowInventoryLocation? = nil, websiteLocation: ShowInventoryLocation? = nil) {
         self.version = version; self.locationID = locationID
         self.locationName = locationName; self.refreshedAt = refreshedAt
         self.syncID = syncID; self.pendingWorkingSync = pendingWorkingSync
         self.workingRevision = workingRevision
         self.workingImportMode = workingImportMode
         self.workingDestination = workingDestination
+        self.websiteLocation = websiteLocation
     }
 
     /// This token survives acknowledgement unchanged, so a retry can identify
     /// a source snapshot already applied to the independent financial store.
     var inventorySnapshotID: Data? {
-        guard version == 2, let syncID else { return nil }
+        guard (2...3).contains(version), let syncID else { return nil }
         return Data(syncID.uuidString.utf8)
     }
 
@@ -65,7 +83,7 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
     var effectiveWorkingDestination: ShowInventoryLocation { workingDestination ?? .legacyDefault }
 
     private enum CodingKeys: String, CodingKey {
-        case version, locationID, locationName, refreshedAt, syncID, pendingWorkingSync, workingRevision, workingImportMode, workingDestination
+        case version, locationID, locationName, refreshedAt, syncID, pendingWorkingSync, workingRevision, workingImportMode, workingDestination, websiteLocation
     }
     private var valid: Bool {
         guard locationID > 0, !locationName.isEmpty, locationName.count <= 200,
@@ -73,8 +91,12 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
         switch version {
         case 1:
             return syncID == nil && pendingWorkingSync == nil && workingRevision == nil &&
-                workingImportMode == nil && workingDestination == nil
-        case 2: return syncID != nil && pendingWorkingSync != nil && (workingRevision?.isValid ?? true)
+                workingImportMode == nil && workingDestination == nil && websiteLocation == nil
+        case 2: return websiteLocation == nil && syncID != nil && pendingWorkingSync != nil && (workingRevision?.isValid ?? true)
+        case 3:
+            guard let websiteLocation, workingDestination == websiteLocation,
+                  CardShowInventoryDecoder.isLocationName(locationName, for: websiteLocation) else { return false }
+            return syncID != nil && pendingWorkingSync != nil && workingImportMode != nil && (workingRevision?.isValid ?? true)
         default: return false
         }
     }
@@ -89,6 +111,7 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
         workingRevision = try values.decodeIfPresent(ShowInventorySyncRevision.self, forKey: .workingRevision)
         workingImportMode = try values.decodeIfPresent(ShowInventoryImportMode.self, forKey: .workingImportMode)
         workingDestination = try values.decodeIfPresent(ShowInventoryLocation.self, forKey: .workingDestination)
+        websiteLocation = try values.decodeIfPresent(ShowInventoryLocation.self, forKey: .websiteLocation)
         guard valid else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid inventory link."))
         }
@@ -105,6 +128,7 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
         try values.encodeIfPresent(workingRevision, forKey: .workingRevision)
         try values.encodeIfPresent(workingImportMode, forKey: .workingImportMode)
         try values.encodeIfPresent(workingDestination, forKey: .workingDestination)
+        try values.encodeIfPresent(websiteLocation, forKey: .websiteLocation)
     }
 }
 
@@ -118,18 +142,22 @@ extension CardList {
 }
 
 @MainActor enum CardShowInventoryService {
-    static func importedList(context: ModelContext) throws -> CardList? {
+    static func importedList(context: ModelContext, websiteLocation: ShowInventoryLocation? = nil) throws -> CardList? {
+        try importedLists(context: context).first { $0.cardShowInventory?.websiteLocation == websiteLocation }
+    }
+
+    static func importedLists(context: ModelContext) throws -> [CardList] {
         let linked = try context.fetch(FetchDescriptor<CardList>()).filter(\.isCardShowInventory)
-        guard linked.count <= 1 else {
-            DiagnosticLog.shared.record("inventory_import.save_blocked", ["phase": "persistence", "reason": "multiple_imported_lists"])
-            throw CardShowInventoryFailure.invalidResponse
+        var scopes = Set<ShowInventoryLocation?>()
+        var namedLocationIDs = Set<Int>()
+        for list in linked {
+            guard let link = list.cardShowInventory, scopes.insert(link.websiteLocation).inserted,
+                  link.websiteLocation == nil || namedLocationIDs.insert(link.locationID).inserted else {
+                DiagnosticLog.shared.record("inventory_import.save_blocked", ["phase": "persistence", "reason": "invalid_source_link"])
+                throw CardShowInventoryFailure.invalidResponse
+            }
         }
-        guard let list = linked.first else { return nil }
-        guard list.cardShowInventory != nil else {
-            DiagnosticLog.shared.record("inventory_import.save_blocked", ["phase": "persistence", "reason": "invalid_source_link"])
-            throw CardShowInventoryFailure.invalidResponse
-        }
-        return list
+        return linked
     }
 
     /// Apply one fully fetched snapshot, preserving source quantities as given.
@@ -138,9 +166,11 @@ extension CardList {
         workingRevision: ShowInventorySyncRevision? = nil,
         workingImportMode: ShowInventoryImportMode = .merge,
         workingDestination: ShowInventoryLocation? = nil,
+        websiteLocation: ShowInventoryLocation? = nil,
         save: (@MainActor (ModelContext) throws -> Void)? = nil) throws -> CardList {
         guard snapshot.location.id > 0, snapshot.location.name.count <= 200,
-              normalized(snapshot.location.name) == "card show", snapshot.fetchedAt.timeIntervalSince1970.isFinite,
+              CardShowInventoryDecoder.isLocationName(snapshot.location.name, for: websiteLocation),
+              websiteLocation == nil || workingDestination == nil || websiteLocation == workingDestination, snapshot.fetchedAt.timeIntervalSince1970.isFinite,
               snapshot.rows.count <= 10_000 else { throw CardShowInventoryFailure.invalidResponse }
         var identifiers = Set<Int>()
         let encoder = JSONEncoder()
@@ -150,7 +180,12 @@ extension CardList {
                   !row.card.identity.productID.isEmpty else { throw CardShowInventoryFailure.invalidResponse }
             return (row, try encoder.encode(row.card))
         }
-        let existing = try importedList(context: context)
+        let mirrors = try importedLists(context: context)
+        if let websiteLocation, mirrors.contains(where: { list in
+            guard let other = list.cardShowInventory, let scope = other.websiteLocation else { return false }
+            return scope != websiteLocation && other.locationID == snapshot.location.id
+        }) { throw CardShowInventoryFailure.locationChanged }
+        let existing = mirrors.first { $0.cardShowInventory?.websiteLocation == websiteLocation }
         if let existing, existing.cardShowInventory?.locationID != snapshot.location.id {
             throw CardShowInventoryFailure.locationChanged
         }
@@ -159,7 +194,7 @@ extension CardList {
             DiagnosticLog.shared.record("inventory_import.save_blocked", ["phase": "persistence", "reason": "unsaved_changes"])
             throw CardShowInventoryFailure.persistenceFailed
         }
-        let list = existing ?? CardList(name: "Card Show")
+        let list = existing ?? CardList(name: websiteLocation?.websiteName ?? "Card Show")
         let previous = State(list: list)
         var bySource: [Int: InventoryCard] = [:]
         for item in list.cards {
@@ -171,8 +206,9 @@ extension CardList {
         }
         let metadata = try encoder.encode(CardShowInventoryLink(locationID: snapshot.location.id,
             locationName: snapshot.location.name, refreshedAt: snapshot.fetchedAt,
-            version: 2, syncID: UUID(), pendingWorkingSync: true, workingRevision: workingRevision,
-            workingImportMode: workingImportMode, workingDestination: workingDestination))
+            version: websiteLocation == nil ? 2 : 3, syncID: UUID(), pendingWorkingSync: true, workingRevision: workingRevision,
+            workingImportMode: workingImportMode, workingDestination: websiteLocation ?? workingDestination,
+            websiteLocation: websiteLocation))
         do {
             if existing == nil { context.insert(list) }
             var nextDate = list.orderedCards.last?.addedAt ?? snapshot.fetchedAt.addingTimeInterval(-0.001)
@@ -221,16 +257,16 @@ extension CardList {
             DiagnosticLog.shared.record("inventory_import.save_blocked", ["phase": "acknowledgement", "reason": "unsaved_changes"])
             throw CardShowInventoryFailure.persistenceFailed
         }
-        guard let current = try importedList(context: context), current === list,
-              let link = list.cardShowInventory, link.version == 2,
+        guard let link = list.cardShowInventory,
+              let current = try importedList(context: context, websiteLocation: link.websiteLocation), current === list,
               link.pendingWorkingSync == true, link.inventorySnapshotID == expectedSnapshotID else {
             throw CardShowInventoryFailure.invalidResponse
         }
         let previous = list.inventorySourceData
         let acknowledged = CardShowInventoryLink(locationID: link.locationID,
             locationName: link.locationName, refreshedAt: link.refreshedAt,
-            version: 2, syncID: link.syncID, pendingWorkingSync: false, workingRevision: link.workingRevision,
-            workingImportMode: link.workingImportMode, workingDestination: link.workingDestination)
+            version: link.version, syncID: link.syncID, pendingWorkingSync: false, workingRevision: link.workingRevision,
+            workingImportMode: link.workingImportMode, workingDestination: link.workingDestination, websiteLocation: link.websiteLocation)
         let metadata = try JSONEncoder().encode(acknowledged)
         do {
             list.inventorySourceData = metadata
@@ -248,10 +284,6 @@ extension CardList {
                 .merging(["phase": "acknowledgement", "reason": "persistence_failed"]) { _, value in value })
             throw CardShowInventoryFailure.persistenceFailed
         }
-    }
-
-    private static func normalized(_ value: String) -> String {
-        value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 
     private struct State {
