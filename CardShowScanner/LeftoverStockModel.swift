@@ -6,6 +6,7 @@ import SwiftData
     let id = UUID()
     let countID: UUID
     let websiteLocation: CardShowInventoryLocation
+    let inventoryScope: ShowInventoryLocation?
     let session: ScanSession
     let list: CardList
     let draft: ScanBatchDraft?
@@ -13,7 +14,7 @@ import SwiftData
 
 enum LeftoverStockWorkflowFailure: LocalizedError {
     case unsavedChanges, missingLists, staleSelection, unsupportedGame, changedDuringLookup, invalidCountList
-    case chooseLocation, locationMismatch(String)
+    case chooseLocation, locationMismatch(String), duplicateDestination(String), changedDestination(String)
     var errorDescription: String? {
         switch self {
         case .unsavedChanges: return "Finish saving or cancel your current edits before changing or exporting this count."
@@ -24,6 +25,8 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         case .invalidCountList: return "A count reference does not point to an independent, readable count list. Reopen your saved count before continuing."
         case .chooseLocation: return "Choose which website location to count."
         case .locationMismatch(let name): return "TCGTracking did not return the requested \(name) location. Your saved count is kept."
+        case .duplicateDestination(let name): return "More than one website inventory is named \(name). Give this inventory a unique name before preparing the stock CSV."
+        case .changedDestination(let name): return "The saved website name \(name) has changed or is unavailable. Verify the location in Settings and start a new count to export against its current name."
         }
     }
 }
@@ -33,6 +36,7 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
 /// imported or reconciled by this workflow.
 @MainActor @Observable final class LeftoverStockModel {
     let store: LeftoverStockStore
+    private let websiteLocations: ShowWebsiteLocations
     private let provider: any CardShowInventoryProviding
     private let pricing: any MarketPricing
     private let fetchLists: @MainActor (ModelContext) throws -> [CardList]
@@ -50,22 +54,42 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
     var selectedGame = "Pokémon"
 
     init(store: LeftoverStockStore? = nil, provider: (any CardShowInventoryProviding)? = nil,
+         websiteLocations: ShowWebsiteLocations? = nil,
          pricing: any MarketPricing = StandardMarketPricing(),
          fetchLists: @escaping @MainActor (ModelContext) throws -> [CardList] = { try $0.fetch(FetchDescriptor<CardList>()) },
          saveCount: @escaping @MainActor (ModelContext) throws -> Void = { try $0.save() }) {
         self.store = store ?? .shared
         self.provider = provider ?? CardShowInventoryWebsiteClient()
+        self.websiteLocations = websiteLocations ?? .shared
         self.pricing = pricing
         self.fetchLists = fetchLists; self.saveCount = saveCount
     }
 
     var session: LeftoverStockSession? { store.active }
+    var availableLocations: [ShowInventoryLocation] {
+        websiteLocations.availableLocations.filter { websiteLocations.destination(for: $0) != nil }
+    }
+
+    func destination(for scope: ShowInventoryLocation) -> CardShowInventoryLocation? {
+        websiteLocations.destination(for: scope)
+    }
+    func choiceTitle(_ destination: CardShowInventoryLocation) -> String {
+        websiteLocations.hasDuplicateWebsiteName(destination) ? "\(destination.name) (#\(destination.id))" : destination.name
+    }
     var isBusy: Bool { isFetching || isResolving }
     var countedRows: [LeftoverStockCountRow] {
         lists.flatMap { $0.orderedCards.map { .init(id: $0.id, card: $0.snapshot, quantity: $0.quantity) } }
     }
     var isComplete: Bool { countAvailable && missingListIDs.isEmpty && session?.isCountComplete(for: countedRows) == true }
-    var canExportReplacement: Bool { store.isLoaded && isComplete && comparison?.canExport == true && !isBusy }
+    var replacementDestinationIssue: LeftoverStockWorkflowFailure? {
+        guard let location = session?.baseline.location else { return nil }
+        if !websiteLocations.matchesFrozenWebsiteLocation(location) { return .changedDestination(location.name) }
+        if websiteLocations.hasDuplicateWebsiteName(location) { return .duplicateDestination(location.name) }
+        return nil
+    }
+    var canExportReplacement: Bool {
+        store.isLoaded && isComplete && comparison?.canExport == true && !isBusy && replacementDestinationIssue == nil
+    }
     var games: [String] {
         let sourceGames = session?.baseline.rows.map { Self.canonicalGame($0.card.identity.game) } ?? []
         let countedGames = lists.flatMap { $0.cards.map { Self.canonicalGame($0.snapshot.identity.game) } }
@@ -118,28 +142,41 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         guard (sessionID == nil && session == nil) || sessionID == session?.id else {
             message = LeftoverStockFailure.sessionUnavailable.localizedDescription; return
         }
-        guard location != nil || (sessionID != nil && session?.baseline.isLegacyLocation == true) else {
-            message = LeftoverStockWorkflowFailure.chooseLocation.localizedDescription; return
+        let scope: ShowInventoryLocation?
+        let destination: CardShowInventoryLocation
+        if let location, let selected = websiteLocations.destination(for: location) {
+            scope = location; destination = selected
+        } else if location == nil, let saved = session?.baseline {
+            scope = saved.scope ?? availableLocations.first { websiteLocations.destination(for: $0)?.id == saved.location.id }
+                ?? .website(saved.location.id)
+            destination = saved.location
+        } else {
+            message = LeftoverStockWorkflowFailure.chooseLocation.localizedDescription
+            return
         }
+        let selectedBeforeFetch = scope.flatMap { websiteLocations.destination(for: $0) }
         let token = UUID(); requestID = token
         isFetching = true; needsSignIn = false; message = nil
         activity(.fetchBaseline)
         defer { if requestID == token { isFetching = false } }
         do {
-            // A fresh count resolves the selected name again in case the
-            // website location was recreated. Resuming never fetches it.
-            let snapshot: CardShowInventorySnapshot
-            if let location { snapshot = try await provider.fetch(in: location, expectedLocationID: nil) }
-            else { snapshot = try await provider.fetch(expectedLocationID: nil) }
+            let snapshot = try await provider.fetch(locationID: destination.id)
             try Task.checkCancellation()
             guard requestID == token else { return }
             try requireClean(context)
-            guard CardShowInventoryDecoder.isLocationName(snapshot.location.name, for: location) else {
-                throw LeftoverStockWorkflowFailure.locationMismatch(location?.websiteName ?? "Card Show")
+            guard snapshot.location.id == destination.id,
+                  snapshot.activeLocations?.contains(snapshot.location) ?? true,
+                  scope.flatMap({ websiteLocations.destination(for: $0) }) == selectedBeforeFetch else {
+                throw LeftoverStockWorkflowFailure.locationMismatch(destination.name)
             }
-            let baseline = LeftoverStockBaseline(snapshot: snapshot)
+            let baseline = LeftoverStockBaseline(snapshot: snapshot, scope: scope)
             if let sessionID { try store.restart(baseline: baseline, sessionID: sessionID) }
             else { try store.start(baseline: baseline) }
+            if let activeLocations = snapshot.activeLocations {
+                websiteLocations.updateNames(from: activeLocations)
+            } else if let scope, websiteLocations.destination(for: scope)?.id == destination.id {
+                websiteLocations.rememberName(snapshot.location, for: scope)
+            }
             if let game = baseline.rows.first.map({ Self.canonicalGame($0.card.identity.game) }) { selectedGame = game }
             refresh(context: context)
             activity(.newCount, succeeded: true)
@@ -147,7 +184,9 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
             guard requestID == token, !(error is CancellationError) else { return }
             let websiteFailure = error as? CardShowInventoryFailure
             needsSignIn = websiteFailure == .signInRequired
-            message = websiteFailure?.message(for: location) ?? error.localizedDescription
+            message = websiteFailure == .locationChanged
+                ? LeftoverStockWorkflowFailure.locationMismatch(destination.name).localizedDescription
+                : error.localizedDescription
             activity(.fetchBaseline, succeeded: false)
         }
     }
@@ -168,7 +207,7 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
             let scannerSession = try SessionService.continueList(list, game: game, context: context, finishingOtherSession: true)
             activity(.resumeCount)
             return .init(countID: session.id, websiteLocation: session.baseline.location,
-                         session: scannerSession, list: list, draft: nil)
+                         inventoryScope: session.baseline.scope, session: scannerSession, list: list, draft: nil)
         }
         let draft = try SessionService.prepareDraft(game: selectedGame, rememberGame: false)
         draft.list.name = countListName(for: selectedGame, session: session)
@@ -177,7 +216,7 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         try store.addCountList(id: draft.list.id, sessionID: session.id)
         activity(.resumeCount)
         return .init(countID: session.id, websiteLocation: session.baseline.location,
-                     session: draft.session, list: draft.list, draft: draft)
+                     inventoryScope: session.baseline.scope, session: draft.session, list: draft.list, draft: draft)
     }
 
     func scanClosed(_ route: LeftoverStockScanRoute, context: ModelContext) {
@@ -200,6 +239,7 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         try requireClean(context); try reloadCount(context: context)
         guard !isBusy, let comparison else { throw LeftoverStockFailure.sessionUnavailable }
         guard missingListIDs.isEmpty else { throw LeftoverStockWorkflowFailure.missingLists }
+        if let replacementDestinationIssue { throw replacementDestinationIssue }
         let csv = try LeftoverStockReconciliation.replacementCSV(comparison: comparison, countComplete: isComplete)
         activity(.exportReplacement, succeeded: true)
         return csv
@@ -243,8 +283,9 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         var target = matched.first?.list ?? lists.first { list in
             if list.cards.isEmpty {
                 let savedGame = scannerSessions.first { $0.listID == list.id }?.game
-                return savedGame.map(Self.canonicalGame) == Self.canonicalGame(current.card.identity.game)
-                    || (savedGame == nil && list.name == countListName(for: Self.canonicalGame(current.card.identity.game), session: session))
+                let game = Self.canonicalGame(current.card.identity.game)
+                return savedGame.map(Self.canonicalGame) == game || (savedGame == nil &&
+                    [countListName(for: game, session: session), "Leftover Count · " + game].contains(list.name))
             }
             return list.cards.allSatisfy { Self.canonicalGame($0.snapshot.identity.game) == Self.canonicalGame(current.card.identity.game) }
         }
@@ -341,7 +382,6 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         guard !context.hasChanges else { throw LeftoverStockWorkflowFailure.unsavedChanges }
     }
     private func countListName(for game: String, session: LeftoverStockSession) -> String {
-        if session.baseline.isLegacyLocation { return "Leftover Count · " + game }
         return "Leftover Count · \(session.baseline.location.name) · \(game)"
     }
     static func canonicalGame(_ game: String) -> String {

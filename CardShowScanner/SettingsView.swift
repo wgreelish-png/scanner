@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import UIKit
 import UniformTypeIdentifiers
 
@@ -71,6 +72,12 @@ struct SettingsView: View {
                 Text("Market prices use Open API without website sign-in. Your website connection is used for account features.")
             }
             Section("Manage") {
+                NavigationLink {
+                    websiteLocationSettings
+                } label: {
+                    SettingsDestinationLabel("Website inventory locations", subtitle: "Choose the TCGTracking locations to use at shows",
+                                             symbol: "shippingbox", tint: .teal)
+                }.accessibilityIdentifier("settings.websiteInventoryLocations")
                 NavigationLink { LabelPrinterSettingsView() } label: {
                     SettingsDestinationLabel("Label printer", subtitle: "Connect a D110 or D110-M and review your queue", symbol: "printer", tint: .indigo)
                 }.accessibilityIdentifier("settings.labelPrinter")
@@ -102,6 +109,176 @@ struct SettingsView: View {
         }
     }
 }
+
+extension SettingsView {
+    @MainActor private var websiteLocationSettings: WebsiteLocationSettingsView {
+#if DEBUG
+        if let fixtureID = ProcessInfo.processInfo.environment["SCANNER_WEBSITE_LOCATIONS_FIXTURE"].flatMap(UUID.init(uuidString:)),
+           let defaults = UserDefaults(suiteName: "WebsiteLocationsFixture." + fixtureID.uuidString) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("WebsiteLocationsFixture." + fixtureID.uuidString)
+            return WebsiteLocationSettingsView(store: ShowBudgetStore(url: url), provider: WebsiteLocationSettingsFixture(),
+                                               registry: ShowWebsiteLocations(defaults: defaults))
+        }
+#endif
+        return WebsiteLocationSettingsView()
+    }
+}
+
+@MainActor struct WebsiteLocationSettingsView: View {
+    private let store: ShowBudgetStore
+    @State private var registry: ShowWebsiteLocations
+    @State private var provider: any CardShowInventoryProviding
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var discovered: [CardShowInventoryLocation]?
+    @State private var request: Task<Void, Never>?
+    @State private var discoveryError: String?
+    @State private var selectionError: String?
+    @State private var restoredBindings = false
+    @State private var needsSignIn = false
+    @State private var showingConnection = false
+
+    init(store: ShowBudgetStore = .shared, provider: (any CardShowInventoryProviding)? = nil,
+         registry: ShowWebsiteLocations = .shared) {
+        self.store = store
+        _registry = State(initialValue: registry)
+        _provider = State(initialValue: provider ?? CardShowInventoryWebsiteClient())
+    }
+
+    var body: some View {
+        let destinations = discovered ?? registry.knownDestinations
+        let activeIDs = Set(destinations.map(\.id))
+        let missing = registry.knownDestinations.filter { !activeIDs.contains($0.id) && registry.includes(websiteID: $0.id) }
+        let names = Dictionary(grouping: destinations + missing, by: { $0.name.localizedLowercase })
+        return Form {
+            Section {
+                Button { refresh() } label: {
+                    if request != nil {
+                        HStack { ProgressView(); Text("Loading locations…") }
+                    } else {
+                        Label("Refresh Website Locations", systemImage: "arrow.clockwise")
+                    }
+                }.disabled(request != nil)
+                    .accessibilityIdentifier("websiteLocations.refresh")
+                if let discoveryError { Text(discoveryError).foregroundStyle(.secondary) }
+                if needsSignIn {
+                    Button("Sign in to TCGTracking") { showingConnection = true }
+                        .disabled(request != nil).accessibilityIdentifier("websiteLocations.signIn")
+                }
+            }
+            Section {
+                if destinations.isEmpty && discovered != nil {
+                    Text("This account has no active inventory locations.").foregroundStyle(.secondary)
+                }
+                locationToggles(destinations, names: names)
+            } header: {
+                Text(discovered == nil ? "Saved locations" : "Website locations")
+            } footer: {
+                Text("Choose the inventories to use in the app. Turning off a location keeps its saved cards and history.")
+            }
+            if !missing.isEmpty {
+                Section("Selected locations missing from this account") {
+                    locationToggles(missing, names: names)
+                }
+            }
+            if let selectionError { Section { Text(selectionError).foregroundStyle(.red) } }
+        }
+        .navigationTitle("Website Inventory Locations").navigationBarTitleDisplayMode(.inline)
+        .onAppear { refresh() }
+        .onDisappear { cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refresh() } else { cancel() }
+        }
+        .fullScreenCover(isPresented: $showingConnection, onDismiss: { refresh() }) {
+            TCGTrackingConnectionView { showingConnection = false }
+        }
+    }
+
+    private func locationToggles(_ destinations: [CardShowInventoryLocation], names: [String: [CardShowInventoryLocation]]) -> some View {
+        ForEach(destinations.sorted { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }) { location in
+            let duplicateName = (names[location.name.localizedLowercase]?.count ?? 0) > 1
+            let websiteID = "Website ID " + String(location.id)
+            Toggle(isOn: Binding(get: { registry.includes(websiteID: location.id) }, set: { included in
+                do {
+                    try registry.setIncluded(included, destination: location, store: store)
+                    selectionError = nil
+                } catch {
+                    selectionError = error.localizedDescription
+                }
+            })) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(location.name)
+                    if duplicateName { Text(websiteID).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            .disabled(!store.isLoaded)
+            .accessibilityLabel(duplicateName ? location.name + ", " + websiteID : location.name)
+            .accessibilityIdentifier("websiteLocations.include." + String(location.id))
+        }
+    }
+
+    private func refresh() {
+        guard scenePhase == .active, !showingConnection, request == nil else { return }
+        if !store.isLoaded { store.reload() }
+        if !store.isLoaded {
+            selectionError = "Local inventory could not be loaded. Refresh to try again."
+        } else if !restoredBindings {
+            do {
+                let mirrors = try CardShowInventoryService.importedLists(context: context)
+                registry.restoreBindings(store: store, mirrors: mirrors)
+                restoredBindings = true
+                selectionError = nil
+            } catch {
+                registry.restoreBindings(store: store)
+                selectionError = "Could not load saved inventory locations. " + error.localizedDescription
+            }
+        }
+        discoveryError = nil
+        request = Task {
+            defer { if !Task.isCancelled { request = nil } }
+            do {
+                let locations = try await provider.locations()
+                try Task.checkCancellation()
+                registry.updateNames(from: locations)
+                discovered = locations
+                needsSignIn = false
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                let failure = (error as? CardShowInventoryFailure) ?? (error as? CardShowInventoryValidationFailure)?.failure
+                needsSignIn = failure == .signInRequired
+                discovered = nil
+                discoveryError = needsSignIn ? "Sign in to see this account’s inventory locations."
+                    : "Could not load website locations. Try refreshing again."
+            }
+        }
+    }
+
+    private func cancel() {
+        request?.cancel()
+        request = nil
+        provider.cancel()
+    }
+}
+
+#if DEBUG
+@MainActor private final class WebsiteLocationSettingsFixture: CardShowInventoryProviding {
+    private var signInRequired = ProcessInfo.processInfo.environment["SCANNER_WEBSITE_LOCATIONS_SIGN_IN"] == "1"
+
+    func locations() async throws -> [CardShowInventoryLocation] {
+        if signInRequired {
+            signInRequired = false
+            throw CardShowInventoryFailure.signInRequired
+        }
+        return [.init(id: 5101, name: "Display case"), .init(id: 5102, name: "Trade box"),
+         .init(id: 5103, name: "Trade box"), .init(id: 5104, name: "Vintage")]
+    }
+
+    func cancel() {}
+}
+#endif
 
 private struct SettingsDestinationLabel: View {
     let title: String

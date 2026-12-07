@@ -23,17 +23,58 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
     }
 
     let id: ID
-    let name: String
+    private let savedName: String
+    var name: String {
+        if case let .namedWebsite(scope, websiteID) = id {
+            let label = scope.title
+            let suffix = "(#\(websiteID))"
+            if label.hasSuffix(suffix) || label == "Location #\(websiteID)" { return label }
+            return "\(label) \(suffix)"
+        }
+        return savedName
+    }
     let symbol: String
     let recordedAt: Date?
     let isReplacementScan: Bool
     fileprivate(set) var quantity: Int
+
+    init(id: ID, name: String, symbol: String, recordedAt: Date?, isReplacementScan: Bool, quantity: Int) {
+        self.id = id
+        savedName = name
+        self.symbol = symbol
+        self.recordedAt = recordedAt
+        self.isReplacementScan = isReplacementScan
+        self.quantity = quantity
+    }
+}
+
+private struct SourceLocationCounts {
+    private var values: [ShowInventoryLocation: Int] = [:]
+    var total: Int { values.values.reduce(0, +) }
+
+    subscript(_ location: ShowInventoryLocation) -> Int {
+        get { values[location, default: 0] }
+        set { values[location] = newValue == 0 ? nil : newValue }
+    }
+
+    mutating func add(_ counts: Self, sign: Int = 1) {
+        for (scope, quantity) in counts.values { self[scope] += sign * quantity }
+    }
+
+    mutating func add(_ state: ShowCostStockState, sign: Int = 1) {
+        for scope in state.allocatedLocations { self[scope] += sign * state.quantity(in: scope) }
+    }
+
+    func quantity(in scope: ShowInventoryLocation?) -> Int {
+        scope.map { self[$0] } ?? total
+    }
 }
 
 /// Membership in a saved list follows physical lot IDs. A website takeover
 /// preserves the parent list, and a complete recount can also include that lot.
 @MainActor final class ShowInventorySourceCatalog {
     typealias SourceID = ShowInventorySource.ID
+    private typealias Counts = SourceLocationCounts
 
     private struct Recount {
         let id: SourceID
@@ -42,19 +83,6 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         let location: ShowInventoryLocation?
         let baselineCutoff: Int?
         let reportedLots: Set<UUID>?
-    }
-
-    private struct Counts {
-        var topLoaders = 0
-        var binder = 0
-        var total: Int { topLoaders + binder }
-
-        subscript(_ location: ShowInventoryLocation) -> Int {
-            get { location == .binder ? binder : topLoaders }
-            set {
-                if location == .binder { binder = newValue } else { topLoaders = newValue }
-            }
-        }
     }
 
     private struct Lot {
@@ -74,11 +102,9 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         init(lots: [UUID: Counts], origins: [UUID: SourceID]) {
             self.lots = lots
             for (id, copies) in lots {
-                counts.topLoaders += copies.topLoaders
-                counts.binder += copies.binder
+                counts.add(copies)
                 if let origin = origins[id] {
-                    byOrigin[origin, default: Counts()].topLoaders += copies.topLoaders
-                    byOrigin[origin, default: Counts()].binder += copies.binder
+                    byOrigin[origin, default: Counts()].add(copies)
                 }
             }
         }
@@ -89,17 +115,14 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
     private let recountLocations: [ShowInventoryLocation?]
     private let recountNumbers: [SourceID: Int]
     private let movedMemberships: [SourceID: MovedMembership]
-    private let legacyWebsite: SourceID?
     private let sourcesByID: [SourceID: ShowInventorySource]
     let sources: [ShowInventorySource]
     private lazy var allInventory = lots.map(\.item)
     private var selectedInventory: (id: SourceID?, location: ShowInventoryLocation?, items: [ShowInventoryItem])?
-    private let binderTotals: [SourceID: Int]
-    private let unlocatedWebsiteCopies: Int
+    private let locationTotals: [SourceID: Counts]
 
     init(book: ShowBudgetBook) {
         let legacySite = book.inventorySourceLocationID.map(SourceID.website)
-        self.legacyWebsite = legacySite
         var options: [SourceID: ShowInventorySource] = [:]
         func register(_ id: SourceID, name: String, symbol: String, date: Date? = nil, recount: Bool = false) {
             if let prior = options[id] {
@@ -113,7 +136,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         for event in book.inventoryReconciliations {
             if let scope = event.scope {
                 let source = SourceID.namedWebsite(scope, event.sourceLocationID)
-                register(source, name: scope.websiteName, symbol: "globe", date: event.recordedAt)
+                register(source, name: scope.title, symbol: "globe", date: event.recordedAt)
                 namedSources[event.id] = source
             }
         }
@@ -144,7 +167,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         }
         func family(of id: UUID) -> UUID { roots[id] ?? id }
         func isSplit(_ state: ShowCostStockState) -> Bool {
-            state.quantity(in: .binder) > 0 && state.quantity(in: .topLoaders) > 0
+            state.allocatedLocations.count > 1
         }
         var movedFamilies = Set(book.costLedgerBaseline.filter(isSplit).map { family(of: $0.id) })
         var recounts: [Recount] = []
@@ -182,8 +205,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         let legacyOverlap = book.legacyLocalOverlapForNextImport()
         var memberships: [Lot] = []
         var totals: [SourceID: Int] = [:]
-        var binderTotals: [SourceID: Int] = [:]
-        var unlocatedWebsiteCopies = 0
+        var locationTotals: [SourceID: Counts] = [:]
         var allStarts = Array(repeating: Counts(), count: recounts.count)
         var fixedStarts = Array(repeating: Counts(), count: recounts.count)
         for item in book.inventory where item.quantity > 0 {
@@ -194,29 +216,29 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
             let origin = origins[root.id] ?? importedFrom ?? .unattributed
             let first = Self.firstRecount(of: root, in: recounts, baselineIndex: baseline[root.id],
                                           firstMutation: firstMutation[root.id])
-            let binder = item.quantity(in: .binder)
-            let currentLocation: ShowInventoryLocation = binder > 0 ? .binder : .topLoaders
-            let fixed = movedFamilies.contains(root.id) ? nil : currentLocation
+            let locations = item.allocatedLocations
+            let fixed = movedFamilies.contains(root.id) ? nil : locations.first
+            var allocation = Counts()
+            for location in locations { allocation[location] = item.quantity(in: location) }
             memberships.append(.init(item: item, origin: origin, firstRecount: first, fixedLocation: fixed,
                                      website: site, websiteQuantity: websiteCopies))
             totals[origin, default: 0] += item.quantity
-            binderTotals[origin, default: 0] += binder
+            locationTotals[origin, default: Counts()].add(allocation)
             if let site, site != origin {
                 totals[site, default: 0] += websiteCopies
-                let knownBinder = max(0, websiteCopies - item.quantity(in: .topLoaders))
-                let knownTopLoaders = max(0, websiteCopies - binder)
-                binderTotals[site, default: 0] += knownBinder
-                unlocatedWebsiteCopies += websiteCopies - knownBinder - knownTopLoaders
+                for location in locations {
+                    let copiesElsewhere = item.quantity - allocation[location]
+                    locationTotals[site, default: Counts()][location] += max(0, websiteCopies - copiesElsewhere)
+                }
             }
             if first < recounts.count {
-                allStarts[first].topLoaders += item.quantity - binder
-                allStarts[first].binder += binder
+                allStarts[first].add(allocation)
                 if let fixed { fixedStarts[first][fixed] += item.quantity }
                 // Newly acquired recount lots are also members via their original list.
                 if let ownRecount = numbers[origin], first <= ownRecount,
                    recounts[ownRecount].location == nil || recounts[ownRecount].location == fixed {
                     totals[origin, default: 0] -= item.quantity
-                    binderTotals[origin, default: 0] -= binder
+                    locationTotals[origin, default: Counts()].add(allocation, sign: -1)
                 }
             }
         }
@@ -224,26 +246,24 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
         // its first eligible count onward. Two running totals cover all such lists.
         var all = Counts(), fixed = Counts()
         for (index, recount) in recounts.enumerated() {
-            all.topLoaders += allStarts[index].topLoaders
-            all.binder += allStarts[index].binder
-            fixed.topLoaders += fixedStarts[index].topLoaders
-            fixed.binder += fixedStarts[index].binder
+            all.add(allStarts[index])
+            fixed.add(fixedStarts[index])
             if let location = recount.location {
                 totals[recount.id, default: 0] += fixed[location]
-                if location == .binder { binderTotals[recount.id, default: 0] += fixed.binder }
+                locationTotals[recount.id, default: Counts()][location] += fixed[location]
             } else {
                 totals[recount.id, default: 0] += all.total
-                binderTotals[recount.id, default: 0] += all.binder
+                locationTotals[recount.id, default: Counts()].add(all)
             }
         }
         for (sourceID, membership) in moved {
             let alreadyInOriginalList = membership.byOrigin[sourceID] ?? Counts()
             totals[sourceID, default: 0] += membership.counts.total - alreadyInOriginalList.total
-            binderTotals[sourceID, default: 0] += membership.counts.binder - alreadyInOriginalList.binder
+            locationTotals[sourceID, default: Counts()].add(membership.counts)
+            locationTotals[sourceID, default: Counts()].add(alreadyInOriginalList, sign: -1)
         }
         for (id, quantity) in totals { options[id]?.quantity = quantity }
-        self.binderTotals = binderTotals
-        self.unlocatedWebsiteCopies = unlocatedWebsiteCopies
+        self.locationTotals = locationTotals
         lots = memberships
         lotPositions = Dictionary(uniqueKeysWithValues: memberships.indices.map { (memberships[$0].item.id, $0) })
         sourcesByID = options
@@ -291,8 +311,10 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
                                                  items: [UUID: ShowInventoryItem], origins: [UUID: SourceID]) -> [SourceID: MovedMembership] {
         guard !ids.isEmpty else { return [:] }
         let events = book.costMutations.enumerated().compactMap { position, mutation -> LocationEvent? in
-            let changes = mutation.changes.filter { ids.contains($0.after.id) &&
-                ($0.changesQuantity(in: .binder) || $0.changesQuantity(in: .topLoaders)) }
+            let changes = mutation.changes.filter { change in
+                ids.contains(change.after.id) && (change.after.quantity != change.before?.quantity ||
+                    change.after.allocatedLocations.contains { change.changesQuantity(in: $0) })
+            }
             return changes.isEmpty ? nil : LocationEvent(position: position, kind: mutation.kind,
                 operationID: mutation.operationID, changes: changes)
         }
@@ -345,7 +367,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
             for change in event.changes {
                 let id = change.after.id
                 guard var counts = members[id] else { continue }
-                for location in ShowInventoryLocation.allCases {
+                for location in change.before?.allocatedLocations ?? [] {
                     let decrease = max(0, (change.before?.quantity(in: location) ?? 0) - change.after.quantity(in: location))
                     let taken = min(decrease, counts[location])
                     if taken > 0 {
@@ -353,9 +375,10 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
                         counts[location] -= taken
                     }
                 }
-                if event.kind == .move, let moved = removed[id] {
-                    counts.binder += moved.topLoaders
-                    counts.topLoaders += moved.binder
+                if event.kind == .move, let moved = removed[id], let destination = change.after.allocatedLocations.first(where: {
+                    change.after.quantity(in: $0) > (change.before?.quantity(in: $0) ?? 0)
+                }) {
+                    counts[destination] += moved.total
                 }
                 members[id] = counts.total > 0 ? counts : nil
             }
@@ -364,14 +387,13 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
                 if !removed.isEmpty { sold[event.operationID] = removed }
             case .undo:
                 for (id, restored) in sold.removeValue(forKey: event.operationID) ?? [:] {
-                    members[id, default: Counts()].topLoaders += restored.topLoaders
-                    members[id, default: Counts()].binder += restored.binder
+                    members[id, default: Counts()].add(restored)
                 }
             case .reconciliation:
                 for change in event.changes where change.before == nil {
                     let id = change.after.id
                     guard let parent = items[id]?.adoptedFromInventoryID, var origin = removed[parent] else { continue }
-                    for location in ShowInventoryLocation.allCases {
+                    for location in change.after.allocatedLocations {
                         let inherited = min(origin[location], change.after.quantity(in: location))
                         if inherited > 0 {
                             members[id, default: Counts()][location] += inherited
@@ -395,9 +417,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
     func sources(in location: ShowInventoryLocation) -> [ShowInventorySource] {
         sources.compactMap { source in
             var scoped = source
-            let binder = binderTotals[source.id, default: 0]
-            let uncertain = source.id == legacyWebsite ? unlocatedWebsiteCopies : 0
-            scoped.quantity = location == .binder ? binder : source.quantity - binder - uncertain
+            scoped.quantity = locationTotals[source.id]?[location] ?? 0
             return scoped.quantity > 0 ? scoped : nil
         }
     }
@@ -417,9 +437,26 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
             guard count < item.quantity else { return item }
             item.remainingCostCents = try? ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
                 quantity: item.quantity, consumedQuantity: count)
-            item.quantity = count
-            let binder = location == .topLoaders ? 0 : quantity(in: lot, source: source, location: .binder)
-            item.setBinderQuantity(min(binder, count))
+            if let location {
+                item.restrict(to: location, quantity: count)
+            } else {
+                let locations = lot.item.allocatedLocations.sorted {
+                    if $0 == .legacyDefault || $1 == .legacyDefault { return $0 == .legacyDefault && $1 != .legacyDefault }
+                    return $0.rawValue < $1.rawValue
+                }
+                var allocation = Dictionary(uniqueKeysWithValues: locations.map {
+                    ($0, quantity(in: lot, source: source, location: $0))
+                })
+                // A partial historical website overlap may predate physical placement.
+                // Fill the global projection only within occupied locations and available copies.
+                var remaining = count - allocation.values.reduce(0, +)
+                for scope in locations where remaining > 0 {
+                    let extra = min(remaining, lot.item.quantity(in: scope) - allocation[scope, default: 0])
+                    allocation[scope, default: 0] += extra
+                    remaining -= extra
+                }
+                item.setAllocation(allocation)
+            }
             return item
         }
         selectedInventory = (source, location, items)
@@ -433,7 +470,7 @@ struct ShowInventorySource: Identifiable, Equatable, Sendable {
             guard let location else { return lot.websiteQuantity }
             // A legacy website checkpoint may cover part of a subsequently split lot.
             // Include only copies that can be placed in this physical inventory.
-            return max(0, lot.websiteQuantity - lot.item.quantity(in: location.other))
+            return max(0, lot.websiteQuantity - (lot.item.quantity - available))
         }
         guard let index = recountNumbers[source] else { return 0 }
         if let scanLocation = recountLocations[index] {
@@ -615,32 +652,15 @@ extension ShowBudgetStore {
     var scanSources: [ShowInventoryScanSource] {
         guard isLoaded else { return [] }
         var sources: [UUID: ShowInventoryScanSource] = [:]
-        // A website seed can be appended to the financial baseline after an
-        // earlier physical count. Include it only from its acquisition date.
-        let lots = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
-        let baseline = book.costLedgerBaseline.compactMap { state -> (Date, Int)? in
-            lots[state.id].map { ($0.acquiredAt, state.quantity) }
-        }.sorted { $0.0 < $1.0 }
-        var baselineTotals = [0]
-        for state in book.costLedgerBaseline { baselineTotals.append((baselineTotals.last ?? 0) + state.quantity) }
-        var baselineIndex = 0
-        var datedBaselineTotal = 0
-        var quantityChange = 0
-        for mutation in book.costMutations {
-            while baselineIndex < baseline.count && baseline[baselineIndex].0 <= mutation.recordedAt {
-                datedBaselineTotal += baseline[baselineIndex].1
-                baselineIndex += 1
-            }
-            for change in mutation.changes { quantityChange += change.after.quantity - (change.before?.quantity ?? 0) }
-            guard mutation.kind == .rescan else { continue }
+        let recovered = historicalRecountQuantities()
+        for mutation in book.costMutations where mutation.kind == .rescan {
             let snapshot = mutation.scanSource
             let id = snapshot?.listID ?? mutation.operationID
-            let baselineQuantity = mutation.baselineCountAtRescan.map { baselineTotals[$0] } ?? datedBaselineTotal
             let report = book.rescanTagReport(in: mutation.location).flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
             let quantity = snapshot?.rows.reduce(0) { $0 + $1.quantity }
                 ?? report?.rows.reduce(0) { $0 + $1.stockQuantity }
                 ?? mutation.finishedScan?.tags.totalCopies
-                ?? baselineQuantity + quantityChange
+                ?? recovered[id, default: 0]
             sources[id] = ShowInventoryScanSource(id: id, name: snapshot?.name ?? "Show inventory rescan",
                 game: snapshot?.game, recordedAt: mutation.recordedAt,
                 quantity: quantity, isRecoveredCount: snapshot == nil, location: mutation.location)
@@ -657,6 +677,54 @@ extension ShowBudgetStore {
         return sources.values.sorted {
             $0.recordedAt == $1.recordedAt ? $0.id.uuidString < $1.id.uuidString : $0.recordedAt > $1.recordedAt
         }
+    }
+
+    /// Early recounts recorded just a journal position. Reconstruct their counts at that point,
+    /// including only the baseline lots that existed then and copies in the counted location.
+    private func historicalRecountQuantities() -> [UUID: Int] {
+        let missing = book.costMutations.filter {
+            $0.kind == .rescan && $0.scanSource == nil && $0.finishedScan == nil &&
+                book.rescanTagReport(in: $0.location)?.rescanID != $0.operationID
+        }
+        guard !missing.isEmpty else { return [:] }
+        var totals: [UUID: Int] = [:]
+        typealias Cutoff = (scan: ShowCostLedgerMutation, limit: Int)
+        func countBaseline(_ states: [ShowCostStockState], at cutoffs: [Cutoff]) {
+            var counts = SourceLocationCounts()
+            var position = 0
+            for (scan, limit) in cutoffs {
+                while position < limit {
+                    counts.add(states[position])
+                    position += 1
+                }
+                totals[scan.operationID] = counts.quantity(in: scan.physicalLocation)
+            }
+        }
+        let baseline = book.costLedgerBaseline
+        let byIndex: [Cutoff] = missing.compactMap { scan in scan.baselineCountAtRescan.map { (scan, $0) } }
+        countBaseline(baseline, at: byIndex.sorted { $0.limit < $1.limit })
+        let byDate = missing.filter { $0.baselineCountAtRescan == nil }.sorted { $0.recordedAt < $1.recordedAt }
+        if !byDate.isEmpty {
+            let dates = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.acquiredAt) })
+            let dated = baseline.compactMap { state in dates[state.id].map { (state, $0) } }.sorted { $0.1 < $1.1 }
+            var position = 0
+            let cutoffs: [Cutoff] = byDate.map { scan in
+                while position < dated.count, dated[position].1 <= scan.recordedAt { position += 1 }
+                return (scan, position)
+            }
+            countBaseline(dated.map { $0.0 }, at: cutoffs)
+        }
+        var changes = SourceLocationCounts()
+        for mutation in book.costMutations {
+            for change in mutation.changes {
+                if let before = change.before { changes.add(before, sign: -1) }
+                changes.add(change.after)
+            }
+            if mutation.kind == .rescan, totals[mutation.operationID] != nil {
+                totals[mutation.operationID, default: 0] += changes.quantity(in: mutation.physicalLocation)
+            }
+        }
+        return totals
     }
 
     func scanSourceRows(for listID: UUID) -> [ShowIncomingCard] {

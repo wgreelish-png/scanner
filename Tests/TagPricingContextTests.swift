@@ -77,7 +77,7 @@ import SwiftData
         context.autosaveEnabled = false
         let date = Date(timeIntervalSince1970: 1_800_000_000)
         func save(_ id: Int, _ location: ShowInventoryLocation?, _ price: Decimal) throws -> CardList {
-            let snapshot = CardShowInventorySnapshot(location: .init(id: id, name: location?.websiteName ?? "Card Show"),
+            let snapshot = CardShowInventorySnapshot(location: .init(id: id, name: location?.fixtureWebsiteName ?? "Card Show"),
                 rows: [.init(inventoryID: 1, card: card(market: price, sku: "77"), quantity: 1),
                        .init(inventoryID: 2, card: card(market: price + 1, sku: "78"), quantity: 1)],
                 fetchedAt: date)
@@ -121,7 +121,7 @@ import SwiftData
         XCTAssertEqual(InventoryLabelBatch.draft(for: local, mode: .all,
             marketQuotes: binderQuotes, store: tags).marketValue, 10.49)
         XCTAssertNil(SavedListLabelSource.forList(binderList, store: budget()))
-        let duplicate = CardShowInventorySnapshot(location: .init(id: 11, name: ShowInventoryLocation.binder.websiteName),
+        let duplicate = CardShowInventorySnapshot(location: .init(id: 11, name: ShowInventoryLocation.binder.fixtureWebsiteName),
             rows: [.init(inventoryID: 1, card: card(market: 21, sku: "77"), quantity: 1),
                    .init(inventoryID: 2, card: card(market: 22, sku: "77"), quantity: 1)], fetchedAt: date)
         let changedList = try CardShowInventoryService.apply(duplicate, context: context, websiteLocation: .binder)
@@ -141,7 +141,7 @@ import SwiftData
         stock.sourceInventoryID = 2
         stock.recountedSKU = "80"
         let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let location = CardShowInventoryLocation(id: 9, name: ShowInventoryLocation.binder.websiteName)
+        let location = CardShowInventoryLocation(id: 9, name: ShowInventoryLocation.binder.fixtureWebsiteName)
         let other = CardShowInventoryRow(inventoryID: 1, card: card(market: 18, sku: "77"), quantity: 1)
         let exact = CardShowInventoryRow(inventoryID: 2, card: card(market: 24, sku: "00080"), quantity: 1)
         let mirror = try CardShowInventoryService.apply(.init(location: location, rows: [other, exact], fetchedAt: date),

@@ -80,16 +80,18 @@ import XCTest
         let clock = TagApprovalTestClock(), storage = TagApprovalTestStorage(), approvals = store(storage, clock: clock)
         var bytes: Data?
         let stock = ShowBudgetStore(read: { _ in bytes }, write: { data, _ in bytes = data }, now: { clock.date })
-        try stock.addOwnedInventory(listID: UUID(), listName: "Owned", rows: [.init(card: item().card, quantity: 3)])
+        let third = ShowInventoryLocation.website(736)
+        try stock.addOwnedInventory(listID: UUID(), listName: "Owned", rows: [.init(card: item().card, quantity: 4)])
         let id = try XCTUnwrap(stock.inventory.first?.id)
         try stock.moveInventory(itemID: id, quantity: 1, from: .topLoaders, to: .binder)
+        try stock.moveInventory(itemID: id, quantity: 1, from: .topLoaders, to: third)
         try approvals.approve([request(id)])
         let revision = try XCTUnwrap(approvals.record(for: id)?.priceRevisionID)
-        func coverage(_ place: ShowInventoryLocation?) -> OrdinaryLabelCoverage? {
+        @MainActor func coverage(_ place: ShowInventoryLocation?) -> OrdinaryLabelCoverage? {
             let count = stock.availableInventoryQuantity(forLotID: id, source: nil, location: place)
             return approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: count], location: place)[id]
         }
-        func printOne(_ place: ShowInventoryLocation) throws {
+        @MainActor func printOne(_ place: ShowInventoryLocation) throws {
             let cap = stock.availableInventoryQuantity(forLotID: id, source: nil, location: place)
             let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
                 scopedQuantities: [id: cap], mode: .unprinted, location: place)[id])
@@ -102,36 +104,42 @@ import XCTest
             approvals.reload()
         }
         let combinedBasis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
-            scopedQuantities: [id: 3], mode: .custom)[id])
+            scopedQuantities: [id: 4], mode: .custom)[id])
         var unlocated = try XCTUnwrap(labels(for: id, copies: 1, pricingRevisionID: revision, ordinaryPrint: combinedBasis).first)
         unlocated.state = .completed
-        for place in ShowInventoryLocation.allCases {
+        for place in [.topLoaders, .binder, third] {
             let local = stock.availableInventoryQuantity(forLotID: id, source: nil, location: place)
             XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: local],
                 queueEntries: [unlocated], location: place)[id], .init())
         }
-        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 3],
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 4],
             queueEntries: [unlocated])[id], .init(printed: 1, currentPrice: 1))
 
         try printOne(.binder)
         XCTAssertEqual(coverage(.binder), .init(printed: 1, currentPrice: 1))
         XCTAssertEqual(coverage(.topLoaders), .init())
+        XCTAssertEqual(coverage(third), .init())
         XCTAssertEqual(coverage(nil), .init(printed: 1, currentPrice: 1))
         XCTAssertNil(approvals.record(for: id)?.lastPrintedTag)
 
+        try printOne(third)
+        XCTAssertEqual(coverage(third), .init(printed: 1, currentPrice: 1))
+        XCTAssertEqual(coverage(.topLoaders), .init())
+        XCTAssertEqual(coverage(nil), .init(printed: 2, currentPrice: 2))
         try printOne(.topLoaders)
         XCTAssertEqual(coverage(.topLoaders), .init(printed: 1, currentPrice: 1))
-        XCTAssertEqual(coverage(nil), .init(printed: 2, currentPrice: 2))
+        XCTAssertEqual(coverage(nil), .init(printed: 3, currentPrice: 3))
         let show = try stock.create(name: "Show", startingCents: 0)
         clock.date.addTimeInterval(1)
         _ = try stock.recordTransaction(.init(kind: .sale, outgoing: [.init(inventoryID: id, quantity: 1)],
             saleReceivedCents: 1_000, location: .topLoaders), showID: show)
         XCTAssertEqual(coverage(.binder), .init(printed: 1, currentPrice: 1))
         XCTAssertEqual(coverage(.topLoaders), .init())
-        XCTAssertEqual(coverage(nil), .init(printed: 1, currentPrice: 1))
+        XCTAssertEqual(coverage(nil), .init(printed: 2, currentPrice: 2))
         try stock.moveInventory(itemID: id, quantity: 1, from: .binder, to: .topLoaders)
         XCTAssertEqual(coverage(.topLoaders), .init())
-        XCTAssertEqual(coverage(nil), .init())
+        XCTAssertEqual(coverage(third), .init(printed: 1, currentPrice: 1))
+        XCTAssertEqual(coverage(nil), .init(printed: 1, currentPrice: 1))
     }
 
     func testPricingBinderSeparatelyPreservesKnownOlderStickersInTopLoaders() throws {

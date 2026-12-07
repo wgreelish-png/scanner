@@ -34,9 +34,10 @@ struct ShowInventoryCSVExport: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case unavailableWebsiteBaseline, unresolvedStock, emptyExport
+        case unavailableDestination, unavailableWebsiteBaseline, unresolvedStock, emptyExport
         var errorDescription: String? {
             switch self {
+            case .unavailableDestination: return "Choose an included TCGTracking inventory before exporting."
             case .unavailableWebsiteBaseline: return "Refresh Website Counts to compare with the selected TCGTracking location."
             case .unresolvedStock: return "Review the inventory rows with SKU or quantity issues before exporting."
             case .emptyExport: return "There are no copies to export in this mode."
@@ -45,6 +46,7 @@ struct ShowInventoryCSVExport: Sendable {
     }
 
     let location: ShowInventoryLocation
+    let destination: CardShowInventoryLocation?
     let hasWebsiteBaseline: Bool
     let availableQuantity: Int
     let issues: [LeftoverStockIssue]
@@ -52,11 +54,13 @@ struct ShowInventoryCSVExport: Sendable {
     private let additions: [Row]
     private let addedQuantity: Int
 
-    init(inventory: [ShowInventoryItem], location: ShowInventoryLocation, website: ShowInventoryExportWebsiteSnapshot?,
-         resolvedSKUs: [UUID: String] = [:]) {
+    init(inventory: [ShowInventoryItem], location: ShowInventoryLocation, destination: CardShowInventoryLocation?,
+         website: ShowInventoryExportWebsiteSnapshot?, resolvedSKUs: [UUID: String] = [:]) {
         self.location = location
+        let destination = destination.flatMap { Self.isVerifiedDestination($0, for: location) ? $0 : nil }
+        self.destination = destination
         let source = website.flatMap { snapshot in
-            snapshot.location.id > 0 && CardShowInventoryDecoder.isLocationName(snapshot.location.name, for: location)
+            snapshot.location.id == destination?.id
                 ? Self.validWebsiteRows(snapshot.seeds) : nil
         }
         hasWebsiteBaseline = source != nil
@@ -110,13 +114,19 @@ struct ShowInventoryCSVExport: Sendable {
     }
 
     func csv(for mode: Mode) throws -> String {
+        guard let destination else { throw Failure.unavailableDestination }
         guard mode != .additionsOnly || hasWebsiteBaseline else { throw Failure.unavailableWebsiteBaseline }
         guard issues.isEmpty else { throw Failure.unresolvedStock }
         let selected = rows(for: mode)
         guard !selected.isEmpty else { throw Failure.emptyExport }
         return LeftoverStockReconciliation.websiteStockCSV(
             rows: selected.map { (skuID: $0.skuID, card: $0.card, quantity: $0.quantity) },
-            location: location.websiteName)
+            location: destination.name)
+    }
+
+    static func isVerifiedDestination(_ destination: CardShowInventoryLocation, for scope: ShowInventoryLocation) -> Bool {
+        destination.id > 0 && (scope.websiteID.map { $0 == destination.id } ?? true)
+            && CardShowInventoryDecoder.isValidLocationName(destination.name)
     }
 
     /// Other scanner catalogs store a numeric variant ID in the same field.
@@ -153,32 +163,34 @@ struct ShowInventoryExportWebsiteSnapshot: Sendable {
     let location: CardShowInventoryLocation
     let seeds: [ShowInventorySeed]
     let fetchedAt: Date
+    var activeLocations: [CardShowInventoryLocation]? = nil
 
-    static func saved(in book: ShowBudgetBook, for scope: ShowInventoryLocation) -> Self? {
-        guard let id = book.inventorySourceLocationID(in: scope),
+    static func saved(in book: ShowBudgetBook, for scope: ShowInventoryLocation, destination: CardShowInventoryLocation) -> Self? {
+        guard ShowInventoryCSVExport.isVerifiedDestination(destination, for: scope),
+              book.inventorySourceLocationID(in: scope) == destination.id,
               let seeds = book.websiteSourceRows(in: scope),
-              let event = book.inventoryReconciliations.last(where: { $0.scope == scope && $0.sourceLocationID == id }) else { return nil }
-        return Self(location: .init(id: id, name: scope.websiteName), seeds: seeds, fetchedAt: event.recordedAt)
+              let event = book.inventoryReconciliations.last(where: { $0.scope == scope && $0.sourceLocationID == destination.id }) else { return nil }
+        return Self(location: destination, seeds: seeds, fetchedAt: event.recordedAt)
     }
 
-    @MainActor static func fetch(using provider: any CardShowInventoryProviding, in scope: ShowInventoryLocation,
-                                 expectedLocationID: Int?) async throws -> Self {
+    @MainActor static func fetch(using provider: any CardShowInventoryProviding, locationID: Int) async throws -> Self {
         try Task.checkCancellation()
-        let response = try await provider.fetch(in: scope, expectedLocationID: expectedLocationID)
+        guard locationID > 0 else { throw CardShowInventoryFailure.locationNotFound }
+        let response = try await provider.fetch(locationID: locationID)
         try Task.checkCancellation()
-        if let expectedLocationID, response.location.id != expectedLocationID { throw CardShowInventoryFailure.locationChanged }
-        let result = try await validated(response, scope: scope)
+        guard response.location.id == locationID else { throw CardShowInventoryFailure.locationChanged }
+        let result = try await validated(response)
         try Task.checkCancellation()
         return result
     }
 
-    private static func validated(_ response: CardShowInventorySnapshot, scope: ShowInventoryLocation) async throws -> Self {
-        guard response.location.id > 0, CardShowInventoryDecoder.isLocationName(response.location.name, for: scope),
+    private static func validated(_ response: CardShowInventorySnapshot) async throws -> Self {
+        guard response.location.id > 0, CardShowInventoryDecoder.isValidLocationName(response.location.name),
               response.fetchedAt.timeIntervalSince1970.isFinite,
               response.rows.count <= LeftoverStockReconciliation.maximumSourceRows
         else { throw CardShowInventoryFailure.invalidResponse }
         let seeds = response.rows.map { ShowInventorySeed(sourceInventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity) }
         guard ShowInventoryCSVExport.validWebsiteRows(seeds) != nil else { throw CardShowInventoryFailure.invalidResponse }
-        return Self(location: response.location, seeds: seeds, fetchedAt: response.fetchedAt)
+        return Self(location: response.location, seeds: seeds, fetchedAt: response.fetchedAt, activeLocations: response.activeLocations)
     }
 }

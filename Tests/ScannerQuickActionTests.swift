@@ -92,6 +92,44 @@ import SwiftData
         XCTAssertEqual(defaults.string(forKey: ScannerViewModel.scanInventoryLocationDefaultsKey), ShowInventoryLocation.topLoaders.rawValue)
     }
 
+    func testArbitraryScannerDestinationPersistsAndStampsItsOwnSavedRows() async throws {
+        let suite = "ScanWebsiteLocation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: StockCountPricing(),
+                                     inventoryLocationDefaults: defaults)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        let display = ShowInventoryLocation.website(601)
+        model.setScanInventoryLocation(display)
+        try await confirm(card(501), model: model, list: list, context: context)
+        model.setScanInventoryLocation(.binder)
+        try await confirm(card(502), model: model, list: list, context: context)
+        model.setScanInventoryLocation(display)
+
+        let reopened = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: StockCountPricing(),
+                                        inventoryLocationDefaults: defaults)
+        XCTAssertEqual(reopened.scanInventoryLocation, display)
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [display, .binder])
+        XCTAssertEqual(list.orderedCards.first?.inventoryLocationRaw, display.rawValue)
+
+        model.stop()
+        reopened.updateAvailableInventoryLocations([.binder])
+        XCTAssertNil(reopened.scanInventoryLocation, "Removing a saved preference cannot silently select another destination")
+        reopened.updateAvailableInventoryLocations([])
+        reopened.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { reopened.stop() }
+        try await confirm(card(503), model: reopened, list: list, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [display, .binder, nil])
+
+        reopened.stop()
+        reopened.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: display)
+        try await confirm(card(504), model: reopened, list: list, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [display, .binder, nil, display])
+    }
+
     func testV4MigrationLeavesLegacyRowsUnassignedAndPreservesMixedDestinationsAcrossReopenAndCopy() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -553,7 +553,7 @@ struct ListDeletionConfirmationView: View {
             }
             .confirmationDialog("View Inventory", isPresented: $choosingWorkingInventory) {
                 let counts = availableQuantities(for: .list(list.id))
-                ForEach(ShowInventoryLocation.allCases.filter { counts[$0, default: 0] > 0 }) { location in
+                ForEach(ShowWebsiteLocations.shared.availableLocations.filter { counts[$0, default: 0] > 0 }) { location in
                     Button("\(location.title) · \(counts[location, default: 0].formatted())") {
                         reviewDestination = .workingInventory(location)
                     }.accessibilityIdentifier("list.viewInventory." + location.rawValue)
@@ -592,8 +592,8 @@ struct ListDeletionConfirmationView: View {
                         if let location = list.cardShowInventory?.websiteLocation {
                             CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
                         } else {
-                            List(ShowInventoryLocation.allCases) { location in
-                                NavigationLink(location.websiteName) {
+                            List(ShowWebsiteLocations.shared.availableLocations) { location in
+                                NavigationLink(location.title) {
                                     CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
                                 }
                             }.navigationTitle("Website locations")
@@ -624,8 +624,8 @@ struct ListDeletionConfirmationView: View {
                     Text("Saved on this iPhone · Updated " + link.refreshedAt.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if let location = list.cardShowInventory?.websiteLocation {
-                    Text("This snapshot mirrors \(location.websiteName). Use an editable copy to change cards locally.")
+                if let link = list.cardShowInventory, link.websiteLocation != nil {
+                    Text("This snapshot mirrors \(link.locationName). Use an editable copy to change cards locally.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("This is a saved snapshot from the former combined Card Show location.")
@@ -670,7 +670,7 @@ struct ListDeletionConfirmationView: View {
             }.accessibilityIdentifier("list.printPriceTags")
         case .inventory(let source):
             let counts = availableQuantities(for: source)
-            let locations = ShowInventoryLocation.allCases.filter { counts[$0, default: 0] > 0 }
+            let locations = ShowWebsiteLocations.shared.availableLocations.filter { counts[$0, default: 0] > 0 }
             if locations.count > 1 {
                 Menu {
                     ForEach(locations) { location in
@@ -861,7 +861,7 @@ struct ListDeletionConfirmationView: View {
                    ownedInventoryPending.quantity > 0 {
                     Button {
                         searchFocused = false
-                        ownedInventoryLocation = lastOwnedInventoryLocation
+                        ownedInventoryLocation = ShowWebsiteLocations.shared.availableLocations.contains(lastOwnedInventoryLocation) ? lastOwnedInventoryLocation : ShowWebsiteLocations.shared.availableLocations.first ?? .legacyDefault
                         confirmingOwnedInventory = true
                     } label: {
                         Label("Add to Inventory", systemImage: "shippingbox")
@@ -919,7 +919,7 @@ struct ListDeletionConfirmationView: View {
     }
 
     private func availableQuantities(for source: ShowInventorySource.ID) -> [ShowInventoryLocation: Int] {
-        Dictionary(uniqueKeysWithValues: ShowInventoryLocation.allCases.compactMap { location in
+        Dictionary(uniqueKeysWithValues: ShowWebsiteLocations.shared.availableLocations.compactMap { location in
             transactionStore.availableInventorySources(in: location).first { $0.id == source }.map {
                 (location, $0.quantity)
             }
@@ -928,7 +928,7 @@ struct ListDeletionConfirmationView: View {
 
     private func openWorkingInventory() {
         let counts = availableQuantities(for: .list(list.id))
-        let locations = ShowInventoryLocation.allCases.filter { counts[$0, default: 0] > 0 }
+        let locations = ShowWebsiteLocations.shared.availableLocations.filter { counts[$0, default: 0] > 0 }
         if locations.count > 1 { choosingWorkingInventory = true }
         else { reviewDestination = .workingInventory(locations.first ?? lastOwnedInventoryLocation) }
     }
@@ -951,7 +951,7 @@ struct ListDeletionConfirmationView: View {
                     Section {
                         Picker(pending.assigned.isEmpty ? "Inventory location" : "Location for unassigned cards",
                             selection: $ownedInventoryLocation) {
-                            ForEach(ShowInventoryLocation.allCases) { location in Text(location.title).tag(location) }
+                            ForEach(ShowWebsiteLocations.shared.availableLocations) { location in Text(location.title).tag(location) }
                         }.pickerStyle(.inline)
                             .accessibilityIdentifier("list.ownedInventoryLocation")
                         if !pending.assigned.isEmpty {
@@ -961,7 +961,7 @@ struct ListDeletionConfirmationView: View {
                     }
                 }
                 Section {
-                    ForEach(ShowInventoryLocation.allCases.filter { destinations[$0, default: 0] > 0 }) { location in
+                    ForEach(destinations.keys.inDisplayOrder.filter { destinations[$0, default: 0] > 0 }) { location in
                         LabeledContent(location.title, value: destinations[location, default: 0].formatted())
                             .accessibilityIdentifier("list.addDestination." + location.rawValue)
                     }
@@ -972,10 +972,15 @@ struct ListDeletionConfirmationView: View {
                          ? "For cards you already own. Acquisition cost starts as unknown."
                          : "Cards keep their scan destinations. Acquisition cost starts as unknown.")
                 }
+                if !Set(destinations.keys).isSubset(of: Set(ShowWebsiteLocations.shared.availableLocations)) {
+                    Text("Enable the scanned destinations in Website Locations, or source this list from the inventory you want.")
+                        .font(.footnote)
+                }
                 Button("Add \(count.formatted()) \(count == 1 ? "Card" : "Cards") to Inventory") {
                     confirmingOwnedInventory = false
                     addOwnedInventory(to: ownedInventoryLocation)
                 }.disabled(count == 0 || !transactionStore.isLoaded || transactionStore.isSaving)
+                    .disabled(!Set(destinations.keys).isSubset(of: Set(ShowWebsiteLocations.shared.availableLocations)))
                     .accessibilityIdentifier("list.confirmAddOwnedInventory")
             }
             .navigationTitle("Add to Inventory").navigationBarTitleDisplayMode(.inline)
@@ -991,10 +996,13 @@ struct ListDeletionConfirmationView: View {
         DiagnosticLog.shared.activity(.action, screen: .listReview, action: .addToInventory,
             state: .init(cardCount: list.quantity))
         do {
+            guard Set(ownedInventoryPending.quantities(using: location).keys).isSubset(of: Set(ShowWebsiteLocations.shared.availableLocations)) else {
+                throw CardShowInventoryFailure.locationChanged
+            }
             let result = try ShowOwnedInventoryListService.add(list, context: context, store: transactionStore, location: location)
             DiagnosticLog.shared.activity(.outcome, screen: .listReview, action: .addSucceeded,
                 state: .init(cardCount: result.addedQuantity))
-            let locations = ShowInventoryLocation.allCases.filter { result.addedQuantitiesByLocation[$0, default: 0] > 0 }
+            let locations = result.addedQuantitiesByLocation.keys.inDisplayOrder
             if result.addedQuantity == 0 {
                 ownedInventoryMessage = "These cards are already in inventory."
             } else if locations.count > 1 {

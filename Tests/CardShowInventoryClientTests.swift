@@ -42,21 +42,18 @@ import XCTest
     }
 
     func testScopedWebsiteLocationsRequestOnlyTheirExactInventoryOnEveryPage() async throws {
-        let scopes: [(ShowInventoryLocation, Int, String)] = [
-            (.binder, 51, "Card Show - Binder"), (.topLoaders, 52, "Card Show - Toploaders")
-        ]
-        let listed = scopes.map { _, id, name -> [String: Any] in
+        let destinations = [(51, "Display Case"), (52, "Display Case")]
+        let listed = destinations.map { id, name -> [String: Any] in
             ["location_id": id, "name": name, "is_active": 1]
         }
         let locationBody = try locations(extra: listed)
-        for (scope, id, name) in scopes {
-            XCTAssertEqual(scope.websiteName, name)
+        for (id, name) in destinations {
             let first = (1...500).map { row($0, locationID: id) }
             let last = [row(501, quantity: 2, locationID: id)]
             let loader = InventoryImportLoader([.init(locationBody), .init(try page(first, total: 501, pages: 2)),
                 .init(try page(last, number: 2, total: 501, pages: 2))])
             let provider: any CardShowInventoryProviding = client(loader)
-            let snapshot = try await provider.fetch(in: scope, expectedLocationID: nil)
+            let snapshot = try await provider.fetch(locationID: id)
             XCTAssertEqual(snapshot.location, .init(id: id, name: name))
             XCTAssertEqual(snapshot.rows.count, 501)
             XCTAssertEqual(snapshot.rows.last?.quantity, 2)
@@ -72,35 +69,64 @@ import XCTest
         XCTAssertEqual(oldSnapshot.location, .init(id: 42, name: "Card Show"))
     }
 
-    func testScopedWebsiteLocationsRefuseMissingDuplicatesAndChangedBindingBeforeStockRequests() async throws {
-        let binder = ["location_id": 51, "name": "Card Show - Binder", "is_active": 1] as [String: Any]
-        let topLoaders = ["location_id": 52, "name": "Card Show - Toploaders", "is_active": 1] as [String: Any]
-        let duplicate = ["location_id": 53, "name": "Card Show - Binder", "is_active": 1] as [String: Any]
-        let inactive = ["location_id": 54, "name": "Card Show - Binder", "is_active": 0] as [String: Any]
-        let nearMatches = ["Card Show - binder", "Card Show - Binder ", "Card Show - Binder Extras"]
-            .enumerated().map { ["location_id": 55 + $0.offset, "name": $0.element, "is_active": 1] as [String: Any] }
-        let cases: [([[String: Any]], Int?, CardShowInventoryFailure)] = [
-            ([topLoaders, inactive] + nearMatches, nil, .locationNotFound),
-            ([binder, duplicate], nil, .ambiguousLocation),
-            ([binder, duplicate], 51, .ambiguousLocation),
-            ([binder, topLoaders], 52, .locationChanged),
-            ([topLoaders], 51, .locationChanged)
-        ]
-        for (rows, expectedID, failure) in cases {
-            let loader = InventoryImportLoader([.init(try locations(extra: rows))])
-            await assertFailure(failure) { try await self.client(loader).fetch(in: .binder, expectedLocationID: expectedID) }
-            let requests = await loader.requests
-            XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL])
-        }
-    }
-
     func testScopedPaginationRejectsAnotherBinsRows() async throws {
         let binder = ["location_id": 51, "name": "Card Show - Binder", "is_active": 1] as [String: Any]
         let topLoaders = ["location_id": 52, "name": "Card Show - Toploaders", "is_active": 1] as [String: Any]
         let loader = InventoryImportLoader([.init(try locations(extra: [binder, topLoaders])),
             .init(try page((1...500).map { row($0, locationID: 51) }, total: 501, pages: 2)),
             .init(try page([row(501, locationID: 52)], number: 2, total: 501, pages: 2))])
-        await assertFailure(.invalidResponse) { try await self.client(loader).fetch(in: .binder, expectedLocationID: 51) }
+        await assertFailure(.invalidResponse) { try await self.client(loader).fetch(locationID: 51) }
+    }
+
+    func testDiscoveryReturnsAllActiveLocationIDsAndKeepsExactWebsiteNames() async throws {
+        let name = "  Trade Binder – Élite  "
+        let body = try locations(extra: [listedLocation(71, name), listedLocation(72, name),
+                                         listedLocation(73, "Archived Box", active: false)])
+        let loader = InventoryImportLoader([.init(body)])
+        let provider: any CardShowInventoryProviding = client(loader)
+        let result = try await provider.locations()
+        XCTAssertEqual(result, [.init(id: 42, name: "Card Show"), .init(id: 44, name: "Card Show Need To Price"),
+                                .init(id: 71, name: name), .init(id: 72, name: name)])
+        let requests = await loader.requests
+        XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL])
+        XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
+
+        let duplicate = InventoryImportLoader([.init(try locations(extra: [listedLocation(71, name),
+            listedLocation(71, "Other label", active: false)]))])
+        await assertFailure(.invalidResponse) { try await self.client(duplicate).locations() }
+    }
+
+    func testFetchByStableIDUsesRenamedLocationAcrossAllPagesEvenWhenAnotherNameMatches() async throws {
+        let previous = try locations(extra: [listedLocation(71, "Display Case")])
+        let renamed = "Event stock – Case 2"
+        let current = try locations(extra: [listedLocation(72, renamed), listedLocation(71, renamed),
+                                            listedLocation(73, "Display Case")])
+        let first = try page((1...500).map { row($0, locationID: 71) }, total: 501, pages: 2)
+        let last = try page([row(501, quantity: 2, locationID: 71)], number: 2, total: 501, pages: 2)
+        let loader = InventoryImportLoader([.init(previous), .init(current), .init(first), .init(last)])
+        let provider: any CardShowInventoryProviding = client(loader)
+        let discovered = try await provider.locations()
+        let selected = try XCTUnwrap(discovered.first { $0.name == "Display Case" })
+        let snapshot = try await provider.fetch(locationID: selected.id)
+        XCTAssertEqual(Set(snapshot.activeLocations?.filter { $0.name == renamed }.map(\.id) ?? []), Set([71, 72]))
+        XCTAssertEqual(snapshot.location, .init(id: 71, name: renamed))
+        XCTAssertEqual(snapshot.rows.map(\.inventoryID), Array(1...501))
+        XCTAssertEqual(snapshot.rows.last?.quantity, 2)
+        let requests = await loader.requests
+        XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL,
+            CardShowInventoryWebsiteClient.locationsURL, CardShowInventoryWebsiteClient.stockURL(locationID: 71, page: 1),
+            CardShowInventoryWebsiteClient.stockURL(locationID: 71, page: 2)])
+        XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
+    }
+
+    func testMissingOrInactiveLocationIDDoesNotRebindToAnotherLocationWithItsName() async throws {
+        let name = "Selected display case"
+        for rows in [[listedLocation(72, name)], [listedLocation(71, name, active: false), listedLocation(72, name)]] {
+            let loader = InventoryImportLoader([.init(try locations(extra: rows))])
+            await assertFailure(.locationChanged) { try await self.client(loader).fetch(locationID: 71) }
+            let requests = await loader.requests
+            XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL])
+        }
     }
 
     func testLiteralJSONNumericAndStringQuotesImportWithoutLosingDecimalPrecision() async throws {
@@ -223,6 +249,8 @@ import XCTest
         let loader = InventoryImportLoader([])
         let provider = CardShowInventoryWebsiteClient(cookies: { [] }, makeLoader: { _ in loader }, isActive: { true })
         await assertFailure(.signInRequired) { try await provider.fetch(expectedLocationID: nil) }
+        await assertFailure(.signInRequired) { try await provider.locations() }
+        await assertFailure(.signInRequired) { try await provider.fetch(locationID: 42) }
         let calls = await loader.requests; XCTAssertTrue(calls.isEmpty)
     }
 
@@ -239,6 +267,15 @@ import XCTest
         provider.cancel()
         await held.finish(try locations())
         do { _ = try await fetch.value; XCTFail("A retired request cannot publish a snapshot") }
+        catch { XCTAssertTrue(error is CancellationError) }
+
+        let discoveryLoader = HeldInventoryImportLoader()
+        let discoveryProvider = client(discoveryLoader)
+        let discovery = Task { try await discoveryProvider.locations() }
+        try await discoveryLoader.waitForRequest()
+        discoveryProvider.cancel()
+        await discoveryLoader.finish(try locations())
+        do { _ = try await discovery.value; XCTFail("A retired request cannot publish locations") }
         catch { XCTAssertTrue(error is CancellationError) }
     }
 
@@ -345,6 +382,9 @@ import XCTest
             [["location_id": id, "name": name, "is_active": 1],
              ["location_id": 44, "name": "Card Show Need To Price", "is_active": 1]] + extra])
     }
+    private func listedLocation(_ id: Int, _ name: String, active: Bool = true) -> [String: Any] {
+        ["location_id": id, "name": name, "is_active": active ? 1 : 0]
+    }
     private func row(_ id: Int, quantity: Int = 1, price: Any = "3.50", locationID: Int = 42) -> [String: Any] {
         ["inventory_id": id, "location_id": locationID, "quantity": quantity, "product_id": 12, "sku_id": 100,
          "product_name": "Synthetic inventory card", "set_name": "Synthetic set", "game_name": "Pokemon",
@@ -363,7 +403,7 @@ import XCTest
         }
         return Data(json.utf8)
     }
-    private func assertFailure(_ failure: CardShowInventoryFailure, operation: () async throws -> CardShowInventorySnapshot,
+    private func assertFailure<Value>(_ failure: CardShowInventoryFailure, operation: () async throws -> Value,
                                file: StaticString = #filePath, line: UInt = #line) async {
         do { _ = try await operation(); XCTFail("Expected \(failure)", file: file, line: line) }
         catch { XCTAssertEqual(error as? CardShowInventoryFailure, failure, file: file, line: line) }

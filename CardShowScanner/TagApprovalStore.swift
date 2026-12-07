@@ -735,13 +735,12 @@ extension TagApprovalStore {
         return changed
     }
 
-    private static func stockVersion(in stock: ShowBudgetStore, id: UUID, location: ShowInventoryLocation?) -> (index: Int, date: Date?) {
+    private static func stockVersion(in stock: ShowBudgetStore, id: UUID, location: ShowInventoryLocation?,
+                                     occupied: Set<ShowInventoryLocation>? = nil) -> (index: Int, date: Date?) {
         if let location { return stock.labelStockVersion(for: id, location: location) }
-        let top = stock.labelStockVersion(for: id, location: .topLoaders)
-        let binder = stock.labelStockVersion(for: id, location: .binder)
-        if stock.availableInventoryQuantity(forLotID: id, source: nil, location: .binder) == 0 { return top }
-        if stock.availableInventoryQuantity(forLotID: id, source: nil, location: .topLoaders) == 0 { return binder }
-        return top.index >= binder.index ? top : binder
+        let places = occupied ?? stock.inventory.first(where: { $0.id == id })?.allocatedLocations ?? []
+        return places.lazy.map { stock.labelStockVersion(for: id, location: $0) }
+            .max(by: { $0.index < $1.index }) ?? stock.labelStockVersion(for: id)
     }
 
     func ordinaryLabelCoverage(in stock: ShowBudgetStore, scopeID: ShowInventorySource.ID?,
@@ -753,7 +752,9 @@ extension TagApprovalStore {
             _ = Self.mergeOrdinary(queueEntries, into: &runs, at: now())
         }
         let byLot = Dictionary(grouping: runs, by: { $0.basis.inventoryID })
-        let places = location.map { [$0] } ?? ShowInventoryLocation.allCases
+        let places = location.map { Set([$0]) } ?? stock.inventory.reduce(into: Set<ShowInventoryLocation>()) { result, item in
+            if scopedQuantities[item.id] != nil { result.formUnion(item.allocatedLocations) }
+        }
         let scans = Dictionary(uniqueKeysWithValues: places.map { place in
             (place, Dictionary(uniqueKeysWithValues: stock.inventoryTagResults(in: place).map { ($0.row.inventoryID, $0.operationID) }))
         })
@@ -762,7 +763,8 @@ extension TagApprovalStore {
             let available = location.map { item.quantity(in: $0) } ?? item.quantity
             guard let cap = scopedQuantities[item.id], cap > 0, cap <= available else { continue }
             let record = record(for: item.id)
-            let combinedVersion = Self.stockVersion(in: stock, id: item.id, location: nil)
+            let occupied = item.allocatedLocations
+            let combinedVersion = Self.stockVersion(in: stock, id: item.id, location: nil, occupied: occupied)
             let sourceQuantity = stock.availableInventoryQuantity(forLotID: item.id, source: scopeID)
             let proofs = (byLot[item.id] ?? []).compactMap { run -> (run: OrdinaryLabelPrintRun, current: Bool)? in
                 let basis = run.basis
@@ -799,8 +801,9 @@ extension TagApprovalStore {
                     guard current else { continue }
                     if let place, let origin = basis.inventoryLocation, place != origin { continue }
                     result.printed = max(result.printed, min(cap, run.printed - outside))
-                    let scanLocation = basis.inventoryLocation ?? place ?? .legacyDefault
-                    if basis.targetsUnprinted, let id = basis.scanOperationID, scans[scanLocation]?[item.id] == id {
+                    let scanLocation = basis.inventoryLocation ?? place ?? (occupied.count == 1 ? occupied.first : nil)
+                    if basis.targetsUnprinted, let id = basis.scanOperationID, let scanLocation,
+                       scans[scanLocation]?[item.id] == id {
                         let targeted = min(basis.scopedQuantity, basis.beyondScanOffset + run.completed.count)
                         result.printedBeyondScan = max(result.printedBeyondScan, min(cap, targeted - outside))
                     }
@@ -817,7 +820,7 @@ extension TagApprovalStore {
             if location == nil, proofs.contains(where: { $0.run.basis.inventoryLocation != nil }) {
                 let outside = max(0, sourceQuantity - cap)
                 var disjoint = OrdinaryLabelCoverage()
-                for place in ShowInventoryLocation.allCases {
+                for place in occupied {
                     let local = stock.availableInventoryQuantity(forLotID: item.id, source: scopeID, location: place)
                     guard local > 0 else { continue }
                     let proof = projected(place, cap: local)
@@ -839,12 +842,23 @@ extension TagApprovalStore {
                             queueEntries: [LabelQueueEntry] = [], location: ShowInventoryLocation? = nil) -> [UUID: OrdinaryLabelPrintBasis] {
         let coverage = ordinaryLabelCoverage(in: stock, scopeID: scopeID, scopedQuantities: scopedQuantities,
             queueEntries: queueEntries, location: location)
-        let scans = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults(in: location ?? .legacyDefault).map { ($0.row.inventoryID, $0.operationID) })
+        var scansByLocation: [ShowInventoryLocation: [UUID: UUID]] = [:]
         var bases: [UUID: OrdinaryLabelPrintBasis] = [:]
         for item in stock.inventory {
             guard let proof = coverage[item.id], let cap = scopedQuantities[item.id] else { continue }
-            let record = record(for: item.id), version = Self.stockVersion(in: stock, id: item.id, location: location)
-            let wholeVersion = Self.stockVersion(in: stock, id: item.id, location: nil)
+            let occupied = item.allocatedLocations
+            let record = record(for: item.id)
+            let wholeVersion = Self.stockVersion(in: stock, id: item.id, location: nil, occupied: occupied)
+            let version = location.map { stock.labelStockVersion(for: item.id, location: $0) } ?? wholeVersion
+            let scanOperation: UUID?
+            if let scanLocation = location ?? (occupied.count == 1 ? occupied.first : nil) {
+                if scansByLocation[scanLocation] == nil {
+                    scansByLocation[scanLocation] = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults(in: scanLocation).map {
+                        ($0.row.inventoryID, $0.operationID)
+                    })
+                }
+                scanOperation = scansByLocation[scanLocation]?[item.id]
+            } else { scanOperation = nil }
             let priorWhole = Self.legacyPrintedTag(record, stockChange: wholeVersion.date)
             bases[item.id] = .init(id: UUID(), inventoryID: item.id, preparedAt: now(), scopeID: scopeID, stockVersion: version.index,
                 stockQuantity: location.map { item.quantity(in: $0) } ?? item.quantity, scopedQuantity: cap,
@@ -852,8 +866,8 @@ extension TagApprovalStore {
                 approvalRevision: record?.priceRevisionID, printedFloor: proof.printed,
                 printedOffset: mode == .unprinted ? proof.printed : 0,
                 currentPriceOffset: mode == .unprinted || mode == .priceChanged ? proof.currentPrice : 0,
-                targetsUnprinted: mode == .unprinted, scanOperationID: scans[item.id],
-                beyondScanOffset: scans[item.id] == nil ? 0 : proof.printedBeyondScan, inventoryLocation: location,
+                targetsUnprinted: mode == .unprinted, scanOperationID: scanOperation,
+                beyondScanOffset: scanOperation == nil ? 0 : proof.printedBeyondScan, inventoryLocation: location,
                 priorWholeStockVersion: priorWhole != nil && location != nil ? wholeVersion.index : nil)
         }
         return bases

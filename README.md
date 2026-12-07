@@ -6,17 +6,18 @@ Settings → **TCGTracking sign-in** offers native username/password fields or *
 
 The website session is remembered in WebKit's persistent store. Settings and scanner options reopen the account connection screen. Its fixed, full-width Return button ends editing and closes the presenting cover in one action; scanner startup waits for dismissal. Returning preserves the current list and session; opening an account connection from scanner Options pauses capture until dismissal.
 
-## Top Loaders and Binder
+## Show inventory
 
-In the scan window, tap **Scan location** and choose **Top Loaders** or **Binder**. The scanner applies that choice to each new card until you change it. A saved list can contain both destinations. **Add to Inventory** and incoming purchases or trades use the destination saved on each row.
+Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 
-Open **Show → Inventory** and choose **Top Loaders** or **Binder**. Existing inventory starts in **Top Loaders**. Tap **Move Cards**, choose a card, then enter how many copies to transfer.
+Choose an inventory, then use one of these actions.
 
-In **Source**, the selected inventory determines which TCGTracking location the app imports. **Binder** uses **Card Show - Binder**. **Top Loaders** uses **Card Show - Toploaders**. You can refresh either location independently. **Export for TCGTracking** writes the selected location’s name into the CSV. Its **Additions Only** count compares that inventory against the same website location, even when the same SKU appears in both.
+- **Source from TCGTracking** reviews the quantities at that website location. Choose Merge or Replace before applying them.
+- **Source from List** lets you choose a saved list, review the copies still eligible to add, and add them to this inventory. After a clear, the same list can restore the copies that were cleared here.
+- **Add New Cards** offers manual entry or scanning. Choose **Scan Lists and Rescan → Clear and Rescan** to count an inventory again. You can pause a count and resume it before applying it.
+- **Clear Inventory** confirms the location and its full card count before removing all local copies there, across every game and source.
 
-Matching copies with a confirmed SKU show one quantity in the selected inventory. Filter by a source list to count only its copies. Expand a grouped row to see each lot’s source, purchase cost and last printed tag, or to choose which copies to move or sell.
-
-If a previous scan doubled your inventory, choose **Top Loaders → Source → Clear and Rescan**, scan the cards physically in your top loaders, then tap **Finish Rescan**. Repeat from **Binder** for the cards in your binder. You can leave and resume a count before finishing. Finishing replaces the selected inventory’s quantities, while **Scan More Cards** adds copies.
+A saved scan list can contain cards for multiple locations. Choose **Scan location** to set the destination for upcoming cards. The list’s **Add to Inventory** action respects the destinations saved on its rows. In an inventory, use **Move Cards** to transfer a specific quantity to another location, or filter by source to print tags for one list. **Export for TCGTracking** uses the website name for the selected inventory. **Additions Only** compares quantities against that same website location.
 
 ## Scan and confirm
 

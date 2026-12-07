@@ -322,6 +322,38 @@ import XCTest
         XCTAssertEqual(top.value as? String, "2 cards")
     }
 
+    func testScannerSelectsAndRemembersArbitraryWebsiteDestination() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["--uitest-scanner-recents", "--scanner-destination-fixture-id=" + UUID().uuidString,
+                               "--scanner-arbitrary-destination", "-scannerDetailsCollapsed", "YES",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
+        app.launch(); defer { app.terminate() }
+        let location = app.buttons["scanner.inventoryLocation"]
+        tapFixedControl(location, in: app)
+        for name in ["Cabinet", "Trading Table", "Display Wall"] {
+            XCTAssertTrue(menuItem(name, in: app).waitForExistence(timeout: 5))
+        }
+        tapMenuItem("Display Wall", in: app)
+        XCTAssertTrue(waitForValue("Display Wall", of: location))
+
+        app.terminate(); app.launch()
+        XCTAssertTrue(waitForValue("Display Wall", of: location))
+        tapFixedControl(app.buttons["scanner.pause"], in: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+        let selected = app.descendants(matching: .any)["scanReview.inventoryLocation"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        let labels = ([selected.label, selected.value as? String ?? ""] + selected.staticTexts.allElementsBoundByIndex.map(\.label))
+        XCTAssertTrue(labels.joined(separator: " ").contains("Display Wall"))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["scanReview.add.mock:compare:1"], in: app))
+        let total = app.staticTexts["scanner.totals"]
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label CONTAINS %@", "1 cards"), object: total)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+    }
+
     func testRecentCardsShowNewestFirstAndOpenTheExistingCardEditor() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture()

@@ -19,6 +19,7 @@ import UniformTypeIdentifiers
     @State private var confirmingMissing = false
     @State private var showingConnection = false
     @State private var exporting = false
+    @State private var exportingReplacement = false
     @State private var exportText = ""
     @State private var exportFilename = "Counted-stock"
     @State private var error: String?
@@ -41,7 +42,9 @@ import UniformTypeIdentifiers
     }
     private var websiteLocationName: String { model.session?.baseline.location.name ?? "Website location" }
     private var exportLocationName: String {
-        websiteLocationName.split { $0.isWhitespace || $0 == "-" }.joined(separator: "-")
+        let words = websiteLocationName.split { !$0.isLetter && !$0.isNumber }
+        let title = String(words.joined(separator: "-").prefix(80))
+        return title.isEmpty ? "Location-\(model.session?.baseline.location.id ?? 0)" : title
     }
 
     var body: some View {
@@ -60,18 +63,22 @@ import UniformTypeIdentifiers
                     if !comparison.issues.isEmpty { issuesSection(comparison) }
                     comparisonSection
                 }
-                instructionsSection
+                if let issue = model.replacementDestinationIssue {
+                    Section { Text(issue.localizedDescription).accessibilityIdentifier("leftoverStock.destinationIssue") }
+                } else { instructionsSection }
             } else {
                 Section {
                     Label("Count your leftover cards", systemImage: "checklist")
                         .font(.title3.bold())
                     Text("Choose the website location to count across all games. Compare the saved website stock with your physical count and export the final quantities for that location.")
-                    ForEach(ShowInventoryLocation.allCases) { location in
-                        Button {
-                            Task { await model.startNewCount(context: context, location: location) }
-                        } label: {
-                            Label("Start \(location.websiteName) Count", systemImage: "arrow.down.doc")
-                        }.disabled(model.isBusy).accessibilityIdentifier("leftoverStock.start." + location.rawValue)
+                    ForEach(model.availableLocations) { scope in
+                        if let destination = model.destination(for: scope) {
+                            Button {
+                                Task { await model.startNewCount(context: context, location: scope) }
+                            } label: {
+                                Label("Start \(model.choiceTitle(destination)) Count", systemImage: "arrow.down.doc")
+                            }.disabled(model.isBusy).accessibilityIdentifier("leftoverStock.start." + scope.rawValue)
+                        }
                     }
                 } footer: {
                     Text("This independent count does not change your local show inventory, acquisition costs or transactions. The website changes only when you import the CSV yourself.")
@@ -84,6 +91,10 @@ import UniformTypeIdentifiers
                 Section { Text(message).font(.footnote).accessibilityIdentifier("leftoverStock.message") }
             }
             Section {
+                NavigationLink {
+                    WebsiteLocationSettingsView(store: .shared)
+                } label: { Label("Choose Website Locations", systemImage: "mappin.and.ellipse") }
+                    .disabled(model.isBusy)
                 Button {
                     model.cancel(); showingConnection = true
                 } label: {
@@ -116,7 +127,8 @@ import UniformTypeIdentifiers
         .fullScreenCover(item: $scanRoute, onDismiss: scannerClosed) { route in
             NavigationStack {
                 ScannerView(session: route.draft?.session ?? route.session, list: route.draft?.list ?? route.list,
-                            draft: route.draft, purpose: .leftoverStock, leftoverStockWebsiteLocation: route.websiteLocation)
+                            draft: route.draft, purpose: .leftoverStock, leftoverStockWebsiteLocation: route.websiteLocation,
+                            leftoverStockInventoryScope: route.inventoryScope)
             }
         }
         .sheet(item: $editingCard, onDismiss: { model.refresh(context: context) }) { card in
@@ -140,16 +152,16 @@ import UniformTypeIdentifiers
         }
         .confirmationDialog("Start a new leftover count?", isPresented: $confirmingNew, titleVisibility: .visible,
                             presenting: model.session) { session in
-            ForEach(ShowInventoryLocation.allCases) { location in
-                Button("Start \(location.websiteName) Count") {
-                    Task { await model.startNewCount(context: context, location: location, replacing: session.id) }
-                }.accessibilityIdentifier("leftoverStock.restart." + location.rawValue)
+            ForEach(model.availableLocations) { scope in
+                if let destination = model.destination(for: scope), destination.id != session.baseline.location.id {
+                    Button("Start \(model.choiceTitle(destination)) Count") {
+                        Task { await model.startNewCount(context: context, location: scope, replacing: session.id) }
+                    }.accessibilityIdentifier("leftoverStock.restart." + scope.rawValue)
+                }
             }
-            if session.baseline.isLegacyLocation {
-                Button("Restart \(session.baseline.location.name) Count") {
-                    Task { await model.startNewCount(context: context, location: nil, replacing: session.id) }
-                }.accessibilityIdentifier("leftoverStock.restart.legacy")
-            }
+            Button("Restart \(session.baseline.location.name) Count") {
+                Task { await model.startNewCount(context: context, location: nil, replacing: session.id) }
+            }.accessibilityIdentifier("leftoverStock.restart.saved")
             Button("Cancel", role: .cancel) {}
         } message: { session in
             Text("A successful fetch closes the current \(session.baseline.location.name) count and starts a fresh one. Your counted lists stay saved. If loading fails, the current count stays open.")
@@ -175,6 +187,9 @@ import UniformTypeIdentifiers
         .onDisappear { model.cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.refresh(context: context) } else if phase == .background { model.cancel() }
+        }
+        .onChange(of: model.replacementDestinationIssue?.localizedDescription) { _, issue in
+            if issue != nil, exportingReplacement { exporting = false; exportText = "" }
         }
     }
 
@@ -311,10 +326,14 @@ import UniformTypeIdentifiers
     private var countActions: some View {
         VStack(spacing: 6) {
             if model.isComplete && model.comparison?.countedQuantity == 0 {
-                Label("\(websiteLocationName) should be empty", systemImage: "checkmark.circle.fill")
-                    .font(.headline).foregroundStyle(.green)
-                    .accessibilityIdentifier("leftoverStock.emptyComplete")
-                Text("Clear only that website location. No stock CSV import is needed.").font(.caption)
+                if model.replacementDestinationIssue == nil {
+                    Label("\(websiteLocationName) should be empty", systemImage: "checkmark.circle.fill")
+                        .font(.headline).foregroundStyle(.green)
+                        .accessibilityIdentifier("leftoverStock.emptyComplete")
+                    Text("Clear only that website location. No stock CSV import is needed.").font(.caption)
+                } else {
+                    Text("Verify the saved destination before clearing website stock.").font(.caption)
+                }
             } else if model.isComplete {
                 Button("Export Counted Stock CSV", systemImage: "square.and.arrow.up") { exportReplacement() }
                     .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
@@ -338,12 +357,14 @@ import UniformTypeIdentifiers
     private func exportReplacement() {
         do {
             exportText = try model.replacementCSV(context: context)
+            exportingReplacement = true
             exportFilename = exportLocationName + "-counted-stock"; exporting = true
         } catch { self.error = error.localizedDescription }
     }
     private func exportComparison() {
         do {
             exportText = try model.comparisonCSV(context: context)
+            exportingReplacement = false
             exportFilename = exportLocationName + "-stock-comparison"; exporting = true
         } catch { self.error = error.localizedDescription }
     }

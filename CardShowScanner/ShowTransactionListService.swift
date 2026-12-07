@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftData
 
 enum ShowTransactionListFailure: LocalizedError, Equatable {
@@ -152,6 +153,17 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
 /// Owned stock enters the local ledger without inventing a purchase, payment or
 /// acquisition cost. The source list remains available as its scan record.
 @MainActor enum ShowOwnedInventoryListService {
+    struct InventoryReview: Identifiable, Equatable {
+        let listID: UUID
+        let name: String
+        let location: ShowInventoryLocation
+        let newRows: [ShowIncomingCard]
+        let clearedRows: [ShowIncomingCard]
+        var rows: [ShowIncomingCard] { newRows + clearedRows }
+        var id: UUID { listID }
+        var quantity: Int { rows.reduce(0) { $0 + $1.quantity } }
+    }
+
     struct PendingPlacements {
         var assigned: [ShowInventoryLocation: Int] = [:]
         var unassigned = 0
@@ -181,9 +193,60 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
         store.inventoryListAdditions.filter { $0.listID == listID }
     }
 
+    /// Offer only physical copies the latest explicit Clear actually removed
+    /// from this location. The generated source row key is stable for retries
+    /// of that Clear and distinct for each later Clear of the same saved list.
+    static func clearedRows(in location: ShowInventoryLocation,
+                            store: ShowBudgetStore) -> [UUID: [ShowIncomingCard]] {
+        let imports = Set(store.inventoryReconciliations.lazy
+            .filter { $0.scope == nil || $0.scope == location }.map(\.id))
+        guard let clear = store.book.costMutations.last(where: { mutation in
+            (mutation.kind.resetsInventory && mutation.location == location) || imports.contains(mutation.operationID)
+        }), clear.kind == .clear else { return [:] }
+        let quantities = Dictionary(uniqueKeysWithValues: clear.changes.compactMap { change -> (UUID, Int)? in
+            guard let before = change.before else { return nil }
+            let removed = before.quantity(in: location) - change.after.quantity(in: location)
+            return removed > 0 ? (before.id, removed) : nil
+        })
+        let receipts = store.inventoryListAdditions
+        let used = Set(receipts.lazy.flatMap(\.rows).map(\.sourceRowID))
+        var result: [UUID: [ShowIncomingCard]] = [:]
+        for receipt in receipts {
+            for original in receipt.rows {
+                guard let quantity = quantities[original.inventoryID] else { continue }
+                let id = restoredRowID(clearID: clear.operationID, lotID: original.inventoryID)
+                guard !used.contains(id) else { continue }
+                result[receipt.listID, default: []].append(.init(id: id, card: original.card, quantity: quantity))
+            }
+        }
+        return result
+    }
+
+    private static func restoredRowID(clearID: UUID, lotID: UUID) -> UUID {
+        let key = "show-inventory-clear/" + clearID.uuidString + "/" + lotID.uuidString
+        let bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    static func review(_ list: CardList, to location: ShowInventoryLocation,
+                       store: ShowBudgetStore) throws -> InventoryReview {
+        let acquired = Set(additions(for: list.id, store: store).flatMap { $0.rows.map(\.sourceRowID) })
+        let newRows = try ShowTransactionListService.incomingCards(for: list).filter { !acquired.contains($0.id) }
+        let cleared = clearedRows(in: location, store: store)[list.id] ?? []
+        guard !newRows.isEmpty || !cleared.isEmpty else { throw ShowTransactionListFailure.alreadyInInventory }
+        return InventoryReview(listID: list.id, name: list.name, location: location, newRows: newRows, clearedRows: cleared)
+    }
+
     static func add(_ list: CardList, context: ModelContext,
                     store: ShowBudgetStore = .shared,
-                    location: ShowInventoryLocation = .legacyDefault) throws -> ShowOwnedInventoryAdditionSummary {
+                    location: ShowInventoryLocation = .legacyDefault,
+                    review: InventoryReview? = nil) throws -> ShowOwnedInventoryAdditionSummary {
+        if review != nil {
+            guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
+            store.reload()
+            guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+        }
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         let listID = list.id
         guard let saved = try context.fetch(FetchDescriptor<CardList>(predicate: #Predicate { $0.id == listID })).first,
@@ -192,13 +255,30 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
               saved.transactionOutcomeData == nil || saved.outcomeRecord?.kind == .nothingHappened else {
             throw ShowTransactionListFailure.alreadyRecorded
         }
-        let committedRows = Dictionary(uniqueKeysWithValues: additions(for: listID, store: store)
-            .flatMap(\.rows).map { ($0.sourceRowID, $0) })
-        let rows = try ShowTransactionListService.incomingCards(for: saved).map { row in
-            // A saved-list edit changes its own row. Replay the receipt for an
-            // acquired row so only new rows can add physical stock.
-            guard let committed = committedRows[row.id] else { return row }
-            return ShowIncomingCard(id: row.id, card: committed.card, quantity: committed.quantity)
+        let history = additions(for: listID, store: store)
+        let committedRows = Dictionary(uniqueKeysWithValues: history.flatMap(\.rows).map { ($0.sourceRowID, $0) })
+        let incoming = try ShowTransactionListService.incomingCards(for: saved)
+        let rows: [ShowIncomingCard]
+        if let review {
+            let pending = incoming.filter { committedRows[$0.id] == nil }
+            let cleared = clearedRows(in: location, store: store)[listID] ?? []
+            let committedHere = Set(history.filter { $0.location == location }.flatMap { $0.rows.map(\.sourceRowID) })
+            guard review.listID == listID, review.name == saved.name, review.location == location,
+                  pending == review.newRows.filter({ committedRows[$0.id] == nil }),
+                  cleared == review.clearedRows.filter({ committedRows[$0.id] == nil }),
+                  review.rows.allSatisfy({ row in
+                      guard let prior = committedRows[row.id] else { return true }
+                      return committedHere.contains(row.id) && prior.card == row.card && prior.quantity == row.quantity
+                  }) else { throw ShowTransactionListFailure.sourceChanged }
+            rows = review.rows.map { row in
+                ShowIncomingCard(id: row.id, card: row.card, quantity: row.quantity, inventoryLocation: location)
+            }
+        } else {
+            rows = incoming.map { row in
+                // Acquired rows retain their original receipt even if the saved list was edited.
+                guard let committed = committedRows[row.id] else { return row }
+                return ShowIncomingCard(id: row.id, card: committed.card, quantity: committed.quantity)
+            }
         }
         let result = try store.addOwnedInventory(listID: listID, listName: saved.name, rows: rows, location: location)
         DiagnosticLog.shared.record("show_inventory.list_added", ["quantity": String(result.addedQuantity),
@@ -211,38 +291,49 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
 /// rows. The working ledger applies that marker once, then acknowledges it.
 /// Acknowledgment failures can retry without replaying stock after local sales.
 @MainActor enum ShowInventoryBridge {
-    static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore = .shared) throws {
+    static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore = .shared,
+                                     websiteLocations: ShowWebsiteLocations = .shared) throws {
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         let lists = try CardShowInventoryService.importedLists(context: context)
+        websiteLocations.restoreBindings(store: store, mirrors: lists)
         let hasNamedMirrors = lists.contains { $0.cardShowInventory?.websiteLocation != nil }
         var firstFailure: Error?
         for list in lists {
-            do { try finishSavedImport(list, context: context, store: store, hasNamedMirrors: hasNamedMirrors) }
+            do { try finishSavedImport(list, context: context, store: store, hasNamedMirrors: hasNamedMirrors, websiteLocations: websiteLocations) }
             catch { if firstFailure == nil { firstFailure = error } }
         }
         if let firstFailure { throw firstFailure }
     }
 
     static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore = .shared,
-                                     websiteLocation: ShowInventoryLocation) throws {
+                                     websiteLocation: ShowInventoryLocation, websiteLocations: ShowWebsiteLocations = .shared) throws {
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         let lists = try CardShowInventoryService.importedLists(context: context)
+        websiteLocations.restoreBindings(store: store, mirrors: lists)
         if let list = lists.first(where: { $0.cardShowInventory?.websiteLocation == websiteLocation }) {
-            try finishSavedImport(list, context: context, store: store, hasNamedMirrors: true)
+            try finishSavedImport(list, context: context, store: store, hasNamedMirrors: true, websiteLocations: websiteLocations)
         } else if websiteLocation == .legacyDefault, lists.count == 1,
                   let original = lists.first, original.cardShowInventory?.version == 1 {
-            try finishSavedImport(original, context: context, store: store, hasNamedMirrors: false)
+            try finishSavedImport(original, context: context, store: store, hasNamedMirrors: false, websiteLocations: websiteLocations)
         }
     }
 
     private static func finishSavedImport(_ list: CardList, context: ModelContext, store: ShowBudgetStore,
-                                          hasNamedMirrors: Bool) throws {
+                                          hasNamedMirrors: Bool, websiteLocations: ShowWebsiteLocations) throws {
         guard let link = list.cardShowInventory else { throw ShowTransactionListFailure.sourceChanged }
+        if let scope = link.websiteLocation, websiteLocations.destination(for: scope)?.id != link.locationID {
+            guard link.pendingWorkingSync == true, let marker = link.inventorySnapshotID else { return }
+            store.reload()
+            guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+            guard store.inventoryReconciliations.contains(where: { $0.scope == scope && $0.snapshotID == marker }) else { return }
+        }
         if link.websiteLocation == nil {
             store.reload()
             guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
-            let hasNamedSource = ShowInventoryLocation.allCases.contains { store.inventorySourceLocationID(in: $0) != nil }
-            if hasNamedMirrors || hasNamedSource {
+            let hasNamedSource = store.inventoryReconciliations.contains { $0.scope != nil }
+            let mayUseLegacyStock = !websiteLocations.hasConfiguredWebsiteLocations ||
+                (websiteLocations.availableLocations.contains(.legacyDefault) && websiteLocations.destination(for: .legacyDefault) == nil)
+            if hasNamedMirrors || hasNamedSource || !mayUseLegacyStock {
                 // Only finish acknowledgment of an already committed combined download.
                 guard let marker = link.inventorySnapshotID, store.inventoryReconciliations.contains(where: {
                     $0.scope == nil && $0.snapshotID == marker

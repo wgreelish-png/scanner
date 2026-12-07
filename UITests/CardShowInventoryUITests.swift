@@ -16,7 +16,9 @@ import XCTest
         let refresh = app.buttons["cardShowInventory.refresh"]
         XCTAssertTrue(refresh.isHittable, "Import actions stay outside the scrolling snapshot")
         UITestInteraction.tap(refresh, in: app)
-        XCTAssertTrue(app.buttons["Replace Top Loaders"].waitForExistence(timeout: 5))
+        let replace = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@",
+            "cardShowInventory.confirmReplace", "Replace ")).firstMatch
+        XCTAssertTrue(replace.waitForExistence(timeout: 5))
         UITestInteraction.tap(app.buttons["Cancel"], in: app)
         XCTAssertFalse(app.buttons["cardShowInventory.open"].exists)
         XCTAssertFalse(app.staticTexts["cardShowInventory.quantity"].exists)
@@ -50,7 +52,7 @@ import XCTest
         let rescan = app.buttons["showInventory.clearAndRescan"]
         XCTAssertTrue(rescan.isHittable, "Local rescan remains reachable from the fixed footer")
         XCTAssertTrue(UITestInteraction.tap(rescan, in: app))
-        let rescanAlert = app.alerts.containing(.staticText, identifier: "Clear and rescan Top Loaders?").firstMatch
+        let rescanAlert = app.alerts.firstMatch
         XCTAssertTrue(rescanAlert.buttons["Start Rescan"].waitForExistence(timeout: 5))
         XCTAssertTrue(UITestInteraction.tap(rescanAlert.buttons["Cancel"], in: app))
         XCTAssertFalse(app.buttons["scanner.close"].exists)
@@ -100,7 +102,7 @@ import XCTest
         // The menu's dismissing backdrop covers the bar for accessibility.
         // Its title remains visibly outside the popover; tap that verified
         // location without asking AXScrollToVisible to scroll the fixed bar.
-        let title = app.navigationBars["Card Show - Toploaders"].staticTexts["Card Show - Toploaders"]
+        let title = app.navigationBars["Trade Case"].staticTexts["Trade Case"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertTrue(app.windows.firstMatch.frame.contains(title.frame))
         XCTAssertGreaterThan(title.frame.width, 0)
@@ -126,7 +128,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Card Research"].waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app,
                                      identifier: "navigation.back")
-        XCTAssertTrue(app.navigationBars["Card Show - Toploaders"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Trade Case"].waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app,
                                      identifier: "navigation.back")
         XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5))

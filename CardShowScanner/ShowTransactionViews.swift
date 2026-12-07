@@ -62,7 +62,7 @@ import UIKit
         _store = State(initialValue: store)
         _kind = State(initialValue: offerContext?.kind ?? initialKind)
         _incomingListID = State(initialValue: initialListID)
-        _location = State(initialValue: inventoryLocation ?? .legacyDefault)
+        _location = State(initialValue: inventoryLocation ?? ShowWebsiteLocations.shared.availableLocations.first ?? .legacyDefault)
         _outgoingQuantities = State(initialValue: initialQuantities)
         _outgoingDetailsExpanded = State(initialValue: !initialQuantities.isEmpty)
         self.initialInventoryID = initialInventoryID
@@ -78,9 +78,11 @@ import UIKit
     private var incomingLists: [CardList] { lists.filter { !$0.isCardShowInventory } }
     private var checkoutInventory: [ShowInventoryItem] { store.inventory(in: location) }
     private var inventoryRescans: [ShowInventoryLocation: UUID] {
-        Dictionary(uniqueKeysWithValues: ShowInventoryLocation.allCases.compactMap { location in
-            store.lastInventoryRescanID(in: location).map { (location, $0) }
-        })
+        var latest: [ShowInventoryLocation: UUID] = [:]
+        for mutation in store.book.costMutations where mutation.kind.resetsInventory {
+            latest[mutation.location] = mutation.operationID
+        }
+        return latest
     }
     private var selectedLines: [ShowTransactionCardLine] {
         checkoutInventory.compactMap { item in
@@ -238,13 +240,13 @@ import UIKit
                         .accessibilityIdentifier("showTransaction.inventoryLocation")
                 } else {
                     Picker(label, selection: $location) {
-                        ForEach(ShowInventoryLocation.allCases) { option in Text(option.title).tag(option) }
+                        ForEach(ShowWebsiteLocations.shared.availableLocations) { option in Text(option.title).tag(option) }
                     }.pickerStyle(.menu)
                         .accessibilityIdentifier("showTransaction.inventoryLocation")
                 }
             }
             if assigned {
-                ForEach(ShowInventoryLocation.allCases) { destination in
+                ForEach(Set(incoming.map { $0.inventoryLocation ?? location }).inDisplayOrder) { destination in
                     let copies = incoming.reduce(0) { $0 + (($1.inventoryLocation ?? location) == destination ? $1.quantity : 0) }
                     if copies > 0 { LabeledContent("Add to " + destination.title, value: copies.formatted()) }
                 }
@@ -888,6 +890,9 @@ import UIKit
                 throw ShowTransactionInputFailure.cashDirection("Receive Cash requires outgoing value greater than incoming value.")
             }
         }
+        guard draft.stockLocations.isSubset(of: Set(ShowWebsiteLocations.shared.availableLocations)) else {
+            throw ShowTransactionInputFailure.unavailableDestination
+        }
         return draft
     }
 
@@ -1195,7 +1200,7 @@ import UIKit
             LabeledContent("Transaction", value: receipt.kind.title)
             LabeledContent("Show", value: receipt.showName)
             let destinations = receipt.draft.stockLocations
-            LabeledContent("Inventory", value: ShowInventoryLocation.allCases.filter(destinations.contains)
+            LabeledContent("Inventory", value: destinations.inDisplayOrder
                 .map(\.title).joined(separator: " and "))
                 .accessibilityIdentifier("showTransaction.receipt.inventoryLocation")
             LabeledContent("Recorded", value: receipt.recordedAt.formatted(date: .abbreviated, time: .shortened))
@@ -1245,7 +1250,7 @@ import UIKit
                 if let item {
                     NavigationLink {
                         ShowWorkingInventoryDetailView(itemID: line.inventoryID, store: store,
-                            inventoryLocation: item.quantity(in: destination) > 0 ? destination : nil)
+                            inventoryLocation: item.quantity == 0 || item.quantity(in: destination) > 0 ? destination : nil)
                     } label: { Label("View acquired lot", systemImage: "shippingbox") }
                         .accessibilityIdentifier("showTransaction.receipt.lot." + line.inventoryID.uuidString)
                 }
@@ -1399,9 +1404,11 @@ struct ShowTransactionCardRow: View {
 }
 
 private enum ShowTransactionInputFailure: LocalizedError {
+    case unavailableDestination
     case chooseIncoming, chooseOutgoing, invalidAmount(String), invalidCash(String), confirmEvenTrade, cashDirection(String)
     var errorDescription: String? {
         switch self {
+        case .unavailableDestination: return "Enable this inventory in Website Locations before recording the transaction."
         case .chooseIncoming: return "Choose a nonempty scanned list for the incoming cards."
         case .chooseOutgoing: return "Select cards and quantities from your local stock."
         case .invalidAmount(let label): return "Enter \(label) in USD with up to two decimal places."

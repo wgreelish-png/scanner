@@ -80,7 +80,12 @@ import SwiftData
 #endif
 
     @ViewBuilder private var standardView: some View {
-        if let container { HomeView().modelContainer(container) }
+        if let container {
+            HomeView().modelContainer(container).onAppear {
+                let mirrors = (try? CardShowInventoryService.importedLists(context: container.mainContext)) ?? []
+                ShowWebsiteLocations.shared.restoreBindings(store: .shared, mirrors: mirrors)
+            }
+        }
         else { StorageFailureView(message: startupError ?? "Unknown storage error") }
     }
 }

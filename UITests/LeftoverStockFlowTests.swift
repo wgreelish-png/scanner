@@ -10,25 +10,25 @@ import XCTest
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO",
                                "--uitest-leftover-stock", "--leftover-location-fixture"]
         app.launch(); defer { app.terminate() }
-        let binder = app.buttons["leftoverStock.start.binder"]
-        XCTAssertTrue(binder.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["leftoverStock.start.topLoaders"].exists)
-        UITestInteraction.tap(binder, in: app)
+        let cabinet = app.buttons["leftoverStock.start.website:9002"]
+        XCTAssertTrue(cabinet.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["leftoverStock.start.website:9003"].exists)
+        UITestInteraction.tap(cabinet, in: app)
 
         let location = app.staticTexts["leftoverStock.websiteLocation"]
         XCTAssertTrue(location.waitForExistence(timeout: 5))
-        XCTAssertEqual(location.label, "Card Show - Binder")
-        XCTAssertFalse(binder.exists)
+        XCTAssertEqual(location.label, "Glass Cabinet")
+        XCTAssertFalse(cabinet.exists)
 
         UITestInteraction.tapToolbar(app.buttons["leftoverStock.options"], in: app)
         let restart = app.buttons["leftoverStock.restart"]
         XCTAssertTrue(restart.waitForExistence(timeout: 5))
         restart.tap()
-        let topLoaders = app.buttons["leftoverStock.restart.topLoaders"]
-        XCTAssertTrue(topLoaders.waitForExistence(timeout: 5))
-        topLoaders.tap()
+        let annex = app.buttons["leftoverStock.restart.website:9003"]
+        XCTAssertTrue(annex.waitForExistence(timeout: 5))
+        annex.tap()
 
-        let newBaseline = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Card Show - Toploaders"), object: location)
+        let newBaseline = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Annex Shelves"), object: location)
         XCTAssertEqual(XCTWaiter.wait(for: [newBaseline], timeout: 5), .completed)
         XCTAssertTrue(app.buttons["leftoverStock.finish"].exists)
         XCTAssertFalse(app.buttons["leftoverStock.exportReplacement"].exists)

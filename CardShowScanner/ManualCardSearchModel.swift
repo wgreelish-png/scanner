@@ -144,4 +144,20 @@ import SwiftData
             return false
         }
     }
+
+    @discardableResult func addToInventory(quantity: Int,
+                                          save: @MainActor (CardCandidate, Int) throws -> Void) -> Bool {
+        guard !isSaving, !isSaved, !pricing.priceLoading,
+              (1...ShowBudgetBook.maximumQuantity).contains(quantity) else { return false }
+        isSaving = true; error = nil
+        defer { isSaving = false }
+        do {
+            try save(pricing.card, quantity)
+            isSaved = true
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
 }

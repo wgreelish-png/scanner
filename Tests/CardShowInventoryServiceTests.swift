@@ -2,6 +2,15 @@ import XCTest
 import SwiftData
 @testable import CardShowScanner
 
+extension ShowInventoryLocation {
+    /// Labels from the original website bindings persisted by older builds.
+    var fixtureWebsiteName: String {
+        if self == .binder { return "Card Show - Binder" }
+        if self == .topLoaders { return "Card Show - Toploaders" }
+        return title
+    }
+}
+
 @MainActor final class CardShowInventoryServiceTests: XCTestCase {
     private enum SaveFailure: Error { case refused }
     private let first = Date(timeIntervalSince1970: 1_700_000_000)
@@ -37,7 +46,7 @@ import SwiftData
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("named.store")
         func named(_ scope: ShowInventoryLocation, id: Int, copies: Int) -> CardShowInventorySnapshot {
-            .init(location: .init(id: id, name: scope.websiteName), rows: [row(1, quantity: copies)], fetchedAt: second)
+            .init(location: .init(id: id, name: scope.fixtureWebsiteName), rows: [row(1, quantity: copies)], fetchedAt: second)
         }
         let oldData: Data, binderData: Data, updatedTopID: UUID, topRowID: UUID
         do {
@@ -74,6 +83,27 @@ import SwiftData
         XCTAssertEqual(top.cardShowInventory?.websiteLocation, .topLoaders)
         XCTAssertEqual(top.cardShowInventory?.pendingWorkingSync, true)
         XCTAssertEqual(binder.cardShowInventory?.pendingWorkingSync, false)
+    }
+
+    func testIDBoundMirrorsCanShareAndChangeNamesAndRejectMisroutedSnapshots() throws {
+        let container = try store(), context = container.mainContext
+        func source(_ id: Int, _ name: String) -> CardShowInventorySnapshot {
+            .init(location: .init(id: id, name: name), rows: [row(1)], fetchedAt: first)
+        }
+        let a = ShowInventoryLocation.website(41), b = ShowInventoryLocation.website(57)
+        let firstMirror = try CardShowInventoryService.apply(source(41, "Display case"), context: context, websiteLocation: a)
+        let secondMirror = try CardShowInventoryService.apply(source(57, "Display case"), context: context, websiteLocation: b)
+        let rowID = try XCTUnwrap(firstMirror.cards.first?.id)
+        let original = secondMirror.inventorySourceData
+        _ = try CardShowInventoryService.apply(source(41, "Weekend stock"), context: context, websiteLocation: a)
+        XCTAssertEqual(firstMirror.name, "Weekend stock")
+        XCTAssertEqual(firstMirror.cardShowInventory?.locationName, "Weekend stock")
+        XCTAssertEqual(firstMirror.cards.first?.id, rowID)
+        XCTAssertThrowsError(try CardShowInventoryService.apply(source(41, "Weekend stock"), context: context, websiteLocation: .website(96)))
+        XCTAssertNil(try CardShowInventoryService.importedList(context: context, websiteLocation: .website(96)))
+        XCTAssertEqual(secondMirror.name, "Display case")
+        XCTAssertEqual(secondMirror.inventorySourceData, original)
+        XCTAssertNotEqual(firstMirror.id, secondMirror.id)
     }
 
     func testInitialImportPreserves92Rows99CopiesAndFirstSeenOrder() async throws {

@@ -61,9 +61,7 @@ import Observation
             let original = store.inventory.compactMap { item -> ShowInventoryItem? in
                 guard let state = states[item.id] else { return nil }
                 var restored = item
-                restored.quantity = state.quantity
-                restored.remainingCostCents = state.remainingCostCents
-                restored.binderQuantity = state.binderQuantity
+                restored.restore(state)
                 return restored
             }
             return try Self.hash(original) == inventoryHash
@@ -161,6 +159,7 @@ import Observation
                       location: ShowInventoryLocation = .legacyDefault) throws -> ShowInventoryScanDraft {
         guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
         guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
+        guard ShowInventoryLocation(rawValue: location.rawValue) != nil else { throw ShowInventoryRescanFailure.draftUnavailable }
         let directory = draftDirectory(store: store, location: location)
         guard !FileManager.default.fileExists(atPath: directory.path) else { throw ShowInventoryRescanFailure.draftExists }
         let template = try SessionService.prepareDraft(game: game, rememberGame: false)
@@ -469,7 +468,8 @@ import Observation
 
     private static func draftDirectory(store: ShowBudgetStore, location: ShowInventoryLocation) -> URL {
         if location == .legacyDefault { return store.rescanDraftDirectory }
-        return store.rescanDraftDirectory.appendingPathExtension(location.rawValue)
+        let suffix = location.websiteID.map { "website-\($0)" } ?? location.rawValue
+        return store.rescanDraftDirectory.appendingPathExtension(suffix)
     }
 
     private static func openStaging(in directory: URL, document: Document,

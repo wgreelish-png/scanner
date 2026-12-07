@@ -22,12 +22,12 @@ import SwiftData
         let remaining = card("p:42", sku: "4200", name: "Counted fixture card")
         let absent = card("p:43", sku: "4300", name: "Not counted fixture card")
         let extra = card("p:44", sku: "4400", name: "Extra fixture card")
-        let binder = CardShowInventorySnapshot(location: .init(id: 9002, name: ShowInventoryLocation.binder.websiteName),
+        let cabinet = CardShowInventorySnapshot(location: .init(id: 9002, name: "Glass Cabinet"),
             rows: [.init(inventoryID: 7001, card: remaining, quantity: 5), .init(inventoryID: 7002, card: absent, quantity: 3)], fetchedAt: .now)
-        let topLoaders = CardShowInventorySnapshot(location: .init(id: 9003, name: ShowInventoryLocation.topLoaders.websiteName),
+        let annex = CardShowInventorySnapshot(location: .init(id: 9003, name: "Annex Shelves"),
             rows: [.init(inventoryID: 7003, card: extra, quantity: 4)], fetchedAt: .now)
         if !ProcessInfo.processInfo.arguments.contains("--leftover-location-fixture") {
-            let legacy = CardShowInventorySnapshot(location: .init(id: 9001, name: "Card Show"), rows: binder.rows, fetchedAt: .now)
+            let legacy = CardShowInventorySnapshot(location: .init(id: 9001, name: "Card Show"), rows: cabinet.rows, fetchedAt: .now)
             let session = try! store.start(baseline: .init(snapshot: legacy))
             let count = CardList(name: "Synthetic leftover count")
             container.mainContext.insert(count)
@@ -43,7 +43,12 @@ import SwiftData
         container.mainContext.insert(sentinel); inventory.cards.append(sentinel)
         try! container.mainContext.save()
         inventoryID = inventory.id; originalInventory = sentinel.data
-        let model = LeftoverStockModel(store: store, provider: LeftoverFixtureProvider(snapshots: [.binder: binder, .topLoaders: topLoaders]))
+        let locations = ShowWebsiteLocations(defaults: UserDefaults(suiteName: "LeftoverFixture-" + UUID().uuidString)!)
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        for snapshot in [cabinet, annex] { try! locations.setIncluded(true, destination: snapshot.location, store: ledger) }
+        let model = LeftoverStockModel(store: store,
+            provider: LeftoverFixtureProvider(snapshots: [cabinet.location.id: cabinet, annex.location.id: annex]),
+            websiteLocations: locations)
         model.refresh(context: container.mainContext)
         _container = State(initialValue: container); _model = State(initialValue: model)
     }
@@ -81,11 +86,10 @@ import SwiftData
 
 @MainActor private final class LeftoverFixtureDisk { var data: Data? }
 @MainActor private final class LeftoverFixtureProvider: CardShowInventoryProviding {
-    let snapshots: [ShowInventoryLocation: CardShowInventorySnapshot]
-    init(snapshots: [ShowInventoryLocation: CardShowInventorySnapshot]) { self.snapshots = snapshots }
-    func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot { throw CardShowInventoryFailure.invalidResponse }
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        guard let snapshot = snapshots[location] else { throw CardShowInventoryFailure.locationNotFound }
+    let snapshots: [Int: CardShowInventorySnapshot]
+    init(snapshots: [Int: CardShowInventorySnapshot]) { self.snapshots = snapshots }
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
+        guard let snapshot = snapshots[locationID] else { throw CardShowInventoryFailure.locationNotFound }
         return snapshot
     }
     func cancel() {}

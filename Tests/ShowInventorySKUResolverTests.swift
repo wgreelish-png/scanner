@@ -74,15 +74,18 @@ import XCTest
         XCTAssertTrue(resolver.message?.contains("stopped") == true)
     }
 
-    func testDelayedBinderLookupCannotFollowACardIntoTopLoaders() async throws {
+    func testDelayedLookupCannotFollowACardBetweenWebsiteInventories() async throws {
         let pricing = SuspendedSKUFixturePricing()
-        let resolver = ShowInventorySKUResolver(pricing: pricing, location: .binder)
+        let first = ShowInventoryLocation.website(835), second = ShowInventoryLocation.website(640)
+        let resolver = ShowInventorySKUResolver(pricing: pricing, location: first)
         var original = item("p:510")
-        original.setBinderQuantity(1)
+        original.changeQuantity(by: -1, in: .topLoaders)
+        original.changeQuantity(by: 1, in: first)
         var current = [original]
         let pending = Task { await resolver.resolveMissing(in: current, currentInventory: { current }) }
         try await waitForRequest(1, pricing: pricing)
-        current[0].setBinderQuantity(0)
+        current[0].changeQuantity(by: -1, in: first)
+        current[0].changeQuantity(by: 1, in: second)
         await pricing.finish(sku: "51001")
         await pending.value
 

@@ -3,6 +3,58 @@ import XCTest
 /// Exercises the normal tab shell without launching a camera or modifying a
 /// user's selected pricing source, connection, or existing scan session.
 @MainActor final class AppNavigationUITests: XCTestCase {
+    func testWebsiteLocationsSelectionSurvivesRelaunchAndKeepsDuplicateNamesSeparate() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchEnvironment["SCANNER_WEBSITE_LOCATIONS_FIXTURE"] = UUID().uuidString
+        app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+        defer { app.terminate() }
+
+        func openSettings() {
+            app.launch()
+            selectTab("Settings", in: app)
+            let link = app.buttons["settings.websiteInventoryLocations"]
+            XCTAssertTrue(UITestInteraction.tap(link, in: app, identifier: "settings.websiteInventoryLocations"))
+            XCTAssertTrue(app.navigationBars["Website Inventory Locations"].waitForExistence(timeout: 5))
+        }
+        func toggle(_ id: Int) -> XCUIElement {
+            app.switches["websiteLocations.include." + String(id)].firstMatch
+        }
+        func assertIncluded(_ id: Int, _ included: Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let element = toggle(id)
+            XCTAssertTrue(element.waitForExistence(timeout: 5), file: file, line: line)
+            XCTAssertEqual(element.value as? String, included ? "1" : "0", file: file, line: line)
+        }
+
+        openSettings()
+        for id in 5101...5103 {
+            assertIncluded(id, false)
+            if id == 5102 || id == 5103 {
+                XCTAssertTrue(toggle(id).label.contains("Trade box"))
+                XCTAssertTrue(toggle(id).label.contains(String(id)))
+            }
+            XCTAssertTrue(UITestInteraction.tap(toggle(id), in: app))
+            assertIncluded(id, true)
+        }
+        XCTAssertTrue(UITestInteraction.tap(toggle(5102), in: app))
+        assertIncluded(5102, false)
+        assertIncluded(5103, true)
+        app.terminate()
+
+        app.launchEnvironment["SCANNER_WEBSITE_LOCATIONS_SIGN_IN"] = "1"
+        openSettings()
+        XCTAssertTrue(app.buttons["websiteLocations.signIn"].waitForExistence(timeout: 5))
+        assertIncluded(5101, true)
+        assertIncluded(5103, true)
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["websiteLocations.refresh"], in: app))
+        assertIncluded(5102, false)
+        assertIncluded(5104, false)
+        XCTAssertFalse(app.buttons["websiteLocations.signIn"].exists)
+    }
+
     func testSwitchingMainTabsDoesNotCreateListsOrOpenTheCamera() async throws {
         continueAfterFailure = false
         let app = launch()

@@ -336,12 +336,66 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     var binderRescanTagReport: ShowRescanTagReport? = nil
     var binderRetainedInventoryTagResults: [ShowInventoryTagResult]? = nil
 
+    var websiteRescanReports: [String: ShowRescanTagReport]? = nil
+    var websiteRetainedTags: [String: [ShowInventoryTagResult]]? = nil
+
+    /// Includes drained and hidden locations. Replay never consults the visible settings selection.
+    var stockLocations: Set<ShowInventoryLocation> {
+        var result = Set(inventoryReconciliations.compactMap(\.scope))
+        for event in inventoryReconciliations { result.insert(event.location) }
+        for addition in inventoryListAdditions { result.insert(addition.location) }
+        for transaction in transactions { result.formUnion(transaction.draft.stockLocations) }
+        for mutation in costMutations { result.insert(mutation.location) }
+        for item in inventory {
+            if item.quantity > 0 && item.hasValidAllocations { result.formUnion(item.allocatedLocations) }
+        }
+        for state in costLedgerBaseline where state.hasValidAllocations { result.formUnion(state.allocatedLocations) }
+        for key in (websiteRescanReports ?? [:]).keys { if let bin = ShowInventoryLocation(rawValue: key) { result.insert(bin) } }
+        for key in (websiteRetainedTags ?? [:]).keys { if let bin = ShowInventoryLocation(rawValue: key) { result.insert(bin) } }
+        if rescanTagReport != nil || retainedInventoryTagResults != nil { result.insert(.topLoaders) }
+        if binderRescanTagReport != nil || binderRetainedInventoryTagResults != nil { result.insert(.binder) }
+        return result
+    }
+
+    var usesDynamicInventories: Bool {
+        inventory.contains { $0.websiteQuantities != nil } || costLedgerBaseline.contains { $0.websiteQuantities != nil } ||
+            websiteRescanReports != nil || websiteRetainedTags != nil ||
+            costMutations.contains { $0.kind == .clear || $0.location.websiteID != nil ||
+                $0.changes.contains { $0.after.websiteQuantities != nil || $0.before?.websiteQuantities != nil } } ||
+            stockLocations.contains { $0.websiteID != nil }
+    }
+
     func rescanTagReport(in location: ShowInventoryLocation) -> ShowRescanTagReport? {
-        location == .binder ? binderRescanTagReport : rescanTagReport
+        if location == .topLoaders { return rescanTagReport }
+        if location == .binder { return binderRescanTagReport }
+        return websiteRescanReports?[location.rawValue]
+    }
+
+    mutating func setRescanReport(_ report: ShowRescanTagReport?, in location: ShowInventoryLocation) {
+        if location == .topLoaders { rescanTagReport = report }
+        else if location == .binder { binderRescanTagReport = report }
+        else {
+            var reports = websiteRescanReports ?? [:]
+            reports[location.rawValue] = report
+            websiteRescanReports = reports.isEmpty ? nil : reports
+        }
     }
 
     func retainedInventoryTagResults(in location: ShowInventoryLocation) -> [ShowInventoryTagResult]? {
-        location == .binder ? binderRetainedInventoryTagResults : retainedInventoryTagResults
+        if location == .topLoaders { return retainedInventoryTagResults }
+        if location == .binder { return binderRetainedInventoryTagResults }
+        return websiteRetainedTags?[location.rawValue]
+    }
+
+    mutating func setRetainedTags(_ tags: [ShowInventoryTagResult], in location: ShowInventoryLocation) {
+        let retained = tags.isEmpty ? nil : tags
+        if location == .topLoaders { retainedInventoryTagResults = retained }
+        else if location == .binder { binderRetainedInventoryTagResults = retained }
+        else {
+            var all = websiteRetainedTags ?? [:]
+            all[location.rawValue] = retained
+            websiteRetainedTags = all.isEmpty ? nil : all
+        }
     }
 
     init(version: Int = 6, shows: [ShowBudgetEvent] = [], activeShowID: UUID? = nil,
@@ -365,8 +419,9 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard version == 9 || version == 8 || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
-        if version == 9 {
+        guard version == 10 || version == 9 || version == 8 || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
+        guard version >= 10 || !usesDynamicInventories else { throw ShowBudgetFailure.invalidVersion }
+        if version >= 9 {
             guard let first = firstScopedWebsiteReconciliation, (0...inventoryReconciliations.count).contains(first),
                   inventoryReconciliations.enumerated().allSatisfy({ index, event in (event.scope != nil) == (index >= first) }) else {
                 throw ShowBudgetFailure.invalidBook
@@ -418,7 +473,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, websiteLocationSchema, firstScopedWebsiteReconciliation, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
+        case version, dynamicInventorySchema, websiteRescanReports, websiteRetainedTags, websiteLocationSchema, firstScopedWebsiteReconciliation, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
              costLedgerBaseline, costMutations, legacyTransactionIDs, legacyReversedTransactionIDs, inventoryReconciliations, inventoryListAdditions,
              rescanTagReport, retainedInventoryTagResults, binderRescanTagReport, binderRetainedInventoryTagResults
     }
@@ -430,10 +485,13 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         firstSKURecountPosition = try values.decodeIfPresent(Int.self, forKey: .firstSKURecountPosition)
         let websiteSchema = try values.decodeIfPresent(Int.self, forKey: .websiteLocationSchema)
         firstScopedWebsiteReconciliation = try values.decodeIfPresent(Int.self, forKey: .firstScopedWebsiteReconciliation)
-        guard (1...9).contains(storedVersion), websiteSchema == (storedVersion >= 9 ? 1 : nil), locationSchema == (storedVersion >= 7 ? 1 : nil),
+        let dynamicSchema = try values.decodeIfPresent(Int.self, forKey: .dynamicInventorySchema)
+        guard (1...10).contains(storedVersion), dynamicSchema == (storedVersion >= 10 ? 1 : nil), websiteSchema == (storedVersion >= 9 ? 1 : nil), locationSchema == (storedVersion >= 7 ? 1 : nil),
               rescanSchema == (storedVersion >= 8 ? 1 : nil) else {
             throw ShowBudgetFailure.invalidVersion
         }
+        websiteRescanReports = try values.decodeIfPresent([String: ShowRescanTagReport].self, forKey: .websiteRescanReports)
+        websiteRetainedTags = try values.decodeIfPresent([String: [ShowInventoryTagResult]].self, forKey: .websiteRetainedTags)
         rescanTagReport = try values.decodeIfPresent(ShowRescanTagReport.self, forKey: .rescanTagReport)
         retainedInventoryTagResults = try values.decodeIfPresent([ShowInventoryTagResult].self, forKey: .retainedInventoryTagResults)
         binderRescanTagReport = try values.decodeIfPresent(ShowRescanTagReport.self, forKey: .binderRescanTagReport)
@@ -460,7 +518,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             legacyReversedTransactionIDs = try values.decode([UUID].self, forKey: .legacyReversedTransactionIDs)
         } else {
             let unsupportedJournal = try values.decodeIfPresent([ShowCostLedgerMutation].self, forKey: .costMutations) ?? []
-            guard !unsupportedJournal.contains(where: { $0.kind == .reconciliation || $0.kind == .listAddition }) else {
+            guard !unsupportedJournal.contains(where: { $0.kind == .reconciliation || $0.kind == .listAddition || $0.kind == .clear || $0.location.websiteID != nil }) else {
                 throw ShowBudgetFailure.invalidVersion
             }
             costLedgerBaseline = inventory.map(ShowCostStockState.init)
@@ -515,6 +573,11 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(version, forKey: .version)
         if version >= 7 { try values.encode(1, forKey: .inventoryLocationSchema) }
+        if version >= 10 {
+            try values.encode(1, forKey: .dynamicInventorySchema)
+            try values.encodeIfPresent(websiteRescanReports, forKey: .websiteRescanReports)
+            try values.encodeIfPresent(websiteRetainedTags, forKey: .websiteRetainedTags)
+        }
         if version >= 9 {
             try values.encode(1, forKey: .websiteLocationSchema)
             try values.encode(firstScopedWebsiteReconciliation, forKey: .firstScopedWebsiteReconciliation)
@@ -543,6 +606,10 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private func validateTransactions() throws {
+        guard websiteRescanReports.map({ !$0.isEmpty && $0.keys.allSatisfy { ShowInventoryLocation(rawValue: $0)?.websiteID != nil } }) ?? true,
+              websiteRetainedTags.map({ !$0.isEmpty && $0.keys.allSatisfy { ShowInventoryLocation(rawValue: $0)?.websiteID != nil } }) ?? true else {
+            throw ShowBudgetFailure.invalidBook
+        }
         guard inventorySourceLocationID.map({ $0 > 0 }) ?? true else { throw ShowTransactionFailure.invalidInventory }
         guard inventory.count <= Self.maximumInventoryItems, transactions.count <= Self.maximumTransactions else {
             throw ShowBudgetFailure.capacityExceeded
@@ -554,14 +621,20 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         }
         var snapshotIDs: [ShowInventoryLocation?: Set<Data>] = [:]
         var websiteIDs: [ShowInventoryLocation: Int] = [:]
+        var boundLocations: [Int: ShowInventoryLocation] = [:]
         for event in inventoryReconciliations {
             try event.validate()
             guard snapshotIDs[event.scope, default: []].insert(event.snapshotID).inserted else { throw ShowBudgetFailure.duplicateIdentity }
             if let scope = event.scope {
                 guard websiteIDs[scope].map({ $0 == event.sourceLocationID }) ?? true,
-                      websiteIDs[scope.other] != event.sourceLocationID else { throw ShowTransactionFailure.inventoryLocationConflict }
+                      scope.websiteID.map({ $0 == event.sourceLocationID }) ?? true,
+                      boundLocations[event.sourceLocationID].map({ $0 == scope }) ?? true else { throw ShowTransactionFailure.inventoryLocationConflict }
                 websiteIDs[scope] = event.sourceLocationID
+                boundLocations[event.sourceLocationID] = scope
             } else if event.sourceLocationID != inventorySourceLocationID { throw ShowTransactionFailure.inventoryLocationConflict }
+        }
+        for bin in stockLocations {
+            if let id = bin.websiteID, let binding = boundLocations[id], binding != bin { throw ShowTransactionFailure.inventoryLocationConflict }
         }
         guard Set(costAdjustments.map(\.id)).count == costAdjustments.count else { throw ShowBudgetFailure.duplicateIdentity }
         guard inventoryListAdditions.count <= Self.maximumInventoryListAdditions,
@@ -597,7 +670,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         var sources = Set<Int>(), activeLists = Set<UUID>(), consumed: [UUID: Int] = [:]
         for item in inventory {
             guard (0...Self.maximumQuantity).contains(item.quantity), ShowTransactionMath.validCard(item.card),
-                  item.binderQuantity.map({ $0 > 0 && $0 <= item.quantity }) ?? true,
+                  item.hasValidAllocations,
                   item.remainingCostCents.map(ShowBudgetMoney.isValid) ?? true,
                   item.quantity != 0 || item.remainingCostCents == nil || item.remainingCostCents == 0,
                   item.acquiredAt.timeIntervalSince1970.isFinite else { throw ShowTransactionFailure.invalidInventory }
@@ -686,7 +759,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             }
         }
         var reconciledQuantities: [UUID: Int] = [:]
-        for mutation in costMutations where mutation.kind == .reconciliation || mutation.kind == .rescan {
+        for mutation in costMutations where mutation.kind == .reconciliation || mutation.kind.resetsInventory {
             for change in mutation.changes {
                 // Decoded journal quantities are untrusted until replay. Check
                 // them before calculating deltas so damage cannot trap Int.

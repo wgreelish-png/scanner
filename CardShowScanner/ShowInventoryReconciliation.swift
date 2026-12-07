@@ -139,8 +139,7 @@ enum ShowInventoryReconciliationMath {
                 let count = item.quantity(in: location)
                 guard count > 0 else { return nil }
                 var copy = item
-                copy.quantity = count
-                copy.setBinderQuantity(location == .binder ? count : 0)
+                copy.restrict(to: location, quantity: count)
                 return copy
             }
         }
@@ -277,7 +276,7 @@ enum ShowInventoryReconciliationMath {
         }
         for (addition, id) in zip(additions, event.createdInventoryIDs) {
             var cost: Int64?
-            var binderCopies = event.location == .binder ? addition.quantity : 0
+            var placement = [event.location: addition.quantity]
             if let origin = addition.adoptedFrom {
                 guard let index = positions[origin], isAdoptable(result[index], scope: scope),
                       event.scope.map({ result[index].quantity(in: $0) >= addition.quantity }) ?? true,
@@ -286,7 +285,7 @@ enum ShowInventoryReconciliationMath {
                 let item = result[index]
                 cost = try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
                     quantity: item.quantity, consumedQuantity: addition.quantity)
-                binderCopies = remove(addition.quantity, from: &result[index], preferring: event.location)
+                placement = remove(addition.quantity, from: &result[index], preferring: event.location)
                 result[index].remainingCostCents = item.remainingCostCents.flatMap { original in cost.map { original - $0 } }
                 if changedSet.insert(origin).inserted { changed.append(origin) }
             } else { addedQuantity = try adding(addedQuantity, addition.quantity) }
@@ -294,7 +293,7 @@ enum ShowInventoryReconciliationMath {
                 sourceInventoryID: addition.source.sourceInventoryID, sourceLocationID: event.sourceLocationID,
                 acquiredAt: event.recordedAt, remainingCostCents: cost, acquiredByReconciliationID: event.id,
                 adoptedFromInventoryID: addition.adoptedFrom)
-            adopted.setBinderQuantity(binderCopies)
+            adopted.setAllocation(placement)
             result.append(adopted)
             changed.append(id)
         }
@@ -311,11 +310,18 @@ enum ShowInventoryReconciliationMath {
     /// The historical combined plan may draw from both bins. Named-location plans
     /// validate that the entire removal fits the selected bin before calling this.
     private static func remove(_ quantity: Int, from item: inout ShowInventoryItem,
-                               preferring location: ShowInventoryLocation) -> Int {
-        let preferred = min(quantity, item.quantity(in: location))
-        item.changeQuantity(by: -preferred, in: location)
-        item.changeQuantity(by: -(quantity - preferred), in: location.other)
-        return location == .binder ? preferred : quantity - preferred
+                               preferring location: ShowInventoryLocation) -> [ShowInventoryLocation: Int] {
+        var remaining = quantity
+        var removed: [ShowInventoryLocation: Int] = [:]
+        let others = item.allocatedLocations.subtracting([location]).sorted { $0.rawValue < $1.rawValue }
+        for destination in [location] + others where remaining > 0 {
+            let count = min(remaining, item.quantity(in: destination))
+            guard count > 0 else { continue }
+            item.changeQuantity(by: -count, in: destination)
+            remaining -= count
+            removed[destination] = count
+        }
+        return removed
     }
 
     private static func managedInventory(_ inventory: [ShowInventoryItem], mode: ShowInventoryImportMode,
@@ -389,6 +395,21 @@ extension ShowTransactionReceipt {
 }
 
 extension ShowBudgetBook {
+    var websiteScopeBindings: [Int: ShowInventoryLocation] {
+        var bindings: [Int: ShowInventoryLocation] = [:]
+        for location in stockLocations {
+            if let id = location.websiteID { bindings[id] = location }
+        }
+        for event in inventoryReconciliations {
+            if let scope = event.scope { bindings[event.sourceLocationID] = scope }
+        }
+        return bindings
+    }
+
+    func boundInventoryLocation(forWebsiteID id: Int) -> ShowInventoryLocation? {
+        websiteScopeBindings[id]
+    }
+
     func inventorySourceLocationID(in location: ShowInventoryLocation) -> Int? {
         inventoryReconciliations.last { $0.scope == location }?.sourceLocationID
     }

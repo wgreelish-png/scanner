@@ -13,7 +13,12 @@ import UIKit
 
     init(store: ShowBudgetStore = .shared) { _store = State(initialValue: store) }
 
-    private var availableQuantity: Int { store.inventory.reduce(0) { $0 + max(0, $1.quantity) } }
+    private var availableQuantity: Int {
+        let included = Set(ShowWebsiteLocations.shared.availableLocations)
+        return store.inventory.reduce(0) { total, item in
+            total + item.allocatedLocations.intersection(included).reduce(0) { $0 + item.quantity(in: $1) }
+        }
+    }
     private var activityState: DiagnosticActivityState {
         .init(canProceed: store.isLoaded && store.eligibleActiveShow != nil,
             blockReason: !store.isLoaded ? .unavailable : store.eligibleActiveShow == nil ? .notActive : .ready,
@@ -143,7 +148,20 @@ private struct ShowHomeRouteCard: View {
 
     private var hasSavedScan: Bool { pendingScans[selectedLocation] != nil }
     private var pendingQuantity: Int { pendingScans[selectedLocation] ?? 0 }
-    private var moveDestination: ShowInventoryLocation { selectedLocation.other }
+    private var locations: [ShowInventoryLocation] { ShowWebsiteLocations.shared.availableLocations }
+    private var moveDestinations: [ShowInventoryLocation] { locations.filter { $0 != selectedLocation } }
+    private var fullCount: Int { store.inventory.reduce(0) { $0 + $1.quantity(in: selectedLocation) } }
+    private enum InventoryRoute: Hashable { case scan, scans, locations }
+    @State private var actionRoute: InventoryRoute?
+    @State private var manualAdd = false
+    private struct ClearReview {
+        let location: ShowInventoryLocation
+        let count: Int
+        let revision: ShowInventorySyncRevision
+    }
+    @State private var clearTarget: ClearReview?
+    @State private var confirmingClear = false
+    @State private var actionError: String?
     private var selectedSort: ShowInventorySort { ShowInventorySort(preference: sortPreference) }
     private var selectedInventoryGame: String { initialGameOverride ?? gamePreferences.selectedGame }
     private var gameInventory: [ShowInventoryItem] {
@@ -159,20 +177,29 @@ private struct ShowHomeRouteCard: View {
     }
 
     var body: some View {
-        inventoryList
+        Group {
+            if locations.contains(selectedLocation) { inventoryList }
+            else {
+                ContentUnavailableView {
+                    Label("Choose an inventory", systemImage: "shippingbox")
+                } actions: {
+                    NavigationLink("Choose Website Locations") { WebsiteLocationSettingsView(store: store) }
+                }
+            }
+        }
         .accessibilityIdentifier("showInventory.screen")
         .navigationTitle("Show Inventory").navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) { inventorySummary }
+        .safeAreaInset(edge: .top, spacing: 0) { if locations.contains(selectedLocation) { inventorySummary } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in
                 if choosingMove {
                     HStack {
-                        Text("Choose a card to move to \(moveDestination.title).").font(.subheadline)
+                        Text("Choose a card to move.").font(.subheadline)
                         Spacer()
                         Button("Cancel") { choosingMove = false }.frame(minHeight: 44)
                     }.padding(.horizontal).background(.bar)
-                } else {
+                } else if locations.contains(selectedLocation) {
                     transactionAction
                 }
             }
@@ -190,14 +217,15 @@ private struct ShowHomeRouteCard: View {
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
                     CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, inventoryLocation: selectedLocation)
-                } label: { Text("Source") }
-                    .accessibilityLabel("Inventory Source")
+                } label: { Label("Scan Lists", systemImage: "list.bullet.rectangle") }
+                    .disabled(!locations.contains(selectedLocation))
+                    .accessibilityLabel("Scan Lists and Rescan")
                     .accessibilityIdentifier("showInventory.importSnapshot")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink { sourcePriceTags } label: {
                     Label("Price Tags", systemImage: "printer")
-                }.accessibilityIdentifier("showInventory.priceTags")
+                }.disabled(!locations.contains(selectedLocation)).accessibilityIdentifier("showInventory.priceTags")
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -219,14 +247,60 @@ private struct ShowHomeRouteCard: View {
             }
         }
         .sheet(item: $movingItem) { item in
-            ShowInventoryMoveSheet(item: item, store: store, from: selectedLocation, to: moveDestination,
-                                   source: selectedSourceID) { choosingMove = false }
+            if let first = moveDestinations.first {
+                ShowInventoryMoveSheet(item: item, store: store, from: selectedLocation, source: selectedSourceID,
+                                       onMoved: { choosingMove = false }, to: first)
+            }
         }
         .onAppear {
-            visible = true; seedInventory()
+            visible = true
+            let mirrors = (try? CardShowInventoryService.importedLists(context: context)) ?? []
+            ShowWebsiteLocations.shared.restoreBindings(store: store, mirrors: mirrors)
+            if let first = locations.first, !locations.contains(selectedLocation) { selectedLocation = first }
+            if locations.contains(selectedLocation) { seedInventory() }
             refreshPendingScans()
             DiagnosticLog.shared.activity(.screen, screen: .inventory, state: activityState)
         }
+        .onChange(of: locations) { _, choices in
+            if !choices.contains(selectedLocation) {
+                choosingMove = false
+                movingItem = nil
+                transactionQuantities.removeAll()
+                selectingTransaction = false
+                if let first = choices.first { selectedLocation = first }
+            }
+            refreshPendingScans()
+        }
+        .navigationDestination(item: $actionRoute) { route in
+            switch route {
+            case .scan:
+                CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, entry: .newScan,
+                                      inventoryLocation: selectedLocation)
+            case .scans:
+                CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, inventoryLocation: selectedLocation)
+            case .locations:
+                WebsiteLocationSettingsView(store: store)
+            }
+        }
+        .sheet(isPresented: $manualAdd) {
+            ShowInventoryManualAddView(store: store, location: selectedLocation, destinationName: selectedLocation.title,
+                                       game: selectedInventoryGame)
+        }
+        .confirmationDialog("Clear \(clearTarget?.location.title ?? "inventory")?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear Inventory", role: .destructive) {
+                guard let review = clearTarget, review.location == selectedLocation, locations.contains(review.location) else { return }
+                guard ShowInventorySyncRevision(store: store, websiteLocation: review.location) == review.revision else {
+                    actionError = "This inventory changed. Review its current count before clearing it."
+                    return
+                }
+                do { try store.clearInventory(in: review.location) }
+                catch { actionError = showViewError(error) }
+            }.accessibilityIdentifier("showInventory.confirmClearInventory")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Remove all \((clearTarget?.count ?? 0).formatted()) copies from this inventory on this iPhone, across every game and source. Your TCGTracking stock and saved lists are kept.")
+        }
+        .failureAlert($actionError)
         .onChange(of: activityState) { _, state in DiagnosticLog.shared.activity(.state, screen: .inventory, state: state) }
         .onDisappear { visible = false; DiagnosticLog.shared.activity(.exit, screen: .inventory) }
     }
@@ -236,6 +310,7 @@ private struct ShowHomeRouteCard: View {
         let lastPrinted = InventoryLabelBatch.lastPrintedTexts(in: store, location: selectedLocation, sourceID: selectedSourceID,
             items: groups.flatMap(\.lots), approvals: .shared, queueEntries: LabelPrintQueue.shared.entries)
         return List {
+            if !selectingTransaction && !choosingMove && store.isLoaded { inventoryActions }
             if hasSavedScan && pendingQuantity > 0 {
                 Section("Unfinished scan") {
                     NavigationLink {
@@ -248,7 +323,7 @@ private struct ShowHomeRouteCard: View {
                 }
             }
             if !selectingTransaction && !choosingMove && store.isLoaded {
-                Section {
+                Section("Export and print") {
                     if selectedSourceID != nil {
                         NavigationLink { sourcePriceTags } label: {
                             Label("Print Price Tags for This Source", systemImage: "tag")
@@ -266,11 +341,11 @@ private struct ShowHomeRouteCard: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Label("Export for TCGTracking", systemImage: "square.and.arrow.up")
-                            Text(selectedLocation.websiteName).font(.caption).foregroundStyle(.secondary)
+                            Text(selectedLocation.title).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .accessibilityIdentifier("showInventory.exportTCGTracking")
-                    .accessibilityHint("Review stock across all games for \(selectedLocation.websiteName).")
+                    .accessibilityHint("Review stock across all games for \(selectedLocation.title).")
                 }
             }
             if !store.isLoaded {
@@ -296,14 +371,7 @@ private struct ShowHomeRouteCard: View {
                     ContentUnavailableView {
                         Label("No cards in \(selectedLocation.title)", systemImage: "shippingbox")
                     } description: {
-                        Text(store.inventorySourceLocationID(in: selectedLocation) == nil
-                             ? "Scan cards you own or open Source to import your TCGTracking snapshot."
-                             : "Scan cards you own, or record a purchase or trade to add stock.")
-                    } actions: {
-                        NavigationLink("Open Source") {
-                            CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame,
-                                                  inventoryLocation: selectedLocation)
-                        }.accessibilityIdentifier("showInventory.emptySource")
+                        Text("Source an existing inventory or add your first card.")
                     }
                 }
             } else if store.isLoaded && groups.isEmpty {
@@ -331,7 +399,7 @@ private struct ShowHomeRouteCard: View {
                     HStack {
                         Text("Available cards")
                         Spacer()
-                        if !selectingTransaction {
+                        if !selectingTransaction && !moveDestinations.isEmpty {
                             Button(choosingMove ? "Done" : "Move Cards") {
                                 endSearchEditing()
                                 choosingMove.toggle()
@@ -356,6 +424,35 @@ private struct ShowHomeRouteCard: View {
                     }
                 }
             }
+
+        }
+    }
+
+    private var inventoryActions: some View {
+        Section {
+            NavigationLink {
+                CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, entry: .website,
+                                      inventoryLocation: selectedLocation)
+            } label: { Label("Source from TCGTracking", systemImage: "arrow.down.circle") }
+                .accessibilityIdentifier("showInventory.fromWebsite")
+            NavigationLink {
+                ShowInventorySourceFromListView(store: store, location: selectedLocation, destinationName: selectedLocation.title)
+            } label: { Label("Source from List", systemImage: "list.bullet") }
+                .accessibilityIdentifier("showInventory.fromList")
+            Menu {
+                Button("Add Manually", systemImage: "magnifyingglass") { manualAdd = true }
+                Button(hasSavedScan ? "Continue Scanning" : "Scan Cards", systemImage: "viewfinder") { actionRoute = .scan }
+                    .accessibilityIdentifier("showInventory.scanMore")
+                Button("Scan Lists and Rescan") { actionRoute = .scans }
+            } label: { Label("Add New Cards", systemImage: "plus.circle") }
+                .accessibilityIdentifier("showInventory.addCards")
+            Button(role: .destructive) {
+                clearTarget = .init(location: selectedLocation, count: fullCount,
+                                    revision: ShowInventorySyncRevision(store: store, websiteLocation: selectedLocation))
+                confirmingClear = true
+            } label: {
+                Label("Clear Inventory", systemImage: "trash")
+            }.disabled(fullCount == 0 || store.isSaving).accessibilityIdentifier("showInventory.clearInventory")
         }
     }
 
@@ -390,16 +487,16 @@ private struct ShowHomeRouteCard: View {
             transactionSelectionRow(item, row: row)
         } else if choosingMove {
             Button { movingItem = item } label: { row }.buttonStyle(.plain)
-                .accessibilityHint("Choose how many copies to move to \(moveDestination.title).")
+                .accessibilityHint("Choose a destination and how many copies to move.")
                 .accessibilityIdentifier("showInventory.item." + item.id.uuidString)
         } else {
             NavigationLink {
                 CardResearchView(card: item.recountCard, initialSection: .market, context: .showInventory(item.id, store, selectedLocation))
             } label: { row }.accessibilityIdentifier("showInventory.item." + item.id.uuidString)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button { movingItem = item } label: {
-                        Label("Move to \(moveDestination.title)", systemImage: "arrow.left.arrow.right")
-                    }.tint(.indigo)
+                    if !moveDestinations.isEmpty {
+                        Button { movingItem = item } label: { Label("Move", systemImage: "arrow.left.arrow.right") }.tint(.indigo)
+                    }
                 }
         }
     }
@@ -412,25 +509,7 @@ private struct ShowHomeRouteCard: View {
     private var inventorySummary: some View {
         VStack(alignment: .leading, spacing: 4) {
             locationPicker
-            Picker("Game", selection: Binding(get: { selectedInventoryGame }, set: { game in
-                endSearchEditing()
-                expandedGroups.removeAll()
-                initialGameOverride = nil
-                gamePreferences.selectedGame = game
-            })) {
-                Text("All Games").tag("")
-                ForEach(InventoryGameFilter.games(in: available, including: selectedInventoryGame), id: \.self) { game in
-                    Text(game).tag(game)
-                }
-            }.pickerStyle(.menu).accessibilityIdentifier("showInventory.game")
-            InventorySourcePicker(sources: store.availableInventorySources(in: selectedLocation), selection: Binding(get: { selectedSourceID }, set: { id in
-                endSearchEditing()
-                expandedGroups.removeAll()
-                selectedSourceName = id.flatMap { store.inventorySource(id: $0)?.name }
-                selectedSourceID = id
-            }), unavailableName: selectedSourceName, identifier: "showInventory.sourceFilter")
-                .disabled(selectingTransaction)
-            inventoryLookup
+            if fullCount > 0 || selectedSourceID != nil || !search.isEmpty { inventoryFilters }
             if selectingTransaction {
                 HStack {
                     Text("\(transactionQuantities.values.reduce(0, +).formatted()) selected")
@@ -455,32 +534,74 @@ private struct ShowHomeRouteCard: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var locationPicker: some View {
-        HStack(spacing: 6) {
-            ForEach(ShowInventoryLocation.allCases) { location in
-                let selected = selectedLocation == location
-                let count = store.inventory.reduce(0) { $0 + $1.quantity(in: location) }
-                Button {
-                    endSearchEditing()
-                    choosingMove = false
-                    expandedGroups.removeAll()
-                    selectedLocation = location
-                    seedInventory()
-                } label: {
-                    VStack(spacing: 1) {
-                        Text(location.title).font(.subheadline.weight(.semibold))
-                        Text("\(count.formatted()) \(count == 1 ? "card" : "cards")").font(.caption).monospacedDigit()
-                    }.frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(selected ? Color.white : Color.primary)
-                        .background(selected ? Color.indigo : Color(uiColor: .tertiarySystemFill),
-                                    in: RoundedRectangle(cornerRadius: 9))
-                }.buttonStyle(.plain)
-                    .accessibilityLabel(location.title)
-                    .accessibilityValue("\(count.formatted()) \(count == 1 ? "card" : "cards")")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("showInventory.location." + location.rawValue)
+    @ViewBuilder private var inventoryFilters: some View {
+        Picker("Game", selection: Binding(get: { selectedInventoryGame }, set: { game in
+            endSearchEditing()
+            expandedGroups.removeAll()
+            initialGameOverride = nil
+            gamePreferences.selectedGame = game
+        })) {
+            Text("All Games").tag("")
+            ForEach(InventoryGameFilter.games(in: available, including: selectedInventoryGame), id: \.self) { game in
+                Text(game).tag(game)
             }
-        }.disabled(selectingTransaction)
+        }.pickerStyle(.menu).accessibilityIdentifier("showInventory.game")
+        InventorySourcePicker(sources: store.availableInventorySources(in: selectedLocation), selection: Binding(get: { selectedSourceID }, set: { id in
+            endSearchEditing()
+            expandedGroups.removeAll()
+            selectedSourceName = id.flatMap { store.inventorySource(id: $0)?.name }
+            selectedSourceID = id
+        }), unavailableName: selectedSourceName, identifier: "showInventory.sourceFilter")
+            .disabled(selectingTransaction)
+        inventoryLookup
+    }
+
+    @ViewBuilder private var locationPicker: some View {
+        if locations.count > 2 || ShowWebsiteLocations.shared.hasConfiguredWebsiteLocations {
+            Menu {
+                ForEach(locations) { location in
+                    Button { switchLocation(to: location) } label: {
+                        if location == selectedLocation { Label(location.title, systemImage: "checkmark") }
+                        else { Text(location.title) }
+                    }.accessibilityIdentifier("showInventory.location." + location.rawValue)
+                }
+                Divider()
+                Button("Choose Website Locations") { actionRoute = .locations }
+            } label: {
+                HStack { Text(selectedLocation.title).bold(); Spacer(); Image(systemName: "chevron.up.chevron.down") }
+                    .frame(minHeight: 44)
+            }.disabled(selectingTransaction).accessibilityIdentifier("showInventory.chooseLocation")
+        } else {
+            HStack(spacing: 6) {
+                ForEach(locations) { location in
+                    let selected = selectedLocation == location
+                    let count = store.inventory.reduce(0) { $0 + $1.quantity(in: location) }
+                    Button {
+                        switchLocation(to: location)
+                    } label: {
+                        VStack(spacing: 1) {
+                            Text(location.title).font(.subheadline.weight(.semibold))
+                            Text("\(count.formatted()) \(count == 1 ? "card" : "cards")").font(.caption).monospacedDigit()
+                        }.frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .background(selected ? Color.indigo : Color(uiColor: .tertiarySystemFill),
+                                        in: RoundedRectangle(cornerRadius: 9))
+                    }.buttonStyle(.plain)
+                        .accessibilityLabel(location.title)
+                        .accessibilityValue("\(count.formatted()) \(count == 1 ? "card" : "cards")")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("showInventory.location." + location.rawValue)
+                }
+            }.disabled(selectingTransaction)
+        }
+    }
+
+    private func switchLocation(to location: ShowInventoryLocation) {
+        endSearchEditing()
+        choosingMove = false
+        expandedGroups.removeAll()
+        selectedLocation = location
+        seedInventory()
     }
 
     private var inventoryLookup: some View {
@@ -512,18 +633,18 @@ private struct ShowHomeRouteCard: View {
 
     private var transactionAction: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !selectingTransaction {
+            if hasSavedScan && !selectingTransaction {
                 NavigationLink {
                     CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, entry: .scanner,
                                           inventoryLocation: selectedLocation)
                 } label: {
-                    Label(hasSavedScan ? "Continue Scanning" : "Scan More Cards", systemImage: "viewfinder")
+                    Label("Continue Scanning", systemImage: "viewfinder")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.bordered)
                     .disabled(!store.isLoaded || store.isSaving || LabelPrintQueue.shared.isPrinting ||
                               NiimbotPrinter.shared.isPrinting || NiimbotPrinter.shared.isConfiguringPaper)
-                    .accessibilityIdentifier("showInventory.scanMore")
-                    .accessibilityHint(hasSavedScan ? "Resume your unfinished \(selectedLocation.title) scan." : "Scan cards into \(selectedLocation.title).")
+                    .accessibilityIdentifier("showInventory.resumeScan")
+                    .accessibilityHint("Resume your unfinished \(selectedLocation.title) scan.")
             }
             Button {
                 guard store.isLoaded, store.eligibleActiveShow != nil else { return }
@@ -614,7 +735,7 @@ private struct ShowHomeRouteCard: View {
 
     private func refreshPendingScans() {
         var counts: [ShowInventoryLocation: Int] = [:]
-        for location in ShowInventoryLocation.allCases {
+        for location in locations {
             do { counts[location] = try ShowInventoryScanDraft.savedPreview(store: store, location: location)?.newQuantity }
             catch {
                 if ShowInventoryScanDraft.hasSavedDraft(store: store, location: location) { counts[location] = 0 }
@@ -629,9 +750,9 @@ private struct ShowHomeRouteCard: View {
     let item: ShowInventoryItem
     let store: ShowBudgetStore
     let from: ShowInventoryLocation
-    let to: ShowInventoryLocation
     let source: ShowInventorySource.ID?
     let onMoved: () -> Void
+    @State var to: ShowInventoryLocation
     @State private var quantityText = "1"
     @State private var error: String?
 
@@ -652,7 +773,11 @@ private struct ShowHomeRouteCard: View {
                     Text([showCardSetLabel(item.card), item.card.identity.printing, item.card.identity.condition,
                           item.card.identity.language].joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                     LabeledContent("From", value: from.title)
-                    LabeledContent("To", value: to.title)
+                    Picker("To", selection: $to) {
+                        ForEach(ShowWebsiteLocations.shared.availableLocations.filter { $0 != from }) { place in
+                            Text(place.title).tag(place)
+                        }
+                    }.accessibilityIdentifier("showInventory.move.destination")
                     LabeledContent("Acquisition lot", value: String(item.id.uuidString.prefix(8)))
                     LabeledContent("Source", value: store.inventorySource(forLotID: item.id)?.name ?? item.originTitle)
                     LabeledContent("Available to move", value: available.formatted())
@@ -677,7 +802,8 @@ private struct ShowHomeRouteCard: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Move") {
-                        guard let quantity else { return }
+                        guard let quantity, ShowWebsiteLocations.shared.availableLocations.contains(from),
+                              ShowWebsiteLocations.shared.availableLocations.contains(to) else { return }
                         do {
                             try store.moveInventory(itemID: item.id, quantity: quantity, from: from, to: to)
                             onMoved()
@@ -751,8 +877,9 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
     private var item: ShowInventoryItem? { store.inventory.first { $0.id == itemID } }
     private var location: ShowInventoryLocation {
         if let inventoryLocation { return inventoryLocation }
-        guard let item, item.quantity(in: .topLoaders) == 0, item.quantity(in: .binder) > 0 else { return .topLoaders }
-        return .binder
+        let allocated = item?.allocatedLocations ?? []
+        return ShowWebsiteLocations.shared.availableLocations.first(where: allocated.contains)
+            ?? allocated.inDisplayOrder.first ?? .legacyDefault
     }
 
     private func lastPrinted(for item: ShowInventoryItem) -> String? {
@@ -792,7 +919,7 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
                     }
                     LabeledContent("Cost of remaining lot", value: item.remainingCostCents.map { ShowBudgetMoney.decimal($0).money } ?? "Cost unknown")
                         .monospacedDigit().accessibilityIdentifier("inventory.cost")
-                    Text("Total cost for \(item.quantity.formatted()) remaining \(item.quantity == 1 ? "copy" : "copies") across both locations · USD")
+                    Text("Total cost for \(item.quantity.formatted()) remaining \(item.quantity == 1 ? "copy" : "copies") across all inventories · USD")
                         .font(.caption).foregroundStyle(.secondary)
                     Button(item.remainingCostCents == nil ? "Set Cost" : "Edit Cost") { showingCostEditor = true }
                         .disabled(!store.isLoaded || store.isSaving || item.quantity <= 0)
@@ -839,7 +966,7 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Print Price Tag", systemImage: "printer") { showingLabel = true }
-                        .disabled(!store.isLoaded || (item?.quantity(in: location) ?? 0) <= 0)
+                        .disabled(!store.isLoaded || !ShowWebsiteLocations.shared.availableLocations.contains(location) || (item?.quantity(in: location) ?? 0) <= 0)
                         .accessibilityIdentifier("inventory.printLabel")
                 } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                     .accessibilityLabel("Card options").accessibilityIdentifier("inventory.options")
@@ -878,6 +1005,7 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
     @State private var visible = false
     @State private var showingTransaction = false
     private var quantity: Int { store.availableInventoryQuantity(forLotID: itemID, source: nil, location: inventoryLocation) }
+    private var locationIsIncluded: Bool { ShowWebsiteLocations.shared.availableLocations.contains(inventoryLocation) }
 
     var body: some View {
         TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in action }
@@ -891,18 +1019,20 @@ private struct ShowInventoryTransactionSelectionStyle: ButtonStyle {
     private var action: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                guard store.isLoaded, store.eligibleActiveShow != nil, quantity > 0 else { return }
+                guard locationIsIncluded, store.isLoaded, store.eligibleActiveShow != nil, quantity > 0 else { return }
                 showingTransaction = true
             } label: {
                 Label("Sell This Card", systemImage: "cart.fill")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!store.isLoaded || store.eligibleActiveShow == nil || quantity <= 0)
+            .disabled(!locationIsIncluded || !store.isLoaded || store.eligibleActiveShow == nil || quantity <= 0)
             .accessibilityIdentifier("quickSell.sell")
             if !store.isLoaded {
                 Text("Load your show data to record a sale.")
                     .font(.caption).foregroundStyle(.secondary)
+            } else if !locationIsIncluded {
+                Text("Select this inventory in Settings to record a sale.").font(.caption).foregroundStyle(.secondary)
             } else if quantity <= 0 {
                 Text("This card is no longer available in \(inventoryLocation.title).")
                     .font(.caption).foregroundStyle(.secondary)

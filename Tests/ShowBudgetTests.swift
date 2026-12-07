@@ -307,7 +307,7 @@ final class ShowBudgetTests: XCTestCase {
         let event = show([entry(.sale, received: 10_000)])
         let data = try JSONEncoder().encode(ShowBudgetBook(shows: [event], activeShowID: event.id))
         let initial = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        var version = initial; version["version"] = 10
+        var version = initial; version["version"] = 11
         XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: version)))
         for (key, value) in [("splitBasis", "estimated" as Any), ("kind", "unknown" as Any), ("paidCents", -1 as Any)] {
             var object = initial
@@ -316,6 +316,25 @@ final class ShowBudgetTests: XCTestCase {
             entries[0][key] = value; shows[0]["entries"] = entries; object["shows"] = shows
             XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self,
                 from: JSONSerialization.data(withJSONObject: object)))
+        }
+    }
+
+    func testDynamicInventoryRequiresVersionTenAndStablePositiveIDs() throws {
+        let book = ShowBudgetBook(version: 10)
+        let bytes = try JSONEncoder().encode(book)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(object["dynamicInventorySchema"] as? Int, 1)
+        XCTAssertEqual(try JSONDecoder().decode(ShowBudgetBook.self, from: bytes), book)
+        object.removeValue(forKey: "dynamicInventorySchema")
+        XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: object)))
+        for raw in ["website:0", "website:-1", "website:01", "website:2x", "website", ""] {
+            XCTAssertNil(ShowInventoryLocation(rawValue: raw))
+            XCTAssertThrowsError(try JSONDecoder().decode(ShowInventoryLocation.self, from: JSONEncoder().encode(raw)))
+        }
+        for bin in [ShowInventoryLocation.topLoaders, .binder, .website(21), .website(45)] {
+            let encoded = try JSONEncoder().encode(bin)
+            XCTAssertEqual(try JSONDecoder().decode(String.self, from: encoded), bin.rawValue)
+            XCTAssertEqual(try JSONDecoder().decode(ShowInventoryLocation.self, from: encoded), bin)
         }
     }
 
@@ -358,7 +377,7 @@ final class ShowBudgetTests: XCTestCase {
 
     func testBookAndEventBoundsRejectInvalidStateRatherThanTruncateHistory() throws {
         XCTAssertThrowsError(try ShowBudgetBook(activeShowID: UUID()).validate())
-        XCTAssertThrowsError(try ShowBudgetBook(version: 10).validate())
+        XCTAssertThrowsError(try ShowBudgetBook(version: 11).validate())
         XCTAssertThrowsError(try ShowBudgetEvent(name: "  ", startingCents: 0).validate())
         XCTAssertThrowsError(try ShowBudgetEvent(name: "Valid", startingCents: -1).validate())
         XCTAssertThrowsError(try ShowBudgetEvent(name: "Valid", startingCents: 0, reinvestmentPercent: 101).validate())
