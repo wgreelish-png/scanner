@@ -25,6 +25,41 @@ import SwiftData
             rows: [.init(inventoryID: 7001, card: card, quantity: quantity)], fetchedAt: date)
     }
 
+    func testScopedModelIgnoresLateOtherLocationAndKeepsExistingMirrors() async throws {
+        let container = try store(), context = container.mainContext, working = workingStore()
+        func named(_ location: ShowInventoryLocation, id: Int) -> CardShowInventorySnapshot {
+            let sample = snapshot()
+            return .init(location: .init(id: id, name: location.websiteName), rows: sample.rows, fetchedAt: sample.fetchedAt)
+        }
+        let old = try CardShowInventoryService.apply(snapshot(), context: context)
+        let previous = old.inventorySourceData
+        let provider = ImportModelProvider(held: true)
+        let top = CardShowInventoryModel(provider: provider, workingStore: working, inventoryLocation: .topLoaders)
+        top.setActive(true); top.refresh(context: context)
+        try await provider.waitForRequests(1)
+        top.setActive(false)
+        let binder = CardShowInventoryModel(provider: provider, workingStore: working, inventoryLocation: .binder)
+        binder.setActive(true); binder.refresh(context: context)
+        try await provider.waitForRequests(2)
+        provider.finish(0, with: .success(named(.topLoaders, id: 9001)))
+        provider.finish(1, with: .success(named(.topLoaders, id: 9001)))
+        try await idle(binder)
+        XCTAssertNil(try CardShowInventoryService.importedList(context: context, websiteLocation: .topLoaders))
+        XCTAssertNil(try CardShowInventoryService.importedList(context: context, websiteLocation: .binder))
+        XCTAssertNil(binder.lastImportedListID)
+        XCTAssertEqual(binder.message, CardShowInventoryFailure.locationChanged.message(for: .binder))
+        binder.refresh(context: context)
+        try await provider.waitForRequests(3)
+        provider.finish(2, with: .success(named(.binder, id: 9002)))
+        try await idle(binder)
+        XCTAssertEqual(provider.requestScopes, [.topLoaders, .binder, .binder])
+        XCTAssertEqual(provider.expectedLocations, [nil, nil, nil])
+        XCTAssertNotNil(binder.lastImportedListID)
+        XCTAssertEqual(old.inventorySourceData, previous)
+        XCTAssertEqual(working.inventory(in: .binder).map(\.quantity), [2])
+        XCTAssertTrue(working.inventory(in: .topLoaders).isEmpty)
+    }
+
     func testOpeningSavedInventoryDoesNotRequestNetwork() throws {
         let container = try store(), context = container.mainContext
         let list = try CardShowInventoryService.apply(snapshot(), context: context)
@@ -437,12 +472,17 @@ import SwiftData
 
 @MainActor private final class ImportModelProvider: CardShowInventoryProviding {
     var expectedLocations: [Int?] = []
+    var requestScopes: [ShowInventoryLocation] = []
     var cancels = 0
     private let held: Bool
     private var responses: [Result<CardShowInventorySnapshot, Error>]
     private var pending: [CheckedContinuation<CardShowInventorySnapshot, Error>?] = []
     init(responses: [Result<CardShowInventorySnapshot, Error>] = [], held: Bool = false) {
         self.responses = responses; self.held = held
+    }
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        requestScopes.append(location)
+        return try await fetch(expectedLocationID: expectedLocationID)
     }
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
         expectedLocations.append(expectedLocationID)

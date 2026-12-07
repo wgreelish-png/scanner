@@ -4,6 +4,8 @@ import SwiftData
 
 @MainActor struct LeftoverStockScanRoute: Identifiable {
     let id = UUID()
+    let countID: UUID
+    let websiteLocation: CardShowInventoryLocation
     let session: ScanSession
     let list: CardList
     let draft: ScanBatchDraft?
@@ -11,6 +13,7 @@ import SwiftData
 
 enum LeftoverStockWorkflowFailure: LocalizedError {
     case unsavedChanges, missingLists, staleSelection, unsupportedGame, changedDuringLookup, invalidCountList
+    case chooseLocation, locationMismatch(String)
     var errorDescription: String? {
         switch self {
         case .unsavedChanges: return "Finish saving or cancel your current edits before changing or exporting this count."
@@ -19,6 +22,8 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
         case .unsupportedGame: return "Camera scanning is unavailable for this game. Set quantities on the source cards below."
         case .changedDuringLookup: return "A counted card changed while its SKU was being checked. Your edit was kept; review the count and try again."
         case .invalidCountList: return "A count reference does not point to an independent, readable count list. Reopen your saved count before continuing."
+        case .chooseLocation: return "Choose which website location to count."
+        case .locationMismatch(let name): return "TCGTracking did not return the requested \(name) location. Your saved count is kept."
         }
     }
 }
@@ -107,23 +112,31 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
 
     /// Fetching a new baseline is always explicit and never occurs on resume.
     /// Replacing an existing session happens only after a complete new fetch.
-    func startNewCount(context: ModelContext, replacing sessionID: UUID? = nil) async {
+    func startNewCount(context: ModelContext, location: ShowInventoryLocation?, replacing sessionID: UUID? = nil) async {
         guard !isBusy else { return }
         do { try requireClean(context) } catch { message = error.localizedDescription; return }
         guard (sessionID == nil && session == nil) || sessionID == session?.id else {
             message = LeftoverStockFailure.sessionUnavailable.localizedDescription; return
+        }
+        guard location != nil || (sessionID != nil && session?.baseline.isLegacyLocation == true) else {
+            message = LeftoverStockWorkflowFailure.chooseLocation.localizedDescription; return
         }
         let token = UUID(); requestID = token
         isFetching = true; needsSignIn = false; message = nil
         activity(.fetchBaseline)
         defer { if requestID == token { isFetching = false } }
         do {
-            // No location ID is reused: a replacement location may have a new
-            // ID, and the client must enforce a unique Card Show destination.
-            let snapshot = try await provider.fetch(expectedLocationID: nil)
+            // A fresh count resolves the selected name again in case the
+            // website location was recreated. Resuming never fetches it.
+            let snapshot: CardShowInventorySnapshot
+            if let location { snapshot = try await provider.fetch(in: location, expectedLocationID: nil) }
+            else { snapshot = try await provider.fetch(expectedLocationID: nil) }
             try Task.checkCancellation()
             guard requestID == token else { return }
             try requireClean(context)
+            guard CardShowInventoryDecoder.isLocationName(snapshot.location.name, for: location) else {
+                throw LeftoverStockWorkflowFailure.locationMismatch(location?.websiteName ?? "Card Show")
+            }
             let baseline = LeftoverStockBaseline(snapshot: snapshot)
             if let sessionID { try store.restart(baseline: baseline, sessionID: sessionID) }
             else { try store.start(baseline: baseline) }
@@ -132,8 +145,9 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
             activity(.newCount, succeeded: true)
         } catch {
             guard requestID == token, !(error is CancellationError) else { return }
-            needsSignIn = (error as? CardShowInventoryFailure) == .signInRequired
-            message = error.localizedDescription
+            let websiteFailure = error as? CardShowInventoryFailure
+            needsSignIn = websiteFailure == .signInRequired
+            message = websiteFailure?.message(for: location) ?? error.localizedDescription
             activity(.fetchBaseline, succeeded: false)
         }
     }
@@ -153,20 +167,22 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
             let game = sessions.first(where: { $0.listID == list.id })?.game ?? list.cards.first?.snapshot.identity.game ?? selectedGame
             let scannerSession = try SessionService.continueList(list, game: game, context: context, finishingOtherSession: true)
             activity(.resumeCount)
-            return .init(session: scannerSession, list: list, draft: nil)
+            return .init(countID: session.id, websiteLocation: session.baseline.location,
+                         session: scannerSession, list: list, draft: nil)
         }
         let draft = try SessionService.prepareDraft(game: selectedGame, rememberGame: false)
-        draft.list.name = "Leftover Count · " + selectedGame
+        draft.list.name = countListName(for: selectedGame, session: session)
         draft.session.listName = draft.list.name
         // Persist the stable reference before the first physical card commits.
         try store.addCountList(id: draft.list.id, sessionID: session.id)
         activity(.resumeCount)
-        return .init(session: draft.session, list: draft.list, draft: draft)
+        return .init(countID: session.id, websiteLocation: session.baseline.location,
+                     session: draft.session, list: draft.list, draft: draft)
     }
 
     func scanClosed(_ route: LeftoverStockScanRoute, context: ModelContext) {
-        if let draft = route.draft, !draft.isCommitted, let session {
-            do { try store.removeCountList(id: route.list.id, sessionID: session.id) }
+        if let draft = route.draft, !draft.isCommitted, session?.id == route.countID {
+            do { try store.removeCountList(id: route.list.id, sessionID: route.countID) }
             catch { message = error.localizedDescription }
         }
         refresh(context: context)
@@ -228,11 +244,12 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
             if list.cards.isEmpty {
                 let savedGame = scannerSessions.first { $0.listID == list.id }?.game
                 return savedGame.map(Self.canonicalGame) == Self.canonicalGame(current.card.identity.game)
-                    || (savedGame == nil && list.name == "Leftover Count · " + Self.canonicalGame(current.card.identity.game))
+                    || (savedGame == nil && list.name == countListName(for: Self.canonicalGame(current.card.identity.game), session: session))
             }
             return list.cards.allSatisfy { Self.canonicalGame($0.snapshot.identity.game) == Self.canonicalGame(current.card.identity.game) }
         }
-        let newList = newItem != nil && target == nil ? CardList(name: "Leftover Count · " + Self.canonicalGame(current.card.identity.game)) : nil
+        let newList = newItem != nil && target == nil
+            ? CardList(name: countListName(for: Self.canonicalGame(current.card.identity.game), session: session)) : nil
         if let newList { target = newList; try store.addCountList(id: newList.id, sessionID: session.id) }
         else { try invalidateCompletion(sessionID: session.id) }
         do {
@@ -322,6 +339,10 @@ enum LeftoverStockWorkflowFailure: LocalizedError {
     private func requireClean(_ context: ModelContext) throws {
         guard store.isLoaded else { throw LeftoverStockFailure.notLoaded }
         guard !context.hasChanges else { throw LeftoverStockWorkflowFailure.unsavedChanges }
+    }
+    private func countListName(for game: String, session: LeftoverStockSession) -> String {
+        if session.baseline.isLegacyLocation { return "Leftover Count · " + game }
+        return "Leftover Count · \(session.baseline.location.name) · \(game)"
     }
     static func canonicalGame(_ game: String) -> String {
         TCGGameRegistry.categoryID(for: game).flatMap(TCGGameRegistry.name(for:)) ?? game

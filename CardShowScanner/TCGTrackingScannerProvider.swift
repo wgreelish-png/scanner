@@ -264,9 +264,10 @@ struct TCGBridgeCandidate: Decodable {
             value.map { $0.range(of: #"^[0-9]{1,20}$"#, options: .regularExpression) != nil } ?? true
         }
         guard validSKU(skuID), printings.allSatisfy({ validSKU($0.skuID) }) else { throw BridgeFailure.invalidPayload }
-        let image = imageURL.flatMap(URL.init(string:))
-        guard imageURL == nil || (image?.scheme == "https" && image?.host != nil && image?.user == nil && image?.password == nil) else {
-            throw BridgeFailure.invalidPayload
+        let image = imageURL.flatMap { raw -> URL? in
+            guard let url = URL(string: raw), url.scheme == "https", url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil else { return nil }
+            return url
         }
         return CardCandidate(identity: CardIdentity(game: game, productID: ref, skuID: skuID, printing: printing,
             language: TCGGameRegistry.defaultLanguage(for: game)),
@@ -472,6 +473,9 @@ enum ScannerResourceMode: String, Equatable {
     @Published private(set) var textRecognitionEnabled = false
     @Published private(set) var textRecognitionBusy = false
     @Published private(set) var textRecognitionMessage: String?
+    #if DEBUG
+    var usesPhotoLayoutFixture = false
+    #endif
     private let textRecognizer: any ScannerTextRecognizing
     private let textCatalog: ScannerTextCatalogMatcher
     private var textTask: Task<Void, Never>?
@@ -521,6 +525,7 @@ enum ScannerResourceMode: String, Equatable {
         results = stream.stream; continuation = stream.continuation
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false
         config.mediaTypesRequiringUserActionForPlayback = []
         config.websiteDataStore = .default()
         webView = WKWebView(frame: .zero, configuration: config)
@@ -571,6 +576,14 @@ enum ScannerResourceMode: String, Equatable {
         updatePhotoState(captureMode == .photo && resourceMode == .cooling ? .cooling : .off)
         recoveryAttempts = 0
         status = resourceMode == .cooling ? Self.coolingStatus : "Checking database download size…"
+        #if DEBUG
+        if usesPhotoLayoutFixture {
+            webView.navigationDelegate = nil
+            webView.loadHTMLString(ScannerPhotoLayoutFixture.previewHTML, baseURL: nil)
+            synchronizePhotoState(.framing)
+            return
+        }
+        #endif
         beginDownloadPreview(action: .initialLoad)
     }
     private func loadBundledPage(restartingServer: Bool) {
@@ -960,9 +973,15 @@ enum ScannerResourceMode: String, Equatable {
     }
 
     private func allowsPhotoCommand(retake: Bool) -> Bool {
-        ScannerPhotoCommandPolicy.allows(mode: captureMode, state: photoState, retake: retake,
+        #if DEBUG
+        let fixtureDocumentReady = usesPhotoLayoutFixture
+        #else
+        let fixtureDocumentReady = false
+        #endif
+        let documentReady = !documentFailed && (fixtureDocumentReady || (bridgeInstalled && Self.allowed(webView.url)))
+        return ScannerPhotoCommandPolicy.allows(mode: captureMode, state: photoState, retake: retake,
             active: active, foreground: resourceForeground, manual: manualSearchSuspended,
-            cooling: resourceMode == .cooling, documentReady: bridgeInstalled && !documentFailed && Self.allowed(webView.url))
+            cooling: resourceMode == .cooling, documentReady: documentReady)
     }
 
     private var photoReviewConfiguration: Any {
@@ -981,6 +1000,19 @@ enum ScannerResourceMode: String, Equatable {
     }
 
     private func dispatchPhotoCommand(_ operation: String, mode: ScannerCaptureMode? = nil) {
+        #if DEBUG
+        if usesPhotoLayoutFixture {
+            guard active, !documentFailed else { return }
+            switch operation {
+            case "capturePhoto":
+                synchronizePhotoState(.ready)
+                continuation.yield(ScannerPhotoLayoutFixture.match(game: game))
+            case "retakePhoto": synchronizePhotoState(.framing)
+            default: break
+            }
+            return
+        }
+        #endif
         guard active, bridgeInstalled, !documentFailed, Self.allowed(webView.url),
               ["setCaptureMode", "capturePhoto", "retakePhoto", "holdPhotoReview"].contains(operation) else { return }
         invalidatePhotoCommand()
@@ -1044,6 +1076,12 @@ enum ScannerResourceMode: String, Equatable {
         dispatchManualSearch("resumeAfterManualSearch")
     }
     private func dispatchManualSearch(_ operation: String) {
+        #if DEBUG
+        if usesPhotoLayoutFixture {
+            if operation == "resumeAfterManualSearch" { synchronizePhotoState(.framing) }
+            return
+        }
+        #endif
         guard bridgeInstalled, !documentFailed else { return }
         let requestNonce = nonce
         guard let data = try? JSONEncoder().encode(requestNonce), let argument = String(data: data, encoding: .utf8) else { return }

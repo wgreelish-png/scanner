@@ -64,31 +64,111 @@ import SwiftData
         XCTAssertEqual(stock.card.marketPrice, 10.49)
     }
 
-    func testSavedImportQuotesMatchExactCardDimensionsAndConflictsStayUnavailable() throws {
+    private func budget() -> ShowBudgetStore {
+        var data: Data?
+        return ShowBudgetStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            read: { _ in data }, write: { bytes, _ in data = bytes })
+    }
+
+    func testWebsiteQuotesAndPriceTagSourcesUseTheBoundDrawerAndExactWebsiteRow() throws {
         let container = try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        let context = container.mainContext
+        let context = container.mainContext, ledger = budget()
         context.autosaveEnabled = false
-        var stock = item()
-        stock.card.identity.skuID = "77"
         let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let snapshot = CardShowInventorySnapshot(location: .init(id: 9, name: "Card Show"), rows: [
-            .init(inventoryID: 1, card: card(market: 18, sku: "77"), quantity: 1),
-            .init(inventoryID: 2, card: card(market: 1, condition: "Lightly Played", sku: "78"), quantity: 1)
-        ], fetchedAt: date)
-        _ = try CardShowInventoryService.apply(snapshot, context: context)
-        let quotes = TagPricingContext.currentQuotes(inventory: [stock], context: context)
-        XCTAssertEqual(quotes[stock.id]?.market, 18)
-        XCTAssertEqual(quotes[stock.id]?.observedAt, date)
+        func save(_ id: Int, _ location: ShowInventoryLocation?, _ price: Decimal) throws -> CardList {
+            let snapshot = CardShowInventorySnapshot(location: .init(id: id, name: location?.websiteName ?? "Card Show"),
+                rows: [.init(inventoryID: 1, card: card(market: price, sku: "77"), quantity: 1),
+                       .init(inventoryID: 2, card: card(market: price + 1, sku: "78"), quantity: 1)],
+                fetchedAt: date)
+            let list = try CardShowInventoryService.apply(snapshot, context: context, websiteLocation: location)
+            _ = try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: ledger)
+            return list
+        }
+        let historical = try save(9, nil, 7)
+        let topList = try save(9, .topLoaders, 12)
+        let binderList = try save(11, .binder, 21)
+        XCTAssertEqual(SavedListLabelSource.forList(historical, store: ledger), .inventory(.website(9)))
+        XCTAssertEqual(SavedListLabelSource.forList(topList, store: ledger), .inventory(.namedWebsite(.topLoaders, 9)))
+        XCTAssertEqual(SavedListLabelSource.forList(binderList, store: ledger), .inventory(.namedWebsite(.binder, 11)))
+        func websiteItem(_ source: Int, _ location: ShowInventoryLocation?, row: Int = 1) -> ShowInventoryItem {
+            var stock = item()
+            stock.card.identity.skuID = row == 2 ? "78" : "77"
+            stock.sourceInventoryID = row
+            stock.sourceLocationID = source
+            stock.acquiredByReconciliationID = ledger.inventoryReconciliations.first { $0.scope == location }?.id
+            return stock
+        }
+        let top = websiteItem(9, .topLoaders), binder = websiteItem(11, .binder), second = websiteItem(11, .binder, row: 2)
+        let legacy = websiteItem(9, nil), local = item(), absent = websiteItem(11, .binder, row: 999)
+        let items = [top, binder, second, legacy, local, absent]
+        func quotes(_ location: ShowInventoryLocation) -> [UUID: TagMarketQuote] {
+            TagPricingContext.currentQuotes(inventory: items, context: context, location: location, store: ledger)
+        }
+        let topQuotes = quotes(.topLoaders), binderQuotes = quotes(.binder)
+        XCTAssertEqual(Set(topQuotes.keys), [top.id, legacy.id])
+        XCTAssertEqual(Set(binderQuotes.keys), [binder.id, second.id, legacy.id])
+        XCTAssertEqual(topQuotes[top.id], .init(market: 12, observedAt: date))
+        XCTAssertEqual(binderQuotes[binder.id], .init(market: 21, observedAt: date))
+        XCTAssertEqual(binderQuotes[second.id], .init(market: 22, observedAt: date))
+        XCTAssertEqual(binderQuotes[legacy.id]?.market, 7)
+        XCTAssertEqual(binder.card.marketPrice, 10.49)
+        let tags = approvals()
+        try tags.approve([.init(id: binder.id, approvedTag: .individual(1_500), currentMarket: 10.49)])
+        let draft = InventoryLabelBatch.draft(for: binder, mode: .all, marketQuotes: binderQuotes, store: tags)
+        XCTAssertEqual(draft.marketValue, 21)
+        XCTAssertEqual(draft.tag, .individual(1_500))
+        XCTAssertEqual(InventoryLabelBatch.draft(for: local, mode: .all,
+            marketQuotes: binderQuotes, store: tags).marketValue, 10.49)
+        XCTAssertNil(SavedListLabelSource.forList(binderList, store: budget()))
+        let duplicate = CardShowInventorySnapshot(location: .init(id: 11, name: ShowInventoryLocation.binder.websiteName),
+            rows: [.init(inventoryID: 1, card: card(market: 21, sku: "77"), quantity: 1),
+                   .init(inventoryID: 2, card: card(market: 22, sku: "77"), quantity: 1)], fetchedAt: date)
+        let changedList = try CardShowInventoryService.apply(duplicate, context: context, websiteLocation: .binder)
+        _ = try ShowInventoryBridge.synchronizeImportedList(changedList, context: context, store: ledger)
+        let conflict = try XCTUnwrap(quotes(.binder)[binder.id])
+        XCTAssertNil(conflict.market)
+        XCTAssertFalse(context.hasChanges)
+    }
+
+    func testRecountedSkuRejectsChangedRowsPartialEvidenceAndAnUncommittedWebsiteRefresh() throws {
+        let container = try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext, ledger = budget()
+        context.autosaveEnabled = false
+        var stock = item("0042")
+        stock.sourceLocationID = 9
+        stock.sourceInventoryID = 2
+        stock.recountedSKU = "80"
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let location = CardShowInventoryLocation(id: 9, name: ShowInventoryLocation.binder.websiteName)
+        let other = CardShowInventoryRow(inventoryID: 1, card: card(market: 18, sku: "77"), quantity: 1)
+        let exact = CardShowInventoryRow(inventoryID: 2, card: card(market: 24, sku: "00080"), quantity: 1)
+        let mirror = try CardShowInventoryService.apply(.init(location: location, rows: [other, exact], fetchedAt: date),
+            context: context, websiteLocation: .binder)
+        func quote() -> TagMarketQuote? {
+            TagPricingContext.currentQuotes(inventory: [stock], context: context, location: .binder, store: ledger)[stock.id]
+        }
+        XCTAssertNil(quote())
+        _ = try ShowInventoryBridge.synchronizeImportedList(mirror, context: context, store: ledger)
+        stock.acquiredByReconciliationID = ledger.inventoryReconciliations.last?.id
+        XCTAssertEqual(quote(), .init(market: 24, observedAt: date))
+        stock.sourceInventoryID = 1
+        XCTAssertNil(quote())
+        stock.sourceInventoryID = 2
+        stock.card.identity.condition = "Lightly Played"
+        XCTAssertNil(quote())
+        stock.card.identity.condition = "Near Mint"
+        stock.observedRescanSKU = stock.recountedSKU
+        stock.recountedSKU = nil
+        XCTAssertNil(quote())
+        stock.recountedSKU = "80"
+        stock.observedRescanSKU = nil
+        _ = try CardShowInventoryService.apply(.init(location: location, rows: [other, exact], fetchedAt: date.addingTimeInterval(1)),
+            context: context, websiteLocation: .binder)
+        XCTAssertNil(quote())
+        XCTAssertNil(stock.card.identity.skuID)
         XCTAssertEqual(stock.card.marketPrice, 10.49)
-        let conflict = CardShowInventorySnapshot(location: snapshot.location, rows: [
-            .init(inventoryID: 1, card: card(market: 18, sku: "77"), quantity: 1),
-            .init(inventoryID: 3, card: card(market: 19, sku: "77"), quantity: 1)
-        ], fetchedAt: date.addingTimeInterval(1))
-        _ = try CardShowInventoryService.apply(conflict, context: context)
-        let conflicting = TagPricingContext.currentQuotes(inventory: [stock], context: context)
-        XCTAssertNotNil(conflicting[stock.id])
-        XCTAssertNil(conflicting[stock.id]?.market)
         XCTAssertFalse(context.hasChanges)
     }
 

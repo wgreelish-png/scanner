@@ -51,6 +51,10 @@ struct ScannerAddReceipt: Sendable {
     fileprivate let cashOverrideText: String?
     fileprivate let tradeOverrideText: String?
     fileprivate let maximumOverrideText: String?
+    fileprivate let inventoryLocationRaw: String?
+    var inventoryLocation: ShowInventoryLocation? {
+        inventoryLocationRaw.flatMap(ShowInventoryLocation.init(rawValue:))
+    }
 
     @MainActor init(item: InventoryCard, session: ScanSession, list: CardList,
                     previousRecognitionRef: String?) {
@@ -58,6 +62,7 @@ struct ScannerAddReceipt: Sendable {
         card = item.snapshot; data = item.data; quantity = item.quantity; addedAt = item.addedAt
         cashOverrideText = item.cashOverrideText; tradeOverrideText = item.tradeOverrideText
         maximumOverrideText = item.maximumOverrideText
+        inventoryLocationRaw = item.inventoryLocationRaw
         self.previousRecognitionRef = previousRecognitionRef
         consumedRecognitionRef = session.lastConsumedRecognitionRef
     }
@@ -94,6 +99,8 @@ enum ListQuantityFailure: LocalizedError {
 }
 
 @MainActor enum SessionService {
+    typealias CardSave = @MainActor (CardCandidate, ScanSession, CardList, ModelContext, String?, ShowInventoryLocation?) throws -> Void
+
     static func editableQuantityRange(for current: Int) -> ClosedRange<Int> { 1...max(100_000, current) }
 
     static func canEditQuantity(of item: InventoryCard, in list: CardList) -> Bool {
@@ -245,16 +252,16 @@ enum ListQuantityFailure: LocalizedError {
     /// The templates never enter SwiftData: a failed save can discard its
     /// staged copies without invalidating the live scanner's retry targets.
     static func commitDraft(_ draft: ScanBatchDraft, card: CardCandidate, context: ModelContext,
-                            recognitionRef: String? = nil,
-                            saveCard: @MainActor (CardCandidate, ScanSession, CardList, ModelContext, String?) throws -> Void = {
-                                try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4)
+                            recognitionRef: String? = nil, inventoryLocation: ShowInventoryLocation? = nil,
+                            saveCard: CardSave = {
+                                try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4, inventoryLocation: $5)
                             }) throws {
         if draft.isCommitted {
             guard draft.session.modelContext === context, draft.list.modelContext === context else {
                 throw BatchFailure.unavailable
             }
             try withScanSave(session: draft.session, list: draft.list, context: context) {
-                try saveCard(card, draft.session, draft.list, context, recognitionRef)
+                try saveCard(card, draft.session, draft.list, context, recognitionRef, inventoryLocation)
             }
             return
         }
@@ -287,7 +294,7 @@ enum ListQuantityFailure: LocalizedError {
         do {
             previous?.statusRaw = "completed"; previous?.completedAt = .now
             context.insert(list); context.insert(session)
-            try saveCard(card, session, list, context, recognitionRef)
+            try saveCard(card, session, list, context, recognitionRef, inventoryLocation)
             guard !list.cards.isEmpty, session.addedQuantity > 0 else { throw BatchFailure.unavailable }
             if context.hasChanges { try context.save() }
             draft.promote(session: session, list: list)
@@ -372,12 +379,13 @@ enum ListQuantityFailure: LocalizedError {
         session.lastConsumedRecognitionRef = nil
         try CardListService.save(context)
     }
-    static func add(_ card: CardCandidate, session: ScanSession, list: CardList, context: ModelContext, recognitionRef: String? = nil) throws {
+    static func add(_ card: CardCandidate, session: ScanSession, list: CardList, context: ModelContext,
+                    recognitionRef: String? = nil, inventoryLocation: ShowInventoryLocation? = nil) throws {
         guard !list.isCardShowInventory else { throw CardShowInventoryFailure.readOnlyList }
         guard session.isActive, session.listID == list.id else { throw BatchFailure.unavailable }
         guard session.game == card.identity.game else { throw BatchFailure.wrongGame }
         try withScanSave(session: session, list: list, context: context) {
-            try CardListService.add(card, to: list, context: context)
+            try CardListService.add(card, to: list, context: context, inventoryLocation: inventoryLocation)
             session.record(card)
             session.lastConsumedRecognitionRef = recognitionRef ?? card.identity.productID
             try context.save()
@@ -392,6 +400,7 @@ enum ListQuantityFailure: LocalizedError {
               item.cashOverrideText == receipt.cashOverrideText,
               item.tradeOverrideText == receipt.tradeOverrideText,
               item.maximumOverrideText == receipt.maximumOverrideText,
+              item.inventoryLocationRaw == receipt.inventoryLocationRaw,
               session.addedQuantity > 0 else { return false }
         if let price = receipt.card.marketPrice {
             guard let knownValue = Decimal(string: session.knownValueText) else { return false }

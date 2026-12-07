@@ -22,23 +22,28 @@ import SwiftData
         let remaining = card("p:42", sku: "4200", name: "Counted fixture card")
         let absent = card("p:43", sku: "4300", name: "Not counted fixture card")
         let extra = card("p:44", sku: "4400", name: "Extra fixture card")
-        let baseline = LeftoverStockBaseline(location: .init(id: 9001, name: "Card Show"), fetchedAt: .now,
-            rows: [.init(inventoryID: 7001, card: remaining, quantity: 5), .init(inventoryID: 7002, card: absent, quantity: 3)])
-        let session = try! store.start(baseline: baseline)
-        let count = CardList(name: "Synthetic leftover count")
-        container.mainContext.insert(count)
-        for (candidate, quantity) in [(remaining, 2), (extra, 1)] {
-            let row = try! InventoryCard(card: candidate, quantity: quantity)
-            container.mainContext.insert(row); count.cards.append(row)
+        let binder = CardShowInventorySnapshot(location: .init(id: 9002, name: ShowInventoryLocation.binder.websiteName),
+            rows: [.init(inventoryID: 7001, card: remaining, quantity: 5), .init(inventoryID: 7002, card: absent, quantity: 3)], fetchedAt: .now)
+        let topLoaders = CardShowInventorySnapshot(location: .init(id: 9003, name: ShowInventoryLocation.topLoaders.websiteName),
+            rows: [.init(inventoryID: 7003, card: extra, quantity: 4)], fetchedAt: .now)
+        if !ProcessInfo.processInfo.arguments.contains("--leftover-location-fixture") {
+            let legacy = CardShowInventorySnapshot(location: .init(id: 9001, name: "Card Show"), rows: binder.rows, fetchedAt: .now)
+            let session = try! store.start(baseline: .init(snapshot: legacy))
+            let count = CardList(name: "Synthetic leftover count")
+            container.mainContext.insert(count)
+            for (candidate, quantity) in [(remaining, 2), (extra, 1)] {
+                let row = try! InventoryCard(card: candidate, quantity: quantity)
+                container.mainContext.insert(row); count.cards.append(row)
+            }
+            try! store.addCountList(id: count.id, sessionID: session.id)
         }
         let inventory = CardList(name: "Existing inventory sentinel")
         container.mainContext.insert(inventory)
         let sentinel = try! InventoryCard(card: absent, quantity: 9)
         container.mainContext.insert(sentinel); inventory.cards.append(sentinel)
         try! container.mainContext.save()
-        try! store.addCountList(id: count.id, sessionID: session.id)
         inventoryID = inventory.id; originalInventory = sentinel.data
-        let model = LeftoverStockModel(store: store, provider: LeftoverFixtureProvider())
+        let model = LeftoverStockModel(store: store, provider: LeftoverFixtureProvider(snapshots: [.binder: binder, .topLoaders: topLoaders]))
         model.refresh(context: container.mainContext)
         _container = State(initialValue: container); _model = State(initialValue: model)
     }
@@ -65,8 +70,10 @@ import SwiftData
             let list = try context.fetch(FetchDescriptor<CardList>()).first { $0.id == inventoryID }
             let inventoryKept = list?.quantity == 9 && list?.cards.count == 1 && list?.cards.first?.data == originalInventory
             let lines = csv.split(whereSeparator: \.isNewline)
+            let location = model.session?.baseline.location.name ?? "Unavailable"
             let validCSV = lines.count == 3 && csv.contains("4200") && csv.contains("4400") && !csv.contains("4300")
                 && csv.contains("\"2\"") && csv.contains("\"1\"") && comparison.contains("4300")
+                && lines.dropFirst().allSatisfy { $0.hasSuffix(",\"\(location)\"") }
             exportResult = validCSV && inventoryKept ? "2 export rows · 3 cards · Inventory unchanged" : "Export validation failed"
         } catch { exportResult = "Export validation failed" }
     }
@@ -74,7 +81,13 @@ import SwiftData
 
 @MainActor private final class LeftoverFixtureDisk { var data: Data? }
 @MainActor private final class LeftoverFixtureProvider: CardShowInventoryProviding {
+    let snapshots: [ShowInventoryLocation: CardShowInventorySnapshot]
+    init(snapshots: [ShowInventoryLocation: CardShowInventorySnapshot]) { self.snapshots = snapshots }
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot { throw CardShowInventoryFailure.invalidResponse }
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        guard let snapshot = snapshots[location] else { throw CardShowInventoryFailure.locationNotFound }
+        return snapshot
+    }
     func cancel() {}
 }
 #endif

@@ -76,6 +76,89 @@ import XCTest
         XCTAssertNil(approvals.record(for: id)?.ordinaryPrintBatchID)
     }
 
+    func testOrdinaryPrintedCopiesInOneInventoryNeverClearTheOtherInventory() throws {
+        let clock = TagApprovalTestClock(), storage = TagApprovalTestStorage(), approvals = store(storage, clock: clock)
+        var bytes: Data?
+        let stock = ShowBudgetStore(read: { _ in bytes }, write: { data, _ in bytes = data }, now: { clock.date })
+        try stock.addOwnedInventory(listID: UUID(), listName: "Owned", rows: [.init(card: item().card, quantity: 3)])
+        let id = try XCTUnwrap(stock.inventory.first?.id)
+        try stock.moveInventory(itemID: id, quantity: 1, from: .topLoaders, to: .binder)
+        try approvals.approve([request(id)])
+        let revision = try XCTUnwrap(approvals.record(for: id)?.priceRevisionID)
+        func coverage(_ place: ShowInventoryLocation?) -> OrdinaryLabelCoverage? {
+            let count = stock.availableInventoryQuantity(forLotID: id, source: nil, location: place)
+            return approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: count], location: place)[id]
+        }
+        func printOne(_ place: ShowInventoryLocation) throws {
+            let cap = stock.availableInventoryQuantity(forLotID: id, source: nil, location: place)
+            let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
+                scopedQuantities: [id: cap], mode: .unprinted, location: place)[id])
+            XCTAssertEqual(basis.stockQuantity, cap)
+            var entry = try XCTUnwrap(labels(for: id, copies: 1, pricingRevisionID: revision, ordinaryPrint: basis).first)
+            entry.state = .completed
+            XCTAssertEqual(entry.inventoryLocation, place)
+            try approvals.observeCompletedQueue([entry], stock: stock)
+            try approvals.observeCompletedQueue([entry], stock: stock)
+            approvals.reload()
+        }
+        let combinedBasis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
+            scopedQuantities: [id: 3], mode: .custom)[id])
+        var unlocated = try XCTUnwrap(labels(for: id, copies: 1, pricingRevisionID: revision, ordinaryPrint: combinedBasis).first)
+        unlocated.state = .completed
+        for place in ShowInventoryLocation.allCases {
+            let local = stock.availableInventoryQuantity(forLotID: id, source: nil, location: place)
+            XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: local],
+                queueEntries: [unlocated], location: place)[id], .init())
+        }
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 3],
+            queueEntries: [unlocated])[id], .init(printed: 1, currentPrice: 1))
+
+        try printOne(.binder)
+        XCTAssertEqual(coverage(.binder), .init(printed: 1, currentPrice: 1))
+        XCTAssertEqual(coverage(.topLoaders), .init())
+        XCTAssertEqual(coverage(nil), .init(printed: 1, currentPrice: 1))
+        XCTAssertNil(approvals.record(for: id)?.lastPrintedTag)
+
+        try printOne(.topLoaders)
+        XCTAssertEqual(coverage(.topLoaders), .init(printed: 1, currentPrice: 1))
+        XCTAssertEqual(coverage(nil), .init(printed: 2, currentPrice: 2))
+        let show = try stock.create(name: "Show", startingCents: 0)
+        clock.date.addTimeInterval(1)
+        _ = try stock.recordTransaction(.init(kind: .sale, outgoing: [.init(inventoryID: id, quantity: 1)],
+            saleReceivedCents: 1_000, location: .topLoaders), showID: show)
+        XCTAssertEqual(coverage(.binder), .init(printed: 1, currentPrice: 1))
+        XCTAssertEqual(coverage(.topLoaders), .init())
+        XCTAssertEqual(coverage(nil), .init(printed: 1, currentPrice: 1))
+        try stock.moveInventory(itemID: id, quantity: 1, from: .binder, to: .topLoaders)
+        XCTAssertEqual(coverage(.topLoaders), .init())
+        XCTAssertEqual(coverage(nil), .init())
+    }
+
+    func testPricingBinderSeparatelyPreservesKnownOlderStickersInTopLoaders() throws {
+        let clock = TagApprovalTestClock(), approvals = store(TagApprovalTestStorage(), clock: clock)
+        var bytes: Data?
+        let stock = ShowBudgetStore(read: { _ in bytes }, write: { data, _ in bytes = data }, now: { clock.date })
+        try stock.addOwnedInventory(listID: UUID(), listName: "Owned", rows: [.init(card: item().card, quantity: 2)])
+        let id = try XCTUnwrap(stock.inventory.first?.id)
+        try stock.moveInventory(itemID: id, quantity: 1, from: .topLoaders, to: .binder)
+        clock.date.addTimeInterval(1)
+        try approvals.prepareForPrinting([request(id)], keepingExistingStickerIDs: [id], stock: stock)
+        clock.date.addTimeInterval(1)
+        try approvals.approve([request(id, cents: 1_200)])
+        let revision = try XCTUnwrap(approvals.record(for: id)?.priceRevisionID)
+        let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil, scopedQuantities: [id: 1],
+            mode: .priceChanged, location: .binder)[id])
+        var entry = try XCTUnwrap(labels(for: id, cents: 1_200, copies: 1, pricingRevisionID: revision, ordinaryPrint: basis).first)
+        entry.state = .completed
+        try approvals.observeCompletedQueue([entry], stock: stock)
+        approvals.reload()
+        let top = approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 1], location: .topLoaders)
+        XCTAssertEqual(top[id], .init(printed: 1, currentPrice: 0))
+        let binder = approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 1], location: .binder)
+        XCTAssertEqual(binder[id], .init(printed: 1, currentPrice: 1))
+        XCTAssertNil(approvals.record(for: id)?.lastPrintedTag)
+    }
+
     func testOrdinaryWriteInOutputCountsPhysicalCopiesWithoutCreatingAPriceApproval() throws {
         let storage = TagApprovalTestStorage(), approvals = store(storage)
         var budget: Data?

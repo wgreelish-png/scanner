@@ -119,13 +119,14 @@ struct InventoryScannedLabelPlan: Equatable {
 
     static func requirements(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
                              inventoryStore: ShowBudgetStore, sourceID: ShowInventorySource.ID?,
+                             inventoryLocation: ShowInventoryLocation = .legacyDefault,
                              approvals: TagApprovalStore, queueEntries: [LabelQueueEntry]) -> Requirements {
         guard mode == .priceChanged || mode == .unprinted else { return Requirements() }
         let quantities = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.quantity) })
         let coverage = approvals.ordinaryLabelCoverage(in: inventoryStore, scopeID: sourceID,
-            scopedQuantities: quantities, queueEntries: queueEntries)
-        let results = inventoryStore.inventoryTagResults
-        let restocked = inventoryStore.restockedLotsAfterTagCheck
+            scopedQuantities: quantities, queueEntries: queueEntries, location: inventoryLocation)
+        let results = inventoryStore.inventoryTagResults(in: inventoryLocation)
+        let restocked = inventoryStore.restockedLotsAfterTagCheck(in: inventoryLocation)
         if mode == .unprinted {
             return Requirements(unprintedCopies: unprintedCopies(inventory: inventory, results: results,
                 approvals: approvals, restockedLots: restocked, printedCopies: coverage.mapValues(\.printed),
@@ -135,7 +136,8 @@ struct InventoryScannedLabelPlan: Equatable {
             (item.id, max(0, item.quantity - (coverage[item.id]?.currentPrice ?? 0)))
         })
         return Requirements(scannedLabels: scannedLabels(inventory: inventory, results: results, approvals: approvals,
-            queueEntries: queueEntries, restockedLots: restocked, liveInventory: inventoryStore.inventory), changedCopies: changed)
+            queueEntries: queueEntries, restockedLots: restocked, liveInventory: inventoryStore.inventory(in: inventoryLocation)),
+            changedCopies: changed)
     }
 
     static func selectedIDs(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
@@ -201,10 +203,10 @@ struct InventoryScannedLabelPlan: Equatable {
         if mode == .priceChanged, let scannedLabel {
             return scannedDraft(for: item, plan: scannedLabel, store: store)
         }
-        // Labels use the saved inventory snapshot and final stored sticker.
-        // New quote snapshots never reprice cards while preparing a print job.
-        var draft = InventoryLabelDraft(item: item, preferences: store.preferences,
-                                        approval: store.record(for: item.id))
+        // Local acquisitions keep their saved market. Imported lots can use the
+        // verified quote from their website row while retaining any approved sticker.
+        let websiteQuotes = item.sourceInventoryID == nil ? [:] : marketQuotes
+        var draft = TagPricingContext.draft(for: item, marketQuotes: websiteQuotes, store: store)
         // Do not clamp: existing copy/batch validation must expose oversized
         // requests instead of silently leaving physical cards unlabeled.
         draft.copies = mode == .custom ? 1 : item.quantity
@@ -366,6 +368,37 @@ struct InventoryScannedLabelPlan: Equatable {
         }
         if stickers.isEmpty { return approval?.lastPrintedTag?.displayText }
         return stickers.map { "\($0.tag.displayText) × \($0.copies.formatted())" }.joined(separator: ", ")
+    }
+
+    static func lastPrintedTexts(in stock: ShowBudgetStore, location: ShowInventoryLocation,
+                                 sourceID: ShowInventorySource.ID?, items: [ShowInventoryItem],
+                                 approvals: TagApprovalStore, queueEntries: [LabelQueueEntry]) -> [UUID: String] {
+        guard !items.isEmpty else { return [:] }
+        let quantities = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.quantity) })
+        let coverage = approvals.ordinaryLabelCoverage(in: stock, scopeID: sourceID,
+            scopedQuantities: quantities, queueEntries: queueEntries, location: location)
+        let results = stock.inventoryTagResults(in: location).filter { quantities[$0.row.inventoryID] != nil }
+        let scans = Dictionary(uniqueKeysWithValues: results.map { ($0.row.inventoryID, $0) })
+        let replacements = approvals.lastScannedReplacementTags(operationIDs: Set(results.map(\.operationID)),
+            queueEntries: queueEntries)
+        let restocked = stock.restockedLotsAfterTagCheck(in: location)
+        return Dictionary(uniqueKeysWithValues: items.compactMap { item in
+            let record = approvals.record(for: item.id)
+            if let record, item.quantity > 0, coverage[item.id]?.currentPrice == item.quantity {
+                return (item.id, record.approvedTag.displayText)
+            }
+            let wholeLot = stock.availableInventoryQuantity(forLotID: item.id, source: nil) == item.quantity
+            let version = stock.labelStockVersion(for: item.id, location: location)
+            let knownApproval = record.flatMap { approval -> TagApprovalRecord? in
+                guard wholeLot, let printedAt = approval.lastPrintedAt,
+                      version.date.map({ $0 <= printedAt }) ?? true else { return nil }
+                return approval
+            }
+            let scan = scans[item.id]
+            let replacement = scan.flatMap { replacements[$0.operationID]?[item.id] }
+            return lastPrintedText(item: item, scan: scan, replacement: replacement, approval: knownApproval,
+                                   wasRestocked: restocked.contains(item.id)).map { (item.id, $0) }
+        })
     }
 
     /// Choosing cards or Print All explicitly requests replacement stickers.

@@ -33,6 +33,41 @@ import SwiftData
         try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(data)) as? [String: Any])
     }
 
+    func testMixedAdditionWriteFailureLeavesBothInventoriesAvailableForOneRetry() throws {
+        let disk = Disk(), ledger = store(disk), listID = UUID(), operationID = UUID()
+        try ledger.seedInventory([.init(sourceInventoryID: 1, card: card(), quantity: 1)], sourceLocationID: 3)
+        let oldBook = ledger.book, oldBytes = disk.data
+        var top = ShowIncomingCard(card: card(), quantity: 2, inventoryLocation: .topLoaders)
+        var binder = ShowIncomingCard(card: card(), quantity: 3, inventoryLocation: .binder)
+        disk.fail = true
+        XCTAssertThrowsError(try ledger.addOwnedInventory(listID: listID, listName: "My list", rows: [top, binder],
+            operationID: operationID))
+        XCTAssertEqual(ledger.book, oldBook)
+        XCTAssertEqual(disk.data, oldBytes)
+        disk.fail = false
+        let result = try ledger.addOwnedInventory(listID: listID, listName: "My list", rows: [top, binder],
+            operationID: operationID)
+        XCTAssertEqual(result.addedQuantitiesByLocation, [.topLoaders: 2, .binder: 3])
+        let reopened = store(disk), writes = disk.writes
+        XCTAssertEqual(reopened.book, ledger.book)
+        XCTAssertTrue(reopened.hasOwnedInventoryOperation(operationID))
+        XCTAssertEqual(reopened.inventoryListAdditions.count, 2)
+        XCTAssertEqual(Set(reopened.inventoryListAdditions.map(\.listID)), [listID])
+        XCTAssertEqual(reopened.availableInventorySources.filter { $0.id == .list(listID) }.count, 1)
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(listID), location: .topLoaders).map(\.quantity), [2])
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(listID), location: .binder).map(\.quantity), [3])
+        XCTAssertEqual(reopened.book.transactions, oldBook.transactions)
+        XCTAssertEqual(reopened.book.shows, oldBook.shows)
+        binder.inventoryLocation = nil
+        top.inventoryLocation = .binder
+        let replay = try reopened.addOwnedInventory(listID: listID, listName: "My list", rows: [binder, top],
+            operationID: operationID)
+        XCTAssertTrue(replay.addedQuantitiesByLocation.isEmpty)
+        XCTAssertEqual(replay.alreadyAddedQuantity, 5)
+        XCTAssertEqual(reopened.book, ledger.book)
+        XCTAssertEqual(disk.writes, writes)
+    }
+
     func testOwnedListAddsDistinctUnknownCostLotsWithoutAWebsiteImportShowOrCashReceipt() throws {
         let disk = Disk(), ledger = store(disk), listID = UUID()
         let rows = [ShowIncomingCard(card: card(), quantity: 2), ShowIncomingCard(card: card(), quantity: 1),
@@ -265,6 +300,64 @@ import SwiftData
         XCTAssertEqual(retry, .init(addedQuantity: 0, addedLots: 0, alreadyAddedQuantity: 5))
         XCTAssertEqual(final.book, reopened.book)
         XCTAssertEqual(disk.writes, writes + 1)
+    }
+
+    func testSavedListTransfersStampedCopiesTogetherAndAppliesFallbackOnlyToUnstampedRows() throws {
+        let container = try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let disk = Disk(), ledger = store(disk)
+        let list = CardList(name: "Cards in both locations")
+        let top = try InventoryCard(card: card("top"), quantity: 2, inventoryLocation: .topLoaders)
+        let binder = try InventoryCard(card: card("binder"), quantity: 3, inventoryLocation: .binder)
+        let unassigned = try InventoryCard(card: card("unstamped"), quantity: 4)
+        context.insert(list)
+        for row in [top, binder, unassigned] {
+            context.insert(row)
+            list.cards.append(row)
+        }
+        try context.save()
+        let pending = ShowOwnedInventoryListService.pendingPlacements(for: list, store: ledger)
+        XCTAssertEqual(pending.assigned, [.topLoaders: 2, .binder: 3])
+        XCTAssertEqual(pending.unassigned, 4)
+        XCTAssertEqual(pending.quantities(using: .binder), [.topLoaders: 2, .binder: 7])
+        XCTAssertEqual(pending.quantities(using: .topLoaders), [.topLoaders: 6, .binder: 3])
+
+        let result = try ShowOwnedInventoryListService.add(list, context: context, store: ledger, location: .binder)
+        XCTAssertEqual(result.addedQuantity, 9)
+        XCTAssertEqual(result.addedLots, 3)
+        XCTAssertEqual(result.addedQuantitiesByLocation, [.topLoaders: 2, .binder: 7])
+        XCTAssertEqual(disk.writes, 1, "A mixed list commits both destinations at once.")
+        XCTAssertEqual(Set(ledger.inventoryListAdditions.map(\.listID)), [list.id])
+        XCTAssertEqual(ledger.availableInventory(forSource: .list(list.id), location: .topLoaders).map(\.quantity), [2])
+        XCTAssertEqual(ledger.availableInventory(forSource: .list(list.id), location: .binder).map(\.quantity).sorted(), [3, 4])
+        XCTAssertNil(unassigned.inventoryLocation)
+        XCTAssertFalse(context.hasChanges)
+
+        let reopened = store(disk), initial = reopened.book
+        top.quantity = 6
+        top.inventoryLocation = .binder
+        try context.save()
+        XCTAssertEqual(ShowOwnedInventoryListService.pendingPlacements(for: list, store: reopened).quantity, 0)
+        let retry = try ShowOwnedInventoryListService.add(list, context: context, store: reopened, location: .topLoaders)
+        XCTAssertEqual(retry.addedQuantity, 0)
+        XCTAssertEqual(retry.alreadyAddedQuantity, 9)
+        XCTAssertTrue(retry.addedQuantitiesByLocation.isEmpty)
+        XCTAssertEqual(reopened.book, initial)
+        XCTAssertEqual(disk.writes, 1)
+
+        let later = try InventoryCard(card: card("later"), quantity: 1, inventoryLocation: .topLoaders)
+        context.insert(later)
+        list.cards.append(later)
+        try context.save()
+        let remaining = ShowOwnedInventoryListService.pendingPlacements(for: list, store: reopened)
+        XCTAssertEqual(remaining.quantities(using: .binder), [.topLoaders: 1])
+        let second = try ShowOwnedInventoryListService.add(list, context: context, store: reopened, location: .binder)
+        XCTAssertEqual(second.addedQuantitiesByLocation, [.topLoaders: 1])
+        XCTAssertEqual(second.alreadyAddedQuantity, 9)
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(list.id), location: .topLoaders).map(\.quantity).sorted(), [1, 2])
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(list.id), location: .binder).map(\.quantity).sorted(), [3, 4])
     }
 
     func testRelaunchAndSoldOutStockCannotReplayAnOwnedRowOrRecordItAgainAsAPurchase() throws {

@@ -87,6 +87,73 @@ enum InventoryGameFilter {
     }
 }
 
+/// Lots stay independent for costs, stickers and receipts. Only a confirmed
+/// SKU and a matching catalog variant can share a display row.
+struct ShowInventoryGroup: Identifiable {
+    enum ID: Hashable {
+        case lot(UUID)
+        case sku(String, LeftoverStockReconciliation.Identity)
+
+        init(_ item: ShowInventoryItem) {
+            let card = item.recountCard, identity = card.identity
+            guard card.requiresPrintingSelection != true, let sku = ShowInventoryCSVExport.storedSKU(for: card),
+                  [identity.game, identity.productID, identity.printing, identity.condition, identity.language]
+                    .allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                self = .lot(item.id)
+                return
+            }
+            self = .sku(sku, .init(identity, purpose: .workingInventory))
+        }
+    }
+
+    let id: ID
+    let lots: [ShowInventoryItem]
+    let representative: ShowInventoryItem
+    let quantity: Int
+    let oldest: Date
+    let newest: Date
+    let hasConflictingSKU: Bool
+
+    var sku: String? {
+        if case .sku(let value, _) = id { return value }
+        return nil
+    }
+
+    var skuLabel: String? {
+        guard let sku else { return nil }
+        let card = representative.recountCard
+        return hasConflictingSKU ? "SKU \(sku) · \(card.identity.game) · Product \(card.identity.productID)" : "SKU \(sku)"
+    }
+
+    var accessibilityID: String {
+        (sku.map { $0 + "." } ?? "") + (lots.first?.id ?? representative.id).uuidString
+    }
+
+    fileprivate init?(id: ID, items: [ShowInventoryItem], hasConflictingSKU: Bool) {
+        let ordered = items.sorted {
+            $0.acquiredAt == $1.acquiredAt ? $0.id.uuidString < $1.id.uuidString : $0.acquiredAt < $1.acquiredAt
+        }
+        guard let first = ordered.first, let last = ordered.last else { return nil }
+        self.id = id
+        self.hasConflictingSKU = hasConflictingSKU
+        lots = ordered
+        representative = ordered.last(where: { $0.card.marketPrice != nil }) ?? last
+        quantity = ordered.reduce(0) { $0 + $1.quantity }
+        oldest = first.acquiredAt
+        newest = last.acquiredAt
+    }
+
+    fileprivate func matches(_ query: String) -> Bool {
+        if query.isEmpty { return true }
+        if let sku, ("SKU " + sku).localizedCaseInsensitiveContains(query) { return true }
+        return lots.contains {
+            let card = $0.card
+            return [card.name, card.set, card.number, card.identity.productID, card.identity.printing, card.identity.condition, card.identity.language]
+                .joined(separator: " ").localizedCaseInsensitiveContains(query)
+        }
+    }
+}
+
 /// Display order only. Sorting never changes acquisition lots or receipt order.
 enum ShowInventorySort: String, CaseIterable, Identifiable, Sendable {
     case nameAscending, nameDescending, marketDescending, marketAscending
@@ -110,35 +177,55 @@ enum ShowInventorySort: String, CaseIterable, Identifiable, Sendable {
     }
 
     func sorted(_ items: [ShowInventoryItem]) -> [ShowInventoryItem] {
-        items.sorted { left, right in
-            let order: ComparisonResult
-            switch self {
-            case .nameAscending: order = Self.text(left.card.name, right.card.name)
-            case .nameDescending: order = Self.text(right.card.name, left.card.name)
-            case .marketAscending, .marketDescending:
-                switch (left.card.marketPrice, right.card.marketPrice) {
-                case (nil, nil): order = .orderedSame
-                case (nil, _): order = .orderedDescending
-                case (_, nil): order = .orderedAscending
-                case let (price?, other?):
-                    order = self == .marketAscending ? Self.compare(price, other) : Self.compare(other, price)
-                }
-            case .quantityDescending: order = Self.compare(right.quantity, left.quantity)
-            case .newestFirst: order = Self.compare(right.acquiredAt, left.acquiredAt)
-            case .oldestFirst: order = Self.compare(left.acquiredAt, right.acquiredAt)
-            case .setAndNumber:
-                let set = Self.text(left.card.set, right.card.set)
-                order = set == .orderedSame ? Self.text(left.card.number, right.card.number) : set
-            }
-            if order != .orderedSame { return order == .orderedAscending }
-            for (first, second) in [(left.card.name, right.card.name), (left.card.set, right.card.set),
-                                    (left.card.number, right.card.number)] {
-                let tie = Self.text(first, second)
-                if tie != .orderedSame { return tie == .orderedAscending }
-            }
-            if left.acquiredAt != right.acquiredAt { return left.acquiredAt < right.acquiredAt }
-            return left.id.uuidString < right.id.uuidString
+        items.sorted { precedes($0, $1, quantities: ($0.quantity, $1.quantity), dates: ($0.acquiredAt, $1.acquiredAt)) }
+    }
+
+    func groups(_ items: [ShowInventoryItem], search: String = "") -> [ShowInventoryGroup] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let byVariant = Dictionary(grouping: items.filter { $0.quantity > 0 }, by: ShowInventoryGroup.ID.init)
+        var variantCounts: [String: Int] = [:]
+        for case .sku(let sku, _) in byVariant.keys { variantCounts[sku, default: 0] += 1 }
+        return byVariant.compactMap { id, rows -> ShowInventoryGroup? in
+            let conflict: Bool
+            if case .sku(let sku, _) = id { conflict = variantCounts[sku, default: 0] > 1 } else { conflict = false }
+            guard let group = ShowInventoryGroup(id: id, items: rows, hasConflictingSKU: conflict), group.matches(query) else { return nil }
+            return group
+        }.sorted { left, right in
+            let dates = self == .newestFirst ? (left.newest, right.newest) : (left.oldest, right.oldest)
+            return precedes(left.representative, right.representative,
+                            quantities: (left.quantity, right.quantity), dates: dates)
         }
+    }
+
+    private func precedes(_ left: ShowInventoryItem, _ right: ShowInventoryItem,
+                          quantities: (Int, Int), dates: (Date, Date)) -> Bool {
+        let order: ComparisonResult
+        switch self {
+        case .nameAscending: order = Self.text(left.card.name, right.card.name)
+        case .nameDescending: order = Self.text(right.card.name, left.card.name)
+        case .marketAscending, .marketDescending:
+            switch (left.card.marketPrice, right.card.marketPrice) {
+            case (nil, nil): order = .orderedSame
+            case (nil, _): order = .orderedDescending
+            case (_, nil): order = .orderedAscending
+            case let (price?, other?):
+                order = self == .marketAscending ? Self.compare(price, other) : Self.compare(other, price)
+            }
+        case .quantityDescending: order = Self.compare(quantities.1, quantities.0)
+        case .newestFirst: order = Self.compare(dates.1, dates.0)
+        case .oldestFirst: order = Self.compare(dates.0, dates.1)
+        case .setAndNumber:
+            let set = Self.text(left.card.set, right.card.set)
+            order = set == .orderedSame ? Self.text(left.card.number, right.card.number) : set
+        }
+        if order != .orderedSame { return order == .orderedAscending }
+        for (first, second) in [(left.card.name, right.card.name), (left.card.set, right.card.set),
+                                (left.card.number, right.card.number)] {
+            let tie = Self.text(first, second)
+            if tie != .orderedSame { return tie == .orderedAscending }
+        }
+        if left.acquiredAt != right.acquiredAt { return left.acquiredAt < right.acquiredAt }
+        return left.id.uuidString < right.id.uuidString
     }
 
     private static func text(_ left: String, _ right: String) -> ComparisonResult {

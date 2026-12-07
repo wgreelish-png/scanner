@@ -52,6 +52,79 @@ final class ShowInventorySortTests: XCTestCase {
         XCTAssertEqual(source, [second, first])
     }
 
+    func testConfirmedSKUGroupsSumScopedCopiesAndPreserveDistinctLotsAndCosts() throws {
+        var older = item(1, name: "Earlier catalog title", price: 5, quantity: 2, date: 10, game: "Pokemon")
+        older.card.identity.skuID = "00142"
+        older.remainingCostCents = 120
+        var newer = item(2, price: 9, quantity: 1, date: 30)
+        newer.card.identity.productID = "42"
+        newer.card.identity.skuID = "142"
+        newer.remainingCostCents = 275
+        var other = item(3, quantity: 2, date: 20)
+        other.card.identity.skuID = "143"
+        let stock = [newer, other, older]
+        let groups = ShowInventorySort.quantityDescending.groups(stock)
+        XCTAssertEqual(groups.map(\.quantity), [3, 2])
+        let group = try XCTUnwrap(groups.first)
+        XCTAssertEqual(group.sku, "142")
+        XCTAssertEqual(group.lots, [older, newer])
+        XCTAssertEqual(group.representative, newer)
+        XCTAssertEqual(ShowInventorySort.oldestFirst.groups(stock).first?.id, group.id)
+        XCTAssertEqual(ShowInventorySort.newestFirst.groups(stock).first?.id, group.id)
+        XCTAssertEqual(ShowInventorySort.nameAscending.groups(stock, search: "earlier").first?.quantity, 3)
+        XCTAssertEqual(ShowInventorySort.nameAscending.groups(stock, search: "SKU 142").map(\.id), [group.id])
+        XCTAssertEqual(ShowInventorySort.nameAscending.groups([newer]).first?.quantity, 1)
+
+        older.setBinderQuantity(1)
+        let splitStock = [older, newer]
+        let top = ShowInventorySort.nameAscending.groups(splitStock.compactMap { $0.projected(in: .topLoaders) })
+        let binder = ShowInventorySort.nameAscending.groups(splitStock.compactMap { $0.projected(in: .binder) })
+        XCTAssertEqual(top.map(\.quantity), [2])
+        XCTAssertEqual(binder.map(\.quantity), [1])
+        XCTAssertEqual(binder.first?.lots.map(\.id), [older.id])
+    }
+
+    func testGroupingKeepsMissingUntrustedAndConflictingVariantsDistinct() {
+        var base = item(1)
+        base.card.identity.skuID = "300"
+        var copies = [base]
+        for index in 2...11 {
+            var row = item(index)
+            row.card.identity.skuID = "300"
+            switch index {
+            case 2: row.card.identity.condition = "Lightly Played"
+            case 3: row.card.identity.language = "Japanese"
+            case 4: row.card.identity.productID = "p:99"
+            case 5: row.card.identity.printing = "Foil"
+            case 6: row.card.identity.game = "Magic"
+            case 7, 8: row.card.identity.skuID = nil
+            case 9, 10: row.card.identity.productID = "t:42"
+            default: row.card.requiresPrintingSelection = true
+            }
+            copies.append(row)
+        }
+        let groups = ShowInventorySort.nameAscending.groups(copies)
+        XCTAssertEqual(groups.count, copies.count)
+        XCTAssertTrue(groups.allSatisfy { $0.quantity == 1 && $0.lots.count == 1 })
+        XCTAssertEqual(Set(groups.map(\.id)).count, copies.count)
+        XCTAssertTrue(groups.filter { $0.sku == "300" }.allSatisfy(\.hasConflictingSKU))
+    }
+
+    func testAuditedRecountSKUJoinsConfirmedGroupAndUnresolvedSiblingStaysIndependent() throws {
+        let unresolved = item(1)
+        var counted = item(2, quantity: 2)
+        counted.recountedSKU = "300"
+        var catalog = item(3)
+        catalog.card.identity.skuID = "300"
+        let groups = ShowInventorySort.nameAscending.groups([unresolved, counted, catalog])
+        XCTAssertEqual(groups.count, 2)
+        let confirmed = try XCTUnwrap(groups.first { $0.sku == "300" })
+        XCTAssertEqual(confirmed.quantity, 3)
+        XCTAssertTrue(confirmed.lots.contains(counted))
+        XCTAssertNil(counted.card.identity.skuID)
+        XCTAssertEqual(groups.first { $0.sku == nil }?.lots, [unresolved])
+    }
+
     func testUnsupportedSavedPreferenceFallsBackToTheExistingNameOrder() {
         XCTAssertEqual(ShowInventorySort(preference: "unknown-future-option"), .nameAscending)
         XCTAssertEqual(ShowInventorySort(preference: ShowInventorySort.marketDescending.rawValue), .marketDescending)

@@ -150,6 +150,22 @@ import SwiftData
         candidate.ref = "p:123"; wire.candidates = Array(repeating: candidate, count: 6)
         XCTAssertThrowsError(try normalizer.receive(wire, game: "Pokémon"))
     }
+
+    func testBridgeKeepsExactCandidateArtworkAndIgnoresUnusableOptionalArtwork() throws {
+        let exact = "https://catalog.example/card-124.png?printing=regular"
+        let winner = TCGBridgeCandidate(ref: "t:123", name: "First match", number: "1", set: "Example",
+            imageURL: "https://user:private@catalog.example/123.jpg", confidence: 96,
+            printing: "Normal", printings: [], requiresPrintingSelection: false)
+        let alternate = TCGBridgeCandidate(ref: "ts:124", name: "Second match", number: "2", set: "Example",
+            imageURL: exact, confidence: 95, printing: "Normal", printings: [], requiresPrintingSelection: false)
+        let wire = TCGBridgeEnvelope(nonce: "n", kind: "scan", same: false, accepted: true,
+            confidence: 96, candidates: [winner, alternate])
+        var normalizer = TCGBridgeNormalizer()
+        let result = try XCTUnwrap(normalizer.receive(wire, game: "Pokémon"))
+        XCTAssertEqual(result.candidates.map(\.identity.productID), ["t:123", "ts:124"])
+        XCTAssertNil(result.candidates[0].imageURL)
+        XCTAssertEqual(result.candidates[1].imageURL?.absoluteString, exact)
+    }
     func testPrintingQuotesAndAmbiguityConfirmation() async {
         let model = ScannerViewModel()
         var card = MockScannerProvider.samples(game: "Pokémon", index: 0)[0]
@@ -294,8 +310,8 @@ import SwiftData
         let draft = try SessionService.prepareDraft(game: "Pokémon")
         let templateSession = draft.session, templateList = draft.list
         let card = MockScannerProvider.samples(game: "Pokémon", index: 0)[0]
-        XCTAssertThrowsError(try SessionService.commitDraft(draft, card: card, context: context, saveCard: { card, session, list, context, _ in
-            try CardListService.add(card, to: list, context: context); session.record(card)
+        XCTAssertThrowsError(try SessionService.commitDraft(draft, card: card, context: context, saveCard: { card, session, list, context, _, location in
+            try CardListService.add(card, to: list, context: context, inventoryLocation: location); session.record(card)
             throw NSError(domain: "DraftSave", code: 1)
         }))
         XCTAssertFalse(draft.isCommitted)
@@ -323,8 +339,8 @@ import SwiftData
         XCTAssertTrue(previous.isActive); XCTAssertNil(previous.completedAt)
         let draft = try SessionService.prepareDraft(game: "Pokémon")
         let unrelated = CardList(name: "Manually created empty list"); context.insert(unrelated)
-        XCTAssertThrowsError(try SessionService.commitDraft(draft, card: card, context: context, saveCard: { card, session, list, context, _ in
-            try CardListService.add(card, to: list, context: context); session.record(card)
+        XCTAssertThrowsError(try SessionService.commitDraft(draft, card: card, context: context, saveCard: { card, session, list, context, _, location in
+            try CardListService.add(card, to: list, context: context, inventoryLocation: location); session.record(card)
             throw NSError(domain: "DraftSave", code: 2)
         }))
         XCTAssertTrue(previous.isActive); XCTAssertNil(previous.completedAt)
@@ -564,6 +580,7 @@ import SwiftData
         XCTAssertNil(history[0].listID); XCTAssertFalse(history[0].isActive)
         XCTAssertNil(try SessionService.active(context: context))
         XCTAssertNil(lists[0].cards[0].cashOverrideText)
+        XCTAssertNil(lists[0].cards[0].inventoryLocation)
     }
     func testDeletingLinkedListPreservesSessionRecordAndClearsActiveState() async throws {
         let container = try store(), context = container.mainContext
@@ -657,13 +674,13 @@ import SwiftData
         context.insert(pendingList)
         let pendingID = pendingList.id
         var fail = true
-        let model = ScannerViewModel(provider: TestScannerProvider(), pricing: TestMarketPricing(), saveCard: { card, session, list, context, ref in
+        let model = ScannerViewModel(provider: TestScannerProvider(), pricing: TestMarketPricing(), saveCard: { card, session, list, context, ref, location in
             if fail {
-                try CardListService.add(card, to: list, context: context)
+                try CardListService.add(card, to: list, context: context, inventoryLocation: location)
                 session.record(card)
                 throw NSError(domain: "TestSave", code: 1)
             }
-            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref)
+            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref, inventoryLocation: location)
         })
         model.start(game: "Pokémon", list: list, context: context, session: session)
         let scan = ScanResult(id: UUID(), candidates: MockScannerProvider.samples(game: "Pokémon", index: 0), accepted: true, same: false)
@@ -851,9 +868,9 @@ import SwiftData
         let session = try SessionService.start(game: "Pokémon", context: context)
         let list = try XCTUnwrap(SessionService.list(for: session, context: context))
         var fail = true
-        let model = ScannerViewModel(provider: TestScannerProvider(), pricing: TestMarketPricing(), saveCard: { card, session, list, context, ref in
+        let model = ScannerViewModel(provider: TestScannerProvider(), pricing: TestMarketPricing(), saveCard: { card, session, list, context, ref, location in
             if fail { throw CocoaError(.fileWriteOutOfSpace) }
-            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref)
+            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref, inventoryLocation: location)
         })
         model.start(game: "Pokémon", list: list, context: context, session: session)
         let cards = MockScannerProvider.samples(game: "Pokémon", index: 0)

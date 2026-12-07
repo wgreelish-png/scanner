@@ -39,6 +39,38 @@ import SwiftData
         try context.save()
     }
 
+    func testPendingNamedMirrorsResumeIndependentlyAndNeverApplyUnseenCombinedDownload() throws {
+        let container = try container(), context = container.mainContext
+        let disk = Disk(), working = store(disk)
+        func save(_ scope: ShowInventoryLocation, id: Int, copies: Int) throws -> CardList {
+            let source = CardShowInventorySnapshot(location: .init(id: id, name: scope.websiteName),
+                rows: [.init(inventoryID: 7, card: card(), quantity: copies)], fetchedAt: disk.now)
+            return try CardShowInventoryService.apply(source, context: context,
+                workingRevision: .init(store: working, websiteLocation: scope), workingImportMode: .replace, websiteLocation: scope)
+        }
+        let combined = try CardShowInventoryService.apply(snapshot(quantity: 99), context: context)
+        let savedCombined = combined.inventorySourceData
+        let top = try save(.topLoaders, id: 9, copies: 3)
+        let binder = try save(.binder, id: 10, copies: 5)
+        try ShowInventoryBridge.seedFromImportedList(context: context, store: working, websiteLocation: .binder)
+        XCTAssertEqual(top.cardShowInventory?.pendingWorkingSync, true)
+        XCTAssertEqual(binder.cardShowInventory?.pendingWorkingSync, false)
+        XCTAssertEqual(working.inventory(in: .binder).map(\.quantity), [5])
+        XCTAssertTrue(working.inventory(in: .topLoaders).isEmpty)
+        try ShowInventoryBridge.seedFromImportedList(context: context, store: working)
+        XCTAssertEqual(working.inventory(in: .topLoaders).map(\.quantity), [3])
+        XCTAssertEqual(working.inventory(in: .binder).map(\.quantity), [5])
+        XCTAssertEqual(top.cardShowInventory?.pendingWorkingSync, false)
+        XCTAssertEqual(combined.inventorySourceData, savedCombined)
+        XCTAssertEqual(working.inventorySourceLocationID(in: .topLoaders), 9)
+        XCTAssertEqual(working.inventorySourceLocationID(in: .binder), 10)
+        let book = working.book, writes = disk.writes
+        try ShowInventoryBridge.seedFromImportedList(context: context, store: working)
+        XCTAssertEqual(working.book, book)
+        XCTAssertEqual(disk.writes, writes)
+        XCTAssertEqual(store(disk).book, book)
+    }
+
     func testFreshImportReconcilesSourceWhileKeepingEstablishedLocalPurchases() throws {
         let container = try container(), context = container.mainContext
         let list = try CardShowInventoryService.apply(snapshot(quantity: 99), context: context)
@@ -80,7 +112,9 @@ import SwiftData
         let list = try CardShowInventoryService.apply(snapshot(), context: context)
         try legacyLink(for: list, context: context)
         let disk = Disk(), working = store(disk)
-        try ShowInventoryBridge.seedFromImportedList(context: context, store: working)
+        try ShowInventoryBridge.seedFromImportedList(context: context, store: working, websiteLocation: .binder)
+        XCTAssertTrue(working.inventory.isEmpty)
+        try ShowInventoryBridge.seedFromImportedList(context: context, store: working, websiteLocation: .topLoaders)
         XCTAssertEqual(working.inventory.reduce(0) { $0 + $1.quantity }, 3)
         XCTAssertEqual(working.inventorySourceLocationID, 9)
         XCTAssertTrue(working.book.inventoryReconciliations.isEmpty)
@@ -88,6 +122,31 @@ import SwiftData
         let before = working.book, writes = disk.writes
         try ShowInventoryBridge.seedFromImportedList(context: context, store: working)
         XCTAssertEqual(working.book, before); XCTAssertEqual(disk.writes, writes)
+    }
+
+    func testInterruptedWebsiteImportKeepsExistingPlacementAndReplaysItsNewCopyDestination() throws {
+        let container = try container(), context = container.mainContext
+        let disk = Disk(), working = store(disk)
+        try working.seedInventory([.init(sourceInventoryID: 7, card: card(), quantity: 2)], sourceLocationID: 9)
+        let list = try CardShowInventoryService.apply(snapshot(quantity: 4), context: context,
+            workingRevision: ShowInventorySyncRevision(store: working), workingImportMode: .merge,
+            workingDestination: .binder)
+        let marker = try XCTUnwrap(list.cardShowInventory?.inventorySnapshotID)
+        disk.fail = true
+        XCTAssertThrowsError(try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: working))
+        XCTAssertEqual(list.cardShowInventory?.effectiveWorkingDestination, .binder)
+        XCTAssertEqual(list.cardShowInventory?.pendingWorkingSync, true)
+        disk.fail = false
+
+        let reopened = store(disk)
+        try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: reopened)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).reduce(0) { $0 + $1.quantity }, 2)
+        XCTAssertEqual(reopened.inventory(in: .binder).reduce(0) { $0 + $1.quantity }, 2)
+        XCTAssertEqual(list.cardShowInventory?.inventorySnapshotID, marker)
+        XCTAssertEqual(list.cardShowInventory?.workingDestination, .binder)
+        XCTAssertEqual(list.cardShowInventory?.pendingWorkingSync, false)
+        XCTAssertTrue(try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: reopened).unchangedSnapshot)
+        XCTAssertEqual(reopened.inventory(in: .binder).reduce(0) { $0 + $1.quantity }, 2)
     }
 
     func testPendingMergeAndReplaceModesSurviveReopenAndFailedWorkingWrite() throws {

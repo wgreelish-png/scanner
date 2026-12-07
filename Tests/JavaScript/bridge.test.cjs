@@ -11,7 +11,7 @@ function deferred() {
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
   cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices,
-  scanPhoto, createPhotoBitmap, videoSize,
+  scanPhoto, createPhotoBitmap, videoSize, packRefs,
   videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
@@ -47,7 +47,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
       if (game !== 'tcgp:3') throw new Error('No downloadable pack is available for this game.');
       progress(1, 1, { downloaded: 0, total: 0, cache: cacheState, cachedHashShards: 1, cachedMetaShards: 1, storage: { persisted: false } });
       await beforePackReady?.();
-      return { game, refs: Array.from({ length: 8 }, (_, index) => tuple(123 + index)) };
+      return { game, refs: packRefs ?? Array.from({ length: 8 }, (_, index) => tuple(123 + index)) };
     } },
     'app/desk-results.js': { candidatesFrom(pack, result, max) {
       return (result.mockCands || result.top || [result.best]).slice(0, max).map(row => ({
@@ -142,8 +142,31 @@ test('five-candidate limit and product deduplication', () => {
 });
 test('unknown prices remain null; unsafe image URLs are rejected', () => {
   const { bridge } = harness(); const card = tuple(123, [{ label: 'Normal', nm: null }]); card[6] = 'javascript:alert(1)';
+  card[0] = 'u:123';
   const result = bridge.normalizeView({ ref: card });
   assert.equal(result.candidates[0].marketPrice, null); assert.equal(result.candidates[0].imageURL, null);
+});
+test('photo matches carry their exact artwork and use the documented fallback for TCGplayer products only', async t => {
+  const artwork = [
+    ['p:123', 'https://unexpected:credentials@catalog.example/private.jpg'],
+    ['t:124', 'https://catalog.example/124.webp?variant=normal'],
+    ['ts:125', '/catalog/images/custom-125.jpg'],
+    ['u:126', 'https://catalog.example/local-126.jpg'],
+    ['t:127', 'http://catalog.example/127.jpg']
+  ];
+  const packRefs = artwork.map(([ref, url], i) => {
+    const card = tuple(123 + i); card[0] = ref; card[6] = url; return card;
+  });
+  const h = harness({ packRefs }); t.after(() => h.bridge.stop());
+  const nonce = 'exact-photo-artwork';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  const scan = h.messages.find(message => message.kind === 'scan');
+  assert.deepEqual(scan.candidates.map(({ ref, imageURL }) => [ref, imageURL]), [
+    ['p:123', 'https://cdn.tcgtracking.com/product/123_200w.jpg'],
+    ['t:124', artwork[1][1]], ['ts:125', 'https://tcgtracking.com/catalog/images/custom-125.jpg'],
+    ['u:126', artwork[3][1]], ['t:127', null]
+  ]);
 });
 test('invalid refs, numeric strings and nonfinite values are not trusted', () => {
   const { bridge } = harness(); const card = tuple(123, [{ label: 'Normal', nm: '0', id: 'not-a-sku' }]);
@@ -1791,6 +1814,57 @@ test('photo review handoff starts one warm camera while dismissal repeats the re
   await h.bridge.capturePhoto(nonce);
   assert.equal(h.photoCalls.length, 2, 'An explicit next shutter can independently scan the same card');
   h.bridge.stop();
+});
+
+test('photo and warm retake use the same full-bleed surface until new pixels arrive', async t => {
+  const h = harness({ videoFrameCallbacks: true, videoSize: [3840, 2160] });
+  t.after(() => h.bridge.stop());
+  const nonce = 'warm-full-bleed';
+  const startup = h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true,
+    captureMode: 'photo', diagnosticsEnabled: false });
+  await waitForPhotoPlayback(h);
+  const [video, , still] = h.elements.find(element => element.tag === 'section').children[0].children;
+  for (const property of ['inset:0', 'width:100%', 'height:100%', 'object-fit:cover', 'object-position:center']) {
+    assert.ok(video.style.cssText.split(';').includes(property));
+    assert.ok(still.style.cssText.split(';').includes(property));
+  }
+  const retiredFrame = [...h.videoFrames.values()][0];
+  h.advance(225);
+  h.emitVideoFrame({ presentedFrames: 1 });
+  h.advance(35);
+  h.emitVideoFrame({ presentedFrames: 2 });
+  await startup;
+
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'ready');
+  assert.ok(h.messages.some(message => message.kind === 'scan'));
+  assert.equal(still.hidden, false);
+  assert.deepEqual(h.photoDraws[0].args, [video, 0, 0, 2048, 1152], 'Full-bleed display keeps the complete captured image');
+  assert.equal(h.photoCalls[0].bitmap.width, 2048);
+  assert.equal(h.photoCalls[0].bitmap.height, 1152);
+
+  const retake = h.bridge.retakePhoto(nonce);
+  await waitForPhotoPlayback(h, 2);
+  assert.equal(still.hidden, false, 'Playback can start before the replacement has delivered its first frame');
+  retiredFrame(500, { presentedFrames: 20 });
+  assert.equal(still.hidden, false, 'An old frame cannot uncover the preview');
+  video.readyState = 1;
+  h.advance(40);
+  h.emitVideoFrame({ presentedFrames: 1 });
+  assert.equal(still.hidden, false, 'Frame notification without current pixels cannot uncover the preview');
+  assert.equal(await h.bridge.capturePhoto(nonce), false);
+
+  video.readyState = 2;
+  h.advance(40);
+  h.emitVideoFrame({ presentedFrames: 2 });
+  assert.equal(still.hidden, true, 'First fresh video pixels replace the old still');
+  assert.equal(still.width, 1);
+  assert.equal(await h.bridge.capturePhoto(nonce), false, 'Showing preview does not skip the shutter focus gate');
+  h.advance(150);
+  h.emitVideoFrame({ presentedFrames: 3 });
+  assert.equal(await retake, true);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.activeLoops, 0);
 });
 
 test('restored photo review retires an in-flight reframe and only later returns to camera', async () => {

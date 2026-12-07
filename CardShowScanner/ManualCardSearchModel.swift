@@ -89,11 +89,11 @@ import SwiftData
     private(set) var isSaved = false
     private(set) var error: String?
     var needsSessionSwitch = false
-    private let saveCard: @MainActor (CardCandidate, ScanSession, CardList, ModelContext) throws -> Void
+    private let saveCard: SessionService.CardSave
 
     init(card: CardCandidate, pricing: any MarketPricing = StandardMarketPricing(), initialCondition: String = "Near Mint",
-         saveCard: @escaping @MainActor (CardCandidate, ScanSession, CardList, ModelContext) throws -> Void = {
-             try SessionService.add($0, session: $1, list: $2, context: $3)
+         saveCard: @escaping SessionService.CardSave = {
+             try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4, inventoryLocation: $5)
          }) {
         let condition = CatalogOptions.conditions.contains(initialCondition) ? initialCondition : "Near Mint"
         var draft = card.withCondition(condition)
@@ -103,7 +103,8 @@ import SwiftData
         self.pricing = CardEditorPricingModel(card: draft, pricing: pricing, manualPriceAllowed: false); self.saveCard = saveCard
     }
     @discardableResult func add(to list: CardList, context: ModelContext, finishingOtherSession: Bool = false,
-                               draft: ScanBatchDraft? = nil, usesIsolatedDraft: Bool = false) -> Bool {
+                               draft: ScanBatchDraft? = nil, usesIsolatedDraft: Bool = false,
+                               inventoryLocation: ShowInventoryLocation? = nil) -> Bool {
         guard !isSaving, !isSaved, !pricing.priceLoading else { return false }
         isSaving = true; error = nil
         defer { isSaving = false }
@@ -118,9 +119,8 @@ import SwiftData
                         throw BatchFailure.unavailable
                     }
                 }
-                try SessionService.commitDraft(draft, card: pricing.card, context: context, saveCard: { card, session, list, context, _ in
-                    try self.saveCard(card, session, list, context)
-                })
+                try SessionService.commitDraft(draft, card: pricing.card, context: context,
+                    inventoryLocation: inventoryLocation, saveCard: saveCard)
                 isSaved = true; needsSessionSwitch = false
                 DiagnosticLog.shared.record("catalog.card_added", ["priced": String(pricing.card.marketPrice != nil)])
                 return true
@@ -133,7 +133,7 @@ import SwiftData
             let card = pricing.card
             let batch = try SessionService.continueList(list, game: card.identity.game, context: context, finishingOtherSession: finishingOtherSession)
             try SessionService.withScanSave(session: batch, list: list, context: context) {
-                try saveCard(card, batch, list, context)
+                try saveCard(card, batch, list, context, nil, inventoryLocation)
             }
             isSaved = true; needsSessionSwitch = false
             DiagnosticLog.shared.record("catalog.card_added", ["priced": String(card.marketPrice != nil)])

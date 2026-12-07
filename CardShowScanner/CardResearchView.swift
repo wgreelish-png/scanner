@@ -4,7 +4,7 @@ import SwiftUI
 enum CardResearchContext {
     case savedCard(InventoryCard)
     case importedCard(InventoryCard)
-    case showInventory(UUID, ShowBudgetStore)
+    case showInventory(UUID, ShowBudgetStore, ShowInventoryLocation)
 
     var detailsTitle: String {
         switch self {
@@ -129,8 +129,8 @@ struct CardResearchView: View {
             }.padding(.horizontal).padding(.vertical, 6).background(.regularMaterial)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let cardContext, case .showInventory(let id, let store) = cardContext {
-                ShowInventoryQuickSellAction(itemID: id, store: store)
+            if let cardContext, case .showInventory(let id, let store, let location) = cardContext {
+                ShowInventoryQuickSellAction(itemID: id, store: store, inventoryLocation: location)
             }
         }
         .toolbar {
@@ -198,7 +198,8 @@ struct CardResearchView: View {
         switch context {
         case .savedCard(let item): CardEditorView(item: item)
         case .importedCard(let item): CardShowInventoryCardView(item: item)
-        case .showInventory(let id, let store): ShowWorkingInventoryDetailView(itemID: id, store: store)
+        case .showInventory(let id, let store, let location):
+            ShowWorkingInventoryDetailView(itemID: id, store: store, inventoryLocation: location)
         }
     }
 

@@ -10,6 +10,7 @@ import SwiftUI
     let pendingRows: [ShowIncomingCard]
     let printedTags: [UUID: StickerPrice]
     let pendingMode: ShowInventoryScanDraft.Mode?
+    let inventoryLocation: ShowInventoryLocation
     let labelStore: ShowBudgetStore?
     let labelSourceID: UUID?
     let canContinue: Bool
@@ -18,6 +19,7 @@ import SwiftUI
 
     init(title: String, savedRows: [ShowIncomingCard], pendingRows: [ShowIncomingCard],
          printedTags: [UUID: StickerPrice], pendingMode: ShowInventoryScanDraft.Mode?,
+         inventoryLocation: ShowInventoryLocation,
          labelStore: ShowBudgetStore? = nil, labelSourceID: UUID? = nil, canContinue: Bool,
          onContinue: @escaping () -> Void, onFinish: @escaping () throws -> Void) {
         self.title = title
@@ -25,6 +27,7 @@ import SwiftUI
         self.pendingRows = pendingRows
         self.printedTags = printedTags
         self.pendingMode = pendingMode
+        self.inventoryLocation = inventoryLocation
         self.labelStore = labelStore
         self.labelSourceID = labelSourceID
         self.canContinue = canContinue
@@ -37,14 +40,16 @@ import SwiftUI
             List {
                 if let labelStore, let labelSourceID {
                     NavigationLink {
-                        PriceTagsView(store: labelStore, initialSourceID: .list(labelSourceID), initialSourceName: title)
+                        PriceTagsView(store: labelStore, initialSourceID: .list(labelSourceID), initialSourceName: title,
+                            inventoryLocation: inventoryLocation)
                     } label: { Label("Print Price Tags for This Source", systemImage: "printer") }
                         .accessibilityIdentifier("scanSource.printTags")
                         .accessibilityHint("Review labels for copies from this source that are available in inventory.")
                 }
                 if !savedRows.isEmpty { rowSection("In this source", rows: savedRows) }
                 if !pendingRows.isEmpty {
-                    rowSection(pendingMode == .replace ? "Counted for rescan" : "Waiting to add", rows: pendingRows)
+                    rowSection(pendingMode == .replace ? "Counted for \(inventoryLocation.title) rescan"
+                        : "Waiting to add to \(inventoryLocation.title)", rows: pendingRows)
                 } else if savedRows.isEmpty {
                     ContentUnavailableView("No cards scanned yet", systemImage: "viewfinder")
                 }

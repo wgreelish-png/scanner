@@ -122,7 +122,29 @@ enum ShowTransactionFailure: LocalizedError, Equatable, Sendable {
     }
 }
 
-struct ShowInventoryItem: Codable, Equatable, Identifiable, Sendable {
+enum ShowInventoryLocation: String, Codable, CaseIterable, Identifiable, Sendable {
+    case topLoaders, binder
+
+    static let legacyDefault = Self.topLoaders
+    var id: Self { self }
+    var title: String { self == .topLoaders ? "Top Loaders" : "Binder" }
+    var other: Self { self == .topLoaders ? .binder : .topLoaders }
+}
+
+/// The ledger keeps a single acquisition lot and cost basis even when some
+/// physical copies move. An absent allocation puts every copy in Top Loaders.
+protocol ShowLocatedStock {
+    var quantity: Int { get }
+    var binderQuantity: Int? { get }
+}
+
+extension ShowLocatedStock {
+    func quantity(in location: ShowInventoryLocation) -> Int {
+        location == .legacyDefault ? quantity - (binderQuantity ?? 0) : binderQuantity ?? 0
+    }
+}
+
+struct ShowInventoryItem: Codable, Equatable, Identifiable, Sendable, ShowLocatedStock {
     var id: UUID
     var card: CardCandidate
     var quantity: Int
@@ -140,6 +162,48 @@ struct ShowInventoryItem: Codable, Equatable, Identifiable, Sendable {
     /// A website-managed copy adopted from a local purchase/trade lot. The
     /// original lot and receipt remain immutable acquisition provenance.
     var adoptedFromInventoryID: UUID? = nil
+    var binderQuantity: Int? = nil
+
+    mutating func setBinderQuantity(_ count: Int) { binderQuantity = count == 0 ? nil : count }
+
+    mutating func changeQuantity(by delta: Int, in location: ShowInventoryLocation) {
+        if location != .legacyDefault { setBinderQuantity((binderQuantity ?? 0) + delta) }
+        quantity += delta
+    }
+
+    func projected(in location: ShowInventoryLocation) -> Self? {
+        let count = quantity(in: location)
+        guard count > 0 else { return nil }
+        var item = self
+        if count < quantity {
+            // Allocate the indivisible cent once, so both displayed portions
+            // always add back up to the actual remaining cost of the whole lot.
+            let binderCost = try? ShowCostBasisMath.consumedCost(totalCostCents: remainingCostCents,
+                quantity: quantity, consumedQuantity: binderQuantity ?? 0)
+            item.remainingCostCents = location == .legacyDefault
+                ? remainingCostCents.flatMap { total in binderCost.map { total - $0 } } : binderCost
+            item.quantity = count
+        }
+        item.setBinderQuantity(location == .legacyDefault ? 0 : count)
+        return item
+    }
+
+    /// Evidence from a complete physical recount. The acquisition card is an immutable receipt snapshot.
+    var recountedSKU: String? = nil
+    /// A scan identified only part of this lot. Keep later counts from assigning
+    /// a different SKU to it without publishing a SKU for the whole lot.
+    var observedRescanSKU: String? = nil
+    var recountMatchingCard: CardCandidate {
+        var candidate = recountCard
+        if recountedSKU == nil, let observedRescanSKU { candidate.identity.skuID = observedRescanSKU }
+        return candidate
+    }
+    var recountCard: CardCandidate {
+        guard let recountedSKU else { return card }
+        var effective = card
+        effective.identity.skuID = recountedSKU
+        return effective
+    }
 
     var isLocalAcquisition: Bool { acquiredByTransactionID != nil || acquiredByListAdditionID != nil || acquiredByRescanID != nil }
 
@@ -151,7 +215,8 @@ struct ShowInventoryItem: Codable, Equatable, Identifiable, Sendable {
     init(id: UUID = UUID(), card: CardCandidate, quantity: Int, sourceInventoryID: Int? = nil,
          sourceLocationID: Int? = nil, acquiredByTransactionID: UUID? = nil, acquiredAt: Date = Date(),
          remainingCostCents: Int64? = nil, acquiredByReconciliationID: UUID? = nil,
-         adoptedFromInventoryID: UUID? = nil, acquiredByListAdditionID: UUID? = nil) {
+         adoptedFromInventoryID: UUID? = nil, acquiredByListAdditionID: UUID? = nil,
+         location: ShowInventoryLocation = .legacyDefault) {
         self.id = id; self.card = card; self.quantity = quantity; self.sourceInventoryID = sourceInventoryID
         self.sourceLocationID = sourceLocationID; self.acquiredByTransactionID = acquiredByTransactionID
         self.acquiredAt = acquiredAt
@@ -159,15 +224,121 @@ struct ShowInventoryItem: Codable, Equatable, Identifiable, Sendable {
         self.acquiredByReconciliationID = acquiredByReconciliationID
         self.adoptedFromInventoryID = adoptedFromInventoryID
         self.acquiredByListAdditionID = acquiredByListAdditionID
+        if location != .legacyDefault { setBinderQuantity(quantity) }
     }
 }
 
 extension CardCandidate {
     var showRescanIdentity: CardIdentity {
         var key = identity
-        // A manual or offline scan may lack the SKU for the same variant.
+        // Preserve the key from historical count snapshots and pending-draft hashes.
         key.skuID = nil
         return key
+    }
+}
+
+/// Index the variant evidence before changing any stock. A disappearing second
+/// SKU must not make a previously ambiguous scan look unambiguous during replay.
+struct ShowRescanMatching {
+    typealias Variant = LeftoverStockReconciliation.Identity
+
+    enum Identifier: Hashable { case confirmed(String), catalog(String) }
+    struct Key: Hashable {
+        let variant: Variant
+        let identifier: Identifier?
+    }
+    struct Retention {
+        let lot: ShowInventoryItem
+        let quantity: Int
+    }
+    struct Plan {
+        var retained: [Retention] = []
+        var additions: [ShowIncomingCard] = []
+        var confirmations: [UUID: String] = [:]
+        var observations: [UUID: String] = [:]
+    }
+
+    private var codes: [Variant: Set<Identifier>] = [:]
+    private var variantsByCode: [String: Set<Variant>] = [:]
+
+    init(scanned: [ShowIncomingCard], inventory: [ShowInventoryItem]) {
+        for scan in scanned { index(scan.card) }
+        for item in inventory where item.quantity > 0 { index(item.recountMatchingCard) }
+    }
+
+    private static func identifier(_ card: CardCandidate) -> Identifier? {
+        if let sku = ShowInventoryCSVExport.storedSKU(for: card) { return .confirmed(sku) }
+        // Native catalog variant IDs and malformed legacy values can match the
+        // same explicit token within their variant, but never a TCGplayer SKU.
+        guard let raw = card.identity.skuID, !raw.isEmpty else { return nil }
+        return .catalog(raw)
+    }
+
+    private mutating func index(_ card: CardCandidate) {
+        guard let id = Self.identifier(card) else { return }
+        let variant = Variant(card.identity, purpose: .workingInventory)
+        codes[variant, default: []].insert(id)
+        if case .confirmed(let sku) = id { variantsByCode[sku, default: []].insert(variant) }
+    }
+
+    func key(for card: CardCandidate) -> Key {
+        let variant = Variant(card.identity, purpose: .workingInventory)
+        if let id = Self.identifier(card) { return Key(variant: variant, identifier: id) }
+        if variant.isComplete, let ids = codes[variant], ids.count == 1, case .confirmed(let sku)? = ids.first,
+           variantsByCode[sku]?.count == 1 { return Key(variant: variant, identifier: .confirmed(sku)) }
+        return Key(variant: variant, identifier: nil)
+    }
+
+    func orderedScans(_ rows: [ShowIncomingCard]) -> [ShowIncomingCard] {
+        rows.filter { $0.card.identity.skuID?.isEmpty == false } + rows.filter { $0.card.identity.skuID?.isEmpty != false }
+    }
+
+    func plan(scanned: [ShowIncomingCard], inventory: [ShowInventoryItem], location: ShowInventoryLocation) -> Plan {
+        let ordered = orderedScans(scanned).map { (row: $0, key: key(for: $0.card)) }
+        var remaining: [Key: Int] = [:], exact: [Key: Int] = [:], consumed: [Key: Int] = [:]
+        for (row, id) in ordered {
+            remaining[id, default: 0] += row.quantity
+            if ShowInventoryCSVExport.storedSKU(for: row.card) != nil { exact[id, default: 0] += row.quantity }
+        }
+        let lots = inventory.map { item in
+            (item: item, known: item.recountedSKU != nil || item.card.identity.skuID?.isEmpty == false,
+             reserved: item.observedRescanSKU != nil,
+             whole: item.quantity(in: location.other) == 0, tie: item.id.uuidString)
+        }.sorted { lhs, rhs in
+            if lhs.known != rhs.known { return lhs.known }
+            if !lhs.known, lhs.reserved != rhs.reserved { return lhs.reserved }
+            if !lhs.known, lhs.whole != rhs.whole { return lhs.whole }
+            if (lhs.item.remainingCostCents == nil) != (rhs.item.remainingCostCents == nil) { return lhs.item.remainingCostCents != nil }
+            if lhs.item.acquiredAt != rhs.item.acquiredAt { return lhs.item.acquiredAt < rhs.item.acquiredAt }
+            return lhs.tie < rhs.tie
+        }
+        var result = Plan()
+        for entry in lots {
+            let item = entry.item
+            let id = key(for: item.recountMatchingCard)
+            let uncertain = id.identifier == nil && (!id.variant.isComplete || !(codes[id.variant] ?? []).isEmpty)
+            let count = uncertain ? 0 : min(item.quantity(in: location), remaining[id, default: 0])
+            let identified = min(exact[id, default: 0], count)
+            if identified > 0, !entry.known, case .confirmed(let sku)? = id.identifier {
+                if item.quantity(in: location.other) == 0 && identified == count {
+                    result.confirmations[item.id] = sku
+                } else if item.observedRescanSKU == nil {
+                    result.observations[item.id] = sku
+                }
+            }
+            remaining[id, default: 0] -= count
+            exact[id, default: 0] -= identified
+            consumed[id, default: 0] += count
+            result.retained.append(Retention(lot: item, quantity: count))
+        }
+        for (scan, id) in ordered {
+            var row = scan
+            let retained = min(row.quantity, consumed[id, default: 0])
+            consumed[id, default: 0] -= retained
+            row.quantity -= retained
+            if row.quantity > 0 { result.additions.append(row) }
+        }
+        return result
     }
 }
 
@@ -333,11 +504,13 @@ struct ShowRescanTagCheck {
         reviewUnobservedRows && !uncheckedRowIDs.contains(id)
     }
 
-    /// Assign scan rows to the same variant lots in the order used to retain
-    /// inventory. Each camera read describes only the first copy on its row.
-    func report(rescanID: UUID, scanned: [ShowIncomingCard], inventory: [ShowInventoryItem]) -> ShowRescanTagReport {
-        let scansByIdentity = Dictionary(grouping: scanned, by: { $0.card.showRescanIdentity })
-        let lotsByIdentity = Dictionary(grouping: inventory, by: { $0.card.showRescanIdentity })
+    /// The recount's matching context includes conflicting SKUs that may have
+    /// been retired. Each camera read describes only the first copy on its row.
+    func report(rescanID: UUID, scanned: [ShowIncomingCard], inventory: [ShowInventoryItem],
+                matching: ShowRescanMatching? = nil) -> ShowRescanTagReport {
+        let matching = matching ?? ShowRescanMatching(scanned: scanned, inventory: inventory)
+        let scansByIdentity = Dictionary(grouping: matching.orderedScans(scanned), by: { matching.key(for: $0.card) })
+        let lotsByIdentity = Dictionary(grouping: inventory, by: { matching.key(for: $0.recountMatchingCard) })
         var byLot: [UUID: ShowRescanTagRow] = [:]
         for (identity, lots) in lotsByIdentity {
             let scans = scansByIdentity[identity] ?? []
@@ -441,6 +614,13 @@ struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
     let rows: [Row]
     var source: Source? = nil
 
+    var physicalLocation: ShowInventoryLocation? = nil
+    var location: ShowInventoryLocation {
+        get { physicalLocation ?? .legacyDefault }
+        set { physicalLocation = newValue == .legacyDefault ? nil : newValue }
+    }
+
+
     func validate() throws {
         guard !listName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, listName.count <= 500,
               recordedAt.timeIntervalSince1970.isFinite,
@@ -458,6 +638,19 @@ struct ShowOwnedInventoryAdditionSummary: Equatable, Sendable {
     let addedQuantity: Int
     let addedLots: Int
     let alreadyAddedQuantity: Int
+    let addedQuantitiesByLocation: [ShowInventoryLocation: Int]
+
+    init(addedQuantitiesByLocation: [ShowInventoryLocation: Int], addedLots: Int, alreadyAddedQuantity: Int) {
+        self.addedQuantitiesByLocation = addedQuantitiesByLocation
+        self.addedQuantity = addedQuantitiesByLocation.values.reduce(0, +)
+        self.addedLots = addedLots
+        self.alreadyAddedQuantity = alreadyAddedQuantity
+    }
+
+    init(addedQuantity: Int, addedLots: Int, alreadyAddedQuantity: Int) {
+        self.init(addedQuantitiesByLocation: addedQuantity > 0 ? [.legacyDefault: addedQuantity] : [:],
+                  addedLots: addedLots, alreadyAddedQuantity: alreadyAddedQuantity)
+    }
 }
 
 struct ShowIncomingCard: Codable, Equatable, Identifiable, Sendable {
@@ -468,10 +661,15 @@ struct ShowIncomingCard: Codable, Equatable, Identifiable, Sendable {
     var costWeightCents: Int64?
     /// An explicitly reviewed total cost for this row, rather than a weight.
     var allocatedCostCents: Int64?
+    /// A saved list can place different physical rows in different inventories.
+    /// Unassigned rows use the receiving operation's selected destination.
+    var inventoryLocation: ShowInventoryLocation?
     init(id: UUID = UUID(), card: CardCandidate, quantity: Int = 1,
-         costWeightCents: Int64? = nil, allocatedCostCents: Int64? = nil) {
+         costWeightCents: Int64? = nil, allocatedCostCents: Int64? = nil,
+         inventoryLocation: ShowInventoryLocation? = nil) {
         self.id = id; self.card = card; self.quantity = quantity
         self.costWeightCents = costWeightCents; self.allocatedCostCents = allocatedCostCents
+        self.inventoryLocation = inventoryLocation
     }
 }
 
@@ -495,16 +693,29 @@ struct ShowTransactionDraft: Codable, Equatable, Sendable {
     var note: String
     var feeCents: Int64
 
+    var physicalLocation: ShowInventoryLocation? = nil
+    var location: ShowInventoryLocation {
+        get { physicalLocation ?? .legacyDefault }
+        set { physicalLocation = newValue == .legacyDefault ? nil : newValue }
+    }
+
     init(id: UUID = UUID(), kind: ShowTransactionKind, incomingListID: UUID? = nil,
          incomingListName: String? = nil, incoming: [ShowIncomingCard] = [],
          outgoing: [ShowTransactionSelection] = [], incomingValueCents: Int64 = 0,
          outgoingValueCents: Int64 = 0, saleReceivedCents: Int64 = 0,
-         makeEven: Bool = false, note: String = "", feeCents: Int64 = 0) {
+         makeEven: Bool = false, note: String = "", feeCents: Int64 = 0, location: ShowInventoryLocation = .legacyDefault) {
         self.id = id; self.kind = kind; self.incomingListID = incomingListID
         self.incomingListName = incomingListName; self.incoming = incoming; self.outgoing = outgoing
         self.incomingValueCents = incomingValueCents; self.outgoingValueCents = outgoingValueCents
         self.saleReceivedCents = saleReceivedCents; self.makeEven = makeEven; self.note = note
         self.feeCents = feeCents
+        self.location = location
+    }
+
+    var stockLocations: Set<ShowInventoryLocation> {
+        var affected = Set(incoming.map { $0.inventoryLocation ?? location })
+        if !outgoing.isEmpty { affected.insert(location) }
+        return affected
     }
 
     func validate() throws {
@@ -545,7 +756,7 @@ struct ShowTransactionDraft: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, incomingListID, incomingListName, incoming, outgoing, incomingValueCents,
-             outgoingValueCents, saleReceivedCents, makeEven, note, feeCents
+             outgoingValueCents, saleReceivedCents, makeEven, note, feeCents, physicalLocation
     }
 
     init(from decoder: Decoder) throws {
@@ -562,6 +773,7 @@ struct ShowTransactionDraft: Codable, Equatable, Sendable {
         makeEven = try values.decode(Bool.self, forKey: .makeEven)
         note = try values.decode(String.self, forKey: .note)
         feeCents = try values.decodeIfPresent(Int64.self, forKey: .feeCents) ?? 0
+        physicalLocation = try values.decodeIfPresent(ShowInventoryLocation.self, forKey: .physicalLocation)
     }
 }
 
@@ -700,7 +912,7 @@ struct ShowTransactionAccounting: Codable, Equatable, Sendable {
         // Recompute from the immutable consumed costs, never today's lot costs.
         let stock = zip(receipt.outgoing, outgoing).map { line, cost in
             ShowInventoryItem(id: line.inventoryID, card: line.card, quantity: line.quantity,
-                              remainingCostCents: cost.totalCostCents)
+                              remainingCostCents: cost.totalCostCents, location: receipt.draft.location)
         }
         var expected = try ShowTransactionMath.preview(receipt.draft, inventory: stock,
             saleReinvestmentPercent: saleReinvestmentPercent)
@@ -751,7 +963,7 @@ extension ShowTransactionMath {
         var outgoingCards: [ShowTransactionCardLine] = []
         var costs: [Int64?] = []
         for row in draft.outgoing {
-            guard let item = byID[row.inventoryID], item.quantity >= row.quantity else {
+            guard let item = byID[row.inventoryID], item.quantity(in: draft.location) >= row.quantity else {
                 throw ShowTransactionFailure.insufficientStock
             }
             costs.append(try ShowCostBasisMath.consumedCost(totalCostCents: item.remainingCostCents,
@@ -824,19 +1036,28 @@ extension ShowTransactionMath {
     }
 }
 
-struct ShowCostStockState: Codable, Equatable, Identifiable, Sendable {
+struct ShowCostStockState: Codable, Equatable, Identifiable, Sendable, ShowLocatedStock {
     let id: UUID
     let quantity: Int
     let remainingCostCents: Int64?
 
+    let binderQuantity: Int?
+
     init(_ item: ShowInventoryItem) {
+        binderQuantity = item.binderQuantity
         id = item.id; quantity = item.quantity; remainingCostCents = item.remainingCostCents
     }
-    init(id: UUID, quantity: Int, remainingCostCents: Int64?) {
+    init(id: UUID, quantity: Int, remainingCostCents: Int64?, binderQuantity: Int? = nil) {
+        self.binderQuantity = binderQuantity == 0 ? nil : binderQuantity
         self.id = id; self.quantity = quantity; self.remainingCostCents = remainingCostCents
+    }
+    func changing(to quantity: Int, cost: Int64?, in location: ShowInventoryLocation) -> Self {
+        let other = (binderQuantity ?? 0) + (location == .legacyDefault ? 0 : quantity - self.quantity)
+        return Self(id: id, quantity: quantity, remainingCostCents: cost, binderQuantity: other)
     }
     func validate() throws {
         guard (0...ShowBudgetBook.maximumQuantity).contains(quantity),
+              binderQuantity.map({ $0 > 0 && $0 <= quantity }) ?? true,
               remainingCostCents.map(ShowBudgetMoney.isValid) ?? true,
               quantity != 0 || remainingCostCents == nil || remainingCostCents == 0 else {
             throw ShowTransactionFailure.invalidInventory
@@ -849,13 +1070,16 @@ struct ShowCostStockChange: Codable, Equatable, Sendable {
     let after: ShowCostStockState
 
     var changesQuantity: Bool { before?.quantity != after.quantity }
+    func changesQuantity(in location: ShowInventoryLocation) -> Bool {
+        (before?.quantity(in: location) ?? 0) != after.quantity(in: location)
+    }
 }
 
 /// Each stock/cost command has one checked before/after mutation. This allows
 /// validation of consumed costs against the lot at recording, including edits
 /// and out-of-order Undo, without reconstructing historical unknown costs.
 struct ShowCostLedgerMutation: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case record, undo, adjustment, reconciliation, listAddition, rescan }
+    enum Kind: String, Codable, Sendable { case record, undo, adjustment, reconciliation, listAddition, rescan, move }
     let kind: Kind
     let operationID: UUID
     let recordedAt: Date
@@ -863,6 +1087,15 @@ struct ShowCostLedgerMutation: Codable, Equatable, Sendable {
     var finishedScan: ShowInventoryScanCompletion? = nil
     var scanSource: ShowInventoryScanSnapshot? = nil
     var baselineCountAtRescan: Int? = nil
+    var confirmedRescanSKUs: [UUID: String]? = nil
+    var observedRescanSKUs: [UUID: String]? = nil
+
+    var physicalLocation: ShowInventoryLocation? = nil
+    var location: ShowInventoryLocation {
+        get { physicalLocation ?? .legacyDefault }
+        set { physicalLocation = newValue == .legacyDefault ? nil : newValue }
+    }
+
 
     static func capturing(kind: Kind, operationID: UUID, recordedAt: Date, itemIDs: [UUID],
                           before: [ShowInventoryItem], after: [ShowInventoryItem]) throws -> Self {
@@ -878,7 +1111,7 @@ struct ShowCostLedgerMutation: Codable, Equatable, Sendable {
 
 extension ShowBudgetBook {
     func validateCostLedger() throws {
-        let maximumMutations = Self.maximumTransactions * 2 + Self.maximumCostAdjustments + Self.maximumInventoryReconciliations + Self.maximumInventoryListAdditions
+        let maximumMutations = Self.maximumTransactions * 2 + Self.maximumCostAdjustments + Self.maximumInventoryReconciliations + Self.maximumInventoryListAdditions + Self.maximumInventoryMoves
         guard costLedgerBaseline.count <= Self.maximumInventoryItems, costMutations.count <= maximumMutations else {
             throw ShowBudgetFailure.capacityExceeded
         }
@@ -920,21 +1153,31 @@ extension ShowBudgetBook {
         var reconciled = Set<UUID>(), reconciliationOrder: [UUID] = []
         var addedLists = Set<UUID>(), additionOrder: [UUID] = []
         var recordPositions = Dictionary(uniqueKeysWithValues: legacy.map { ($0, -1) })
-        var lastReconciliationPositions: [CardIdentity: Int] = [:]
-        var lastSourceReconciliationPositions: [CardIdentity: Int] = [:]
-        var lastDirectReconciliationPositions: [UUID: Int] = [:]
+        var websiteUndoBoundaries: [ShowInventoryLocation?: ShowWebsiteUndoBoundary] = [:]
+        var scopedSourceRows: [ShowInventoryLocation: [ShowInventorySeed]] = [:]
+        var scopedOperations: [ShowInventoryLocation: Set<UUID>] = [:]
         var previousSourceRows = try initialWebsiteSourceRows()
         var legacyLocalOverlap: [UUID: Int] = [:]
-        let latestRescanID = costMutations.last { $0.kind == .rescan }?.operationID
-        guard rescanTagReport.map({ $0.rescanID == latestRescanID }) ?? true else { throw ShowBudgetFailure.invalidBook }
+        var latestRescans: [ShowInventoryLocation: UUID] = [:]
+        for mutation in costMutations where mutation.kind == .rescan { latestRescans[mutation.location] = mutation.operationID }
+        for location in ShowInventoryLocation.allCases {
+            if let report = rescanTagReport(in: location), report.rescanID != latestRescans[location] {
+                throw ShowBudgetFailure.invalidBook
+            }
+        }
+        var confirmedByLot: [UUID: String] = [:]
+        var observedByLot: [UUID: String] = [:]
+        var confirmedPositions: [UUID: Int] = [:]
         var rescans = Set<UUID>()
         var rescanListIDs = Set<UUID>()
-        var lastRescanPosition = -1
+        var lastRescanPositions: [ShowInventoryLocation: Int] = [:]
+        var moves = Set<UUID>()
         var activeReceipts = legacy.subtracting(legacyReversed)
         for (mutationIndex, mutation) in costMutations.enumerated() {
             let maximumChanges = (mutation.kind == .reconciliation || mutation.kind == .rescan) ? Self.maximumInventoryItems : Self.maximumTransactionCards * 2
             guard mutation.recordedAt.timeIntervalSince1970.isFinite,
                   mutation.kind == .rescan || (mutation.scanSource == nil && mutation.baselineCountAtRescan == nil),
+                  (mutation.confirmedRescanSKUs == nil && mutation.observedRescanSKUs == nil) || (mutation.kind == .rescan && mutation.scanSource?.matchingPolicy == .skuAware),
                   mutation.kind == .rescan || mutation.kind == .listAddition || mutation.finishedScan == nil,
                   mutation.baselineCountAtRescan.map({ (0...costLedgerBaseline.count).contains($0) }) ?? true,
                   mutation.changes.count <= maximumChanges,
@@ -951,7 +1194,8 @@ extension ShowBudgetBook {
             switch mutation.kind {
             case .listAddition:
                 guard addedLists.insert(mutation.operationID).inserted,
-                      let addition = listAdditions[mutation.operationID], addition.recordedAt == mutation.recordedAt else {
+                      let addition = listAdditions[mutation.operationID], addition.recordedAt == mutation.recordedAt,
+                      addition.location == mutation.location else {
                     throw ShowBudgetFailure.invalidBook
                 }
                 if let finished = mutation.finishedScan {
@@ -962,12 +1206,13 @@ extension ShowBudgetBook {
                     }
                 }
                 expected = addition.rows.map { row in
-                    .init(before: nil, after: .init(id: row.inventoryID, quantity: row.quantity, remainingCostCents: nil))
+                    .init(before: nil, after: .init(id: row.inventoryID, quantity: row.quantity, remainingCostCents: nil,
+                        binderQuantity: addition.location == .legacyDefault ? nil : row.quantity))
                 }
                 additionOrder.append(addition.id)
             case .record:
                 guard !legacy.contains(mutation.operationID), recorded.insert(mutation.operationID).inserted,
-                      let receipt = receipts[mutation.operationID], receipt.recordedAt == mutation.recordedAt,
+                      let receipt = receipts[mutation.operationID], receipt.recordedAt == mutation.recordedAt, receipt.draft.location == mutation.location,
                       let accounting = receipt.accounting, let reinvestmentPercent = reinvestmentPercents[receipt.id] else {
                     throw ShowBudgetFailure.invalidBook
                 }
@@ -979,8 +1224,12 @@ extension ShowBudgetBook {
                     if let acquisition = item.acquiredByTransactionID {
                         guard activeReceipts.contains(acquisition) else { throw ShowBudgetFailure.invalidBook }
                     }
-                    return .init(id: item.id, card: item.card, quantity: state.quantity,
-                                 remainingCostCents: state.remainingCostCents)
+                    var prior = item
+                    prior.recountedSKU = confirmedByLot[item.id]
+                    prior.observedRescanSKU = observedByLot[item.id]
+                    prior.quantity = state.quantity; prior.binderQuantity = state.binderQuantity
+                    prior.remainingCostCents = state.remainingCostCents
+                    return prior
                 }
                 var calculated = try ShowTransactionMath.preview(receipt.draft, inventory: beforeStock,
                     saleReinvestmentPercent: reinvestmentPercent)
@@ -992,37 +1241,48 @@ extension ShowBudgetBook {
                 for (line, cost) in zip(receipt.outgoing, accounting.outgoing) {
                     guard let before = states[line.inventoryID] else { throw ShowBudgetFailure.invalidBook }
                     let afterCost = before.remainingCostCents.flatMap { original in cost.totalCostCents.map { original - $0 } }
-                    changes.append(.init(before: before, after: .init(id: line.inventoryID,
-                        quantity: before.quantity - line.quantity, remainingCostCents: afterCost)))
+                    changes.append(.init(before: before, after: before.changing(to: before.quantity - line.quantity,
+                        cost: afterCost, in: receipt.draft.location)))
                 }
-                for (line, cost) in zip(receipt.incoming, accounting.incoming) {
+                for (index, line) in receipt.incoming.enumerated() {
                     guard states[line.inventoryID] == nil else { throw ShowBudgetFailure.invalidBook }
+                    let destination = receipt.draft.incoming[index].inventoryLocation ?? receipt.draft.location
                     changes.append(.init(before: nil, after: .init(id: line.inventoryID,
-                        quantity: line.quantity, remainingCostCents: cost.totalCostCents)))
+                        quantity: line.quantity, remainingCostCents: accounting.incoming[index].totalCostCents,
+                        binderQuantity: destination == .legacyDefault ? nil : line.quantity)))
                 }
                 expected = changes
                 activeReceipts.insert(receipt.id)
                 recordPositions[receipt.id] = mutationIndex
             case .undo:
                 guard undone.insert(mutation.operationID).inserted, activeReceipts.contains(mutation.operationID),
-                      let receipt = receipts[mutation.operationID], receipt.reversedAt == mutation.recordedAt else {
+                      let receipt = receipts[mutation.operationID], receipt.reversedAt == mutation.recordedAt, receipt.draft.location == mutation.location else {
                     throw ShowBudgetFailure.invalidBook
                 }
-                let affected = receipt.incoming.map { $0.card.identity } + receipt.outgoing.map { $0.card.identity }
-                let sourceAffected = (receipt.incoming + receipt.outgoing).compactMap { line -> CardIdentity? in
-                    guard let item = stock[line.inventoryID], !item.isLocalAcquisition else { return nil }
-                    return line.card.identity
+                func effectiveCard(_ line: ShowTransactionCardLine) -> CardCandidate {
+                    var card = line.card
+                    if let sku = confirmedByLot[line.inventoryID] { card.identity.skuID = sku }
+                    return card
                 }
-                let affectedIDs = (receipt.incoming + receipt.outgoing).map(\.inventoryID)
-                guard let recordedPosition = recordPositions[receipt.id], lastRescanPosition <= recordedPosition,
-                      affected.allSatisfy({ (lastReconciliationPositions[$0] ?? -1) <= recordedPosition }),
-                      sourceAffected.allSatisfy({ (lastSourceReconciliationPositions[$0] ?? -1) <= recordedPosition }),
-                      affectedIDs.allSatisfy({ (lastDirectReconciliationPositions[$0] ?? -1) <= recordedPosition }) else {
+                guard let recordedPosition = recordPositions[receipt.id],
+                      receipt.draft.stockLocations.allSatisfy({ (lastRescanPositions[$0] ?? -1) <= recordedPosition }),
+                      receipt.locatedStockLines.allSatisfy({ line, location in
+                          guard let item = stock[line.inventoryID] else { return false }
+                          let card = effectiveCard(line)
+                          let managedLocation = item.acquiredByReconciliationID.flatMap { reconciliations[$0]?.scope }
+                          return (confirmedPositions[item.id] ?? -1) <= recordedPosition &&
+                            websiteUndoBoundaries[nil]?.preventsUndo(of: line, card: card,
+                                isManaged: !item.isLocalAcquisition, after: recordedPosition) != true &&
+                            websiteUndoBoundaries[location]?.preventsUndo(of: line, card: card,
+                                isManaged: managedLocation == location, after: recordedPosition) != true
+                      }) else {
                     throw ShowBudgetFailure.invalidBook
                 }
                 var changes: [ShowCostStockChange] = []
-                for line in receipt.incoming {
-                    guard let before = states[line.inventoryID], before.quantity == line.quantity else {
+                for (index, line) in receipt.incoming.enumerated() {
+                    let destination = receipt.draft.incoming[index].inventoryLocation ?? receipt.draft.location
+                    guard let before = states[line.inventoryID], before.quantity == line.quantity,
+                          before.quantity(in: destination) == line.quantity else {
                         throw ShowBudgetFailure.invalidBook
                     }
                     changes.append(.init(before: before, after: .init(id: line.inventoryID,
@@ -1038,8 +1298,8 @@ extension ShowBudgetBook {
                         guard !sum.overflow, ShowBudgetMoney.isValid(sum.partialValue) else { throw ShowBudgetFailure.invalidBook }
                         cost = sum.partialValue
                     }
-                    changes.append(.init(before: before, after: .init(id: line.inventoryID,
-                        quantity: quantity.partialValue, remainingCostCents: cost)))
+                    changes.append(.init(before: before, after: before.changing(to: quantity.partialValue,
+                        cost: cost, in: receipt.draft.location)))
                 }
                 expected = changes
                 activeReceipts.remove(receipt.id)
@@ -1049,26 +1309,70 @@ extension ShowBudgetBook {
                       let before = states[adjustment.inventoryID], before.quantity == adjustment.quantity,
                       before.remainingCostCents == adjustment.previousCostCents else { throw ShowBudgetFailure.invalidBook }
                 expected = [.init(before: before, after: .init(id: adjustment.inventoryID,
-                    quantity: before.quantity, remainingCostCents: adjustment.totalCostCents))]
+                    quantity: before.quantity, remainingCostCents: adjustment.totalCostCents, binderQuantity: before.binderQuantity))]
+            case .move:
+                guard moves.count < Self.maximumInventoryMoves else { throw ShowBudgetFailure.capacityExceeded }
+                guard moves.insert(mutation.operationID).inserted, mutation.changes.count == 1,
+                      let change = mutation.changes.first, let before = change.before,
+                      before.quantity == change.after.quantity,
+                      before.remainingCostCents == change.after.remainingCostCents,
+                      change.after.quantity(in: mutation.location) > before.quantity(in: mutation.location) else {
+                    throw ShowBudgetFailure.invalidBook
+                }
+                expected = [change]
             case .rescan:
-                guard rescans.insert(mutation.operationID).inserted,
+                guard mutation.scanSource?.location.map({ $0 == mutation.location }) ?? true,
+                      rescans.insert(mutation.operationID).inserted,
                       rescanListIDs.insert(mutation.scanSource?.listID ?? mutation.operationID).inserted else {
                     throw ShowBudgetFailure.invalidBook
                 }
                 try mutation.scanSource?.validate()
-                var availableLots = states.values.filter { $0.quantity > 0 }.count
+                if let source = mutation.scanSource, source.matchingPolicy == .skuAware {
+                    guard let cutoff = mutation.baselineCountAtRescan else { throw ShowBudgetFailure.invalidBook }
+                    let before = try states.values.compactMap { state -> ShowInventoryItem? in
+                        guard state.quantity(in: mutation.location) > 0,
+                              baselinePositions[state.id].map({ $0 < cutoff }) ?? true else { return nil }
+                        guard var item = stock[state.id] else { throw ShowBudgetFailure.invalidBook }
+                        item.quantity = state.quantity
+                        item.binderQuantity = state.binderQuantity
+                        item.remainingCostCents = state.remainingCostCents
+                        item.recountedSKU = confirmedByLot[item.id]
+                        item.observedRescanSKU = observedByLot[item.id]
+                        return item
+                    }
+                    let matching = ShowRescanMatching(scanned: source.rows, inventory: before)
+                    let plan = matching.plan(scanned: source.rows, inventory: before, location: mutation.location)
+                    let changes = Dictionary(uniqueKeysWithValues: mutation.changes.map { ($0.after.id, $0) })
+                    let additions = mutation.changes.filter { $0.before == nil }
+                    guard plan.confirmations == (mutation.confirmedRescanSKUs ?? [:]),
+                          plan.observations == (mutation.observedRescanSKUs ?? [:]),
+                          plan.additions.count == additions.count,
+                          plan.retained.allSatisfy({ retained in
+                              let after = changes[retained.lot.id]?.after.quantity(in: mutation.location)
+                                  ?? retained.lot.quantity(in: mutation.location)
+                              return after == retained.quantity
+                          }),
+                          zip(plan.additions, additions).allSatisfy({ row, change in
+                              stock[change.after.id]?.card == row.card && change.after.quantity == row.quantity
+                          }) else { throw ShowBudgetFailure.invalidBook }
+                    for (id, sku) in plan.confirmations { confirmedByLot[id] = sku; confirmedPositions[id] = mutationIndex }
+                    for (id, sku) in plan.observations { observedByLot[id] = sku }
+                }
+                var availableLots = states.values.filter { $0.quantity(in: mutation.location) > 0 }.count
                 expected = try mutation.changes.map { change in
                     guard let item = stock[change.after.id] else { throw ShowBudgetFailure.invalidBook }
                     if let before = change.before {
-                        guard change.after.quantity < before.quantity else { throw ShowBudgetFailure.invalidBook }
+                        guard change.after.quantity < before.quantity,
+                              change.after.quantity(in: mutation.location.other) == before.quantity(in: mutation.location.other) else { throw ShowBudgetFailure.invalidBook }
                         let consumed = try ShowCostBasisMath.consumedCost(totalCostCents: before.remainingCostCents,
                             quantity: before.quantity, consumedQuantity: before.quantity - change.after.quantity)
                         let cost = before.remainingCostCents.flatMap { original in consumed.map { original - $0 } }
                         guard cost == change.after.remainingCostCents else { throw ShowBudgetFailure.invalidBook }
-                        if change.after.quantity == 0 { availableLots -= 1 }
+                        if change.after.quantity(in: mutation.location) == 0 { availableLots -= 1 }
                     } else {
                         guard item.acquiredByRescanID == mutation.operationID, item.acquiredAt == mutation.recordedAt,
-                              change.after.quantity > 0, change.after.remainingCostCents == nil else {
+                              change.after.quantity > 0, change.after.quantity(in: mutation.location.other) == 0,
+                              change.after.remainingCostCents == nil else {
                             throw ShowBudgetFailure.invalidBook
                         }
                         availableLots += 1
@@ -1076,24 +1380,32 @@ extension ShowBudgetBook {
                     return change
                 }
                 guard availableLots > 0 else { throw ShowBudgetFailure.invalidBook }
-                lastRescanPosition = mutationIndex
+                lastRescanPositions[mutation.location] = mutationIndex
             case .reconciliation:
                 guard reconciled.insert(mutation.operationID).inserted,
                       let event = reconciliations[mutation.operationID], event.recordedAt == mutation.recordedAt,
-                      event.sourceLocationID == inventorySourceLocationID else { throw ShowBudgetFailure.invalidBook }
+                      event.location == mutation.location else { throw ShowBudgetFailure.invalidBook }
                 // Only lots that exist at this journal position participate;
                 // future purchases/import additions cannot influence the plan.
                 let beforeInventory = try states.keys.sorted(by: { $0.uuidString < $1.uuidString }).map { id -> ShowInventoryItem in
                     guard var item = stock[id], let state = states[id] else { throw ShowBudgetFailure.invalidBook }
                     item.quantity = state.quantity; item.remainingCostCents = state.remainingCostCents
+                    item.binderQuantity = state.binderQuantity
+                    item.recountedSKU = confirmedByLot[item.id]
+                    item.observedRescanSKU = observedByLot[item.id]
                     return item
                 }
                 let plan = try ShowInventoryReconciliationMath.plan(event, inventory: beforeInventory,
-                    previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap)
+                    previousSourceRows: event.scope.map { scopedSourceRows[$0] ?? [] } ?? previousSourceRows,
+                    legacyLocalOverlap: event.scope == nil ? legacyLocalOverlap : [:],
+                    scopedOperations: event.scope.flatMap { scopedOperations[$0] } ?? [])
                 let planned = Dictionary(uniqueKeysWithValues: plan.inventory.map { ($0.id, $0) })
                 for id in event.createdInventoryIDs {
                     guard var durable = stock[id], let initial = planned[id] else { throw ShowBudgetFailure.invalidBook }
                     durable.quantity = initial.quantity; durable.remainingCostCents = initial.remainingCostCents
+                    durable.binderQuantity = initial.binderQuantity
+                    durable.recountedSKU = confirmedByLot[id]
+                    durable.observedRescanSKU = observedByLot[id]
                     guard durable == initial else { throw ShowBudgetFailure.invalidBook }
                 }
                 expected = try ShowCostLedgerMutation.capturing(kind: .reconciliation, operationID: event.id,
@@ -1101,22 +1413,23 @@ extension ShowBudgetBook {
                     after: plan.inventory).changes
                 for id in plan.changedIDs {
                     guard let item = planned[id] else { throw ShowBudgetFailure.invalidBook }
-                    if event.effectiveMode == .merge {
-                        lastSourceReconciliationPositions[item.card.identity] = mutationIndex
-                    } else {
-                        lastReconciliationPositions[item.card.identity] = mutationIndex
-                    }
-                    lastDirectReconciliationPositions[id] = mutationIndex
+                    websiteUndoBoundaries[event.scope, default: .init(scoped: event.scope != nil)].record(id: id, card: item.recountCard,
+                        mode: event.effectiveMode, position: mutationIndex)
                 }
-                previousSourceRows = event.sourceRows
-                legacyLocalOverlap = event.mode == nil ? Dictionary(uniqueKeysWithValues:
-                    plan.inventory.filter { $0.isLocalAcquisition && $0.quantity > 0 }.map { ($0.id, $0.quantity) }) : [:]
+                if let scope = event.scope {
+                    scopedSourceRows[scope] = event.sourceRows
+                    scopedOperations[scope, default: []].insert(event.id)
+                } else {
+                    previousSourceRows = event.sourceRows
+                    legacyLocalOverlap = event.mode == nil ? Dictionary(uniqueKeysWithValues:
+                        plan.inventory.filter { $0.isLocalAcquisition && $0.quantity > 0 }.map { ($0.id, $0.quantity) }) : [:]
+                }
                 reconciliationOrder.append(event.id)
             }
             guard mutation.changes == expected else { throw ShowBudgetFailure.invalidBook }
             for change in mutation.changes { states[change.after.id] = change.after }
             if mutation.kind == .rescan {
-                let report = rescanTagReport.flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
+                let report = rescanTagReport(in: mutation.location).flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
                 if report != nil || mutation.scanSource != nil || mutation.finishedScan != nil {
                     let reportedIDs = Set(report?.rows.map(\.inventoryID) ?? [])
                     let countedStates = states.filter { id, _ in
@@ -1128,12 +1441,17 @@ extension ShowBudgetBook {
                         if item.acquiredAt == mutation.recordedAt, report != nil { return reportedIDs.contains(id) }
                         return item.acquiredAt <= mutation.recordedAt
                     }
+                    .mapValues { state in
+                        ShowCostStockState(id: state.id, quantity: state.quantity(in: mutation.location), remainingCostCents: nil)
+                    }
                     try report?.validate(stock: countedStates)
-                    try mutation.scanSource?.validateQuantities(stock: countedStates, lots: stock)
+                    if let source = mutation.scanSource, source.matchingPolicy == nil {
+                        try source.validateHistoricalQuantities(stock: countedStates, lots: stock)
+                    }
                     if let finished = mutation.finishedScan {
                         let copies = countedStates.values.reduce(0) { $0 + $1.quantity }
                         try finished.validate(rowCount: mutation.scanSource?.rows.count, copies: copies)
-                        if mutation.operationID == latestRescanID {
+                        if mutation.operationID == latestRescans[mutation.location] {
                             let expected = report.map(ShowInventoryFinishedTagCounts.init(report:)) ?? .init(unchecked: copies)
                             guard finished.tags == expected else { throw ShowBudgetFailure.invalidBook }
                         }
@@ -1147,31 +1465,33 @@ extension ShowBudgetBook {
               reconciled == Set(reconciliations.keys), reconciliationOrder == inventoryReconciliations.map(\.id),
               addedLists == Set(listAdditions.keys), additionOrder == inventoryListAdditions.map(\.id),
               states.count == inventory.count,
-              inventory.allSatisfy({ states[$0.id] == ShowCostStockState($0) }) else { throw ShowBudgetFailure.invalidBook }
-        try validateRetainedTagResults()
+              inventory.allSatisfy({ states[$0.id] == ShowCostStockState($0) && $0.recountedSKU == confirmedByLot[$0.id] &&
+                  $0.observedRescanSKU == observedByLot[$0.id] }) else { throw ShowBudgetFailure.invalidBook }
+        for location in ShowInventoryLocation.allCases { try validateRetainedTagResults(in: location) }
     }
 
-    private func validateRetainedTagResults() throws {
-        guard let results = retainedInventoryTagResults else { return }
+    private func validateRetainedTagResults(in location: ShowInventoryLocation) throws {
+        guard let results = retainedInventoryTagResults(in: location) else { return }
         let lotIDs = Set(results.map(\.row.inventoryID))
         guard !results.isEmpty, results.count <= Self.maximumInventoryItems, lotIDs.count == results.count,
-              let latestRescan = costMutations.lastIndex(where: { $0.kind == .rescan })
+              let latestRescan = costMutations.lastIndex(where: { $0.kind == .rescan && $0.location == location })
         else { throw ShowBudgetFailure.invalidBook }
 
-        let rechecked = Set((rescanTagReport?.rows ?? []).lazy.filter { $0.checkedQuantity > 0 }.map(\.inventoryID))
+        let rechecked = Set((rescanTagReport(in: location)?.rows ?? []).lazy.filter { $0.checkedQuantity > 0 }.map(\.inventoryID))
         guard lotIDs.isDisjoint(with: rechecked) else { throw ShowBudgetFailure.invalidBook }
 
         let operationIDs = Set(results.map(\.operationID))
         var origins: [UUID: Int] = [:]
         var lastChanges: [UUID: (position: Int, quantity: Int)] = [:]
         for (index, mutation) in costMutations.prefix(latestRescan + 1).enumerated() {
-            if operationIDs.contains(mutation.operationID), mutation.kind == .rescan || mutation.kind == .listAddition {
+            if operationIDs.contains(mutation.operationID), mutation.location == location,
+               mutation.kind == .rescan || mutation.kind == .listAddition {
                 guard origins.updateValue(index, forKey: mutation.operationID) == nil else {
                     throw ShowBudgetFailure.invalidBook
                 }
             }
-            for change in mutation.changes where change.changesQuantity && lotIDs.contains(change.after.id) {
-                lastChanges[change.after.id] = (index, change.after.quantity)
+            for change in mutation.changes where change.changesQuantity(in: location) && lotIDs.contains(change.after.id) {
+                lastChanges[change.after.id] = (index, change.after.quantity(in: location))
             }
         }
         let baselines = Dictionary(uniqueKeysWithValues: costLedgerBaseline.enumerated().map { ($0.element.id, $0.offset) })
@@ -1196,7 +1516,7 @@ extension ShowBudgetBook {
                 guard origin.baselineCountAtRescan.map({ baseline < $0 }) ?? (item.acquiredAt <= origin.recordedAt) else {
                     throw ShowBudgetFailure.invalidBook
                 }
-                quantity = costLedgerBaseline[baseline].quantity
+                quantity = costLedgerBaseline[baseline].quantity(in: location)
             } else {
                 throw ShowBudgetFailure.invalidBook
             }

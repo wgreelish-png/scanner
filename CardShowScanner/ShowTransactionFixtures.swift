@@ -59,9 +59,8 @@ import SwiftData
                 _ = try! store.create(name: "Synthetic show", startingCents: 30_000)
             }
         }
-        if store.inventorySourceLocationID == nil,
-           ProcessInfo.processInfo.arguments.contains("--show-working-inventory-export-fixture") {
-            seedWorkingInventoryExportFixture()
+        if ProcessInfo.processInfo.arguments.contains("--show-working-inventory-export-fixture") {
+            if store.inventory.isEmpty { seedWorkingInventoryExportFixture() }
         } else if store.inventorySourceLocationID == nil {
             var inventory: [ShowInventorySeed] = [
                 .init(sourceInventoryID: 1, card: Self.card("Stock A", price: 35), quantity: 2),
@@ -188,18 +187,51 @@ import SwiftData
         let baseline = Self.exportWebsiteRows(otherGameQuantity: 2).map {
             ShowInventorySeed(sourceInventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity)
         }
-        try! store.reconcileInventory(baseline, sourceLocationID: 9001, snapshotID: Data("fixture-export-website".utf8))
+        try! store.reconcileInventory(baseline, sourceLocationID: Self.topLoaderWebsiteID,
+            snapshotID: Data("fixture-export-toploaders".utf8), scope: .topLoaders)
         let remainingLot = store.inventory.first { $0.sourceInventoryID == 1 }!
         let soldLot = store.inventory.first { $0.sourceInventoryID == 2 }!
         _ = try! store.recordTransaction(.init(kind: .sale,
             outgoing: [.init(inventoryID: remainingLot.id, quantity: 1), .init(inventoryID: soldLot.id, quantity: 1)],
             saleReceivedCents: 1_500), showID: store.activeShow!.id)
-        try! store.addOwnedInventory(listID: UUID(), listName: "Local Show Scan",
-            rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan)
+        try! store.addOwnedInventory(listID: UUID(), listName: "Local Top Loader Scan",
+            rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan, location: .topLoaders)
+
+        if Self.exportBinderRequiresSignIn {
+            try! store.addOwnedInventory(listID: UUID(), listName: "Local Binder Scan",
+                rows: [.init(card: Self.exportBinderCard), .init(card: Self.exportLocalAddition, quantity: 3)],
+                source: .showScan, location: .binder)
+        } else {
+            let binder = Self.exportBinderWebsiteRows(uniqueQuantity: 1, sharedQuantity: 2).map {
+                ShowInventorySeed(sourceInventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity)
+            }
+            try! store.reconcileInventory(binder, sourceLocationID: Self.binderWebsiteID,
+                snapshotID: Data("fixture-export-binder".utf8), scope: .binder)
+            try! store.addOwnedInventory(listID: UUID(), listName: "Local Binder Scan",
+                rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan, location: .binder)
+        }
+    }
+
+    fileprivate static let topLoaderWebsiteID = 9001
+    fileprivate static let binderWebsiteID = 9002
+
+    fileprivate static var exportBinderRequiresSignIn: Bool {
+        ProcessInfo.processInfo.arguments.contains("--show-export-binder-sign-in-fixture")
     }
 
     fileprivate static var exportLocalAddition: CardCandidate {
         card("Local Show Addition", price: 20, numericSKU: "104")
+    }
+
+    private static var exportBinderCard: CardCandidate {
+        card("Binder Only", price: 12, numericSKU: "105")
+    }
+
+    fileprivate static func exportBinderWebsiteRows(uniqueQuantity: Int, sharedQuantity: Int) -> [CardShowInventoryRow] {
+        [
+            .init(inventoryID: 11, card: exportBinderCard, quantity: uniqueQuantity),
+            .init(inventoryID: 12, card: exportLocalAddition, quantity: sharedQuantity)
+        ]
     }
 
     fileprivate static func exportWebsiteRows(otherGameQuantity: Int) -> [CardShowInventoryRow] {
@@ -222,14 +254,30 @@ import SwiftData
 
 @MainActor private struct ShowInventoryExportFixtureProvider: CardShowInventoryProviding {
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        guard expectedLocationID == 9001 else { throw CardShowInventoryFailure.locationChanged }
-        // The remote YGO increase must not enter working stock, and two of the
-        // three scanned copies are already on the website after an upload.
-        let rows = ShowTransactionFixtureStore.exportWebsiteRows(otherGameQuantity: 4) + [
-            CardShowInventoryRow(inventoryID: 4, card: ShowTransactionFixtureStore.exportLocalAddition, quantity: 2)
-        ]
-        return .init(location: .init(id: 9001, name: "Card Show"),
-                     rows: rows, fetchedAt: Date())
+        throw CardShowInventoryFailure.locationNotFound
+    }
+
+    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+        let sourceID: Int
+        let rows: [CardShowInventoryRow]
+        switch location {
+        case .topLoaders:
+            sourceID = ShowTransactionFixtureStore.topLoaderWebsiteID
+            // Simulate some previously exported additions now on the website,
+            // plus separate website changes that must stay out of local stock.
+            rows = ShowTransactionFixtureStore.exportWebsiteRows(otherGameQuantity: 4) + [
+                .init(inventoryID: 4, card: ShowTransactionFixtureStore.exportLocalAddition, quantity: 2)
+            ]
+        case .binder:
+            if ShowTransactionFixtureStore.exportBinderRequiresSignIn {
+                guard expectedLocationID == nil else { throw CardShowInventoryFailure.locationChanged }
+                throw CardShowInventoryFailure.signInRequired
+            }
+            sourceID = ShowTransactionFixtureStore.binderWebsiteID
+            rows = ShowTransactionFixtureStore.exportBinderWebsiteRows(uniqueQuantity: 4, sharedQuantity: 3)
+        }
+        guard expectedLocationID == sourceID else { throw CardShowInventoryFailure.locationChanged }
+        return .init(location: .init(id: sourceID, name: location.websiteName), rows: rows, fetchedAt: Date())
     }
 
     func cancel() {}

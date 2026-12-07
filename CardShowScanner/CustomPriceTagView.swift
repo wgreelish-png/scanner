@@ -32,9 +32,12 @@ import SwiftUI
             rollReading: printer.isReadingRoll, blockReason: blocked)
     }
 
+    private let inventoryLocation: ShowInventoryLocation?
+
     init(isBulk: Bool = false, paperPreferences: LabelPaperPreferences = .shared,
-         onPrintingCompleted: (() -> Void)? = nil) {
+         inventoryLocation: ShowInventoryLocation? = nil, onPrintingCompleted: (() -> Void)? = nil) {
         self.onPrintingCompleted = onPrintingCompleted
+        self.inventoryLocation = inventoryLocation
         _paperPreferences = State(initialValue: paperPreferences)
         let model = CustomPriceTagModel(paperSize: paperPreferences.size, pricePosition: paperPreferences.pricePosition)
         model.isBulk = isBulk
@@ -125,7 +128,7 @@ import SwiftUI
         .navigationTitle("Custom Price Tag").navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .navigationDestination(isPresented: $showingQueue) {
-            LabelPrintQueueView(onPrintingCompleted: onPrintingCompleted)
+            LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: onPrintingCompleted)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
@@ -163,7 +166,8 @@ import SwiftUI
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                ClearLabelPrintQueueButton(identifier: "customLabels.clearQueue", activityScreen: .customLabels)
+                ClearLabelPrintQueueButton(identifier: "customLabels.clearQueue", activityScreen: .customLabels,
+                                           inventoryLocation: inventoryLocation)
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()

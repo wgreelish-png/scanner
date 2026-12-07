@@ -14,6 +14,8 @@ struct LeftoverStockBaseline: Codable, Equatable, Sendable {
     let fetchedAt: Date
     let rows: [LeftoverStockSourceRow]
 
+    var isLegacyLocation: Bool { CardShowInventoryDecoder.isLocationName(location.name, for: nil) }
+
     init(location: CardShowInventoryLocation, fetchedAt: Date, rows: [LeftoverStockSourceRow]) {
         self.location = location; self.fetchedAt = fetchedAt; self.rows = rows
     }
@@ -28,6 +30,7 @@ struct LeftoverStockCountRow: Equatable, Sendable, Identifiable {
     let id: UUID
     let card: CardCandidate
     let quantity: Int
+    var requiresExplicitSKU = false
 }
 
 enum LeftoverStockFailure: LocalizedError, Equatable {
@@ -36,7 +39,7 @@ enum LeftoverStockFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .invalidBaseline: return "The saved Card Show snapshot is incomplete or invalid. Fetch a complete snapshot before counting."
+        case .invalidBaseline: return "The saved website snapshot is incomplete or invalid. Fetch a complete snapshot before counting."
         case .invalidCounts: return "Some counted cards are invalid. Correct their identity and quantity before exporting."
         case .incompleteCount: return "Finish counting every remaining card and mark the count complete before exporting replacement stock."
         case .unresolvedCards: return "Resolve every card identity issue before exporting replacement stock."
@@ -120,7 +123,7 @@ enum LeftoverStockReconciliation {
     static let maximumQuantity = 1_000_000
     static let maximumTotalQuantity = 100_000_000_000
 
-    private struct Identity: Hashable {
+    struct Identity: Hashable, Sendable {
         let game: String
         let product: String
         let printing: String
@@ -141,6 +144,7 @@ enum LeftoverStockReconciliation {
             condition = LeftoverStockReconciliation.normalized(value.condition)
         }
 
+        var isComplete: Bool { !game.isEmpty && !product.isEmpty && !printing.isEmpty && !language.isEmpty && !condition.isEmpty }
         var token: String { [game, product, printing, language, condition].map { "\($0.utf8.count):\($0)" }.joined() }
     }
 
@@ -195,7 +199,7 @@ enum LeftoverStockReconciliation {
         let maximumGroupedQuantity = purpose == .workingInventory ? maximumTotalQuantity : maximumQuantity
 
         if !validBaseline {
-            issue(.invalidBaseline, "snapshot", "The Card Show snapshot contains invalid or incomplete source rows.")
+            issue(.invalidBaseline, "snapshot", "The website snapshot contains invalid or incomplete source rows.")
         }
         if source.count > maximumSourceRows || counts.count > maximumCountRows {
             issue(.capacityExceeded, "rows", "There are too many source or counted rows to export safely.")
@@ -227,7 +231,7 @@ enum LeftoverStockReconciliation {
         for row in counts.prefix(maximumCountRows) where validIdentity(row.card, purpose: purpose) {
             let identity = Identity(row.card.identity, purpose: purpose)
             countIDsByIdentity[identity, default: []].append(row.id)
-            if let sku = validSKU(row.card.identity.skuID) {
+            if !row.requiresExplicitSKU, let sku = validSKU(row.card.identity.skuID) {
                 identitiesBySKU[sku, default: []].insert(identity)
                 allSKUsByIdentity[identity, default: []].insert(sku)
                 countIDsBySKU[sku, default: []].append(row.id)
@@ -253,6 +257,9 @@ enum LeftoverStockReconciliation {
             else { issue(.invalidQuantity, "count-total", "The quantity exceeds the supported total.") }
             guard validIdentity(row.card, purpose: purpose) else {
                 issue(.invalidCount, row.id.uuidString, "Choose a complete game, product, printing, language and condition for this card.", rows: [row.id]); continue
+            }
+            guard !row.requiresExplicitSKU else {
+                issue(.unresolvedCard, row.id.uuidString, "Only some copies in this lot had a confirmed SKU. Verify the SKU for every copy before exporting.", rows: [row.id]); continue
             }
             let identity = Identity(row.card.identity, purpose: purpose), sku: String
             if let raw = row.card.identity.skuID, !raw.isEmpty {
@@ -294,8 +301,8 @@ enum LeftoverStockReconciliation {
         return .init(rows: rows, issues: issues, baselineQuantity: baselineTotal, countedQuantity: countTotal)
     }
 
-    /// This file is uploaded with Add only after clearing the Card Show location.
-    /// Full Replace on the website affects other locations and is not this flow.
+    /// This file is uploaded with Add only after clearing the counted location.
+    /// Full Replace on the website affects other locations.
     static func replacementCSV(comparison: LeftoverStockComparison, countComplete: Bool) throws -> String {
         guard countComplete else { throw LeftoverStockFailure.incompleteCount }
         guard comparison.canExport else { throw LeftoverStockFailure.unresolvedCards }
@@ -349,8 +356,11 @@ enum LeftoverStockReconciliation {
     }
 
     static func validate(baseline: LeftoverStockBaseline) throws {
+        let supportedLocation = baseline.isLegacyLocation || ShowInventoryLocation.allCases.contains {
+            CardShowInventoryDecoder.isLocationName(baseline.location.name, for: $0)
+        }
         guard baseline.location.id > 0, validText(baseline.location.name, maximum: 200),
-              normalized(baseline.location.name) == "card show", baseline.fetchedAt.timeIntervalSince1970.isFinite
+              supportedLocation, baseline.fetchedAt.timeIntervalSince1970.isFinite
         else { throw LeftoverStockFailure.invalidBaseline }
         try validateSourceRows(baseline.rows)
     }
