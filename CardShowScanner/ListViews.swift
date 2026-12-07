@@ -590,7 +590,7 @@ struct ListDeletionConfirmationView: View {
                 NavigationStack {
                     Group {
                         if let location = list.cardShowInventory?.websiteLocation {
-                            CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
+                            CardShowInventoryView(workingStore: transactionStore, entry: .website, inventoryLocation: location)
                         } else {
                             CardShowInventoryWebsiteLocationsView(workingStore: transactionStore)
                         }

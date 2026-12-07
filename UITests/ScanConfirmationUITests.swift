@@ -315,11 +315,14 @@ import XCTest
         let binderChoice = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
                                                             "list.viewInventory.binder", "Binder · 1")).firstMatch
         XCTAssertTrue(UITestInteraction.tap(binderChoice, in: app))
-        let binder = app.buttons["showInventory.location.binder"], top = app.buttons["showInventory.location.topLoaders"]
-        XCTAssertTrue(binder.waitForExistence(timeout: 5))
-        XCTAssertTrue(binder.isSelected)
-        XCTAssertEqual(binder.value as? String, "1 card")
-        XCTAssertEqual(top.value as? String, "2 cards")
+        let scope = app.buttons["showInventory.chooseLocation"]
+        let quantity = app.staticTexts["showInventory.quantity"]
+        XCTAssertTrue(waitForValue("Binder", of: scope))
+        XCTAssertTrue(quantity.waitForExistence(timeout: 5))
+        XCTAssertTrue(quantity.label.hasPrefix("1 "))
+        XCTAssertTrue(UITestInteraction.selectInventoryScope("topLoaders", in: app))
+        XCTAssertTrue(waitForValue("Top Loaders", of: scope))
+        XCTAssertTrue(quantity.label.hasPrefix("2 "))
     }
 
     func testScannerSelectsAndRemembersArbitraryWebsiteDestination() {

@@ -938,6 +938,84 @@ import XCTest
         XCTAssertEqual(store(disk).finishedInventoryScan(operationID: secondID)?.tags, .init(replace: 1))
     }
 
+    func testCombinedAvailableInventoryProjectsEachVisibleLotOnceAndMatchesScopedCostAndSourceTotals() throws {
+        let disk = Disk(), ledger = store(disk)
+        let shelf = ShowInventoryLocation.website(901), crate = ShowInventoryLocation.website(902), hidden = ShowInventoryLocation.website(903)
+        let first = UUID(), second = UUID(), excluded = UUID(), counted = UUID()
+        let shared = card("p:201", sku: "10001")
+        try ledger.addOwnedInventory(listID: first, listName: "First list", rows: [.init(card: shared, quantity: 9)], location: shelf)
+        let lot = try XCTUnwrap(ledger.inventory.first?.id)
+        try ledger.setInventoryCost(itemID: lot, totalCostCents: 907)
+        try ledger.moveInventory(itemID: lot, quantity: 3, from: shelf, to: crate)
+        try ledger.moveInventory(itemID: lot, quantity: 2, from: shelf, to: hidden)
+        try ledger.addOwnedInventory(listID: second, listName: "Second list", rows: [.init(card: shared, quantity: 2)], location: shelf)
+        try ledger.addOwnedInventory(listID: excluded, listName: "Hidden only", rows: [.init(card: shared)], location: hidden)
+        try ledger.replaceWithOwnedCount([.init(card: shared, quantity: 3)], expectedInventory: ledger.inventory(in: crate),
+            expectedRescanID: nil, sourceListID: counted, sourceListName: "Recount", location: crate)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: crate, to: shelf)
+
+        let visible = [shelf, crate, shelf, .website(999)]
+        let bytes = disk.data, writes = disk.writes
+        let items = ledger.availableInventory(forSource: nil, in: visible)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(Set(items.map(\.id)).count, 2)
+        XCTAssertEqual(items.reduce(0) { $0 + $1.quantity }, 9)
+        let projected = try XCTUnwrap(items.first { $0.id == lot })
+        XCTAssertEqual(projected.allocatedLocations, [shelf, crate])
+        XCTAssertEqual(projected.quantity(in: shelf), 5)
+        XCTAssertEqual(projected.quantity(in: crate), 2)
+        XCTAssertEqual(projected.remainingCostCents, 707)
+        let actualSources = ledger.availableInventorySources(in: visible)
+        let counts = Dictionary(uniqueKeysWithValues: actualSources.map { ($0.id, $0.quantity) })
+        XCTAssertEqual(counts, [.list(first): 7, .list(second): 2, .list(counted): 3])
+        let countedLots = ledger.availableInventory(forSource: .list(counted), in: visible)
+        XCTAssertEqual(countedLots.count, 1)
+        let partial = try XCTUnwrap(countedLots.first)
+        XCTAssertEqual(partial.id, lot)
+        XCTAssertEqual(partial.quantity(in: crate), 2)
+        XCTAssertEqual(partial.quantity(in: shelf), 1)
+        let scopedCosts = [crate, shelf].compactMap { location in
+            ledger.availableInventory(forSource: .list(counted), location: location).first?.remainingCostCents
+        }
+        XCTAssertEqual(partial.remainingCostCents, scopedCosts.reduce(0, +))
+        XCTAssertTrue(ledger.availableInventory(forSource: .list(excluded), in: visible).isEmpty)
+        XCTAssertTrue(ledger.availableInventory(forSource: nil, in: []).isEmpty)
+        XCTAssertTrue(ledger.availableInventorySources(in: []).isEmpty)
+        XCTAssertEqual(disk.data, bytes)
+        XCTAssertEqual(disk.writes, writes)
+        XCTAssertEqual(try item(lot, in: ledger).quantity, 9)
+    }
+
+    func testCombinedAvailableInventoryFollowsWebsiteAdoptionAndInvalidatesAfterClearAndSale() throws {
+        let disk = Disk(), ledger = store(disk)
+        let first = ShowInventoryLocation.website(101), second = ShowInventoryLocation.website(102)
+        let untouched = ShowInventoryLocation.website(103), visible = [first, second]
+        let listID = UUID(), original = card("p:81", sku: "801")
+        try ledger.addOwnedInventory(listID: listID, listName: "Show stack",
+            rows: [.init(card: original, quantity: 5)], location: first)
+        try ledger.reconcileInventory([seed(10, card: original, quantity: 5)], sourceLocationID: 101,
+            snapshotID: snapshot("first site"), scope: first)
+        let source = ShowInventorySource.ID.namedWebsite(first, 101)
+        let lot = try XCTUnwrap(ledger.availableInventory(forSource: source, in: visible).first?.id)
+        try ledger.moveInventory(itemID: lot, quantity: 2, from: first, to: second)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: first, to: untouched)
+        XCTAssertEqual(ledger.availableInventory(forSource: source, in: visible).map(\.quantity), [4])
+        XCTAssertEqual(ledger.availableInventorySources(in: visible).map(\.quantity), [4, 4])
+        let show = try ledger.create(name: "Visible sale", startingCents: 0)
+        let receipt = try ledger.recordTransaction(.init(kind: .sale, outgoing: [.init(inventoryID: lot, quantity: 1)],
+            saleReceivedCents: 120, location: second), showID: show)
+        XCTAssertEqual(ledger.availableInventory(forSource: nil, in: visible).map(\.quantity), [3])
+        XCTAssertEqual(ledger.availableInventorySources(in: visible).map(\.quantity), [3, 3])
+        try ledger.clearInventory(in: first)
+        try ledger.undoTransaction(receipt.id)
+        let reopened = store(disk)
+        let result = reopened.availableInventory(forSource: .list(listID), in: visible)
+        XCTAssertEqual(result.map(\.quantity), [2])
+        XCTAssertEqual(result.first?.allocatedLocations, [second])
+        XCTAssertEqual(reopened.availableInventory(forSource: source, in: visible), result)
+        XCTAssertEqual(try item(lot, in: reopened).quantity(in: untouched), 1)
+    }
+
     func testAvailableLabelSourcesTrackContinuedListsAndExcludeSoldOrWithdrawnCopies() throws {
         let disk = Disk(), ledger = store(disk)
         let sourceA = UUID(), sourceB = UUID(), recount = UUID(), missing = UUID()

@@ -113,6 +113,16 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         return isLoaded ? sourceCatalog.inventory(for: id, location: location) : []
     }
 
+    func availableInventory(forSource id: ShowInventorySource.ID?, in locations: [ShowInventoryLocation]) -> [ShowInventoryItem] {
+        guard isLoaded, !locations.isEmpty else { return [] }
+        return sourceCatalog.inventory(for: id, in: Set(locations))
+    }
+
+    func availableInventorySources(in locations: [ShowInventoryLocation]) -> [ShowInventorySource] {
+        guard isLoaded, !locations.isEmpty else { return [] }
+        return sourceCatalog.sources(in: Set(locations))
+    }
+
     func availableInventoryQuantity(forLotID id: UUID, source: ShowInventorySource.ID?, location: ShowInventoryLocation?) -> Int {
         guard let location else { return availableInventoryQuantity(forLotID: id, source: source) }
         return isLoaded ? sourceCatalog.quantity(for: id, source: source, location: location) : 0

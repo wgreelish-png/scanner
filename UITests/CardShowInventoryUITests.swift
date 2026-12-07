@@ -16,9 +16,10 @@ import XCTest
         let refresh = app.buttons["cardShowInventory.refresh"]
         XCTAssertTrue(refresh.isHittable, "Import actions stay outside the scrolling snapshot")
         UITestInteraction.tap(refresh, in: app)
-        let replace = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@",
-            "cardShowInventory.confirmReplace", "Replace ")).firstMatch
+        let replace = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+            "cardShowInventory.confirmReplace", "Replace Trade Case")).firstMatch
         XCTAssertTrue(replace.waitForExistence(timeout: 5))
+        XCTAssertTrue(replace.label.contains("Trade Case"))
         UITestInteraction.tap(app.buttons["Cancel"], in: app)
         XCTAssertFalse(app.buttons["cardShowInventory.open"].exists)
         XCTAssertFalse(app.staticTexts["cardShowInventory.quantity"].exists)
@@ -83,15 +84,13 @@ import XCTest
         let quantity = app.staticTexts["cardShowInventory.quantity"]
         reveal(quantity, in: app)
         assertValue("2", title: "Physical cards", element: quantity)
-        assertValue("1", title: "Inventory rows", element: app.staticTexts["cardShowInventory.rows"])
         assertValue("2", title: "Available in local stock", element: app.staticTexts["cardShowInventory.workingQuantity"])
-        XCTAssertTrue(app.staticTexts["cardShowInventory.updated"].exists)
+        reveal(app.staticTexts["cardShowInventory.updated"], in: app)
         UITestInteraction.tap(refresh, in: app, identifier: "cardShowInventory.refresh")
         reveal(quantity, in: app)
         let updated = NSPredicate(format: "label == %@ OR label == %@", "3", "Physical cards, 3")
         let changed = expectation(for: updated, evaluatedWith: quantity)
         await fulfillment(of: [changed], timeout: 5)
-        assertValue("1", title: "Inventory rows", element: app.staticTexts["cardShowInventory.rows"])
         assertValue("3", title: "Available in local stock", element: app.staticTexts["cardShowInventory.workingQuantity"])
         let open = app.buttons["cardShowInventory.open"]
         UITestInteraction.tap(open, in: app, identifier: "cardShowInventory.open")
@@ -109,8 +108,10 @@ import XCTest
         XCTAssertGreaterThan(title.frame.height, 0)
         title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(app.buttons["list.searchAndAdd"].exists)
-        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.card.")).firstMatch
-        UITestInteraction.tap(card, in: app)
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.card."))
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(cards.count, 1)
+        UITestInteraction.tap(cards.firstMatch, in: app)
         XCTAssertTrue(app.navigationBars["Card Research"].waitForExistence(timeout: 5))
         let market = app.segmentedControls["cardResearch.section"].buttons["Market"]
         XCTAssertTrue(market.waitForExistence(timeout: 5)); XCTAssertTrue(market.isSelected)
@@ -134,7 +135,6 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5))
         reveal(quantity, in: app)
         assertValue("3", title: "Physical cards", element: app.staticTexts["cardShowInventory.quantity"])
-        assertValue("1", title: "Inventory rows", element: app.staticTexts["cardShowInventory.rows"])
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false,

@@ -116,6 +116,7 @@
         BF769D45548AEEABC714F740 /* ShowTransactionListService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B81BD8D65B48E5C9D72DC72; };
         50FC1EEE419A88DD8FC595BE /* ShowTransactionFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = A890E2B15B87335999932FA5; };
         F862B3B0E218E039ABDF4981 /* ShowHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C043F6008576FD39EDDBE3D8; };
+        6B7DD9C3A4124F03E8561BC01 /* ShowCombinedInventoryList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7DD9C3A4124F03E8561BC02; };
         39A818178C4D91A3A4E3BACD /* BetaAllowlistIPHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6737A2B0DA486F3F88FD3828; };
         81BCE8BEA4843F2835A4E27D /* BetaAllowlistIPHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76A3261E80910BF4890B42C3; };
         EDC132897E3F407AA270ABE9 /* ListBulkDeletionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 430DE836C6389FEB23E9E725; };
@@ -406,6 +407,7 @@
         9B81BD8D65B48E5C9D72DC72 /* ShowTransactionListService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowTransactionListService.swift; sourceTree = "<group>"; };
         A890E2B15B87335999932FA5 /* ShowTransactionFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowTransactionFixtures.swift; sourceTree = "<group>"; };
         C043F6008576FD39EDDBE3D8 /* ShowHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowHomeView.swift; sourceTree = "<group>"; };
+        6B7DD9C3A4124F03E8561BC02 /* ShowCombinedInventoryList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowCombinedInventoryList.swift; sourceTree = "<group>"; };
         6737A2B0DA486F3F88FD3828 /* BetaAllowlistIPHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaAllowlistIPHistoryTests.swift; sourceTree = "<group>"; };
         76A3261E80910BF4890B42C3 /* BetaAllowlistIPHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaAllowlistIPHistory.swift; sourceTree = "<group>"; };
         430DE836C6389FEB23E9E725 /* ListBulkDeletionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListBulkDeletionUITests.swift; sourceTree = "<group>"; };
@@ -788,6 +790,7 @@
                 9B81BD8D65B48E5C9D72DC72 /* ShowTransactionListService.swift */,
                 A890E2B15B87335999932FA5 /* ShowTransactionFixtures.swift */,
                 C043F6008576FD39EDDBE3D8 /* ShowHomeView.swift */,
+                6B7DD9C3A4124F03E8561BC02 /* ShowCombinedInventoryList.swift */,
                 76A3261E80910BF4890B42C3 /* BetaAllowlistIPHistory.swift */,
                 262B89E423EBFC24B13A5E9B /* ListBulkDeletion.swift */,
                 06675DF2DAB7D9AF5D84CB98 /* ListBudgetOutcome.swift */,
@@ -1215,6 +1218,7 @@
                 BF769D45548AEEABC714F740 /* ShowTransactionListService.swift in Sources */,
                 50FC1EEE419A88DD8FC595BE /* ShowTransactionFixtures.swift in Sources */,
                 F862B3B0E218E039ABDF4981 /* ShowHomeView.swift in Sources */,
+                6B7DD9C3A4124F03E8561BC01 /* ShowCombinedInventoryList.swift in Sources */,
                 81BCE8BEA4843F2835A4E27D /* BetaAllowlistIPHistory.swift in Sources */,
                 FE687C12767D86085F33F461 /* ListBulkDeletion.swift in Sources */,
                 F5F4B8A2C7718B18F9BCE655 /* ListBudgetOutcome.swift in Sources */,
@@ -1373,7 +1377,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 130;
+				CURRENT_PROJECT_VERSION = 131;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
@@ -1410,7 +1414,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 130;
+				CURRENT_PROJECT_VERSION = 131;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";

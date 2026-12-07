@@ -10,12 +10,9 @@ The website session is remembered in WebKit's persistent store. Settings and sca
 
 Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Browse **BATCH → PKMN → 001** to select **BATCH_PKMN_001**, or search for a folder or a full or partial location name. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 
-Choose an inventory, then use one of these actions.
+**Show → Inventory** opens on **All Inventory** the first time. The list totals the copies in every included location. Choose an individual location from the top selector to see just its cards. The app remembers that choice when you reopen Inventory. A link from a saved list still opens its specific location.
 
-- **Source from TCGTracking** reviews the quantities at that website location. Choose Merge or Replace before applying them.
-- **Source from List** lets you choose a saved list, review the copies still eligible to add, and add them to this inventory. After a clear, the same list can restore the copies that were cleared here.
-- **Add New Cards** offers manual entry or scanning. Choose **Scan Lists and Rescan → Clear and Rescan** to count an inventory again. You can pause a count and resume it before applying it.
-- **Clear Inventory** confirms the location and its full card count before removing all local copies there, across every game and source.
+Use **Filters** to narrow the list by game or source. Open **Actions** to import from TCGTracking or a saved list, scan cards, add cards manually, print tags, or export. From All Inventory, choose the location for the action. **Clear Inventory** is available after choosing an individual inventory and confirms the full number of local copies to remove. To recount, open **Actions → Scan Lists and Rescan → Clear and Rescan**.
 
 A saved scan list can contain cards for multiple locations. Choose **Scan location** to set the destination for upcoming cards. The list’s **Add to Inventory** action respects the destinations saved on its rows. In an inventory, use **Move Cards** to transfer a specific quantity to another location, or filter by source to print tags for one list. **Export for TCGTracking** uses the website name for the selected inventory. **Additions Only** compares quantities against that same website location.
 

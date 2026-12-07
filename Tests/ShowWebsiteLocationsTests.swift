@@ -68,6 +68,69 @@ import XCTest
                         read: { _ in nil }, write: { _, _ in })
     }
 
+    func testLastBrowsedInventoryPersistsByIDAcrossRenamesAndCanBeCleared() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ledger = store()
+        let registry = ShowWebsiteLocations(defaults: defaults)
+        let first = CardShowInventoryLocation(id: 73, name: "Display")
+        let second = CardShowInventoryLocation(id: 74, name: "Display")
+        try registry.setIncluded(true, destination: first, store: ledger)
+        try registry.setIncluded(true, destination: second, store: ledger)
+        XCTAssertNil(registry.lastBrowsedInventory)
+
+        registry.rememberBrowsedInventory(.website(second.id))
+        XCTAssertEqual(ShowWebsiteLocations(defaults: defaults).lastBrowsedInventory, .website(second.id))
+        let renamed = CardShowInventoryLocation(id: second.id, name: "Weekend_Trade table")
+        registry.updateNames(from: [first, renamed])
+        try registry.setIncluded(false, destination: first, store: ledger)
+        let reopened = ShowWebsiteLocations(defaults: defaults)
+        XCTAssertEqual(reopened.lastBrowsedInventory, .website(second.id))
+        reopened.rememberBrowsedInventory(nil)
+        XCTAssertNil(reopened.lastBrowsedInventory)
+        XCTAssertNil(ShowWebsiteLocations(defaults: defaults).lastBrowsedInventory)
+    }
+
+    func testExcludingLastBrowsedInventoryResetsChoiceAcrossRelaunchAndReinclude() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ledger = store()
+        let registry = ShowWebsiteLocations(defaults: defaults)
+        let inventory = CardShowInventoryLocation(id: 81, name: "Weekend")
+        let scope = ShowInventoryLocation.website(inventory.id)
+        registry.rememberBrowsedInventory(scope)
+        XCTAssertNil(registry.lastBrowsedInventory)
+        try registry.setIncluded(true, destination: inventory, store: ledger)
+        registry.rememberBrowsedInventory(scope)
+        XCTAssertEqual(registry.lastBrowsedInventory, scope)
+
+        try registry.setIncluded(false, destination: inventory, store: ledger)
+        XCTAssertNil(registry.lastBrowsedInventory)
+        let reopened = ShowWebsiteLocations(defaults: defaults)
+        XCTAssertNil(reopened.lastBrowsedInventory)
+        reopened.rememberBrowsedInventory(scope)
+        try reopened.setIncluded(true, destination: inventory, store: ledger)
+        XCTAssertTrue(reopened.availableLocations.contains(scope))
+        XCTAssertNil(reopened.lastBrowsedInventory)
+        XCTAssertNil(ShowWebsiteLocations(defaults: defaults).lastBrowsedInventory)
+    }
+
+    func testLastBrowsedInventoryIgnoresAnUnavailableLegacyScope() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = ShowWebsiteLocations(defaults: defaults)
+
+        registry.rememberBrowsedInventory(.binder)
+        XCTAssertEqual(registry.lastBrowsedInventory, .binder)
+        try registry.setIncluded(true, destination: .init(id: 82, name: "Trade table"), store: store())
+        XCTAssertFalse(registry.availableLocations.contains(.binder))
+        XCTAssertNil(registry.lastBrowsedInventory)
+        XCTAssertNil(ShowWebsiteLocations(defaults: defaults).lastBrowsedInventory)
+    }
+
     func testThreeWebsiteInventoriesKeepIdentityAcrossRenameDeselectAndRelaunch() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

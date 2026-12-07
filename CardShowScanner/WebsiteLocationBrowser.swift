@@ -82,24 +82,89 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
     }
 }
 
+@MainActor struct ShowInventoryScopePicker: View {
+    let locations: [ShowInventoryLocation]
+    let selection: ShowInventoryLocation?
+    let onSelect: (ShowInventoryLocation?) -> Void
+    let onBrowse: () -> Void
+
+    private var usesMenu: Bool { (1...6).contains(locations.count) }
+
+    private func displayName(for location: ShowInventoryLocation) -> String {
+        let name = location.title
+        let matchesAll = name.localizedCaseInsensitiveCompare("All Inventory") == .orderedSame
+        let matchesLocation = usesMenu && locations.contains { $0 != location && $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        guard matchesAll || matchesLocation,
+              let websiteID = location.websiteID ?? ShowWebsiteLocations.shared.destination(for: location)?.id else { return name }
+        return "\(name) (#\(websiteID))"
+    }
+
+    var body: some View {
+        let title = selection.map { displayName(for: $0) } ?? "All Inventory"
+        return Group {
+            if usesMenu {
+                Menu {
+                    option(nil, title: "All Inventory")
+                    ForEach(locations) { location in
+                        option(location, title: displayName(for: location))
+                    }
+                    Divider()
+                    Button("Browse or Manage Locations", systemImage: "folder", action: onBrowse)
+                        .accessibilityIdentifier("showInventory.browseLocations")
+                } label: { header(title) }
+            } else {
+                Button(action: onBrowse) { header(title) }
+            }
+        }
+        .accessibilityLabel("Choose inventory")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("showInventory.chooseLocation")
+    }
+
+    private func header(_ title: String) -> some View {
+        HStack {
+            Label(title, systemImage: selection == nil ? "tray.full" : "folder")
+                .font(.headline)
+            Spacer()
+            Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44).contentShape(Rectangle())
+    }
+
+    private func option(_ scope: ShowInventoryLocation?, title: String) -> some View {
+        Button {
+            onSelect(scope)
+        } label: {
+            if selection == scope { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
+        .accessibilityAddTraits(selection == scope ? .isSelected : [])
+        .accessibilityIdentifier("showInventory.location." + (scope?.rawValue ?? "all"))
+    }
+}
+
 @MainActor struct ShowInventoryLocationBrowser: View {
     let store: ShowBudgetStore
     let registry: ShowWebsiteLocations
     let locations: [ShowInventoryLocation]
     let selected: ShowInventoryLocation?
     private let title: String
+    let onSelectAll: (() -> Void)?
     let onSelect: (ShowInventoryLocation) -> Void
 
     @State private var path: [String] = []
     @State private var search = ""
 
     init(store: ShowBudgetStore, registry: ShowWebsiteLocations = .shared, locations: [ShowInventoryLocation],
-         selected: ShowInventoryLocation?, title: String = "Choose Inventory", onSelect: @escaping (ShowInventoryLocation) -> Void) {
+         selected: ShowInventoryLocation?, title: String = "Choose Inventory", onSelectAll: (() -> Void)? = nil,
+         onSelect: @escaping (ShowInventoryLocation) -> Void) {
         self.store = store
         self.registry = registry
         self.locations = locations
         self.selected = selected
         self.title = title
+        self.onSelectAll = onSelectAll
         self.onSelect = onSelect
     }
 
@@ -113,7 +178,19 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
         let unlinked = locations.filter { included[$0] == nil }
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let localMatches = unlinked.filter { term.isEmpty || $0.title.localizedStandardContains(term) }
+        let showsAll = onSelectAll != nil && (term.isEmpty || "All Inventory".localizedStandardContains(term))
         return List {
+            if showsAll, let onSelectAll {
+                Button(action: onSelectAll) {
+                    HStack {
+                        Label("All Inventory", systemImage: "tray.full")
+                        Spacer()
+                        if selected == nil { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    }.contentShape(Rectangle())
+                }
+                .accessibilityAddTraits(selected == nil ? .isSelected : [])
+                .accessibilityIdentifier("showInventory.location.all")
+            }
             if locations.isEmpty {
                 ContentUnavailableView {
                     Label("No inventories selected", systemImage: "shippingbox")
@@ -124,9 +201,11 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
             if !destinations.isEmpty {
                 Section {
                     WebsiteLocationBrowserRows(locations: destinations, path: $path, search: $search,
-                                               showsEmptySearch: localMatches.isEmpty) { location, title in
+                                               showsEmptySearch: localMatches.isEmpty && !showsAll) { location, title in
                         if let scope = scopes[location.id] {
-                            selectionRow(scope, title: title, duplicateID: counts[location.name.localizedLowercase, default: 0] > 1 ? location.id : nil)
+                            let matchesAll = showsAll && title.localizedCaseInsensitiveCompare("All Inventory") == .orderedSame
+                            let duplicate = matchesAll || counts[location.name.localizedLowercase, default: 0] > 1
+                            selectionRow(scope, title: title, duplicateID: duplicate ? location.id : nil)
                         }
                     }
                 }
@@ -136,7 +215,7 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
                     ForEach(localMatches) { location in selectionRow(location, title: location.title, duplicateID: nil) }
                 }
             }
-            if destinations.isEmpty && localMatches.isEmpty && !locations.isEmpty {
+            if destinations.isEmpty && localMatches.isEmpty && !locations.isEmpty && !showsAll {
                 ContentUnavailableView.search(text: search)
             }
         }

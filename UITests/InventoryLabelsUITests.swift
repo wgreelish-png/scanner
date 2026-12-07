@@ -8,7 +8,8 @@ import XCTest
         let app = launch(extraArguments: ["--inventory-label-source-scope-fixture"])
         defer { app.terminate() }
 
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
+        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
         let inventorySource = app.buttons["showInventory.sourceFilter"]
         tap(inventorySource, app: app)
         tap(app.buttons["Label List B"], app: app)
@@ -21,6 +22,7 @@ import XCTest
         assertContains("Qty 3", element: sharedB)
         let sharedBID = inventoryID(of: sharedB)
 
+        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
         tap(inventorySource, app: app)
         tap(app.buttons["Label List A"], app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
@@ -33,11 +35,10 @@ import XCTest
         let sharedAID = inventoryID(of: sharedA)
         XCTAssertNotEqual(sharedAID, sharedBID)
 
-        let sourceTags = app.buttons["showInventory.printSourceTags"]
-        XCTAssertTrue(UITestInteraction.reveal(sourceTags, in: app, towardTopWhenMissing: true))
-        tap(sourceTags, app: app)
+        XCTAssertTrue(UITestInteraction.openInventoryAction("showInventory.printSourceTags", in: app))
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         assertContains("Top Loaders", element: app.staticTexts["priceTags.inventoryLocation"])
+        XCTAssertFalse(app.descendants(matching: .any)["priceTags.inventoryPicker"].firstMatch.exists)
         let selectedList = XCTNSPredicateExpectation(predicate: NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", "Label List A", "Label List A"),
             object: app.buttons["priceTags.source"])
@@ -85,7 +86,7 @@ import XCTest
         backFromPrintScreen("List Price Tags", app: app)
         XCTAssertTrue(app.buttons["list.addOwnedInventory"].waitForExistence(timeout: 5))
         backFromPrintScreen("Review & Offer", app: app)
-        tap(stock, app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertFalse(inventory("Trade 5", app: app).exists)
         assertNoBluetoothPrompt(app: app)
@@ -120,7 +121,7 @@ import XCTest
         let app = launch(extraArguments: ["--show-market-sticker-fixture", "--show-inventory-source-price-fixture"])
         defer { app.terminate() }
 
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         tap(app.buttons["showInventory.pendingList"], app: app)
         tap(app.buttons["scanSource.finish"], app: app)
         XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 8))
@@ -171,7 +172,7 @@ import XCTest
         let app = launch(extraArguments: ["--show-market-sticker-fixture"])
         defer { app.terminate() }
 
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let mixed = inventory("Stock A", app: app)
         let kept = inventory("Stock B", app: app)
         let mixedID = inventoryID(of: mixed), keptID = inventoryID(of: kept)
@@ -204,10 +205,11 @@ import XCTest
         continueAfterFailure = false
         let app = launch(mixedGames: true)
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let inventoryList = app.collectionViews["showInventory.screen"]
         XCTAssertTrue(inventoryList.waitForExistence(timeout: 5))
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
         assertGameChoice("All Games", picker: app.buttons["showInventory.game"])
         chooseGame("Yu-Gi-Oh!", picker: app.buttons["showInventory.game"], app: app)
         assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
@@ -245,8 +247,9 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         backFromPrintScreen("Price Tags", app: app)
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         XCTAssertTrue(inventoryList.waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
         assertGameChoice("All Games", picker: app.buttons["showInventory.game"])
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
         assertNoBluetoothPrompt(app: app)
@@ -256,7 +259,7 @@ import XCTest
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
@@ -393,7 +396,7 @@ import XCTest
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
@@ -421,7 +424,7 @@ import XCTest
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
@@ -503,7 +506,7 @@ import XCTest
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
@@ -589,7 +592,7 @@ import XCTest
         app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
@@ -609,7 +612,7 @@ import XCTest
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
@@ -659,7 +662,7 @@ import XCTest
         app.terminate()
         app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("Last printed: $35", element: inventory("Stock A", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
@@ -697,7 +700,7 @@ import XCTest
         let app = launch()
         defer { app.terminate() }
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
@@ -748,7 +751,7 @@ import XCTest
         let app = launch()
         defer { app.terminate() }
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
@@ -848,7 +851,7 @@ import XCTest
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         assertContains("$35.00", element: inventory("Stock A", app: app))
         assertContains("Qty 2", element: inventory("Stock A", app: app))
@@ -862,7 +865,7 @@ import XCTest
         let app = launch(extraArguments: ["--inventory-write-in-labels-fixture", "--inventory-bulk-labels-fixture"])
         defer { app.terminate() }
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
         let names = ["Unavailable Stock", "Zero Stock"]
         var ids: [String: String] = [:], descriptions: [String: String] = [:]
@@ -943,7 +946,7 @@ import XCTest
         let app = launch(extraArguments: ["--inventory-bulk-labels-fixture"])
         defer { app.terminate() }
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("4 cards available", element: app.staticTexts["showInventory.quantity"])
         let bulkID = inventoryID(of: inventory("Bulk Stock", app: app))
         openPriceTags(app: app)
@@ -1052,7 +1055,7 @@ import XCTest
         app.terminate(); app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         assertContains("Qty 2", element: inventory("Stock A", app: app))
         assertContains("$35.00", element: inventory("Stock A", app: app))
@@ -1091,7 +1094,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         assertContains("$35.00", element: inventory("Stock A", app: app))
         assertContains("Qty 2", element: inventory("Stock A", app: app))
@@ -1156,7 +1159,7 @@ import XCTest
         app.terminate(); app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         assertContains("$35.00", element: inventory("Stock A", app: app))
         assertContains("Qty 2", element: inventory("Stock A", app: app))
@@ -1221,7 +1224,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         assertNoBluetoothPrompt(app: app)
     }
@@ -1230,7 +1233,7 @@ import XCTest
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         openPriceTags(app: app)
         tap(app.buttons["priceTags.printer"], app: app)
@@ -1410,7 +1413,7 @@ import XCTest
         backFromFocusedLabelScreen("Label Printer", app: app)
         backFromFocusedLabelScreen("Price Tags", app: app)
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
     }
 
@@ -1530,7 +1533,7 @@ import XCTest
         backFromFocusedLabelScreen("Price Tags", app: app)
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
     }
 
@@ -1820,7 +1823,7 @@ import XCTest
 
     private func openSingleCardLabelDetails(app: XCUIApplication) -> String {
         assertBalances(app: app)
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         let row = inventory("Stock A", app: app)
         let inventoryID = inventoryID(of: row)
@@ -2190,6 +2193,11 @@ import XCTest
         tap(app.buttons["priceTags.chooseCards"], app: app)
     }
 
+    private func openTopLoaderInventory(app: XCUIApplication) {
+        tap(app.buttons["show.inventory"], app: app)
+        XCTAssertTrue(UITestInteraction.selectInventoryScope("topLoaders", in: app))
+    }
+
     private func openPriceTags(app: XCUIApplication) {
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
@@ -2203,7 +2211,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
-        tap(app.buttons["show.inventory"], app: app)
+        openTopLoaderInventory(app: app)
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
     }
 
