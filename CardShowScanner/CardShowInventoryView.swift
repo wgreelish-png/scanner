@@ -5,28 +5,111 @@ enum ShowInventorySourceEntry { case sources, website, scanner, newScan, pending
 
 /// Choose a local physical count or a TCGTracking snapshot as the source for show stock.
 @MainActor struct CardShowInventoryView: View {
+    @Environment(\.dismiss) private var dismiss
     private let websiteLocations: ShowWebsiteLocations
     private let provider: (any CardShowInventoryProviding)?
     private let workingStore: ShowBudgetStore
     private let initialGame: String?
     private let entry: ShowInventorySourceEntry
-    private let inventoryLocation: ShowInventoryLocation
+    private let onWebsiteImportCompleted: ((ShowInventoryLocation) -> Void)?
+    @State private var inventoryLocation: ShowInventoryLocation
+    @State private var choosingWebsiteSource = false
+    @State private var sourceWasExcluded = false
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
-         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared) {
+         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared,
+         onWebsiteImportCompleted: ((ShowInventoryLocation) -> Void)? = nil) {
         self.websiteLocations = websiteLocations
+#if DEBUG
+        self.provider = provider ?? ShowTransactionFixtureScreen.inventoryExportWebsiteProvider()
+#else
         self.provider = provider
+#endif
         self.workingStore = workingStore
         self.initialGame = initialGame
         self.entry = entry
-        self.inventoryLocation = inventoryLocation
+        self.onWebsiteImportCompleted = onWebsiteImportCompleted
+        _inventoryLocation = State(initialValue: inventoryLocation)
+    }
+
+    private var websiteIDs: [ShowInventoryLocation: Int] {
+        websiteLocations.includedDestinations.mapValues(\.id)
     }
 
     var body: some View {
+        let scope = inventoryLocation
         InventoryLocationSourceView(provider: provider, workingStore: workingStore, initialGame: initialGame,
-                                    entry: entry, inventoryLocation: inventoryLocation, websiteLocations: websiteLocations)
-            .id(inventoryLocation)
+            entry: entry, inventoryLocation: scope, websiteLocations: websiteLocations,
+            onChooseWebsiteSource: entry == .website ? { choosingWebsiteSource = true } : nil,
+            onWebsiteImportCompleted: { onWebsiteImportCompleted?(scope) })
+            .id(scope)
+            .sheet(isPresented: $choosingWebsiteSource, onDismiss: { if sourceWasExcluded { dismiss() } }) {
+                NavigationStack {
+                    CardShowInventoryWebsiteLocationsView(workingStore: workingStore, provider: provider, registry: websiteLocations,
+                        selected: inventoryLocation) { location in
+                        guard websiteIDs[location] != nil, !sourceWasExcluded else { return }
+                        choosingWebsiteSource = false
+                        inventoryLocation = location
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { choosingWebsiteSource = false } }
+                    }
+                }
+            }
+            .onChange(of: websiteIDs) { previous, current in
+                guard entry == .website, let id = previous[inventoryLocation], current[inventoryLocation] != id else { return }
+                if choosingWebsiteSource {
+                    sourceWasExcluded = true
+                    choosingWebsiteSource = false
+                } else { dismiss() }
+            }
+    }
+}
+
+/// A website folder can open only a registered source and its paired local inventory.
+@MainActor struct CardShowInventoryWebsiteLocationsView: View {
+    let workingStore: ShowBudgetStore
+    private let provider: (any CardShowInventoryProviding)?
+    private let registry: ShowWebsiteLocations
+    private let selected: ShowInventoryLocation?
+    private let onSelect: ((ShowInventoryLocation) -> Void)?
+    @State private var openedSource: ShowInventoryLocation?
+
+    init(workingStore: ShowBudgetStore, provider: (any CardShowInventoryProviding)? = nil,
+         registry: ShowWebsiteLocations = .shared, selected: ShowInventoryLocation? = nil,
+         onSelect: ((ShowInventoryLocation) -> Void)? = nil) {
+        self.workingStore = workingStore
+        self.provider = provider
+        self.registry = registry
+        self.selected = selected
+        self.onSelect = onSelect
+    }
+
+    private var locations: [ShowInventoryLocation] {
+        let included = registry.includedDestinations
+        return registry.availableLocations.filter { included[$0] != nil }
+    }
+
+    var body: some View {
+        ShowInventoryLocationBrowser(store: workingStore, registry: registry, locations: locations, selected: selected,
+                                     title: "Website Locations") { location in
+            guard locations.contains(location) else { return }
+            if let onSelect { onSelect(location) }
+            else { openedSource = location }
+        }
+        .navigationDestination(item: $openedSource) { location in
+            CardShowInventoryView(provider: provider, workingStore: workingStore, entry: .website,
+                                  inventoryLocation: location, websiteLocations: registry)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    WebsiteLocationSettingsView(store: workingStore, provider: provider, registry: registry)
+                } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Manage Website Locations")
+            }
+        }
     }
 }
 
@@ -61,16 +144,21 @@ enum ShowInventorySourceEntry { case sources, website, scanner, newScan, pending
     private let provider: (any CardShowInventoryProviding)?
     private let entry: ShowInventorySourceEntry
     private let inventoryLocation: ShowInventoryLocation
+    private let onChooseWebsiteSource: (() -> Void)?
+    private let onWebsiteImportCompleted: () -> Void
     @State private var importMode: ShowInventoryImportMode = .merge
     @State private var confirmingReplace = false
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
-         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared) {
+         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared,
+         onChooseWebsiteSource: (() -> Void)? = nil, onWebsiteImportCompleted: @escaping () -> Void) {
         self.provider = provider
         self.initialGame = initialGame
         self.entry = entry
         self.inventoryLocation = inventoryLocation
+        self.onChooseWebsiteSource = onChooseWebsiteSource
+        self.onWebsiteImportCompleted = onWebsiteImportCompleted
         _model = State(initialValue: CardShowInventoryModel(provider: provider, workingStore: workingStore,
             inventoryLocation: inventoryLocation, websiteLocations: websiteLocations))
     }
@@ -89,6 +177,7 @@ enum ShowInventorySourceEntry { case sources, website, scanner, newScan, pending
     private var canRescan: Bool {
         model.workingStore.isLoaded && !model.workingStore.isSaving && !model.isRefreshing && !isPrinting
     }
+    private var hasWebsiteLocations: Bool { !model.websiteLocations.includedDestinations.isEmpty }
 
     private struct SourceListSelection: Identifiable {
         let id: UUID
@@ -178,24 +267,28 @@ enum ShowInventorySourceEntry { case sources, website, scanner, newScan, pending
                 Label("Website inventory", systemImage: "arrow.down.doc.fill")
                     .font(.title3.bold()).foregroundStyle(.indigo)
                 if let destination = model.destination {
-                    Text("\(destination.name) (#\(String(destination.id)))")
-                        .font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("cardShowInventory.websiteDestination")
+                    LabeledContent("Website source", value: "\(destination.name) (#\(String(destination.id)))")
+                        .accessibilityIdentifier("cardShowInventory.websiteDestination")
+                    LabeledContent("Show inventory", value: destination.name)
+                        .accessibilityIdentifier("cardShowInventory.localDestination")
                 } else {
                     NavigationLink {
                         WebsiteLocationSettingsView(store: model.workingStore, provider: provider, registry: model.websiteLocations)
                     } label: {
                         Label("Choose Website Locations", systemImage: "list.bullet")
                     }.accessibilityIdentifier("cardShowInventory.chooseLocations")
-                    ForEach(model.websiteLocations.availableLocations) { other in
-                        if let selected = model.websiteLocations.destination(for: other) {
-                            NavigationLink {
-                                CardShowInventoryView(provider: provider, workingStore: model.workingStore,
-                                                      entry: .website, inventoryLocation: other, websiteLocations: model.websiteLocations)
-                            } label: {
-                                Text("Open \(selected.name) (#\(String(selected.id)))")
-                            }.accessibilityIdentifier("cardShowInventory.openLocation." + String(selected.id))
-                        }
+                }
+                if let onChooseWebsiteSource, hasWebsiteLocations {
+                    Button(action: onChooseWebsiteSource) {
+                        Label(model.destination == nil ? "Browse Website Locations" : "Change Source Location", systemImage: "folder")
                     }
+                    .disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.browseLocations")
+                } else if model.destination == nil, hasWebsiteLocations {
+                    NavigationLink {
+                        CardShowInventoryWebsiteLocationsView(workingStore: model.workingStore, provider: provider, registry: model.websiteLocations)
+                    } label: {
+                        Label("Browse Website Locations", systemImage: "folder")
+                    }.accessibilityIdentifier("cardShowInventory.browseLocations")
                 }
                 if let list = savedList {
                     LabeledContent("Physical cards", value: list.quantity.formatted()).accessibilityIdentifier("cardShowInventory.quantity")
@@ -332,6 +425,9 @@ enum ShowInventorySourceEntry { case sources, website, scanner, newScan, pending
         }
         .onDisappear { visible = false; model.setActive(false) }
         .onChange(of: scenePhase) { _, _ in activateSource() }
+        .onChange(of: model.lastImportedListID) { _, id in
+            if id != nil { onWebsiteImportCompleted() }
+        }
     }
 
     private var importActions: some View {

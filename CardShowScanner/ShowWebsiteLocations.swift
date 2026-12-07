@@ -55,9 +55,13 @@ import Observation
 
     var availableLocations: [ShowInventoryLocation] {
         if records.isEmpty { return [.topLoaders, .binder] }
-        let selected = records.filter(\.included).map(\.scope)
+        let selected = includedDestinations
         let unlinked = localInventories.subtracting(records.map(\.scope))
-        return sorted(selected + Array(unlinked))
+        return sorted(Array(selected.keys) + Array(unlinked), names: selected)
+    }
+
+    var includedDestinations: [ShowInventoryLocation: CardShowInventoryLocation] {
+        Dictionary(uniqueKeysWithValues: records.filter(\.included).map { ($0.scope, $0.destination) })
     }
 
     var hasConfiguredWebsiteLocations: Bool { !records.isEmpty }
@@ -75,10 +79,10 @@ import Observation
         return true
     }
 
-    private func sorted(_ scopes: [ShowInventoryLocation]) -> [ShowInventoryLocation] {
+    private func sorted(_ scopes: [ShowInventoryLocation], names: [ShowInventoryLocation: CardShowInventoryLocation]) -> [ShowInventoryLocation] {
         scopes.sorted {
-            let left = destination(for: $0)?.name ?? $0.title
-            let right = destination(for: $1)?.name ?? $1.title
+            let left = names[$0]?.name ?? $0.title
+            let right = names[$1]?.name ?? $1.title
             let comparison = left.localizedStandardCompare(right)
             return comparison == .orderedSame ? $0.rawValue < $1.rawValue : comparison == .orderedAscending
         }
@@ -129,11 +133,11 @@ import Observation
 
     private func updateRecordNames(from active: [CardShowInventoryLocation]) {
         var next = records
-        for destination in active where CardShowInventoryDecoder.isValidLocationName(destination.name) {
-            if let index = next.firstIndex(where: { $0.destination.id == destination.id }) {
-                next[index].destination = destination
-                next[index].nameVerified = true
-            }
+        let indices = Dictionary(uniqueKeysWithValues: next.indices.map { (next[$0].destination.id, $0) })
+        for destination in active {
+            guard let index = indices[destination.id], CardShowInventoryDecoder.isValidLocationName(destination.name) else { continue }
+            next[index].destination = destination
+            next[index].nameVerified = true
         }
         persist(next)
     }

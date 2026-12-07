@@ -217,9 +217,19 @@ import SwiftData
         }
     }
 
-    fileprivate static let exportDisplay = CardShowInventoryLocation(id: 9001, name: "Display case")
-    fileprivate static let exportTrades = CardShowInventoryLocation(id: 9002, name: "Trade box")
+    fileprivate static var exportDisplay: CardShowInventoryLocation {
+        .init(id: 9001, name: usesWebsiteSourceFolders ? "Show_East_Display case" : "Display case")
+    }
+
+    fileprivate static var exportTrades: CardShowInventoryLocation {
+        .init(id: 9002, name: usesWebsiteSourceFolders ? "Show_West_Trade box" : "Trade box")
+    }
+
     fileprivate static let exportVintage = CardShowInventoryLocation(id: 9003, name: "Vintage")
+
+    fileprivate static var usesWebsiteSourceFolders: Bool {
+        ProcessInfo.processInfo.arguments.contains("--show-website-source-folders-fixture")
+    }
 
     fileprivate static var exportBinderRequiresSignIn: Bool {
         ProcessInfo.processInfo.arguments.contains("--show-export-binder-sign-in-fixture")
@@ -271,7 +281,8 @@ import SwiftData
         case ShowTransactionFixtureStore.exportTrades.id:
             if ShowTransactionFixtureStore.exportBinderRequiresSignIn { throw CardShowInventoryFailure.signInRequired }
             location = ShowTransactionFixtureStore.exportTrades
-            rows = ShowTransactionFixtureStore.exportBinderWebsiteRows(uniqueQuantity: 4, sharedQuantity: 3)
+            rows = ShowTransactionFixtureStore.exportBinderWebsiteRows(uniqueQuantity: 4,
+                sharedQuantity: ShowTransactionFixtureStore.usesWebsiteSourceFolders ? 2 : 3)
         default: throw CardShowInventoryFailure.locationChanged
         }
         return .init(location: location, rows: rows, fetchedAt: Date())

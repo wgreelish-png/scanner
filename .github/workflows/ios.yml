@@ -369,8 +369,10 @@ jobs:
               CardShowScannerUITests/CardShowInventoryUITests \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations \
               CardShowScannerUITests/AppNavigationUITests/testWebsiteLocationsSelectionSurvivesRelaunchAndKeepsDuplicateNamesSeparate \
+              CardShowScannerUITests/AppNavigationUITests/testWebsiteLocationFoldersAndSearchSelectTheSameWebsiteIDsAcrossReentry \
               CardShowScannerUITests/ScanConfirmationUITests/testScannerSelectsAndRemembersArbitraryWebsiteDestination \
               CardShowScannerUITests/ShowTransactionsUITests/testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes \
+              CardShowScannerUITests/ShowTransactionsUITests/testWebsiteSourceFolderSwitchImportsIntoPairedInventoryAndReturnsToIt \
               CardShowScannerUITests/ShowTransactionsUITests/testNamedWebsiteExportsKeepSelectedWebsiteIDsAndCountsSeparate \
               CardShowScannerUITests/ShowTransactionsUITests/testSelectedInventoryWithoutAWebsiteBaselineRequiresSignInForAdditions \
               CardShowScannerUITests/LeftoverStockFlowTests/testChoosesWebsiteLocationAndExplicitlyRestartsWithAnotherBaseline

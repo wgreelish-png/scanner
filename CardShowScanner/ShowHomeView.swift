@@ -151,8 +151,9 @@ private struct ShowHomeRouteCard: View {
     private var locations: [ShowInventoryLocation] { ShowWebsiteLocations.shared.availableLocations }
     private var moveDestinations: [ShowInventoryLocation] { locations.filter { $0 != selectedLocation } }
     private var fullCount: Int { store.inventory.reduce(0) { $0 + $1.quantity(in: selectedLocation) } }
-    private enum InventoryRoute: Hashable { case scan, scans, locations }
+    private enum InventoryRoute: Hashable { case scan, scans }
     @State private var actionRoute: InventoryRoute?
+    @State private var choosingLocation = false
     @State private var manualAdd = false
     private struct ClearReview {
         let location: ShowInventoryLocation
@@ -278,10 +279,9 @@ private struct ShowHomeRouteCard: View {
                                       inventoryLocation: selectedLocation)
             case .scans:
                 CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, inventoryLocation: selectedLocation)
-            case .locations:
-                WebsiteLocationSettingsView(store: store)
             }
         }
+        .sheet(isPresented: $choosingLocation) { locationBrowser }
         .sheet(isPresented: $manualAdd) {
             ShowInventoryManualAddView(store: store, location: selectedLocation, destinationName: selectedLocation.title,
                                        game: selectedInventoryGame)
@@ -432,7 +432,9 @@ private struct ShowHomeRouteCard: View {
         Section {
             NavigationLink {
                 CardShowInventoryView(workingStore: store, initialGame: selectedInventoryGame, entry: .website,
-                                      inventoryLocation: selectedLocation)
+                                      inventoryLocation: selectedLocation) { location in
+                    if locations.contains(location), location != selectedLocation { switchLocation(to: location) }
+                }
             } label: { Label("Source from TCGTracking", systemImage: "arrow.down.circle") }
                 .accessibilityIdentifier("showInventory.fromWebsite")
             NavigationLink {
@@ -558,19 +560,22 @@ private struct ShowHomeRouteCard: View {
 
     @ViewBuilder private var locationPicker: some View {
         if locations.count > 2 || ShowWebsiteLocations.shared.hasConfiguredWebsiteLocations {
-            Menu {
-                ForEach(locations) { location in
-                    Button { switchLocation(to: location) } label: {
-                        if location == selectedLocation { Label(location.title, systemImage: "checkmark") }
-                        else { Text(location.title) }
-                    }.accessibilityIdentifier("showInventory.location." + location.rawValue)
-                }
-                Divider()
-                Button("Choose Website Locations") { actionRoute = .locations }
+            Button {
+                endSearchEditing()
+                choosingLocation = true
             } label: {
-                HStack { Text(selectedLocation.title).bold(); Spacer(); Image(systemName: "chevron.up.chevron.down") }
-                    .frame(minHeight: 44)
-            }.disabled(selectingTransaction).accessibilityIdentifier("showInventory.chooseLocation")
+                HStack {
+                    Label(selectedLocation.title, systemImage: "folder")
+                        .font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(selectingTransaction)
+            .accessibilityLabel("Choose inventory")
+            .accessibilityValue(selectedLocation.title)
+            .accessibilityIdentifier("showInventory.chooseLocation")
         } else {
             HStack(spacing: 6) {
                 ForEach(locations) { location in
@@ -593,6 +598,26 @@ private struct ShowHomeRouteCard: View {
                         .accessibilityIdentifier("showInventory.location." + location.rawValue)
                 }
             }.disabled(selectingTransaction)
+        }
+    }
+
+    private var locationBrowser: some View {
+        NavigationStack {
+            ShowInventoryLocationBrowser(store: store, locations: locations, selected: selectedLocation) { location in
+                guard !selectingTransaction, locations.contains(location) else { return }
+                switchLocation(to: location)
+                choosingLocation = false
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { choosingLocation = false } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        WebsiteLocationSettingsView(store: store)
+                    } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Manage Website Locations")
+                        .accessibilityIdentifier("showInventory.manageLocations")
+                }
+            }
         }
     }
 

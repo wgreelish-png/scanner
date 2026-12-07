@@ -2,6 +2,67 @@ import XCTest
 @testable import CardShowScanner
 
 @MainActor final class ShowWebsiteLocationsTests: XCTestCase {
+    func testDirectoryBrowsesOnlyImmediateChildrenAndPreservesSelectableFolderNameCollisions() {
+        let flat = CardShowInventoryLocation(id: 20, name: "Pokémon")
+        let series = CardShowInventoryLocation(id: 21, name: "Pokémon_Case")
+        let two = CardShowInventoryLocation(id: 22, name: "Pokémon_Case_2")
+        let ten = CardShowInventoryLocation(id: 23, name: "Pokémon_Case_10")
+        let duplicate = CardShowInventoryLocation(id: 24, name: "Pokémon_Case_2")
+        let directory = WebsiteLocationDirectory([ten, duplicate, series, two, flat, two])
+        XCTAssertEqual(directory.contents(at: [], search: ""), [.folder(["Pokémon"]), .location(flat)])
+        XCTAssertEqual(directory.contents(at: ["Pokémon"], search: ""), [.folder(["Pokémon", "Case"]), .location(series)])
+        XCTAssertEqual(directory.contents(at: ["Pokémon", "Case"], search: ""),
+                       [.location(two), .location(duplicate), .location(ten)])
+        XCTAssertEqual(directory.contents(at: ["Pokemon"], search: ""), [])
+    }
+
+    func testDirectoryTreatsMalformedNamesAsFlatAndKeepsExactSegmentsAndIDs() {
+        let names = ["_Start", "End_", "A__B", "A_   _B"]
+        let flat = names.enumerated().map { CardShowInventoryLocation(id: $0.offset + 1, name: $0.element) }
+        let exact = CardShowInventoryLocation(id: 91, name: "Trade Box_Case 07_004")
+        let lower = CardShowInventoryLocation(id: 92, name: "trade box_Case 07_4")
+        let directory = WebsiteLocationDirectory(flat + [exact, lower])
+        for name in names { XCTAssertEqual(WebsiteLocationDirectory.path(for: name), [name]) }
+        XCTAssertEqual(WebsiteLocationDirectory.path(for: exact.name), ["Trade Box", "Case 07", "004"])
+        XCTAssertEqual(WebsiteLocationDirectory.path(for: "With spaces_ B "), ["With spaces", " B "])
+        let root = Set(directory.contents(at: [], search: "  "))
+        XCTAssertEqual(root, Set(flat.map(WebsiteLocationDirectory.Entry.location) + [.folder(["Trade Box"]), .folder(["trade box"])]))
+        XCTAssertEqual(directory.contents(at: ["Trade Box", "Case 07"], search: ""), [.location(exact)])
+        XCTAssertEqual(directory.contents(at: ["trade box", "Case 07"], search: ""), [.location(lower)])
+    }
+
+    func testDirectorySearchIsGlobalAndFolderHitsCanOpenTheirExactPath() {
+        let first = CardShowInventoryLocation(id: 7, name: "Storefront_Café 2_001")
+        let second = CardShowInventoryLocation(id: 9, name: "Warehouse_Café 2_011")
+        let third = CardShowInventoryLocation(id: 10, name: "Warehouse_Café 2_Case_012")
+        let directory = WebsiteLocationDirectory([third, second, first])
+        let results = directory.contents(at: ["Other"], search: "CAFÉ 2")
+        XCTAssertEqual(Set(results), [.folder(["Storefront", "Café 2"]), .folder(["Warehouse", "Café 2"]),
+                                     .folder(["Warehouse", "Café 2", "Case"]), .location(first), .location(second), .location(third)])
+        XCTAssertEqual(directory.contents(at: [], search: "WAREHOUSE_CAFE 2_CASE_012"), [.location(third)])
+        XCTAssertEqual(directory.contents(at: [], search: "011"), [.location(second)])
+        XCTAssertEqual(directory.contents(at: ["Warehouse", "Café 2"], search: ""),
+                       [.folder(["Warehouse", "Café 2", "Case"]), .location(second)])
+        XCTAssertTrue(directory.contents(at: [], search: "missing").isEmpty)
+        XCTAssertEqual(directory.closestFolder(to: ["Warehouse", "Removed"]), ["Warehouse"])
+        XCTAssertEqual(directory.closestFolder(to: ["Missing", "Folder"]), [])
+    }
+
+    func testDirectoryHandlesEmptySingleAndLargeCatalogs() {
+        XCTAssertEqual(WebsiteLocationDirectory([]).contents(at: [], search: ""), [])
+        let single = CardShowInventoryLocation(id: 1, name: "Flat")
+        XCTAssertEqual(WebsiteLocationDirectory([single]).contents(at: [], search: ""), [.location(single)])
+        let nested = CardShowInventoryLocation(id: 2, name: "Box_001")
+        let singleFolder = WebsiteLocationDirectory([nested])
+        XCTAssertEqual(singleFolder.contents(at: [], search: ""), [.folder(["Box"])])
+        XCTAssertEqual(singleFolder.contents(at: ["Box"], search: ""), [.location(nested)])
+        let rows = (1...642).map { CardShowInventoryLocation(id: $0, name: "Storage_Case_\($0)") }
+        let index = WebsiteLocationDirectory(Array(rows.reversed()))
+        XCTAssertEqual(index.contents(at: [], search: ""), [.folder(["Storage"])])
+        XCTAssertEqual(index.contents(at: ["Storage", "Case"], search: ""), rows.map(WebsiteLocationDirectory.Entry.location))
+        XCTAssertEqual(index.contents(at: [], search: "642"), [.location(rows[641])])
+    }
+
     private func store() -> ShowBudgetStore {
         ShowBudgetStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
                         read: { _ in nil }, write: { _, _ in })

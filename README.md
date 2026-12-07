@@ -8,7 +8,7 @@ The website session is remembered in WebKit's persistent store. Settings and sca
 
 ## Show inventory
 
-Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
+Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Browse **BATCH → PKMN → 001** to select **BATCH_PKMN_001**, or search for a folder or a full or partial location name. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 
 Choose an inventory, then use one of these actions.
 
