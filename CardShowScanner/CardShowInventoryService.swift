@@ -34,10 +34,7 @@ struct ShowInventorySyncRevision: Codable, Equatable, Sendable {
     }
 
     var isValid: Bool {
-        let maximumMutations = ShowBudgetBook.maximumTransactions * 2 +
-            ShowBudgetBook.maximumCostAdjustments + ShowBudgetBook.maximumInventoryReconciliations +
-            ShowBudgetBook.maximumInventoryListAdditions + ShowBudgetBook.maximumInventoryMoves
-        return (0...maximumMutations).contains(mutations) &&
+        (0...ShowBudgetBook.maximumCostMutations).contains(mutations) &&
             (0...ShowBudgetBook.maximumInventoryItems).contains(lots) &&
             (locationID.map { $0 > 0 } ?? true) &&
             (scopedReconciliations.map { (0...ShowBudgetBook.maximumInventoryReconciliations).contains($0) } ?? true)

@@ -246,6 +246,7 @@ jobs:
               CardShowScannerTests/ScannerManualSearchLifecycleTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowInventorySortTests \
               CardShowScannerTests/ShowWebsiteLocationsTests \
               CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/CardShowInventoryServiceTests \
@@ -367,6 +368,8 @@ jobs:
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/CardShowInventoryUITests \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySelectionAndConfirmationCartKeepStockUntilTheSaleIsRecorded \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \
               CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations \
               CardShowScannerUITests/AppNavigationUITests/testWebsiteLocationsSelectionSurvivesRelaunchAndKeepsDuplicateNamesSeparate \
@@ -381,6 +384,7 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \
               CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \
               CardShowScannerUITests/ShowTransactionsUITests/testMovingOneCopyFromTopLoadersToBinderPersistsWithoutChangingShowStock \
               CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate \

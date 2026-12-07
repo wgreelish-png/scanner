@@ -387,10 +387,24 @@ struct ShowWebsiteUndoBoundary {
     }
 }
 
+extension ShowCostLedgerMutation {
+    /// A legacy website checkpoint could share copies with a purchase. A deleted copy cannot be claimed again
+    /// just because a later Undo restored another copy of the purchase to the same lot.
+    func removeDeletedWebsiteCopies(from overlap: inout [UUID: Int]) {
+        guard !overlap.isEmpty else { return }
+        for change in changes {
+            let id = change.after.id
+            guard let count = overlap[id], let before = change.before else { continue }
+            let remaining = count - (before.quantity - change.after.quantity)
+            overlap[id] = remaining > 0 ? remaining : nil
+        }
+    }
+}
+
 extension ShowTransactionReceipt {
     var locatedStockLines: [(line: ShowTransactionCardLine, location: ShowInventoryLocation)] {
         zip(incoming, draft.incoming).map { ($0.0, $0.1.inventoryLocation ?? draft.location) } +
-            outgoing.map { ($0, draft.location) }
+            zip(outgoing, draft.outgoing).map { ($0.0, $0.1.resolvedLocation(fallback: draft.location)) }
     }
 }
 
@@ -422,16 +436,19 @@ extension ShowBudgetBook {
     /// unknown source lot. Only those checkpoint copies overlap the website;
     /// purchases made afterward must remain independently available locally.
     func legacyLocalOverlapForNextImport() -> [UUID: Int] {
-        guard let event = inventoryReconciliations.last(where: { $0.scope == nil }), event.mode == nil else { return [:] }
+        guard let event = inventoryReconciliations.last(where: { $0.scope == nil }), event.mode == nil,
+              let checkpoint = costMutations.lastIndex(where: { $0.kind == .reconciliation && $0.operationID == event.id })
+        else { return [:] }
         let localIDs = Set(inventory.filter { $0.isLocalAcquisition }.map(\.id))
         var states = Dictionary(uniqueKeysWithValues: costLedgerBaseline.map { ($0.id, $0.quantity) })
-        for mutation in costMutations {
+        for mutation in costMutations.prefix(through: checkpoint) {
             for change in mutation.changes { states[change.after.id] = change.after.quantity }
-            if mutation.kind == .reconciliation && mutation.operationID == event.id {
-                return states.filter { localIDs.contains($0.key) && $0.value > 0 }
-            }
         }
-        return [:]
+        var overlap = states.filter { localIDs.contains($0.key) && $0.value > 0 }
+        for mutation in costMutations.dropFirst(checkpoint + 1) where mutation.kind == .deletion {
+            mutation.removeDeletedWebsiteCopies(from: &overlap)
+        }
+        return overlap
     }
 
     /// Source counts at the ledger checkpoint must not be confused with a later

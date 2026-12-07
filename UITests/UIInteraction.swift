@@ -29,12 +29,24 @@ import XCTest
     }
 
     @discardableResult
-    static func showInventoryFilters(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        let game = app.buttons["showInventory.game"]
-        if game.exists && game.isHittable { return true }
-        guard tap(app.buttons["showInventory.filters"], in: app, file: file, line: line) else { return false }
-        guard game.waitForExistence(timeout: 5) else {
-            XCTFail("Inventory filters did not open", file: file, line: line)
+    static func openInventorySettings(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let settings = app.navigationBars["Inventory Settings"]
+        if settings.exists { return true }
+        guard tap(app.buttons["showInventory.settings"], in: app, file: file, line: line),
+              settings.waitForExistence(timeout: 5) else {
+            XCTFail("Inventory Settings did not open", file: file, line: line)
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    static func closeInventorySettings(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let settings = app.navigationBars["Inventory Settings"]
+        guard settings.waitForExistence(timeout: 5),
+              tapToolbar(settings.buttons.element(boundBy: 0), in: app, identifier: "navigation.back", file: file, line: line),
+              app.navigationBars["Show Inventory"].waitForExistence(timeout: 5) else {
+            XCTFail("Returning from Inventory Settings did not show inventory", file: file, line: line)
             return false
         }
         return true
@@ -43,14 +55,8 @@ import XCTest
     @discardableResult
     static func openInventoryAction(_ identifier: String, in app: XCUIApplication,
                                     file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        guard tap(app.buttons["showInventory.actions"], in: app, file: file, line: line) else { return false }
-        let action = app.buttons[identifier].firstMatch
-        guard action.waitForExistence(timeout: 5), action.isEnabled else {
-            XCTFail("Inventory action is unavailable: " + identifier, file: file, line: line)
-            return false
-        }
-        action.tap()
-        return true
+        guard openInventorySettings(in: app, file: file, line: line) else { return false }
+        return tap(app.buttons[identifier].firstMatch, in: app, identifier: identifier, file: file, line: line)
     }
 
     /// SwiftUI searchable may provide its own keyboard accessory instead of a

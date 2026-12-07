@@ -66,7 +66,7 @@ import SwiftUI
             if expanded { expandedGroups.remove(group.id) }
             else { expandedGroups.insert(group.id) }
         } label: {
-            summaryRow(item: group.representative, origin: "\(group.lots.count.formatted()) acquisition lots",
+            summaryRow(item: group.representative, origin: nil,
                        skuLabel: group.skuLabel, quantity: group.quantity, key: key,
                        shares: stockShares(group.lots, locationOrder: locationOrder))
         }
@@ -76,7 +76,7 @@ import SwiftUI
                                      locationOrder: [ShowInventoryLocation: Int]) -> some View {
         let shares = stockShares([lot], locationOrder: locationOrder)
         let key = "lot." + lot.id.uuidString
-        let origin = store.inventorySource(forLotID: lot.id)?.name ?? lot.originTitle
+        let origin = showsLotDetails ? (store.inventorySource(forLotID: lot.id)?.name ?? lot.originTitle) : nil
         if shares.count > 1 {
             let expanded = expandedLots.contains(lot.id)
             expander(expanded: expanded, key: key, contents: "stock locations") {
@@ -102,7 +102,7 @@ import SwiftUI
         }
     }
 
-    private func summaryRow(item: ShowInventoryItem, origin: String, skuLabel: String?, quantity: Int,
+    private func summaryRow(item: ShowInventoryItem, origin: String?, skuLabel: String?, quantity: Int,
                             key: String, shares: [StockShare], showsLotDetails: Bool = false) -> some View {
         let stockByLocation = breakdown(shares)
         return VStack(alignment: .leading, spacing: 3) {

@@ -239,6 +239,29 @@ import SwiftData
         XCTAssertNil(TagPricingContext.saleSuggestion(lines: [pair], inventory: [unknown], store: store))
     }
 
+    func testSplitLotCheckoutKeepsStickerAllocationsAndLimitsEachLocation() throws {
+        var stock = item(market: Decimal(string: "0.50"), quantity: 2, cost: 80)
+        let approvals = approvals()
+        stock.changeQuantity(by: -1, in: .topLoaders)
+        stock.changeQuantity(by: 1, in: .binder)
+        var preferences = approvals.preferences
+        preferences.minimumDesiredProfitCents = 0
+        try approvals.updatePreferences(preferences)
+        try approvals.approve([.init(id: stock.id, approvedTag: .twoForOne, currentMarket: Decimal(string: "0.50"))])
+        let lines: [ShowTransactionCardLine] = [
+            .init(inventoryID: stock.id, card: stock.card, quantity: 1, inventoryLocation: .topLoaders),
+            .init(inventoryID: stock.id, card: stock.card, quantity: 1, inventoryLocation: .binder)
+        ]
+        let suggestion = try XCTUnwrap(TagPricingContext.saleSuggestion(lines: lines, inventory: [stock], store: approvals))
+        XCTAssertEqual(suggestion.totalCents, 100)
+        XCTAssertEqual(suggestion.allocations.map(\.receivedCents), [50, 50])
+        XCTAssertEqual(suggestion.allocations.map(\.inventoryLocation), [.topLoaders, .binder])
+        XCTAssertEqual(Set(suggestion.allocations.map(\.id)).count, 2)
+        var excessive = lines
+        excessive[0].quantity = 2
+        XCTAssertNil(TagPricingContext.saleSuggestion(lines: excessive, inventory: [stock], store: approvals))
+    }
+
     func testRepricingLeavesSavedSaleAccountingAndUndoValid() throws {
         var financialData: Data?
         let ledger = ShowBudgetStore(read: { _ in financialData }, write: { data, _ in financialData = data })

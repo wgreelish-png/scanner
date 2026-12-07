@@ -201,7 +201,7 @@ import SwiftData
                 CustomPriceTagView(isBulk: true, paperPreferences: paperPreferences, inventoryLocation: inventoryLocation,
                                    onPrintingCompleted: finishPrinting)
             case .queue:
-                LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: finishPrinting)
+                LabelPrintQueueView(inventoryLocation: savedQueueLocation, onPrintingCompleted: finishPrinting)
             case .printer:
                 LabelPrinterSettingsView(inventoryLocation: inventoryLocation, onPrintingCompleted: finishPrinting)
             }
@@ -238,7 +238,13 @@ import SwiftData
 
     private var queueStatus: String {
         guard queue.isLoaded else { return "Needs attention" }
+        if pinnedInventoryLocation == nil, savedQueueLocation == nil { return "Multiple inventories" }
         return queue.belongsToInventory(inventoryLocation) ? outstandingQueueCount.formatted() : "Other inventory"
+    }
+
+    private var savedQueueLocation: ShowInventoryLocation? {
+        let locations = Set(queue.entries.compactMap(\.stockLocation))
+        return pinnedInventoryLocation == nil && locations.count > 1 ? nil : inventoryLocation
     }
 
     @ViewBuilder private var finishedScanHistoryLink: some View {

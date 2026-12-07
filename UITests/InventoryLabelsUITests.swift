@@ -9,10 +9,11 @@ import XCTest
         defer { app.terminate() }
 
         openTopLoaderInventory(app: app)
-        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
+        XCTAssertTrue(UITestInteraction.openInventorySettings(in: app))
         let inventorySource = app.buttons["showInventory.sourceFilter"]
         tap(inventorySource, app: app)
         tap(app.buttons["Label List B"], app: app)
+        UITestInteraction.closeInventorySettings(in: app)
         assertContains("4 cards available", element: app.staticTexts["showInventory.quantity"])
         let onlyB = inventory("Only in List B", app: app)
         reveal(onlyB, app: app)
@@ -22,9 +23,10 @@ import XCTest
         assertContains("Qty 3", element: sharedB)
         let sharedBID = inventoryID(of: sharedB)
 
-        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
+        XCTAssertTrue(UITestInteraction.openInventorySettings(in: app))
         tap(inventorySource, app: app)
         tap(app.buttons["Label List A"], app: app)
+        UITestInteraction.closeInventorySettings(in: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         let changedA = inventory("Changed in List A", app: app)
         XCTAssertTrue(UITestInteraction.reveal(changedA, in: app, towardTopWhenMissing: true))
@@ -122,11 +124,11 @@ import XCTest
         defer { app.terminate() }
 
         openTopLoaderInventory(app: app)
-        tap(app.buttons["showInventory.pendingList"], app: app)
+        UITestInteraction.openInventoryAction("showInventory.pendingList", in: app)
         tap(app.buttons["scanSource.finish"], app: app)
         XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 8))
         tap(app.buttons["priceTags.finishedScanSummary.close"], app: app)
-        XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+        UITestInteraction.closeInventorySettings(in: app)
         let stagedID = inventoryID(of: inventory("Staged Show Card", app: app))
         let otherID = inventoryID(of: inventory("Stock A", app: app))
 
@@ -209,9 +211,10 @@ import XCTest
         let inventoryList = app.collectionViews["showInventory.screen"]
         XCTAssertTrue(inventoryList.waitForExistence(timeout: 5))
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
-        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
+        XCTAssertTrue(UITestInteraction.openInventorySettings(in: app))
         assertGameChoice("All Games", picker: app.buttons["showInventory.game"])
         chooseGame("Yu-Gi-Oh!", picker: app.buttons["showInventory.game"], app: app)
+        UITestInteraction.closeInventorySettings(in: app)
         assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
         let inventoryRows = inventoryList.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "showInventory.item."))
         XCTAssertEqual(inventoryRows.count, 1)
@@ -249,8 +252,9 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
         openTopLoaderInventory(app: app)
         XCTAssertTrue(inventoryList.waitForExistence(timeout: 5))
-        XCTAssertTrue(UITestInteraction.showInventoryFilters(in: app))
+        XCTAssertTrue(UITestInteraction.openInventorySettings(in: app))
         assertGameChoice("All Games", picker: app.buttons["showInventory.game"])
+        UITestInteraction.closeInventorySettings(in: app)
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
         assertNoBluetoothPrompt(app: app)
     }

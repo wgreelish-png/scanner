@@ -18,7 +18,8 @@ import UIKit
     @State private var incoming: [ShowIncomingCard] = []
     @State private var capturedListID: UUID?
     @State private var capturedListName: String?
-    @State private var outgoingQuantities: [UUID: Int] = [:]
+    @State private var outgoingQuantities: [ShowInventorySelectionKey: Int]
+    @State private var expectedStockVersions: [ShowInventorySelectionKey: Int]
     @State private var incomingValue = ""
     @State private var outgoingValue = ""
     @State private var saleReceived = ""
@@ -44,6 +45,9 @@ import UIKit
     @FocusState private var focused: MoneyField?
     private let initialInventoryID: UUID?
     private let confirmingSelection: Bool
+    private let isPickedCheckout: Bool
+    private let sourceID: ShowInventorySource.ID?
+    private let onPickedSelectionChanged: ([ShowInventorySelectionKey: Int]) -> Void
     private let fixedLocation: Bool
     private let contextualList: Bool
     private let offerContext: ShowTransactionOfferContext?
@@ -58,13 +62,27 @@ import UIKit
          inventoryLocation: ShowInventoryLocation? = nil,
          offerContext: ShowTransactionOfferContext? = nil,
          onSelectionChanged: @escaping ([UUID: Int]) -> Void = { _ in },
+         pickedQuantities: [ShowInventorySelectionKey: Int]? = nil, sourceID: ShowInventorySource.ID? = nil,
+         expectedStockVersions: [ShowInventorySelectionKey: Int]? = nil,
+         onPickedSelectionChanged: @escaping ([ShowInventorySelectionKey: Int]) -> Void = { _ in },
          onRecorded: @escaping () -> Void = {}) {
         _store = State(initialValue: store)
         _kind = State(initialValue: offerContext?.kind ?? initialKind)
         _incomingListID = State(initialValue: initialListID)
-        _location = State(initialValue: inventoryLocation ?? ShowWebsiteLocations.shared.availableLocations.first ?? .legacyDefault)
-        _outgoingQuantities = State(initialValue: initialQuantities)
-        _outgoingDetailsExpanded = State(initialValue: !initialQuantities.isEmpty)
+        let pickedLocations = Set((pickedQuantities ?? [:]).keys.map(\.location)).inDisplayOrder
+        let defaultLocation = inventoryLocation ?? pickedLocations.first ?? ShowWebsiteLocations.shared.availableLocations.first ?? .legacyDefault
+        _location = State(initialValue: defaultLocation)
+        let quantities = pickedQuantities ?? Dictionary(uniqueKeysWithValues: initialQuantities.map {
+            (ShowInventorySelectionKey(lotID: $0.key, location: defaultLocation), $0.value)
+        })
+        _outgoingQuantities = State(initialValue: quantities)
+        _expectedStockVersions = State(initialValue: expectedStockVersions ?? (pickedQuantities ?? [:]).keys.reduce(into: [:]) { versions, key in
+            versions[key] = store.labelStockVersion(for: key.lotID, location: key.location).index
+        })
+        _outgoingDetailsExpanded = State(initialValue: !quantities.isEmpty)
+        isPickedCheckout = pickedQuantities != nil
+        self.sourceID = sourceID
+        self.onPickedSelectionChanged = onPickedSelectionChanged
         self.initialInventoryID = initialInventoryID
         self.confirmingSelection = confirmingSelection
         fixedLocation = inventoryLocation != nil
@@ -84,11 +102,53 @@ import UIKit
         }
         return latest
     }
-    private var selectedLines: [ShowTransactionCardLine] {
-        checkoutInventory.compactMap { item in
-            guard let quantity = outgoingQuantities[item.id], quantity > 0 else { return nil }
-            return ShowTransactionCardLine(inventoryID: item.id, card: item.card, quantity: quantity)
+    private var locationQuantities: Binding<[UUID: Int]> {
+        Binding {
+            Dictionary(uniqueKeysWithValues: outgoingQuantities.compactMap { key, quantity in
+                key.location == location ? (key.lotID, quantity) : nil
+            })
+        } set: { quantities in
+            updateOutgoingQuantities(Dictionary(uniqueKeysWithValues: quantities.filter { $0.value > 0 }.map {
+                (ShowInventorySelectionKey(lotID: $0.key, location: location), $0.value)
+            }))
         }
+    }
+
+    private func updateOutgoingQuantities(_ quantities: [ShowInventorySelectionKey: Int]) {
+        if isPickedCheckout {
+            for key in outgoingQuantities.keys where quantities[key] == nil { expectedStockVersions.removeValue(forKey: key) }
+            for key in quantities.keys where outgoingQuantities[key] == nil {
+                expectedStockVersions[key] = store.labelStockVersion(for: key.lotID, location: key.location).index
+            }
+            onPickedSelectionChanged(quantities)
+        }
+        outgoingQuantities = quantities
+    }
+
+    private var outgoingSelections: [ShowTransactionSelection] {
+        outgoingQuantities.sorted { $0.key.transactionOrderKey < $1.key.transactionOrderKey }.map { key, quantity in
+            ShowTransactionSelection(inventoryID: key.lotID, quantity: quantity,
+                inventoryLocation: isPickedCheckout ? key.location : nil)
+        }
+    }
+
+    private var selectedLines: [ShowTransactionCardLine] {
+        guard !outgoingQuantities.isEmpty else { return [] }
+        let items = Dictionary(uniqueKeysWithValues: store.inventory.map { ($0.id, $0) })
+        return outgoingSelections.compactMap { selection in
+            guard let item = items[selection.inventoryID] else { return nil }
+            return ShowTransactionCardLine(inventoryID: item.id, card: item.card, quantity: selection.quantity,
+                inventoryLocation: selection.inventoryLocation)
+        }
+    }
+
+    private var stalePicks: Bool {
+        guard isPickedCheckout else { return false }
+        let enabled = Set(ShowWebsiteLocations.shared.availableLocations)
+        return !ShowInventorySelection.isAvailable(outgoingQuantities, in: store, source: sourceID, locations: enabled)
+            || outgoingQuantities.keys.contains { key in
+                store.labelStockVersion(for: key.lotID, location: key.location).index != expectedStockVersions[key]
+            }
     }
     private var outgoingReference: Int64? { ShowSaleMath.suggestedTotal(selectedLines) }
     private var stickerSuggestion: TagSaleSuggestion? {
@@ -135,7 +195,9 @@ import UIKit
                 valuesSection
                 if kind != .sale { incomingSection(evaluation.accounting, needsCostAllocation: evaluation.needsCostAllocation) }
                 if kind != .purchase { outgoingSection(evaluation.accounting) }
-                if let message = evaluation.message, cashAmountWasEntered {
+                if stalePicks {
+                    Section { Text(ShowTransactionInputFailure.selectionChanged.localizedDescription).foregroundStyle(.orange) }
+                } else if let message = evaluation.message, cashAmountWasEntered {
                     Section { Text(message).font(.subheadline).foregroundStyle(.orange) }
                 }
                 if !contextualList {
@@ -170,7 +232,12 @@ import UIKit
                 }
             }
             .navigationDestination(isPresented: $selectingInventory) {
-                ShowInventorySelectionView(store: store, location: location, quantities: $outgoingQuantities)
+                if isPickedCheckout && !fixedLocation {
+                    ShowPickedInventorySelectionView(store: store, sourceID: sourceID,
+                        quantities: Binding(get: { outgoingQuantities }, set: updateOutgoingQuantities))
+                } else {
+                    ShowInventorySelectionView(store: store, location: location, quantities: locationQuantities, sourceID: sourceID)
+                }
             }
             .navigationDestination(isPresented: $editingIncomingList) {
                 if let list = incomingLists.first(where: { $0.id == incomingListID }) {
@@ -192,11 +259,13 @@ import UIKit
             .onChange(of: activity) { _, state in DiagnosticLog.shared.activity(.state, screen: .transaction, state: state) }
             .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .transaction) }
             .onChange(of: inventoryRescans) { previous, current in
-                if previous[location] != current[location] { dismiss() }
+                if !isPickedCheckout, previous[location] != current[location] { dismiss() }
             }
             .onChange(of: location) { _, _ in
-                outgoingQuantities.removeAll()
-                error = prepareInventory()
+                if !isPickedCheckout {
+                    outgoingQuantities.removeAll()
+                    error = prepareInventory()
+                }
             }
             .onChange(of: incomingListID) { _, _ in loadIncoming() }
             .onChange(of: kind) { previous, next in
@@ -208,7 +277,7 @@ import UIKit
                 updateIncomingDefault()
             }
             .onChange(of: outgoingQuantities) { previous, quantities in
-                onSelectionChanged(quantities)
+                if !isPickedCheckout { onSelectionChanged(locationQuantities.wrappedValue) }
                 if (confirmingSelection || contextualList) && previous.isEmpty && !quantities.isEmpty { outgoingDetailsExpanded = true }
                 makeEven = offerContext?.makeEven ?? false
                 if !outgoingValueEdited { outgoingValue = outgoingReference.map(showTransactionInput) ?? "" }
@@ -231,9 +300,20 @@ import UIKit
 
     private var locationSection: some View {
         let assigned = incoming.contains { $0.inventoryLocation != nil }
-        let needsDefault = kind != .purchase || incoming.isEmpty || incoming.contains { $0.inventoryLocation == nil }
-        let label = kind == .sale ? "Sell from" : isTrade ? "Trade from" : assigned ? "Unassigned cards go to" : "Add cards to"
+        let needsDefault = isPickedCheckout
+            ? isTrade && (incoming.isEmpty || incoming.contains { $0.inventoryLocation == nil })
+            : kind != .purchase || incoming.isEmpty || incoming.contains { $0.inventoryLocation == nil }
+        let label = isPickedCheckout ? "Unassigned cards go to" : kind == .sale ? "Sell from" : isTrade ? "Trade from" : assigned ? "Unassigned cards go to" : "Add cards to"
         return Section {
+            if isPickedCheckout {
+                let quantities = outgoingQuantities.reduce(into: [ShowInventoryLocation: Int]()) {
+                    $0[$1.key.location, default: 0] += $1.value
+                }
+                ForEach(Set(quantities.keys).inDisplayOrder) { place in
+                    LabeledContent((isTrade ? "Trade from " : "Sell from ") + place.title, value: (quantities[place] ?? 0).formatted())
+                        .accessibilityIdentifier("showTransaction.from." + place.rawValue)
+                }
+            }
             if needsDefault {
                 if fixedLocation {
                     LabeledContent(label, value: location.title)
@@ -340,8 +420,10 @@ import UIKit
                    selected: isTrade, identifier: "trade") {
             if !isTrade { kind = .trade }
         }
-        kindButton("Purchase", accessibilityLabel: ShowTransactionKind.purchase.title,
-                   selected: kind == .purchase, identifier: "purchase") { kind = .purchase }
+        if !isPickedCheckout {
+            kindButton("Purchase", accessibilityLabel: ShowTransactionKind.purchase.title,
+                       selected: kind == .purchase, identifier: "purchase") { kind = .purchase }
+        }
     }
 
     @ViewBuilder private var tradeTypeButtons: some View {
@@ -465,13 +547,14 @@ import UIKit
     }
 
     private func compactCardRow(card: CardCandidate, quantity: Int, acquisitionCost: Int64?,
-                                destination: ShowInventoryLocation? = nil) -> some View {
+                                destination: ShowInventoryLocation? = nil, source: ShowInventoryLocation? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(card.name).font(.headline)
                 Spacer(minLength: 12)
                 Text("Qty \(quantity)").font(.subheadline).foregroundStyle(.secondary)
             }
+            if let source { Text("From " + source.title).font(.caption).foregroundStyle(.secondary) }
             if let destination { Text("Add to " + destination.title).font(.caption).foregroundStyle(.secondary) }
             HStack {
                 Text("Acquisition cost").foregroundStyle(.secondary)
@@ -550,26 +633,34 @@ import UIKit
                     state: .init(selectedCount: outgoingQuantities.values.reduce(0, +)))
                 endEditing(); selectingInventory = true
             } label: {
-                Label(selectedLines.isEmpty ? "Select Inventory Cards" : "Add Cards", systemImage: "shippingbox")
+                Label(outgoingQuantities.isEmpty ? "Select Inventory Cards" : "Add Cards", systemImage: "shippingbox")
                     .frame(minHeight: 48)
             }.accessibilityIdentifier("showTransaction.selectInventory")
             LabeledContent("Selected quantity", value: outgoingQuantities.values.reduce(0, +).formatted())
                 .accessibilityIdentifier("showTransaction.selectedQuantity")
-            if !selectedLines.isEmpty {
-                DisclosureGroup("Selected cards · \(selectedLines.count) rows", isExpanded: $outgoingDetailsExpanded) {
-                    let costs = Dictionary(uniqueKeysWithValues: (accounting?.outgoing ?? []).map { ($0.inventoryID, $0) })
+            let lines = selectedLines
+            if !lines.isEmpty {
+                DisclosureGroup("Selected cards · \(lines.count) rows", isExpanded: $outgoingDetailsExpanded) {
                     let stock = Dictionary(uniqueKeysWithValues: store.inventory.map { ($0.id, $0) })
-                    ForEach(selectedLines, id: \.inventoryID) { line in
-                        compactCardRow(card: line.card, quantity: line.quantity, acquisitionCost: costs[line.inventoryID]?.totalCostCents ?? outgoingCost(line, in: stock))
-                            .accessibilityIdentifier("showTransaction.selectedCard." + line.inventoryID.uuidString)
+                    let copiesPerLot = Dictionary(grouping: lines, by: \.inventoryID)
+                    ForEach(Array(lines.enumerated()), id: \.element.checkoutKey) { index, line in
+                        let key = line.selectionKey(fallback: location)
+                        let split = copiesPerLot[line.inventoryID, default: []].count > 1
+                        let suffix = line.inventoryID.uuidString + (split ? "." + key.location.rawValue : "")
+                        let cost = accounting?.outgoing[index].totalCostCents ?? (split ? nil : outgoingCost(line, in: stock))
+                        compactCardRow(card: line.card, quantity: line.quantity, acquisitionCost: cost, source: line.inventoryLocation)
+                            .accessibilityIdentifier("showTransaction.selectedCard." + suffix)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button("Remove", role: .destructive) {
                                     guard !isRecording else { return }
-                                    endEditing(); outgoingQuantities.removeValue(forKey: line.inventoryID)
+                                    endEditing()
+                                    var quantities = outgoingQuantities
+                                    quantities.removeValue(forKey: key)
+                                    updateOutgoingQuantities(quantities)
                                     DiagnosticLog.shared.activity(.action, screen: .transaction, action: .removeCard,
-                                        state: .init(selectedCount: outgoingQuantities.values.reduce(0, +)))
+                                        state: .init(selectedCount: quantities.values.reduce(0, +)))
                                 }.disabled(isRecording)
-                                    .accessibilityIdentifier("showTransaction.remove." + line.inventoryID.uuidString)
+                                    .accessibilityIdentifier("showTransaction.remove." + suffix)
                             }
                     }
                 }
@@ -713,11 +804,11 @@ import UIKit
     private func prepare() {
         guard !didPrepare else { return }
         didPrepare = true
-        let inventoryError = prepareInventory()
+        let inventoryError = isPickedCheckout ? nil : prepareInventory()
         showID = store.eligibleActiveShow?.id ?? store.visibleShows.first(where: { store.canRecord(showID: $0.id) })?.id
         if outgoingQuantities.isEmpty, let initialInventoryID,
            checkoutInventory.contains(where: { $0.id == initialInventoryID }) {
-            outgoingQuantities[initialInventoryID] = 1
+            outgoingQuantities[.init(lotID: initialInventoryID, location: location)] = 1
         }
         if incomingListID != nil { loadIncoming() }
         if let offerContext {
@@ -853,13 +944,15 @@ import UIKit
             draft.incoming = incoming; draft.incomingValueCents = amount
         }
         if kind != .purchase {
-            draft.outgoing = outgoingQuantities.filter { $0.value > 0 }.sorted { $0.key.uuidString < $1.key.uuidString }
-                .map { ShowTransactionSelection(inventoryID: $0.key, quantity: $0.value) }
+            draft.outgoing = outgoingSelections
             guard !draft.outgoing.isEmpty else { throw ShowTransactionInputFailure.chooseOutgoing }
-            let quantitiesByID = Dictionary(uniqueKeysWithValues: checkoutInventory.map { ($0.id, $0.quantity) })
-            for selection in draft.outgoing {
-                guard let available = quantitiesByID[selection.inventoryID],
-                      available >= selection.quantity else { throw ShowTransactionFailure.insufficientStock }
+            if isPickedCheckout {
+                guard !stalePicks else { throw ShowTransactionInputFailure.selectionChanged }
+            } else {
+                let available = Dictionary(uniqueKeysWithValues: checkoutInventory.map { ($0.id, $0.quantity) })
+                guard draft.outgoing.allSatisfy({ $0.quantity > 0 && $0.quantity <= available[$0.inventoryID, default: 0] }) else {
+                    throw ShowTransactionFailure.insufficientStock
+                }
             }
         }
         if kind == .sale {
@@ -869,9 +962,9 @@ import UIKit
             draft.saleReceivedCents = amount
             draft.feeCents = 0
             if !saleReceivedEdited, let suggestion = stickerSuggestion {
-                let allocations = Dictionary(uniqueKeysWithValues: suggestion.allocations.map { ($0.inventoryID, $0.receivedCents) })
+                let allocations = Dictionary(uniqueKeysWithValues: suggestion.allocations.map { ($0.id, $0.receivedCents) })
                 for index in draft.outgoing.indices {
-                    draft.outgoing[index].allocatedProceedsCents = allocations[draft.outgoing[index].inventoryID]
+                    draft.outgoing[index].allocatedProceedsCents = allocations[draft.outgoing[index].selectionKey()]
                 }
             }
         } else if isTrade {
@@ -1083,10 +1176,12 @@ import UIKit
                 // when a keyboard or unrelated checkout field changes.
                 if expanded {
                     if let allocations = approvedAllocations ?? ShowSaleMath.allocations(lines, receivedCents: receivedCents) {
-                        let cardsByID = Dictionary(uniqueKeysWithValues: lines.map { ($0.inventoryID, $0.card) })
+                        let cardsByKey = Dictionary(uniqueKeysWithValues: lines.map { ($0.checkoutKey, $0.card) })
                         ForEach(allocations) { allocation in
-                            if let card = cardsByID[allocation.inventoryID] {
-                                LabeledContent("\(card.name) · Qty \(allocation.quantity)", value: showTransactionMoney(allocation.receivedCents))
+                            if let card = cardsByKey[allocation.id] {
+                                let place = allocation.inventoryLocation.map { " · " + $0.title } ?? ""
+                                LabeledContent("\(card.name) · Qty \(allocation.quantity)" + place,
+                                    value: showTransactionMoney(allocation.receivedCents))
                             }
                         }
                     } else {
@@ -1218,15 +1313,12 @@ import UIKit
             DisclosureGroup(isExpanded: expanded) {
                 if expanded.wrappedValue {
                     let accounting = acquired ? receipt.accounting?.incoming : receipt.accounting?.outgoing
-                    let costs = Dictionary(uniqueKeysWithValues: (accounting ?? []).map { ($0.inventoryID, $0) })
                     let stock = Dictionary(uniqueKeysWithValues: store.inventory.map { ($0.id, $0) })
-                    let destinations = Dictionary(uniqueKeysWithValues: zip(receipt.incoming, receipt.draft.incoming).map { line, row in
-                        (line.inventoryID, row.inventoryLocation ?? receipt.draft.location)
-                    })
                     let sourceIDs = acquired ? [:] : acquisitionTransactionIDs
-                    ForEach(lines, id: \.inventoryID) { line in
-                        let destination = destinations[line.inventoryID] ?? receipt.draft.location
-                        receiptCardRow(line, accounting: costs[line.inventoryID], sale: receipt.kind == .sale,
+                    ForEach(Array(lines.enumerated()), id: \.element.checkoutKey) { index, line in
+                        let destination = acquired ? receipt.draft.incoming[index].inventoryLocation ?? receipt.draft.location
+                            : receipt.draft.outgoing[index].resolvedLocation(fallback: receipt.draft.location)
+                        receiptCardRow(line, accounting: accounting?[index], sale: receipt.kind == .sale,
                             acquired: acquired, item: stock[line.inventoryID], sourceID: sourceIDs[line.inventoryID],
                             destination: destination)
                     }
@@ -1246,6 +1338,7 @@ import UIKit
         VStack(alignment: .leading, spacing: 8) {
             ShowTransactionCardRow(card: line.card, quantity: line.quantity)
             receiptLineAccounting(line, accounting: accounting, sale: sale)
+            if !acquired { Text("From " + destination.title).font(.caption).foregroundStyle(.secondary) }
             if acquired {
                 if let item {
                     NavigationLink {
@@ -1309,11 +1402,22 @@ import UIKit
                     .accessibilityIdentifier("showTransaction.receipt.concession")
             }
             if receipt.kind == .sale {
-                ShowSaleBreakdownView(lines: receipt.outgoing, receivedCents: receipt.receivedCents)
+                ShowSaleBreakdownView(lines: receipt.outgoing, receivedCents: receipt.receivedCents,
+                    approvedAllocations: approvedAllocations(in: receipt))
             }
             ShowTransactionAccountingSummary(accounting: receipt.accounting, kind: receipt.kind, identifier: "receipt")
         } header: { Text("Recorded amounts") } footer: {
             Text("These are the original receipt amounts. Card prices are market reference snapshots.")
+        }
+    }
+
+    private func approvedAllocations(in receipt: ShowTransactionReceipt) -> [ShowSaleAllocation]? {
+        guard receipt.draft.outgoing.contains(where: { $0.allocatedProceedsCents != nil }) else { return nil }
+        return zip(receipt.outgoing, receipt.draft.outgoing).compactMap { line, selection in
+            selection.allocatedProceedsCents.map { proceeds in
+                ShowSaleAllocation(inventoryID: line.inventoryID, quantity: line.quantity,
+                    receivedCents: proceeds, inventoryLocation: line.inventoryLocation)
+            }
         }
     }
 
@@ -1403,11 +1507,16 @@ struct ShowTransactionCardRow: View {
     }
 }
 
+private extension ShowTransactionCardLine {
+    var checkoutKey: ShowInventorySelectionKey { selectionKey() }
+}
+
 private enum ShowTransactionInputFailure: LocalizedError {
-    case unavailableDestination
+    case selectionChanged, unavailableDestination
     case chooseIncoming, chooseOutgoing, invalidAmount(String), invalidCash(String), confirmEvenTrade, cashDirection(String)
     var errorDescription: String? {
         switch self {
+        case .selectionChanged: return "The stock available for this selection has changed. Return to Inventory to review the quantities and locations."
         case .unavailableDestination: return "Enable this inventory in Website Locations before recording the transaction."
         case .chooseIncoming: return "Choose a nonempty scanned list for the incoming cards."
         case .chooseOutgoing: return "Select cards and quantities from your local stock."

@@ -50,6 +50,162 @@ import XCTest
         try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(disk.data)) as? [String: Any])
     }
 
+    func testConfirmedDeletionRemovesExactCopiesAcrossSplitLotsAndReplaysOnce() throws {
+        let disk = Disk(), ledger = store(disk), shelf = ShowInventoryLocation.website(72)
+        let show = try ledger.create(name: "Inventory cleanup", startingCents: 10_000)
+        let purchase = try ledger.recordTransaction(.init(kind: .purchase, incoming: [.init(card: card(), quantity: 8)],
+            incomingValueCents: 803), showID: show)
+        let purchased = try XCTUnwrap(purchase.incoming.first?.inventoryID)
+        try ledger.moveInventory(itemID: purchased, quantity: 3, from: .topLoaders, to: .binder)
+        try ledger.moveInventory(itemID: purchased, quantity: 2, from: .topLoaders, to: shelf)
+        let listID = UUID()
+        try ledger.addOwnedInventory(listID: listID, listName: "Extra cards", rows: [.init(card: card(), quantity: 2)], location: shelf)
+        let owned = try XCTUnwrap(ledger.inventoryListAdditions.last?.rows.first?.inventoryID)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Other source", rows: [.init(card: card(), quantity: 4)], location: shelf)
+        let otherLot = try XCTUnwrap(ledger.inventoryListAdditions.last?.rows.first?.inventoryID)
+        let binderKey = ShowInventorySelectionKey(lotID: purchased, location: .binder)
+        let shelfKey = ShowInventorySelectionKey(lotID: purchased, location: shelf)
+        let ownedKey = ShowInventorySelectionKey(lotID: owned, location: shelf)
+        let counts = [binderKey: 1, shelfKey: 2, ownedKey: 1], available = [binderKey: 3, shelfKey: 2, ownedKey: 2]
+        let id = UUID(), before = ledger.book, bytes = disk.data
+        var stale = available
+        stale[ownedKey] = 3
+        XCTAssertThrowsError(try ledger.deleteInventory(counts, expectedAvailable: stale, operationID: id))
+        XCTAssertThrowsError(try ledger.deleteInventory([binderKey: 4], expectedAvailable: [binderKey: 3], operationID: id))
+        XCTAssertThrowsError(try ledger.deleteInventory(counts, expectedAvailable: [binderKey: 3], operationID: id))
+        disk.fail = true
+        XCTAssertThrowsError(try ledger.deleteInventory(counts, expectedAvailable: available, operationID: id))
+        XCTAssertEqual(before, ledger.book)
+        XCTAssertEqual(bytes, disk.data)
+        disk.fail = false
+        disk.failAfterPersist = true
+        XCTAssertThrowsError(try ledger.deleteInventory(counts, expectedAvailable: available, operationID: id))
+        XCTAssertEqual(before, ledger.book)
+        disk.failAfterPersist = false
+        ledger.reload()
+        let writesAfterRecovery = disk.writes
+        try ledger.deleteInventory(counts, expectedAvailable: available, operationID: id)
+        XCTAssertEqual(disk.writes, writesAfterRecovery)
+        let lowered = try item(purchased, in: ledger)
+        XCTAssertEqual(lowered.quantity(in: shelf), 0)
+        XCTAssertEqual(lowered.quantity(in: .topLoaders), 3)
+        XCTAssertEqual(lowered.quantity(in: .binder), 2)
+        XCTAssertEqual(lowered.remainingCostCents, 502)
+        XCTAssertEqual(try item(owned, in: ledger).quantity, 1)
+        XCTAssertNil(try item(owned, in: ledger).remainingCostCents)
+        XCTAssertEqual(try item(otherLot, in: ledger).quantity(in: shelf), 4)
+        XCTAssertEqual(ledger.availableInventory(forSource: .list(listID), in: [shelf]).map(\.quantity), [1])
+        XCTAssertEqual(ledger.book.shows, before.shows)
+        XCTAssertEqual(ledger.transactions, before.transactions)
+        XCTAssertEqual(ledger.inventoryListAdditions, before.inventoryListAdditions)
+        XCTAssertEqual(ledger.book.costMutations.count, before.costMutations.count + 1)
+        XCTAssertEqual(ledger.book.costMutations.last?.changes.count, 2)
+        let reopened = store(disk)
+        XCTAssertEqual(reopened.book, ledger.book)
+        let writes = disk.writes
+        try reopened.deleteInventory(counts, expectedAvailable: available, operationID: id)
+        XCTAssertThrowsError(try reopened.deleteInventory([binderKey: 2], expectedAvailable: [binderKey: 3], operationID: id))
+        XCTAssertThrowsError(try reopened.deleteInventory(counts, expectedAvailable: available, operationID: UUID()))
+        XCTAssertThrowsError(try reopened.undoTransaction(purchase.id))
+        XCTAssertEqual(writes, disk.writes)
+    }
+
+    func testDeletionRequiresSchemaAndCheckedPhysicalCountsDuringReplay() throws {
+        let disk = Disk(), ledger = store(disk)
+        try ledger.seedInventory([seed(quantity: 3)], sourceLocationID: 5)
+        let id = try XCTUnwrap(ledger.inventory.first?.id)
+        let key = ShowInventorySelectionKey(lotID: id, location: .topLoaders)
+        try ledger.deleteInventory([key: 1], expectedAvailable: [key: 3], operationID: UUID())
+        let encoded = try object(disk)
+        XCTAssertEqual(encoded["version"] as? Int, 11)
+        XCTAssertEqual(encoded["locatedOperationsSchema"] as? Int, 1)
+        var noMarker = encoded
+        noMarker.removeValue(forKey: "locatedOperationsSchema")
+        XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: noMarker)))
+        noMarker["version"] = 10
+        XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: noMarker)))
+        let mutations = try XCTUnwrap(encoded["costMutations"] as? [[String: Any]])
+        let index = try XCTUnwrap(mutations.firstIndex { $0["kind"] as? String == "deletion" })
+        let selections = try XCTUnwrap(mutations[index]["deletions"] as? [[String: Any]])
+        let badValues: [(String, Any)] = [("expectedAvailable", 2), ("quantity", 2), ("location", "binder")]
+        for (field, invalid) in badValues {
+            var tampered = encoded, journal = mutations, rows = selections
+            rows[0][field] = invalid
+            journal[index]["deletions"] = rows
+            tampered["costMutations"] = journal
+            XCTAssertThrowsError(try JSONDecoder().decode(ShowBudgetBook.self, from: JSONSerialization.data(withJSONObject: tampered)))
+        }
+    }
+
+    func testDeletionUpdatesCheckedSourceLabelsAndOnlyAffectedWebsiteRevisions() throws {
+        let disk = Disk(), ledger = store(disk), shelf = ShowInventoryLocation.website(72)
+        let original = card(price: 5), list = UUID(), recount = UUID()
+        try ledger.addOwnedInventory(listID: list, listName: "Existing cards", rows: [.init(card: original, quantity: 4)])
+        let lot = try XCTUnwrap(ledger.inventory.first?.id)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: shelf)
+        let counted = (0..<3).map { _ in ShowIncomingCard(card: original) }
+        let tags = ShowRescanTagCheck(readings: [counted[0].id: .detected(.individual(500)),
+            counted[1].id: .detected(.individual(200)), counted[2].id: .detected(.individual(200))], approvedTags: [:])
+        try ledger.replaceWithOwnedCount(counted, expectedInventory: ledger.inventory(in: .topLoaders), expectedRescanID: nil,
+            tagCheck: tags, sourceListID: recount, sourceListName: "Checked tags")
+        let global = ShowInventorySyncRevision(store: ledger)
+        let top = ShowInventorySyncRevision(store: ledger, websiteLocation: .topLoaders)
+        let separate = ShowInventorySyncRevision(store: ledger, websiteLocation: shelf)
+        let proof = ledger.labelStockVersion(for: lot, location: .topLoaders).index
+        let separateProof = ledger.labelStockVersion(for: lot, location: shelf).index
+        let tagReads = ledger.inventoryTagResults(in: .topLoaders)
+        let summary = ledger.finishedInventoryScans(in: .topLoaders)
+        let key = ShowInventorySelectionKey(lotID: lot, location: .topLoaders)
+        try ledger.deleteInventory([key: 1], expectedAvailable: [key: 3], operationID: UUID())
+        let reopened = store(disk)
+        XCTAssertEqual(ShowInventorySyncRevision(store: reopened).mutations, global.mutations + 1)
+        XCTAssertEqual(ShowInventorySyncRevision(store: reopened, websiteLocation: .topLoaders).mutations, top.mutations + 1)
+        XCTAssertEqual(ShowInventorySyncRevision(store: reopened, websiteLocation: shelf), separate)
+        XCTAssertGreaterThan(reopened.labelStockVersion(for: lot, location: .topLoaders).index, proof)
+        XCTAssertEqual(reopened.labelStockVersion(for: lot, location: shelf).index, separateProof)
+        XCTAssertEqual(reopened.finishedInventoryScans(in: .topLoaders), summary)
+        XCTAssertEqual(reopened.inventoryTagResults(in: .topLoaders), tagReads)
+        XCTAssertEqual(reopened.availableInventoryQuantity(forLotID: lot, source: .list(recount), location: .topLoaders), 2)
+        XCTAssertEqual(reopened.availableInventoryQuantity(forLotID: lot, source: .list(recount), location: shelf), 0)
+        XCTAssertEqual(reopened.availableInventoryQuantity(forLotID: lot, source: .list(list)), 3)
+        let approvals = TagApprovalStore(read: { _ in nil }, write: { _, _ in })
+        let plans = InventoryLabelBatch.scannedLabels(inventory: reopened.inventory(in: .topLoaders), results: tagReads,
+            approvals: approvals, queueEntries: [], restockedLots: reopened.restockedLotsAfterTagCheck(in: .topLoaders))
+        let plan = try XCTUnwrap(plans[lot])
+        XCTAssertEqual(plan.pendingCopies, 0)
+        XCTAssertEqual(plan.reviewCopies, 2)
+        XCTAssertTrue(ShowInventorySyncRevision(mutations: ShowBudgetBook.maximumCostMutations, lots: 0).isValid)
+        XCTAssertFalse(ShowInventorySyncRevision(mutations: ShowBudgetBook.maximumCostMutations + 1, lots: 0).isValid)
+    }
+
+    func testDeletionFromLegacyWebsiteSourceCannotSubstituteARestoredCopy() throws {
+        let disk = Disk(), ledger = store(disk)
+        try ledger.seedInventory([], sourceLocationID: 9)
+        let show = try ledger.create(name: "Old show", startingCents: 5_000)
+        let purchase = try ledger.recordTransaction(.init(kind: .purchase, incoming: [.init(card: card(), quantity: 3)],
+            incomingValueCents: 600), showID: show)
+        let lot = try XCTUnwrap(purchase.incoming.first?.inventoryID)
+        let sale = try ledger.recordTransaction(.init(kind: .sale, outgoing: [.init(inventoryID: lot, quantity: 1)],
+            saleReceivedCents: 300), showID: show)
+        // The old checkpoint counted the two copies that were still owned. The sold copy was absent.
+        var history = ledger.book
+        let checkpoint = ShowInventoryReconciliation(id: UUID(), sourceLocationID: 9, snapshotID: snapshot("legacy checkpoint"),
+            recordedAt: disk.now, sourceRows: [seed(quantity: 2)], createdInventoryIDs: [])
+        history.inventoryReconciliations.append(checkpoint)
+        history.costMutations.append(.init(kind: .reconciliation, operationID: checkpoint.id, recordedAt: disk.now, changes: []))
+        disk.data = try JSONEncoder().encode(history)
+        ledger.reload()
+        try ledger.undoTransaction(sale.id)
+        XCTAssertEqual(ledger.availableInventoryQuantity(forLotID: lot, source: .website(9)), 2)
+        XCTAssertEqual(ledger.availableInventoryQuantity(forLotID: lot, source: .transaction(purchase.id)), 3)
+        let key = ShowInventorySelectionKey(lotID: lot, location: .topLoaders)
+        try ledger.deleteInventory([key: 1], expectedAvailable: [key: 3], operationID: UUID())
+        let reopened = store(disk)
+        XCTAssertEqual(reopened.availableInventoryQuantity(forLotID: lot, source: .website(9)), 1)
+        XCTAssertEqual(reopened.availableInventoryQuantity(forLotID: lot, source: .transaction(purchase.id)), 2)
+        XCTAssertEqual(reopened.book.legacyLocalOverlapForNextImport()[lot], 1)
+    }
+
     func testDynamicLocationsMoveSellClearAndUndoInFourInventoriesOnOneLot() throws {
         let disk = Disk(), ledger = store(disk)
         let shelf = ShowInventoryLocation.website(31), caseStock = ShowInventoryLocation.website(32)

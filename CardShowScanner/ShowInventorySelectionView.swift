@@ -1,21 +1,180 @@
 import SwiftUI
 import UIKit
 
+struct ShowInventorySelectionKey: Hashable, Identifiable, Sendable {
+    let lotID: UUID
+    let location: ShowInventoryLocation
+    var id: Self { self }
+}
+
+enum ShowInventorySelection {
+    struct Row: Identifiable {
+        let key: ShowInventorySelectionKey
+        let item: ShowInventoryItem
+        var id: ShowInventorySelectionKey { key }
+    }
+
+    static func rows(for items: [ShowInventoryItem], locationOrder: [ShowInventoryLocation: Int]) -> [Row] {
+        items.flatMap { item in
+            item.allocatedLocations.compactMap { location -> (rank: Int, row: Row)? in
+                guard let rank = locationOrder[location], let projected = item.projected(in: location) else { return nil }
+                return (rank, Row(key: .init(lotID: item.id, location: location), item: projected))
+            }.sorted { $0.rank < $1.rank }.map(\.row)
+        }
+    }
+
+    @MainActor static func isAvailable(_ quantities: [ShowInventorySelectionKey: Int], in store: ShowBudgetStore,
+                                       source: ShowInventorySource.ID? = nil, locations: Set<ShowInventoryLocation>) -> Bool {
+        store.isLoaded && quantities.allSatisfy { key, quantity in
+            locations.contains(key.location) && quantity > 0 &&
+                store.availableInventoryQuantity(forLotID: key.lotID, source: source, location: key.location) >= quantity
+        }
+    }
+
+    @MainActor static func availableQuantities<Keys: Sequence>(for keys: Keys, in store: ShowBudgetStore,
+                                                              source: ShowInventorySource.ID? = nil) -> [ShowInventorySelectionKey: Int]
+        where Keys.Element == ShowInventorySelectionKey {
+        // An empty or unloaded location is recorded as zero, never as an absent selection key.
+        keys.reduce(into: [:]) { counts, key in
+            counts[key] = store.isLoaded
+                ? store.availableInventoryQuantity(forLotID: key.lotID, source: source, location: key.location) : 0
+        }
+    }
+}
+
+/// Reuses the inventory's variant grouping while selecting exact copies from each location.
+@MainActor struct ShowInventorySelectionRows: View {
+    let store: ShowBudgetStore
+    let items: [ShowInventoryItem]
+    let locations: [ShowInventoryLocation]
+    let sort: ShowInventorySort
+    let search: String
+    let showsLocations: Bool
+    let staleKeys: Set<ShowInventorySelectionKey>
+    @Binding var quantities: [ShowInventorySelectionKey: Int]
+    @State private var expanded: Set<ShowInventoryGroup.ID> = []
+
+    init(store: ShowBudgetStore, items: [ShowInventoryItem], locations: [ShowInventoryLocation],
+         sort: ShowInventorySort, search: String, showsLocations: Bool,
+         staleKeys: Set<ShowInventorySelectionKey> = [], quantities: Binding<[ShowInventorySelectionKey: Int]>) {
+        self.store = store
+        self.items = items
+        self.locations = locations
+        self.sort = sort
+        self.search = search
+        self.showsLocations = showsLocations
+        self.staleKeys = staleKeys
+        _quantities = quantities
+    }
+
+    var body: some View {
+        let groups = sort.groups(items, search: search)
+        let order = Dictionary(locations.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        if groups.isEmpty {
+            ContentUnavailableView.search(text: search)
+        } else {
+            ForEach(groups) { group in
+                let rows = ShowInventorySelection.rows(for: group.lots, locationOrder: order)
+                if rows.count == 1, let row = rows.first {
+                    selectionRow(row, skuLabel: group.skuLabel)
+                } else if !rows.isEmpty {
+                    groupHeader(group, rows: rows)
+                    if expanded.contains(group.id) {
+                        let hasDistinctLots = Set(rows.map { $0.key.lotID }).count > 1
+                        ForEach(rows) { row in selectionRow(row, showsLotDetails: hasDistinctLots) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupHeader(_ group: ShowInventoryGroup, rows: [ShowInventorySelection.Row]) -> some View {
+        let isExpanded = expanded.contains(group.id)
+        let selected = rows.reduce(0) { $0 + (quantities[$1.key] ?? 0) }
+        let available = rows.reduce(0) { $0 + $1.item.quantity }
+        let choice = Set(rows.map { $0.key.location }).count > 1 ? "Choose copies by inventory" : "Choose copies by lot"
+        let origin = selected == 0 ? choice : "\(selected.formatted()) selected"
+        return Button {
+            if isExpanded { expanded.remove(group.id) } else { expanded.insert(group.id) }
+        } label: {
+            HStack(spacing: 10) {
+                ShowWorkingInventoryRow(item: group.representative, origin: origin, lastPrinted: nil,
+                    skuLabel: group.skuLabel, displayedQuantity: available, accessibilitySuffix: "group." + group.accessibilityID)
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("showInventory.group." + group.accessibilityID)
+    }
+
+    private func selectionRow(_ row: ShowInventorySelection.Row, skuLabel: String? = nil,
+                              showsLotDetails: Bool = false) -> some View {
+        let key = row.key
+        let item = row.item
+        let selected = quantities[key] ?? 0
+        let suffix = key.lotID.uuidString + (showsLocations ? "." + key.location.rawValue : "")
+        let source = showsLotDetails ? store.inventorySource(forLotID: key.lotID)?.name ?? item.originTitle : nil
+        let components = [showsLocations ? key.location.title : nil, source].compactMap { $0 }
+        let origin = components.isEmpty ? nil : components.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if selected > 0 { quantities.removeValue(forKey: key) }
+                else { quantities[key] = 1 }
+                record(.selectCard)
+            } label: {
+                HStack(spacing: 12) {
+                    ShowWorkingInventoryRow(item: item, origin: origin, lastPrinted: nil, skuLabel: skuLabel,
+                        accessibilitySuffix: suffix, showsLotDetails: showsLotDetails)
+                    Image(systemName: selected > 0 ? "checkmark.circle.fill" : "circle")
+                        .font(.title2).foregroundStyle(.indigo).accessibilityHidden(true)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil; $0.disablesAnimations = true }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityIdentifier("showInventory.item." + suffix)
+                .accessibilityAddTraits(selected > 0 ? .isSelected : [])
+            if selected > item.quantity || staleKeys.contains(key) {
+                Text("Stock changed. Reselect this row.").font(.caption).foregroundStyle(.orange)
+                    .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
+            } else if selected > 0 {
+                Stepper("Quantity: \(selected)", value: Binding(get: { quantities[key] ?? 1 }, set: {
+                    guard (1...item.quantity).contains($0) else { return }
+                    quantities[key] = $0
+                    record(.changeQuantity)
+                }), in: 1...item.quantity)
+                .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
+            }
+        }
+    }
+
+    private func record(_ action: DiagnosticActivityAction) {
+        DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: action,
+            state: .init(selectedCount: quantities.values.reduce(0, +)))
+    }
+}
+
 /// Selection has its own searchable list; checkout renders only the cart.
 @MainActor struct ShowInventorySelectionView: View {
     let store: ShowBudgetStore
     let location: ShowInventoryLocation
+    let sourceID: ShowInventorySource.ID?
     @Binding var quantities: [UUID: Int]
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
 
-    init(store: ShowBudgetStore, location: ShowInventoryLocation = .legacyDefault, quantities: Binding<[UUID: Int]>) {
+    init(store: ShowBudgetStore, location: ShowInventoryLocation = .legacyDefault, quantities: Binding<[UUID: Int]>,
+         sourceID: ShowInventorySource.ID? = nil) {
         self.store = store
         self.location = location
+        self.sourceID = sourceID
         _quantities = quantities
     }
 
-    private var available: [ShowInventoryItem] { store.inventory(in: location) }
+    private var available: [ShowInventoryItem] {
+        if let sourceID { return store.availableInventory(forSource: sourceID, location: location) }
+        return store.inventory(in: location)
+    }
     private var activityState: DiagnosticActivityState {
         .init(selectedCount: quantities.values.reduce(0, +), cardCount: available.reduce(0) { $0 + $1.quantity })
     }
@@ -122,5 +281,38 @@ import UIKit
 
     private func endEditing() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+/// Edits a picked cart across enabled physical inventories without leaving the transaction.
+@MainActor struct ShowPickedInventorySelectionView: View {
+    let store: ShowBudgetStore
+    let sourceID: ShowInventorySource.ID?
+    @Binding var quantities: [ShowInventorySelectionKey: Int]
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+        let locations = ShowWebsiteLocations.shared.availableLocations
+        let stock = store.availableInventory(forSource: sourceID, in: locations)
+        List {
+            ShowInventorySelectionRows(store: store, items: stock, locations: locations, sort: .nameAscending,
+                search: search, showsLocations: true, quantities: $quantities)
+        }
+        .navigationTitle("Select Inventory Cards").navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, set, number, or condition")
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top) {
+            HStack {
+                Text("\(quantities.values.reduce(0, +)) selected").font(.headline)
+                Spacer()
+                if !quantities.isEmpty { Button("Clear") { quantities.removeAll() } }
+            }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
+        }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }.fontWeight(.semibold).accessibilityIdentifier("showInventorySelection.done")
+            }
+        }
     }
 }

@@ -550,10 +550,13 @@ enum ShowInventorySourceEntry {
         if active && !handledScannerShortcut {
             handledScannerShortcut = true
             switch entry {
-            case .scanner: openScan(mode: .add, continuing: hasPendingScan ? nil : savedSources.first)
+            case .scanner:
+                if let pendingList { openScan(mode: .add, expectedDraftID: pendingList.draftID) }
+                else if actionError == nil { actionError = ShowInventoryRescanFailure.draftUnavailable.localizedDescription }
             case .newScan: openScan(mode: .add)
             case .pendingList:
                 if let pendingList { showPendingList(pendingList) }
+                else if actionError == nil { actionError = ShowInventoryRescanFailure.draftUnavailable.localizedDescription }
             case .sources, .website, .scanLists: break
             }
         }

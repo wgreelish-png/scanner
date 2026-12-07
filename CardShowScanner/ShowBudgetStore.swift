@@ -833,6 +833,40 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         try commit(next)
     }
 
+    /// Removes exactly the copies reviewed at confirmation, without creating a sale or clearing their source.
+    func deleteInventory(_ quantities: [ShowInventorySelectionKey: Int], expectedAvailable: [ShowInventorySelectionKey: Int],
+                         operationID: UUID) throws {
+        try requireWritable()
+        guard !quantities.isEmpty, quantities.keys == expectedAvailable.keys else { throw ShowTransactionFailure.insufficientStock }
+        let selections = try quantities.map { key, count -> ShowCostLedgerMutation.Deletion in
+            guard let available = expectedAvailable[key], count > 0, count <= available else {
+                throw ShowTransactionFailure.insufficientStock
+            }
+            return .init(lotID: key.lotID, location: key.location, quantity: count, expectedAvailable: available)
+        }.sorted {
+            if $0.lotID == $1.lotID { return $0.location.rawValue < $1.location.rawValue }
+            return $0.lotID.uuidString < $1.lotID.uuidString
+        }
+        if let prior = book.costMutations.first(where: { $0.operationID == operationID }) {
+            guard prior.kind == .deletion, prior.deletions == selections else { throw ShowBudgetStoreFailure.conflictingEntry }
+            return
+        }
+        let byLot = Dictionary(grouping: selections, by: \.lotID)
+        var next = book
+        var changes: [ShowCostStockChange] = []
+        for index in next.inventory.indices {
+            guard let selected = byLot[next.inventory[index].id] else { continue }
+            let before = ShowCostStockState(next.inventory[index])
+            let after = try before.deleting(selected)
+            next.inventory[index].restore(after)
+            changes.append(.init(before: before, after: after))
+        }
+        guard changes.count == byLot.count else { throw ShowTransactionFailure.insufficientStock }
+        next.costMutations.append(.init(kind: .deletion, operationID: operationID, recordedAt: now(),
+            changes: changes, deletions: selections))
+        try commit(next)
+    }
+
     func setInventoryCost(itemID: UUID, totalCostCents: Int64?) throws {
         try requireWritable()
         guard totalCostCents.map(ShowBudgetMoney.isValid) ?? true,
@@ -934,16 +968,18 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             throw ShowBudgetFailure.capacityExceeded
         }
         var next = book
-        var outgoing: [ShowTransactionCardLine] = []
-        for (selection, cost) in zip(draft.outgoing, accounting.outgoing) {
-            guard let index = next.inventory.firstIndex(where: { $0.id == selection.inventoryID }),
-                  next.inventory[index].quantity(in: draft.location) >= selection.quantity else { throw ShowTransactionFailure.insufficientStock }
-            let item = next.inventory[index]
-            next.inventory[index].changeQuantity(by: -selection.quantity, in: draft.location)
-            if let remaining = item.remainingCostCents, let consumed = cost.totalCostCents {
-                next.inventory[index].remainingCostCents = remaining - consumed
-            } else { next.inventory[index].remainingCostCents = nil }
-            outgoing.append(ShowTransactionCardLine(inventoryID: item.id, card: item.card, quantity: selection.quantity))
+        let stock = Dictionary(uniqueKeysWithValues: book.inventory.map { ($0.id, $0) })
+        let outgoingChanges = try ShowTransactionMath.outgoingStockChanges(draft, accounting: accounting,
+            inventory: stock.mapValues(ShowCostStockState.init))
+        let outgoingAfter = Dictionary(uniqueKeysWithValues: outgoingChanges.map { ($0.after.id, $0.after) })
+        for index in next.inventory.indices {
+            if let state = outgoingAfter[next.inventory[index].id] { next.inventory[index].restore(state) }
+        }
+        let usesLocatedOutgoing = draft.usesLocatedOutgoing
+        let outgoing = try draft.outgoing.map { selection -> ShowTransactionCardLine in
+            guard let item = stock[selection.inventoryID] else { throw ShowTransactionFailure.insufficientStock }
+            return ShowTransactionCardLine(inventoryID: item.id, card: item.card, quantity: selection.quantity,
+                inventoryLocation: usesLocatedOutgoing ? selection.resolvedLocation(fallback: draft.location) : nil)
         }
         let timestamp = now()
         var incoming: [ShowTransactionCardLine] = []
@@ -969,7 +1005,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             recordedAt: timestamp, listID: draft.incomingListID, listName: draft.incomingListName,
             note: draft.note, transactionID: receipt.id))
         var mutation = try ShowCostLedgerMutation.capturing(kind: .record, operationID: receipt.id, recordedAt: timestamp,
-            itemIDs: outgoing.map(\.inventoryID) + incoming.map(\.inventoryID), before: book.inventory, after: next.inventory)
+            itemIDs: outgoingChanges.map(\.after.id) + incoming.map(\.inventoryID), before: book.inventory, after: next.inventory)
         mutation.location = draft.location
         next.costMutations.append(mutation)
         try commit(next)
@@ -1013,27 +1049,17 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             next.inventory[stock].changeQuantity(by: -line.quantity, in: destination)
             next.inventory[stock].remainingCostCents = next.inventory[stock].remainingCostCents == nil ? nil : 0
         }
-        for (lineIndex, line) in receipt.outgoing.enumerated() {
-            guard let stock = next.inventory.firstIndex(where: { $0.id == line.inventoryID }) else { throw ShowBudgetFailure.invalidBook }
-            let restored = next.inventory[stock].quantity.addingReportingOverflow(line.quantity)
-            guard !restored.overflow, restored.partialValue <= ShowBudgetBook.maximumQuantity else { throw ShowBudgetFailure.arithmeticOverflow }
-            next.inventory[stock].changeQuantity(by: line.quantity, in: receipt.draft.location)
-            if let consumed = receipt.accounting?.outgoing[lineIndex].totalCostCents,
-               let remaining = next.inventory[stock].remainingCostCents {
-                let cost = remaining.addingReportingOverflow(consumed)
-                guard !cost.overflow, ShowBudgetMoney.isValid(cost.partialValue) else { throw ShowBudgetFailure.arithmeticOverflow }
-                next.inventory[stock].remainingCostCents = cost.partialValue
-            } else {
-                // Historical/unknown consumed copies cannot become known merely
-                // because the remaining copies were subsequently costed.
-                next.inventory[stock].remainingCostCents = nil
-            }
+        let outgoingChanges = try ShowTransactionMath.outgoingStockChanges(receipt.draft, accounting: receipt.accounting,
+            inventory: Dictionary(uniqueKeysWithValues: next.inventory.map { ($0.id, ShowCostStockState($0)) }), restoring: true)
+        let outgoingAfter = Dictionary(uniqueKeysWithValues: outgoingChanges.map { ($0.after.id, $0.after) })
+        for index in next.inventory.indices {
+            if let state = outgoingAfter[next.inventory[index].id] { next.inventory[index].restore(state) }
         }
         let reversedAt = max(now(), receipt.recordedAt)
         next.transactions[index].reversedAt = reversedAt
         next.shows[show].entries[entry].voidedAt = reversedAt
         var mutation = try ShowCostLedgerMutation.capturing(kind: .undo, operationID: receipt.id, recordedAt: reversedAt,
-            itemIDs: receipt.incoming.map(\.inventoryID) + receipt.outgoing.map(\.inventoryID),
+            itemIDs: receipt.incoming.map(\.inventoryID) + outgoingChanges.map(\.after.id),
             before: book.inventory, after: next.inventory)
         mutation.location = receipt.draft.location
         next.costMutations.append(mutation)
@@ -1069,11 +1095,13 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
                 next.firstSKURecountPosition = next.costMutations.firstIndex { $0.scanSource?.matchingPolicy == .skuAware }
                 next.version = 8
             } else if next.version == 6 && next.usesPhysicalLocations { next.version = 7 }
-            if next.version < 10 && next.usesDynamicInventories {
+            let needsLocatedOperations = next.version < 11 && next.usesLocatedOperations
+            if next.version < 10 && (needsLocatedOperations || next.usesDynamicInventories) {
                 next.firstSKURecountPosition = next.firstSKURecountPosition ?? book.costMutations.count
                 next.firstScopedWebsiteReconciliation = next.firstScopedWebsiteReconciliation ?? next.inventoryReconciliations.count
                 next.version = 10
             }
+            if needsLocatedOperations { next.version = 11 }
             try next.validate()
             let data = try JSONEncoder().encode(next)
             guard data.count <= Self.maximumBytes else { throw ShowBudgetStoreFailure.fileTooLarge }

@@ -104,6 +104,126 @@ struct InventoryScannedLabelPlan: Equatable {
     let comparisonAvailable: Bool
 }
 
+enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
+    case empty, tooManyCopies, changed
+
+    var errorDescription: String? {
+        switch self {
+        case .empty: return "Choose at least one inventory copy to print."
+        case .tooManyCopies: return "Select up to 100 copies of a lot per inventory and 250 labels per batch."
+        case .changed: return "The selected inventory or available copies changed. Return to Show Inventory and review the selection."
+        }
+    }
+}
+
+/// A shared price draft represents a lot. The physical copies in the queue
+/// always retain the independently validated location and source allocation.
+@MainActor struct SelectedInventoryLabelBatch {
+    struct Allocation {
+        let key: ShowInventorySelectionKey
+        let copies: Int
+        let item: ShowInventoryItem
+        let rescanID: UUID?
+        let stockVersion: Int
+    }
+
+    let allocations: [UUID: [Allocation]]
+    let inventory: [ShowInventoryItem]
+    let sourceID: ShowInventorySource.ID?
+    let locations: [ShowInventoryLocation]
+
+    func copies(for id: UUID) -> Int { allocations[id]?.reduce(0) { $0 + $1.copies } ?? 0 }
+
+    init(quantities: [ShowInventorySelectionKey: Int], stock: ShowBudgetStore,
+         sourceID: ShowInventorySource.ID?, includedLocations: Set<ShowInventoryLocation>,
+         expectedStockVersions: [ShowInventorySelectionKey: Int]? = nil) throws {
+        guard !quantities.isEmpty else { throw SelectedInventoryLabelFailure.empty }
+        guard quantities.count <= LabelPrintQueue.maximumLabels,
+              quantities.values.allSatisfy({ (1...InventoryLabelDraft.maximumCopies).contains($0) }),
+              quantities.values.reduce(0, +) <= LabelPrintQueue.maximumLabels else {
+            throw SelectedInventoryLabelFailure.tooManyCopies
+        }
+        guard stock.isLoaded, !stock.isSaving else { throw SelectedInventoryLabelFailure.changed }
+        var byLot: [UUID: [Allocation]] = [:]
+        let byLocation = Dictionary(grouping: quantities.keys, by: \.location)
+        let orderedLocations = byLocation.keys.inDisplayOrder
+        for location in orderedLocations {
+            guard includedLocations.contains(location) else { throw SelectedInventoryLabelFailure.changed }
+            let items = Dictionary(uniqueKeysWithValues: stock.availableInventory(forSource: sourceID, location: location).map { ($0.id, $0) })
+            let rescanID = stock.lastInventoryRescanID(in: location)
+            for key in byLocation[location, default: []] {
+                let version = stock.labelStockVersion(for: key.lotID, location: location).index
+                guard let copies = quantities[key], let item = items[key.lotID], copies <= item.quantity,
+                      expectedStockVersions.map({ $0[key] == version }) ?? true else {
+                    throw SelectedInventoryLabelFailure.changed
+                }
+                byLot[key.lotID, default: []].append(Allocation(key: key, copies: copies, item: item,
+                    rescanID: rescanID, stockVersion: version))
+            }
+        }
+        allocations = byLot
+        locations = orderedLocations
+        inventory = try byLot.values.compactMap { parts -> ShowInventoryItem? in
+            guard var item = parts.first?.item else { return nil }
+            item.setAllocation(Dictionary(uniqueKeysWithValues: parts.map { ($0.key.location, $0.copies) }))
+            if item.remainingCostCents != nil {
+                item.remainingCostCents = try parts.reduce(Int64(0)) { sum, part in
+                    guard let cost = try ShowCostBasisMath.consumedCost(totalCostCents: part.item.remainingCostCents,
+                                                                      quantity: part.item.quantity, consumedQuantity: part.copies) else {
+                        throw SelectedInventoryLabelFailure.changed
+                    }
+                    return sum + cost
+                }
+            }
+            return item
+        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        self.sourceID = sourceID
+    }
+
+    func validateCurrent(stock: ShowBudgetStore, includedLocations: Set<ShowInventoryLocation>) throws {
+        guard stock.isLoaded, !stock.isSaving else { throw SelectedInventoryLabelFailure.changed }
+        let identities = Dictionary(uniqueKeysWithValues: stock.inventory.map { ($0.id, $0.recountCard.identity) })
+        for part in allocations.values.joined() {
+            let id = part.key.lotID, location = part.key.location
+            guard includedLocations.contains(location), identities[id] == part.item.recountCard.identity,
+                  stock.availableInventoryQuantity(forLotID: id, source: sourceID, location: location) == part.item.quantity,
+                  stock.lastInventoryRescanID(in: location) == part.rescanID,
+                  stock.labelStockVersion(for: id, location: location).index == part.stockVersion else {
+                throw SelectedInventoryLabelFailure.changed
+            }
+        }
+    }
+
+    func ordinaryPrintBases(stock: ShowBudgetStore, approvals: TagApprovalStore,
+                            queueEntries: [LabelQueueEntry]) -> [ShowInventorySelectionKey: OrdinaryLabelPrintBasis] {
+        let byLocation = Dictionary(grouping: allocations.values.joined(), by: { $0.key.location })
+        var result: [ShowInventorySelectionKey: OrdinaryLabelPrintBasis] = [:]
+        for (location, parts) in byLocation {
+            let scoped = Dictionary(uniqueKeysWithValues: parts.map { ($0.key.lotID, $0.item.quantity) })
+            let bases = approvals.ordinaryPrintBases(in: stock, scopeID: sourceID, scopedQuantities: scoped,
+                                                    mode: .custom, queueEntries: queueEntries, location: location)
+            for part in parts { result[part.key] = bases[part.key.lotID] }
+        }
+        return result
+    }
+
+    func queueEntries(for draft: InventoryLabelDraft, raster: LabelRaster, pricingRevisionID: UUID?,
+                      bases: [ShowInventorySelectionKey: OrdinaryLabelPrintBasis]) throws -> [LabelQueueEntry] {
+        guard let parts = allocations[draft.id], !parts.isEmpty else { throw SelectedInventoryLabelFailure.changed }
+        return try parts.flatMap { part in
+            guard let basis = bases[part.key] else { throw SelectedInventoryLabelFailure.changed }
+            var scopedDraft = draft
+            scopedDraft.copies = part.copies
+            return try (1...part.copies).map { copy in
+                try LabelQueueEntry(draft: scopedDraft, raster: raster, copyNumber: copy, pricingRevisionID: pricingRevisionID,
+                    inventoryRescanID: part.rescanID, ordinaryPrint: basis, inventorySourceID: sourceID,
+                    inventorySourceQuantity: sourceID == nil ? nil : part.item.quantity,
+                    inventoryLocation: part.key.location, inventoryStockVersion: part.stockVersion)
+            }
+        }
+    }
+}
+
 /// Batch selection and draft preparation without changing inventory or stored
 /// prices. Physical printing remains an explicit queue action.
 @MainActor enum InventoryLabelBatch {
