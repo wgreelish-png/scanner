@@ -8,7 +8,13 @@ enum SavedListLabelSource: Equatable {
     @MainActor static func forList(_ list: CardList, store: ShowBudgetStore) -> Self? {
         guard store.isLoaded, LeftoverStockStore.shared.active?.countListIDs.contains(list.id) != true else { return nil }
         if list.isCardShowInventory {
-            return list.cardShowInventory.map { .inventory(.website($0.locationID)) }
+            guard let link = list.cardShowInventory else { return nil }
+            if let location = link.websiteLocation {
+                guard store.inventorySourceLocationID(in: location) == link.locationID else { return nil }
+                return .inventory(.namedWebsite(location, link.locationID))
+            }
+            guard store.inventorySourceLocationID == link.locationID else { return nil }
+            return .inventory(.website(link.locationID))
         }
         if store.inventorySource(id: .list(list.id)) != nil {
             return .inventory(.list(list.id))

@@ -37,6 +37,7 @@ import XCTest
         XCTAssertTrue(UITestInteraction.reveal(sourceTags, in: app, towardTopWhenMissing: true))
         tap(sourceTags, app: app)
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
+        assertContains("Top Loaders", element: app.staticTexts["priceTags.inventoryLocation"])
         let selectedList = XCTNSPredicateExpectation(predicate: NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", "Label List A", "Label List A"),
             object: app.buttons["priceTags.source"])

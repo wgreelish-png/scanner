@@ -29,14 +29,21 @@ import SwiftData
     var tradeOverrideText: String? = nil
     var maximumOverrideText: String? = nil
     var sourceInventoryID: Int? = nil
+    /// Nil preserves the distinction between a legacy row and an explicit Top Loaders stamp.
+    var inventoryLocationRaw: String? = nil
+    var inventoryLocation: ShowInventoryLocation? {
+        get { inventoryLocationRaw.flatMap(ShowInventoryLocation.init(rawValue:)) }
+        set { inventoryLocationRaw = newValue?.rawValue }
+    }
     var offerLine: OfferLine {
         OfferLine(price: snapshot.marketPrice, quantity: quantity,
             cashOverride: cashOverrideText.flatMap { Decimal(string: $0) },
             tradeOverride: tradeOverrideText.flatMap { Decimal(string: $0) },
             maximumOverride: maximumOverrideText.flatMap { Decimal(string: $0) })
     }
-    init(card: CardCandidate, quantity: Int = 1) throws {
+    init(card: CardCandidate, quantity: Int = 1, inventoryLocation: ShowInventoryLocation? = nil) throws {
         id = UUID(); data = try JSONEncoder().encode(card); self.quantity = quantity; addedAt = .now
+        inventoryLocationRaw = inventoryLocation?.rawValue
     }
     var snapshot: CardCandidate {
         // Data is written only by the app's versioned Codable model.
@@ -93,10 +100,11 @@ import SwiftData
 }
 
 @MainActor enum CardListService {
-    static func add(_ card: CardCandidate, to list: CardList, context: ModelContext) throws {
+    static func add(_ card: CardCandidate, to list: CardList, context: ModelContext,
+                    inventoryLocation: ShowInventoryLocation? = nil) throws {
         guard !list.isCardShowInventory else { throw CardShowInventoryFailure.readOnlyList }
         // Every confirmation is a physical card, including exact duplicates.
-        let item = try InventoryCard(card: card)
+        let item = try InventoryCard(card: card, inventoryLocation: inventoryLocation)
         if let last = list.orderedCards.last {
             item.addedAt = max(Date.now, last.addedAt.addingTimeInterval(0.001))
         }
@@ -127,6 +135,7 @@ import SwiftData
             item.addedAt = card.addedAt
             item.cashOverrideText = card.cashOverrideText; item.tradeOverrideText = card.tradeOverrideText
             item.maximumOverrideText = card.maximumOverrideText
+            item.inventoryLocationRaw = card.inventoryLocationRaw
             context.insert(item); copy.cards.append(item)
         }
         try context.save()

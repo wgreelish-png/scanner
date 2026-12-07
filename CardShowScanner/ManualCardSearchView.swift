@@ -14,6 +14,7 @@ struct ManualCardSearchView: View {
     private let pricing: any MarketPricing
     private let usesIsolatedDraft: Bool
     private let initialCondition: String
+    private let inventoryLocation: ShowInventoryLocation?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: ManualCardSearchModel
@@ -27,12 +28,14 @@ struct ManualCardSearchView: View {
          focusSearchOnAppear: Bool = false,
          catalog: any CardCatalogSearching = CachedCardCatalog.shared,
          pricing: any MarketPricing = StandardMarketPricing(),
-         usesIsolatedDraft: Bool = false, initialCondition: String = "Near Mint") {
+         usesIsolatedDraft: Bool = false, initialCondition: String = "Near Mint",
+         inventoryLocation: ShowInventoryLocation? = nil) {
         self.list = list; self.allowsGameChange = allowsGameChange; self.draft = draft
         self.focusSearchOnAppear = focusSearchOnAppear
         self.pricing = pricing
         self.usesIsolatedDraft = usesIsolatedDraft
         self.initialCondition = initialCondition
+        self.inventoryLocation = inventoryLocation
         _model = State(initialValue: ManualCardSearchModel(game: TCGGameRegistry.scannerKey(for: game) != nil ? game : "Pokémon", catalog: catalog))
     }
     private var activityState: DiagnosticActivityState {
@@ -119,7 +122,7 @@ struct ManualCardSearchView: View {
                 }
                 .navigationDestination(item: $selection) { selected in
                     ManualCardConfirmationView(card: selected.card, list: list, draft: draft, pricing: pricing,
-                        usesIsolatedDraft: usesIsolatedDraft, initialCondition: initialCondition,
+                        usesIsolatedDraft: usesIsolatedDraft, initialCondition: initialCondition, inventoryLocation: inventoryLocation,
                         onBack: { selection = nil }) { _ in
                             didAddCard = true; focusedField = nil; closeSearch()
                         }
@@ -196,14 +199,16 @@ private struct ManualCardConfirmationView: View {
     let onAdded: (CardCandidate) -> Void
     let onBack: () -> Void
     let usesIsolatedDraft: Bool
+    let inventoryLocation: ShowInventoryLocation?
     @Environment(\.modelContext) private var context
     @State private var model: ManualCardAddModel
     @State private var hasRequestedPrice = false
     init(card: CardCandidate, list: CardList, draft: ScanBatchDraft?, pricing: any MarketPricing,
-         usesIsolatedDraft: Bool, initialCondition: String,
+         usesIsolatedDraft: Bool, initialCondition: String, inventoryLocation: ShowInventoryLocation?,
          onBack: @escaping () -> Void, onAdded: @escaping (CardCandidate) -> Void) {
         self.list = list; self.draft = draft; self.onAdded = onAdded; self.onBack = onBack
         self.usesIsolatedDraft = usesIsolatedDraft
+        self.inventoryLocation = inventoryLocation
         _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing, initialCondition: initialCondition))
     }
     private var validPrinting: Bool {
@@ -240,6 +245,10 @@ private struct ManualCardConfirmationView: View {
                 }.disabled(model.isSaving || model.isSaved)
                 if let error = model.error { Section { Text(error).foregroundStyle(.red) } }
                 Section {
+                    if let inventoryLocation {
+                        LabeledContent("Inventory destination", value: inventoryLocation.title)
+                            .accessibilityIdentifier("catalog.inventoryLocation")
+                    }
                     Button("Add to List", systemImage: "plus.circle.fill") { add() }
                         .disabled(!hasRequestedPrice || model.isSaving || model.isSaved || model.pricing.priceLoading || !validPrinting)
                         .accessibilityIdentifier("catalog.confirmAdd")
@@ -280,7 +289,7 @@ private struct ManualCardConfirmationView: View {
     private func add(finishingOtherSession: Bool = false) {
         DiagnosticLog.shared.activity(.action, screen: .manualConfirmation, action: .addCard, state: activityState)
         if model.add(to: list, context: context, finishingOtherSession: finishingOtherSession, draft: draft,
-                     usesIsolatedDraft: usesIsolatedDraft) {
+                     usesIsolatedDraft: usesIsolatedDraft, inventoryLocation: inventoryLocation) {
             DiagnosticLog.shared.activity(.outcome, screen: .manualConfirmation, action: .addSucceeded, state: activityState)
             onAdded(model.pricing.card)
         } else if model.error != nil {

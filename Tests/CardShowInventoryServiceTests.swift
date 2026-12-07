@@ -32,6 +32,50 @@ import SwiftData
         return result
     }
 
+    func testNamedMirrorsReopenIndependentlyAlongsideRenamedLegacyLocation() throws {
+        let directory = try folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("named.store")
+        func named(_ scope: ShowInventoryLocation, id: Int, copies: Int) -> CardShowInventorySnapshot {
+            .init(location: .init(id: id, name: scope.websiteName), rows: [row(1, quantity: copies)], fetchedAt: second)
+        }
+        let oldData: Data, binderData: Data, updatedTopID: UUID, topRowID: UUID
+        do {
+            let container = try AppPersistence.open(url: url), context = container.mainContext
+            let legacy = try CardShowInventoryService.apply(snapshot([row(1, quantity: 12)], location: 8), context: context,
+                                                           workingDestination: .binder)
+            oldData = try XCTUnwrap(legacy.inventorySourceData)
+            let top = try CardShowInventoryService.apply(named(.topLoaders, id: 8, copies: 2), context: context,
+                                                        websiteLocation: .topLoaders)
+            let binder = try CardShowInventoryService.apply(named(.binder, id: 9, copies: 3), context: context, websiteLocation: .binder)
+            let binderToken = try XCTUnwrap(binder.cardShowInventory?.inventorySnapshotID)
+            try CardShowInventoryService.acknowledgeWorkingSync(list: binder, expectedSnapshotID: binderToken, context: context)
+            binderData = try XCTUnwrap(binder.inventorySourceData)
+            XCTAssertEqual(Set([legacy.id, top.id, binder.id]).count, 3)
+            updatedTopID = top.id
+            topRowID = try XCTUnwrap(top.cards.first).id
+            _ = try CardShowInventoryService.apply(named(.topLoaders, id: 8, copies: 4), context: context, websiteLocation: .topLoaders)
+            XCTAssertThrowsError(try CardShowInventoryService.apply(named(.topLoaders, id: 8, copies: 99), context: context,
+                                                                     websiteLocation: .binder))
+            XCTAssertThrowsError(try CardShowInventoryService.apply(named(.binder, id: 8, copies: 99), context: context, websiteLocation: .binder))
+            XCTAssertThrowsError(try CardShowInventoryService.acknowledgeWorkingSync(list: top, expectedSnapshotID: binderToken, context: context))
+        }
+        let container = try AppPersistence.open(url: url), context = container.mainContext
+        let legacy = try XCTUnwrap(CardShowInventoryService.importedList(context: context))
+        let top = try XCTUnwrap(CardShowInventoryService.importedList(context: context, websiteLocation: .topLoaders))
+        let binder = try XCTUnwrap(CardShowInventoryService.importedList(context: context, websiteLocation: .binder))
+        XCTAssertEqual(legacy.inventorySourceData, oldData)
+        XCTAssertEqual(legacy.quantity, 12)
+        XCTAssertEqual(binder.inventorySourceData, binderData)
+        XCTAssertEqual(binder.quantity, 3)
+        XCTAssertEqual(top.quantity, 4)
+        XCTAssertEqual(top.id, updatedTopID)
+        XCTAssertEqual(top.cards.first?.id, topRowID)
+        XCTAssertEqual(top.cardShowInventory?.websiteLocation, .topLoaders)
+        XCTAssertEqual(top.cardShowInventory?.pendingWorkingSync, true)
+        XCTAssertEqual(binder.cardShowInventory?.pendingWorkingSync, false)
+    }
+
     func testInitialImportPreserves92Rows99CopiesAndFirstSeenOrder() async throws {
         let container = try store(), context = container.mainContext
         let rows = (0..<92).map { index in row(index + 1, quantity: index < 86 ? 1 : (index < 91 ? 2 : 3), product: index + 42) }

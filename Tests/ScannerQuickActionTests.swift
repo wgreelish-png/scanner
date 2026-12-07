@@ -44,6 +44,104 @@ import SwiftData
         return try XCTUnwrap(list.orderedCards.last)
     }
 
+    func testUpcomingScanDestinationAndQuickActionsKeepEachRowsAssignment() async throws {
+        let suite = "ScanInventoryLocation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try store(), context = container.mainContext
+        let draft = try SessionService.prepareDraft(game: "Pokémon", rememberGame: false, defaults: defaults)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(),
+            pricing: QuickActionPricing(quote: .init(marketPrice: 5, skuID: "501")), quickActionCooldown: .zero,
+            inventoryLocationDefaults: defaults)
+        model.start(game: "Pokémon", list: draft.list, context: context, session: draft.session, draft: draft)
+        defer { model.stop() }
+        XCTAssertEqual(model.scanInventoryLocation, .topLoaders)
+
+        let first = card(101)
+        model.setScanInventoryLocation(.binder)
+        model.receive(.init(id: UUID(), candidates: [first], accepted: true, same: false))
+        try await waitForIdle(model)
+        model.selectAndAdd(first, list: draft.list, context: context)
+        try await waitForIdle(model)
+        XCTAssertTrue(draft.isCommitted)
+        let original = try XCTUnwrap(draft.list.orderedCards.first)
+        XCTAssertEqual(original.inventoryLocation, .binder)
+        model.setScanInventoryLocation(.topLoaders)
+        model.addAnotherCopy(list: draft.list, context: context)
+        XCTAssertEqual(draft.list.orderedCards.map(\.inventoryLocation), [.binder, .topLoaders])
+
+        model.undoLastAdd(list: draft.list, context: context)
+        model.undoLastAdd(list: draft.list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(draft.list.quantity, 0)
+        model.setScanInventoryLocation(.topLoaders)
+        XCTAssertEqual(model.scanInventoryLocation, .binder, "Restoring a review restores the card's original destination")
+        XCTAssertEqual(defaults.string(forKey: ScannerViewModel.scanInventoryLocationDefaultsKey), ShowInventoryLocation.topLoaders.rawValue)
+        model.selectAndAdd(first, list: draft.list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.scanInventoryLocation, .topLoaders)
+        try await confirm(card(102), model: model, list: draft.list, context: context)
+        XCTAssertEqual(draft.list.orderedCards.map(\.inventoryLocation), [.binder, .topLoaders])
+
+        model.stop()
+        model.start(game: "Pokémon", list: draft.list, context: context, session: draft.session, draft: draft, inventoryLocation: .binder)
+        model.setScanInventoryLocation(.topLoaders)
+        XCTAssertEqual(model.scanInventoryLocation, .binder)
+        try await confirm(card(103), model: model, list: draft.list, context: context)
+        XCTAssertEqual(draft.list.orderedCards.map(\.inventoryLocation), [.binder, .topLoaders, .binder])
+        XCTAssertEqual(defaults.string(forKey: ScannerViewModel.scanInventoryLocationDefaultsKey), ShowInventoryLocation.topLoaders.rawValue)
+    }
+
+    func testV4MigrationLeavesLegacyRowsUnassignedAndPreservesMixedDestinationsAcrossReopenAndCopy() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("mixed-destinations.store")
+        let listID: UUID, legacyRowID: UUID
+        do {
+            let schema = Schema(versionedSchema: ScannerSchemaV4.self)
+            let config = ModelConfiguration("default", schema: schema, url: url, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [config]), context = container.mainContext
+            let list = ScannerSchemaV4.CardList(name: "Mixed show list")
+            let legacyRow = ScannerSchemaV4.InventoryCard(data: try JSONEncoder().encode(card(100)), quantity: 2)
+            listID = list.id; legacyRowID = legacyRow.id
+            context.insert(list); context.insert(legacyRow); list.cards.append(legacyRow)
+            try context.save()
+        }
+        let rowIDs: [UUID]
+        do {
+            let container = try AppPersistence.open(url: url), context = container.mainContext
+            let list = try XCTUnwrap(context.fetch(FetchDescriptor<CardList>()).first)
+            let old = try XCTUnwrap(list.orderedCards.first)
+            XCTAssertEqual(list.id, listID)
+            XCTAssertEqual(old.id, legacyRowID)
+            XCTAssertNil(old.inventoryLocationRaw)
+            XCTAssertNil(old.inventoryLocation)
+            let session = try SessionService.continueList(list, game: "Pokémon", context: context)
+            try SessionService.add(card(101), session: session, list: list, context: context, inventoryLocation: .binder)
+            try SessionService.add(card(102), session: session, list: list, context: context, inventoryLocation: .topLoaders)
+            let binder = try XCTUnwrap(list.orderedCards.first { $0.inventoryLocation == .binder })
+            try SessionService.setRowQuantity(binder, in: list, to: 3, expectedQuantity: 1, context: context)
+            var repriced = binder.snapshot
+            repriced.marketPrice = 4
+            try CardListService.edit(binder, card: repriced, quantity: 3, cashOverride: nil,
+                tradeOverride: nil, maximumOverride: nil, context: context)
+            rowIDs = list.orderedCards.map(\.id)
+            try CardListService.duplicate(list, context: context)
+        }
+        let reopened = try AppPersistence.open(url: url), context = reopened.mainContext
+        let lists = try context.fetch(FetchDescriptor<CardList>())
+        let original = try XCTUnwrap(lists.first { $0.id == listID })
+        let duplicate = try XCTUnwrap(lists.first { $0.id != listID })
+        XCTAssertEqual(original.orderedCards.map(\.id), rowIDs)
+        XCTAssertEqual(original.orderedCards.map(\.inventoryLocation), [nil, .binder, .topLoaders])
+        XCTAssertEqual(original.orderedCards.map(\.quantity), [2, 3, 1])
+        XCTAssertEqual(original.orderedCards.map { $0.snapshot.marketPrice }, [nil, 4, nil])
+        XCTAssertEqual(duplicate.orderedCards.map(\.inventoryLocation), [nil, .binder, .topLoaders])
+        XCTAssertEqual(duplicate.orderedCards.map(\.quantity), [2, 3, 1])
+        XCTAssertTrue(Set(original.orderedCards.map(\.id)).isDisjoint(with: duplicate.orderedCards.map(\.id)))
+    }
+
     func testScanConditionAppliesToNewReviewsAndPersistsWithoutSavingOrOverridingAPerCardChoice() async throws {
         let suite = "ScannerConditions-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -386,13 +484,13 @@ import SwiftData
         var saves = 0, refuseCopy = true
         let model = ScannerViewModel(provider: QuickActionScannerProvider(),
                                      pricing: QuickActionPricing(quote: MarketQuote(marketPrice: 3, skuID: "3")),
-                                     quickActionCooldown: .zero, saveCard: { card, session, list, context, ref in
+                                     quickActionCooldown: .zero, saveCard: { card, session, list, context, ref, location in
             saves += 1
             if saves > 1 && refuseCopy {
-                try CardListService.add(card, to: list, context: context); session.record(card)
+                try CardListService.add(card, to: list, context: context, inventoryLocation: location); session.record(card)
                 throw InjectedActionFailure.writeRefused
             }
-            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref)
+            try SessionService.add(card, session: session, list: list, context: context, recognitionRef: ref, inventoryLocation: location)
         })
         model.start(game: "Pokémon", list: list, context: context, session: session)
         defer { model.stop() }

@@ -97,6 +97,50 @@ import XCTest
         XCTAssertEqual(source, original)
     }
 
+    func testSplitLotKeepsIndependentPriceTagEvidenceAndCopiesAcrossBasketRescans() throws {
+        var saved: Data?
+        let ledger = ShowBudgetStore(read: { _ in saved }, write: { data, _ in saved = data })
+        let approvals = store(), original = item(1, market: 5, quantity: 3).card, listID = UUID()
+        try ledger.addOwnedInventory(listID: listID, listName: "Mixed storage",
+            rows: [.init(card: original, quantity: 3)])
+        let lot = try XCTUnwrap(ledger.inventory.first)
+        try ledger.moveInventory(itemID: lot.id, quantity: 1, from: .topLoaders, to: .binder)
+        let binderVersion = ledger.labelStockVersion(for: lot.id, location: .binder).index
+        let top = (0..<2).map { _ in ShowIncomingCard(card: original) }
+        try ledger.replaceWithOwnedCount(top, expectedInventory: ledger.inventory(in: .topLoaders), expectedRescanID: nil,
+            tagCheck: .init(readings: Dictionary(uniqueKeysWithValues: top.map {
+                ($0.id, ScannerPriceTagReading.detected(.individual(200)))
+            }), approvedTags: [:]), location: .topLoaders)
+        XCTAssertEqual(ledger.labelStockVersion(for: lot.id, location: .binder).index, binderVersion)
+        let topID = try XCTUnwrap(ledger.lastInventoryRescanID(in: .topLoaders))
+        let binder = ShowIncomingCard(card: original)
+        try ledger.replaceWithOwnedCount([binder], expectedInventory: ledger.inventory(in: .binder), expectedRescanID: nil,
+            tagCheck: .init(readings: [binder.id: .detected(.individual(500))], approvedTags: [:]), location: .binder)
+        let binderID = try XCTUnwrap(ledger.lastInventoryRescanID(in: .binder))
+        try ledger.replaceWithOwnedCount([binder], expectedInventory: ledger.inventory(in: .binder), expectedRescanID: binderID,
+            location: .binder)
+        ledger.reload()
+        XCTAssertTrue(ledger.isLoaded)
+        XCTAssertEqual(ledger.lastInventoryRescanID(in: .topLoaders), topID)
+        XCTAssertEqual(ledger.inventoryTagResults(in: .topLoaders).map(\.operationID), [topID])
+        XCTAssertEqual(ledger.inventoryTagResults(in: .binder).map(\.operationID), [binderID])
+        XCTAssertTrue(ledger.latestInventoryTagResults(in: .binder).isEmpty)
+
+        let topStock = ledger.availableInventory(forSource: .list(listID), location: .topLoaders)
+        let binderStock = ledger.availableInventory(forSource: .list(listID), location: .binder)
+        XCTAssertEqual(topStock.map(\.quantity), [2])
+        XCTAssertEqual(binderStock.map(\.quantity), [1])
+        let topRequirements = InventoryLabelBatch.requirements(mode: .priceChanged, inventory: topStock,
+            inventoryStore: ledger, sourceID: .list(listID), inventoryLocation: .topLoaders, approvals: approvals, queueEntries: [])
+        let binderRequirements = InventoryLabelBatch.requirements(mode: .priceChanged, inventory: binderStock,
+            inventoryStore: ledger, sourceID: .list(listID), inventoryLocation: .binder, approvals: approvals, queueEntries: [])
+        XCTAssertEqual(InventoryLabelBatch.drafts(mode: .priceChanged, inventory: topStock, store: approvals,
+            scannedLabels: topRequirements.scannedLabels, changedCopies: topRequirements.changedCopies).map(\.copies), [2])
+        XCTAssertTrue(InventoryLabelBatch.drafts(mode: .priceChanged, inventory: binderStock, store: approvals,
+            scannedLabels: binderRequirements.scannedLabels, changedCopies: binderRequirements.changedCopies).isEmpty)
+        XCTAssertEqual(InventoryLabelBatch.drafts(mode: .all, inventory: binderStock, store: approvals).map(\.copies), [1])
+    }
+
     func testScopedUnprintedAndPriceChangedUseDifferentCopiesWithoutChangingSavedStock() throws {
         var saved: Data?
         let ledger = ShowBudgetStore(read: { _ in saved }, write: { data, _ in saved = data })

@@ -155,13 +155,19 @@ struct OrdinaryLabelPrintBasis: Codable, Equatable, Sendable {
     let targetsUnprinted: Bool
     let scanOperationID: UUID?
     let beyondScanOffset: Int
+    /// Omitted in older queues, which described the combined inventory.
+    var inventoryLocation: ShowInventoryLocation? = nil
+    /// Other inventories can still rely on an earlier whole-lot observation
+    /// when only some of its copies receive a new sticker.
+    var priorWholeStockVersion: Int? = nil
 
     var isValid: Bool {
         preparedAt.timeIntervalSinceReferenceDate.isFinite && stockVersion >= 0 &&
             (1...ShowBudgetBook.maximumQuantity).contains(stockQuantity) &&
             (1...stockQuantity).contains(scopedQuantity) && (0...scopedQuantity).contains(printedFloor) &&
             (0...printedFloor).contains(printedOffset) && (0...printedFloor).contains(currentPriceOffset) &&
-            (0...printedFloor).contains(beyondScanOffset) && (scanOperationID != nil || beyondScanOffset == 0)
+            (0...printedFloor).contains(beyondScanOffset) && (scanOperationID != nil || beyondScanOffset == 0) &&
+            (priorWholeStockVersion.map { $0 >= stockVersion && priorWholeLotTag != nil } ?? true)
     }
 }
 
@@ -425,13 +431,15 @@ private struct RescanReplacementHistory: Codable {
             for position in affected.sorted() {
                 let run = ordinary[position], basis = run.basis
                 guard let index = recordIndices[basis.inventoryID] else { continue }
-                if let stock, !stock.isLoaded || stock.labelStockVersion(for: basis.inventoryID).index != basis.stockVersion {
+                if let stock, !stock.isLoaded || Self.stockVersion(in: stock, id: basis.inventoryID, location: basis.inventoryLocation).index != basis.stockVersion {
                     continue
                 }
                 if let confirmed = next[index].lastPrintedAt, confirmed > basis.preparedAt,
                    next[index].ordinaryPrintBatchID != basis.id { continue }
+                let wholeLot = stock?.availableInventoryQuantity(forLotID: basis.inventoryID, source: nil)
+                    ?? (basis.inventoryLocation == nil ? basis.stockQuantity : 0)
                 if let sticker = run.sticker, sticker == next[index].approvedTag,
-                   run.revision == next[index].priceRevisionID, run.priced == basis.stockQuantity {
+                   run.revision == next[index].priceRevisionID, run.priced == wholeLot {
                     next[index].lastPrintedTag = sticker
                     next[index].lastPrintedAt = timestamp
                     next[index].ordinaryPrintBatchID = basis.id
@@ -706,6 +714,7 @@ extension TagApprovalStore {
         var changed = Set<Int>()
         for entry in entries where entry.state == .completed && entry.source == .inventory {
             guard let basis = entry.ordinaryPrint, basis.isValid, basis.inventoryID == entry.inventoryID,
+                  basis.inventoryLocation == entry.inventoryLocation,
                   entry.replacementOperationID == nil else { continue }
             let index: Int
             if let existing = positions[basis.id] {
@@ -726,47 +735,99 @@ extension TagApprovalStore {
         return changed
     }
 
+    private static func stockVersion(in stock: ShowBudgetStore, id: UUID, location: ShowInventoryLocation?) -> (index: Int, date: Date?) {
+        if let location { return stock.labelStockVersion(for: id, location: location) }
+        let top = stock.labelStockVersion(for: id, location: .topLoaders)
+        let binder = stock.labelStockVersion(for: id, location: .binder)
+        if stock.availableInventoryQuantity(forLotID: id, source: nil, location: .binder) == 0 { return top }
+        if stock.availableInventoryQuantity(forLotID: id, source: nil, location: .topLoaders) == 0 { return binder }
+        return top.index >= binder.index ? top : binder
+    }
+
     func ordinaryLabelCoverage(in stock: ShowBudgetStore, scopeID: ShowInventorySource.ID?,
-                               scopedQuantities: [UUID: Int], queueEntries: [LabelQueueEntry] = []) -> [UUID: OrdinaryLabelCoverage] {
+                               scopedQuantities: [UUID: Int], queueEntries: [LabelQueueEntry] = [],
+                               location: ShowInventoryLocation? = nil) -> [UUID: OrdinaryLabelCoverage] {
         guard isLoaded, stock.isLoaded, !scopedQuantities.isEmpty else { return [:] }
         var runs = ordinaryPrintHistory
         if queueEntries.contains(where: { $0.ordinaryPrint != nil && $0.state == .completed }) {
             _ = Self.mergeOrdinary(queueEntries, into: &runs, at: now())
         }
         let byLot = Dictionary(grouping: runs, by: { $0.basis.inventoryID })
-        let scans = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults.map { ($0.row.inventoryID, $0.operationID) })
+        let places = location.map { [$0] } ?? ShowInventoryLocation.allCases
+        let scans = Dictionary(uniqueKeysWithValues: places.map { place in
+            (place, Dictionary(uniqueKeysWithValues: stock.inventoryTagResults(in: place).map { ($0.row.inventoryID, $0.operationID) }))
+        })
         var coverage: [UUID: OrdinaryLabelCoverage] = [:]
         for item in stock.inventory {
-            guard let cap = scopedQuantities[item.id], cap > 0, cap <= item.quantity else { continue }
-            let version = stock.labelStockVersion(for: item.id)
+            let available = location.map { item.quantity(in: $0) } ?? item.quantity
+            guard let cap = scopedQuantities[item.id], cap > 0, cap <= available else { continue }
             let record = record(for: item.id)
-            let previous = Self.legacyPrintedTag(record, stockChange: version.date)
-            var result = OrdinaryLabelCoverage(printed: previous == nil ? 0 : cap,
-                currentPrice: previous != nil && previous == record?.approvedTag ? cap : 0)
-            for run in byLot[item.id] ?? [] {
+            let combinedVersion = Self.stockVersion(in: stock, id: item.id, location: nil)
+            let sourceQuantity = stock.availableInventoryQuantity(forLotID: item.id, source: scopeID)
+            let proofs = (byLot[item.id] ?? []).compactMap { run -> (run: OrdinaryLabelPrintRun, current: Bool)? in
                 let basis = run.basis
-                guard basis.stockQuantity == item.quantity, basis.stockVersion == version.index else { continue }
-                if previous != nil, let confirmation = record?.lastPrintedAt, basis.preparedAt < confirmation { continue }
-                // A different source can overlap this selection. Only copies
-                // which cannot all fit outside the requested scope are proven.
-                let outside = scopeID == basis.scopeID ? max(0, basis.scopedQuantity - cap) : item.quantity - cap
-                if let whole = basis.priorWholeLotTag {
-                    result.printed = cap
-                    if whole == record?.approvedTag, basis.approvalRevision == record?.priceRevisionID {
-                        result.currentPrice = cap
+                let version = basis.inventoryLocation.map { stock.labelStockVersion(for: item.id, location: $0) } ?? combinedVersion
+                let quantity = basis.inventoryLocation.map { item.quantity(in: $0) } ?? item.quantity
+                let current = basis.stockQuantity == quantity && basis.stockVersion == version.index
+                return current || basis.priorWholeStockVersion != nil ? (run, current) : nil
+            }
+            func projected(_ place: ShowInventoryLocation?, cap: Int) -> OrdinaryLabelCoverage {
+                let version = place.map { stock.labelStockVersion(for: item.id, location: $0) } ?? combinedVersion
+                let previous = Self.legacyPrintedTag(record, stockChange: version.date)
+                var result = OrdinaryLabelCoverage(printed: previous == nil ? 0 : cap,
+                    currentPrice: previous != nil && previous == record?.approvedTag ? cap : 0)
+                for (run, current) in proofs {
+                    let basis = run.basis
+                    if previous != nil, let confirmedAt = record?.lastPrintedAt, basis.preparedAt < confirmedAt { continue }
+                    // Only the copies that cannot fit outside the requested
+                    // source and physical inventory are guaranteed to overlap.
+                    let sameLocation = place == basis.inventoryLocation
+                    let population = sameLocation ? basis.stockQuantity : item.quantity
+                    let possibleSource = sameLocation ? basis.scopedQuantity : sourceQuantity
+                    let outside = max(0, (scopeID == basis.scopeID ? possibleSource : population) - cap)
+                    if let whole = basis.priorWholeLotTag {
+                        let otherCopiesUnchanged = basis.priorWholeStockVersion.map { version.index <= $0 } ?? false
+                        let known: Int
+                        if otherCopiesUnchanged || (current && (basis.inventoryLocation == nil || sameLocation)) { known = cap }
+                        else if current && place == nil { known = max(0, cap - (item.quantity - basis.stockQuantity)) }
+                        else { known = 0 }
+                        result.printed = max(result.printed, known)
+                        if whole == record?.approvedTag, basis.approvalRevision == record?.priceRevisionID {
+                            result.currentPrice = max(result.currentPrice, known)
+                        }
+                    }
+                    guard current else { continue }
+                    if let place, let origin = basis.inventoryLocation, place != origin { continue }
+                    result.printed = max(result.printed, min(cap, run.printed - outside))
+                    let scanLocation = basis.inventoryLocation ?? place ?? .legacyDefault
+                    if basis.targetsUnprinted, let id = basis.scanOperationID, scans[scanLocation]?[item.id] == id {
+                        let targeted = min(basis.scopedQuantity, basis.beyondScanOffset + run.completed.count)
+                        result.printedBeyondScan = max(result.printedBeyondScan, min(cap, targeted - outside))
+                    }
+                    if let revision = run.revision, revision == record?.priceRevisionID, run.sticker == record?.approvedTag {
+                        result.currentPrice = max(result.currentPrice, min(cap, run.priced - outside))
+                        result.printed = max(result.printed, result.currentPrice)
+                    } else if run.sticker != record?.approvedTag, !basis.targetsUnprinted {
+                        result.currentPrice = max(0, result.currentPrice - run.completed.count)
                     }
                 }
-                result.printed = max(result.printed, min(cap, run.printed - outside))
-                if basis.targetsUnprinted, let id = basis.scanOperationID, scans[item.id] == id {
-                    let targeted = min(basis.scopedQuantity, basis.beyondScanOffset + run.completed.count)
-                    result.printedBeyondScan = max(result.printedBeyondScan, min(cap, targeted - outside))
+                return result
+            }
+            var result = projected(location, cap: cap)
+            if location == nil, proofs.contains(where: { $0.run.basis.inventoryLocation != nil }) {
+                let outside = max(0, sourceQuantity - cap)
+                var disjoint = OrdinaryLabelCoverage()
+                for place in ShowInventoryLocation.allCases {
+                    let local = stock.availableInventoryQuantity(forLotID: item.id, source: scopeID, location: place)
+                    guard local > 0 else { continue }
+                    let proof = projected(place, cap: local)
+                    disjoint.printed += proof.printed
+                    disjoint.currentPrice += proof.currentPrice
+                    disjoint.printedBeyondScan += proof.printedBeyondScan
                 }
-                if let revision = run.revision, revision == record?.priceRevisionID, run.sticker == record?.approvedTag {
-                    result.currentPrice = max(result.currentPrice, min(cap, run.priced - outside))
-                    result.printed = max(result.printed, result.currentPrice)
-                } else if run.sticker != record?.approvedTag, !basis.targetsUnprinted {
-                    result.currentPrice = max(0, result.currentPrice - run.completed.count)
-                }
+                result.printed = max(result.printed, min(cap, disjoint.printed - outside))
+                result.currentPrice = max(result.currentPrice, min(cap, disjoint.currentPrice - outside))
+                result.printedBeyondScan = max(result.printedBeyondScan, min(cap, disjoint.printedBeyondScan - outside))
             }
             coverage[item.id] = result
         }
@@ -775,20 +836,25 @@ extension TagApprovalStore {
 
     func ordinaryPrintBases(in stock: ShowBudgetStore, scopeID: ShowInventorySource.ID?,
                             scopedQuantities: [UUID: Int], mode: InventoryLabelBatchMode,
-                            queueEntries: [LabelQueueEntry] = []) -> [UUID: OrdinaryLabelPrintBasis] {
+                            queueEntries: [LabelQueueEntry] = [], location: ShowInventoryLocation? = nil) -> [UUID: OrdinaryLabelPrintBasis] {
         let coverage = ordinaryLabelCoverage(in: stock, scopeID: scopeID, scopedQuantities: scopedQuantities,
-            queueEntries: queueEntries)
-        let scans = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults.map { ($0.row.inventoryID, $0.operationID) })
+            queueEntries: queueEntries, location: location)
+        let scans = Dictionary(uniqueKeysWithValues: stock.inventoryTagResults(in: location ?? .legacyDefault).map { ($0.row.inventoryID, $0.operationID) })
         var bases: [UUID: OrdinaryLabelPrintBasis] = [:]
         for item in stock.inventory {
             guard let proof = coverage[item.id], let cap = scopedQuantities[item.id] else { continue }
-            let record = record(for: item.id), version = stock.labelStockVersion(for: item.id)
+            let record = record(for: item.id), version = Self.stockVersion(in: stock, id: item.id, location: location)
+            let wholeVersion = Self.stockVersion(in: stock, id: item.id, location: nil)
+            let priorWhole = Self.legacyPrintedTag(record, stockChange: wholeVersion.date)
             bases[item.id] = .init(id: UUID(), inventoryID: item.id, preparedAt: now(), scopeID: scopeID, stockVersion: version.index,
-                stockQuantity: item.quantity, scopedQuantity: cap, priorWholeLotTag: Self.legacyPrintedTag(record, stockChange: version.date),
+                stockQuantity: location.map { item.quantity(in: $0) } ?? item.quantity, scopedQuantity: cap,
+                priorWholeLotTag: priorWhole,
                 approvalRevision: record?.priceRevisionID, printedFloor: proof.printed,
                 printedOffset: mode == .unprinted ? proof.printed : 0,
                 currentPriceOffset: mode == .unprinted || mode == .priceChanged ? proof.currentPrice : 0,
-                targetsUnprinted: mode == .unprinted, scanOperationID: scans[item.id], beyondScanOffset: proof.printedBeyondScan)
+                targetsUnprinted: mode == .unprinted, scanOperationID: scans[item.id],
+                beyondScanOffset: scans[item.id] == nil ? 0 : proof.printedBeyondScan, inventoryLocation: location,
+                priorWholeStockVersion: priorWhole != nil && location != nil ? wholeVersion.index : nil)
         }
         return bases
     }

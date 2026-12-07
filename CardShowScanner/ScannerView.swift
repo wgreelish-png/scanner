@@ -76,10 +76,13 @@ struct StockCountPricing: MarketPricing {
     private let onFinishRescan: (() throws -> Void)?
     private let onSaveAndClose: (() throws -> Void)?
     private let onBackgroundSave: (() throws -> Void)?
+    private let savedScanModeAtLocation: ((ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?)?
+    private let onSwitchInventoryLocation: ((ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void)?
     private let previousSourceRows: [ShowIncomingCard]
     private let previousSourcePrices: [UUID: StickerPrice]
     private let previousSourceQuantity: Int
     private let rescanTagCheck: ShowInventoryScanDraft?
+    private let leftoverStockWebsiteLocation: CardShowInventoryLocation?
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -101,22 +104,39 @@ struct StockCountPricing: MarketPricing {
     @State private var showingManualSearchPrompt = false
     @State private var showingManualSearch = false
     @State private var manualSearchReviewCondition: String?
+    @State private var manualSearchReviewLocation: ShowInventoryLocation?
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
     @State private var reopenPhotoPreview = false
     @State private var selectedRecentCard: InventoryCard?
     @State private var manualPromptPolicy = ScannerManualSearchPromptPolicy()
+    @State private var pendingInventoryDestination: InventoryDestination?
+
+    private struct InventoryDestination {
+        let location: ShowInventoryLocation
+        let mode: ShowInventoryScanDraft.Mode
+    }
+
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
          purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil,
          rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
          onBackgroundSave: (() throws -> Void)? = nil,
-         previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:]) {
+         previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:],
+         savedScanModeAtLocation: ((ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?)? = nil,
+         onSwitchInventoryLocation: ((ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void)? = nil,
+         leftoverStockWebsiteLocation: CardShowInventoryLocation? = nil) {
         self.session = session; self.list = list; self.draft = draft
-        let purpose: ScannerPurpose = LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true ? .leftoverStock : purpose
+        let savedCount = LeftoverStockStore.shared.active
+        let continuingCount = savedCount?.countListIDs.contains(list.id) == true
+        let purpose: ScannerPurpose = continuingCount ? .leftoverStock : purpose
         self.purpose = purpose
+        self.leftoverStockWebsiteLocation = purpose == .leftoverStock
+            ? (leftoverStockWebsiteLocation ?? (continuingCount ? savedCount?.baseline.location : nil)) : nil
         self.onFinishRescan = onFinishRescan
         self.onSaveAndClose = onSaveAndClose
         self.onBackgroundSave = onBackgroundSave
+        self.savedScanModeAtLocation = savedScanModeAtLocation
+        self.onSwitchInventoryLocation = onSwitchInventoryLocation
         self.previousSourceRows = previousSourceRows
         self.previousSourcePrices = previousSourcePrices
         self.previousSourceQuantity = previousSourceRows.reduce(0) { $0 + $1.quantity }
@@ -138,11 +158,13 @@ struct StockCountPricing: MarketPricing {
                   : (model.saving || model.selectionInProgress ? .saving : (model.quickActionCoolingDown ? .preparing : .ready)),
               cardCount: list.quantity)
     }
-    var body: some View {
+    private var cameraSurface: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let live = model.liveProvider {
-                TCGScannerWebView(provider: live).ignoresSafeArea(.container).ignoresSafeArea(.keyboard)
+                TCGScannerWebView(provider: live)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(.container).ignoresSafeArea(.keyboard)
                     .accessibilityIdentifier("scanner.cameraSurface")
                     .onReceive(live.$manualSearchSuggested) { suggested in
                         guard suggested else { return }
@@ -195,6 +217,10 @@ struct StockCountPricing: MarketPricing {
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .statusBarHidden(false)
+    }
+
+    private var scannerPresentations: some View {
+        cameraSurface
         .sheet(isPresented: Binding(get: { model.selected != nil }, set: { _ in }), onDismiss: finishRecognitionReview) {
             confirmationReview
                 .presentationDetents([.large])
@@ -216,11 +242,16 @@ struct StockCountPricing: MarketPricing {
             ManualCardSearchView(list: list, game: session.game ?? game, allowsGameChange: false, draft: draft,
                                  focusSearchOnAppear: true, pricing: scannerPricing,
                                  usesIsolatedDraft: purpose.updatesShowInventory,
-                                 initialCondition: manualSearchReviewCondition ?? model.scanCondition)
+                                 initialCondition: manualSearchReviewCondition ?? model.scanCondition,
+                                 inventoryLocation: manualSearchReviewLocation ?? scanInventoryLocation)
         }
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
         }
+    }
+
+    private var scannerLifecycle: some View {
+        scannerPresentations
         .onAppear {
             visible = true
             DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState)
@@ -268,6 +299,10 @@ struct StockCountPricing: MarketPricing {
             guard visible, !showingManualSearch, !showingListReview, selectedRecentCard == nil else { return }
             DiagnosticLog.shared.activity(.state, screen: model.selected == nil ? .scanner : .scanReview, state: state)
         }
+    }
+
+    private var scannerDialogs: some View {
+        scannerLifecycle
         .confirmationDialog("Start a new scan for another game?", isPresented: $confirmGame) {
             Button("Start New Scan") {
                 guard let pendingGame else { return }
@@ -278,6 +313,23 @@ struct StockCountPricing: MarketPricing {
             }
             Button("Cancel", role: .cancel) { pendingGame = nil }
         } message: { Text("Saved cards and offers will be kept. The new list is saved when you confirm its first card.") }
+        .confirmationDialog("Switch scan location?", isPresented: Binding(
+            get: { pendingInventoryDestination != nil },
+            set: { if !$0 { pendingInventoryDestination = nil } }),
+            titleVisibility: .visible, presenting: pendingInventoryDestination) { destination in
+            Button("Switch to \(destination.location.title)") { switchInventoryLocation(to: destination) }
+            Button("Cancel", role: .cancel) {}
+        } message: { destination in
+            if destination.mode == .replace {
+                Text("Your current draft is saved separately. Finish Rescan will replace stock only in \(destination.location.title).")
+            } else {
+                Text("Your current count is saved separately. Scan cards to add to \(destination.location.title).")
+            }
+        }
+    }
+
+    private var scannerNavigation: some View {
+        scannerDialogs
         .navigationDestination(item: $nextDraft) { draft in
             DraftScannerDestination(draft: draft)
         }
@@ -299,6 +351,10 @@ struct StockCountPricing: MarketPricing {
         .onChange(of: showingListReview) { _, showing in
             if !showing { startIfReady() }
         }
+    }
+
+    var body: some View {
+        scannerNavigation
         .onChange(of: mode) { _, _ in restart() }
         .onChange(of: captureMode) { _, selection in
             if let live = model.liveProvider, !live.setCaptureMode(selection) {
@@ -446,11 +502,7 @@ struct StockCountPricing: MarketPricing {
                             .accessibilityIdentifier("scanner.unpriced")
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                if let live = model.liveProvider {
-                    scanConditionMenu.modifier(ScanConditionCaptureAvailability(provider: live))
-                } else {
-                    scanConditionMenu
-                }
+                if !dynamicTypeSize.isAccessibilitySize { scanPreferences }
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { detailsCollapsed.toggle() }
                 } label: {
@@ -461,6 +513,12 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityValue(detailsCollapsed ? "Collapsed" : "Expanded")
                     .accessibilityHint("Card totals and scan actions stay visible.")
                     .accessibilityIdentifier("scanner.detailsToggle")
+            }
+            if dynamicTypeSize.isAccessibilitySize { scanPreferences }
+            if let leftoverStockWebsiteLocation {
+                Text("Counting \(leftoverStockWebsiteLocation.name)")
+                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("scanner.leftoverStockLocation")
             }
             if !detailsCollapsed {
                 ScannerRecentCards(list: list, onSelect: openRecentCard, onDelete: deleteRecentCard,
@@ -473,6 +531,88 @@ struct StockCountPricing: MarketPricing {
             footerNavigationActions
         }.foregroundStyle(.white).tint(.white).padding(detailsCollapsed ? 12 : 16)
             .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    @ViewBuilder private var scanPreferences: some View {
+        if let live = model.liveProvider {
+            scanPreferenceMenus.modifier(ScanPreferenceCaptureAvailability(provider: live))
+        } else {
+            scanPreferenceMenus
+        }
+    }
+
+    private var scanPreferenceMenus: some View {
+        HStack(spacing: 6) {
+            scanConditionMenu
+            if purpose != .leftoverStock && (!purpose.updatesShowInventory || onSwitchInventoryLocation != nil) {
+                scanInventoryLocationMenu
+            }
+        }
+    }
+
+    private var scanInventoryLocation: ShowInventoryLocation {
+        rescanTagCheck?.location ?? leftoverStockInventoryLocation ?? model.scanInventoryLocation
+    }
+
+    private var leftoverStockInventoryLocation: ShowInventoryLocation? {
+        guard let name = leftoverStockWebsiteLocation?.name else { return nil }
+        return ShowInventoryLocation.allCases.first { CardShowInventoryDecoder.isLocationName(name, for: $0) }
+    }
+
+    private var scanInventoryLocationMenu: some View {
+        Menu {
+            if let draft = rescanTagCheck {
+                ForEach(ShowInventoryLocation.allCases) { location in
+                    Button {
+                        guard location != draft.location, canChangeScanLocation else { return }
+                        let mode = savedScanModeAtLocation?(location) ?? draft.mode
+                        let destination = InventoryDestination(location: location, mode: mode)
+                        if draft.mode == .replace || mode == .replace {
+                            pendingInventoryDestination = destination
+                        } else {
+                            switchInventoryLocation(to: destination)
+                        }
+                    } label: {
+                        if location == draft.location { Label(location.title, systemImage: "checkmark") }
+                        else { Text(location.title) }
+                    }
+                }
+            } else {
+                Picker("Scan location", selection: Binding(get: { model.scanInventoryLocation }, set: { location in
+                    guard canChangeScanLocation else { return }
+                    model.setScanInventoryLocation(location)
+                })) {
+                    ForEach(ShowInventoryLocation.allCases) { Text($0.title).tag($0) }
+                }.pickerStyle(.inline)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Scan location").font(.caption2)
+                Text(scanInventoryLocation.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            }.padding(.horizontal, 8).frame(minHeight: 44)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Scan location")
+            .accessibilityValue(scanInventoryLocation.title)
+            .accessibilityHint("Sets the destination for upcoming cards.")
+            .accessibilityIdentifier("scanner.inventoryLocation")
+            .disabled(!canChangeScanLocation)
+    }
+
+    private var canChangeScanLocation: Bool {
+        session.isActive && model.selected == nil && !model.saving && !model.selectionInProgress &&
+            model.liveProvider?.photoState != .processing && model.liveProvider?.textRecognitionBusy != true &&
+            rescanTagCheck?.isReadingTags != true
+    }
+
+    private func switchInventoryLocation(to destination: InventoryDestination) {
+        guard canChangeScanLocation, let onSwitchInventoryLocation else { return }
+        do {
+            try onSwitchInventoryLocation(destination.location, destination.mode)
+            model.stop()
+        } catch {
+            model.error = error.localizedDescription
+        }
     }
 
     private var scanConditionMenu: some View {
@@ -694,6 +834,13 @@ struct StockCountPricing: MarketPricing {
                                 .disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
                             Text("Applies to this card only. New scans start at \(model.scanCondition).")
                                 .font(.caption).foregroundStyle(.secondary)
+                            if let leftoverStockWebsiteLocation {
+                                LabeledContent("Website location", value: leftoverStockWebsiteLocation.name)
+                                    .font(.caption).accessibilityIdentifier("scanReview.leftoverStockLocation")
+                            } else if purpose != .leftoverStock {
+                                LabeledContent("Inventory destination", value: scanInventoryLocation.title)
+                                    .font(.caption).accessibilityIdentifier("scanReview.inventoryLocation")
+                            }
                         }.padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity)
                             .background(.regularMaterial)
                     }
@@ -737,7 +884,7 @@ struct StockCountPricing: MarketPricing {
                         DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
                         model.selectAndAdd(candidate, list: list, context: context)
                     } label: {
-                        CandidateMatchTile(card: draft, matchRank: matchRank,
+                        CandidateMatchTile(card: draft, matchRank: matchRank, artwork: model.matchArtwork ?? .shared,
                             isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading)
                     }.buttonStyle(.plain)
                         .accessibilityIdentifier("scanReview.add." + productID)
@@ -782,10 +929,12 @@ struct StockCountPricing: MarketPricing {
         DiagnosticLog.shared.record("scanner.manual_search_opened")
     }
     private func openManualSearchFromReview() {
+        let location = scanInventoryLocation
         guard session.isActive, !showingManualSearch, !pendingManualSearchFromReview,
               let condition = model.selected?.identity.condition,
               model.suspendForManualSearch(discardSelection: true) else { return }
         manualSearchReviewCondition = condition
+        manualSearchReviewLocation = location
         showingManualSearchPrompt = false
         DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .openManualSearch, state: activityState)
         // Clearing the held result dismisses its sheet. Present the catalog only
@@ -808,6 +957,7 @@ struct StockCountPricing: MarketPricing {
     }
     private func finishManualSearch() {
         manualSearchReviewCondition = nil
+        manualSearchReviewLocation = nil
         if visible { DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState) }
         if captureMode == .photo { reopenPhotoPreview = true }
         startIfReady()
@@ -863,7 +1013,8 @@ struct StockCountPricing: MarketPricing {
             model.onPriceTagCapture = nil
         }
         model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck?.checkPriceTags == true)
-        model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft)
+        model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft,
+            inventoryLocation: rescanTagCheck?.location ?? leftoverStockInventoryLocation)
     }
 
     private func restart() {
@@ -875,7 +1026,7 @@ struct StockCountPricing: MarketPricing {
     }
 }
 
-private struct ScanConditionCaptureAvailability: ViewModifier {
+private struct ScanPreferenceCaptureAvailability: ViewModifier {
     @ObservedObject var provider: TCGTrackingScannerProvider
     func body(content: Content) -> some View {
         content.disabled(provider.photoState == .processing || provider.textRecognitionBusy)
@@ -1079,9 +1230,10 @@ private struct ScanReviewDropdown: View {
     }
 }
 
-private struct CandidateMatchTile: View {
+@MainActor private struct CandidateMatchTile: View {
     let card: CardCandidate
     let matchRank: String?
+    let artwork: ScannerMatchArtworkCache
     let isSelected: Bool
     let priceLoading: Bool
 
@@ -1123,10 +1275,7 @@ private struct CandidateMatchTile: View {
     private var thumbnail: some View {
         ZStack {
             Color.secondary.opacity(0.08)
-            CardImageView(url: card.imageURL, context: .thumbnail) { phase in
-                if let image = phase.image { image.resizable().scaledToFit() }
-                else { Image(systemName: "rectangle.portrait").font(.title2).foregroundStyle(.secondary) }
-            }.padding(4)
+            ScannerMatchArtworkView(card: card, cache: artwork).padding(4)
         }.clipShape(RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
     }
 }

@@ -16,19 +16,56 @@ struct TagSaleSuggestion: Equatable {
 /// Fresh pricing stays outside immutable acquisition/transaction card snapshots.
 /// This reads the existing saved import; it does not change stock or fetch data.
 @MainActor enum TagPricingContext {
-    static func currentQuotes(inventory: [ShowInventoryItem], context: ModelContext) -> [UUID: TagMarketQuote] {
-        guard let list = try? CardShowInventoryService.importedList(context: context) else { return [:] }
-        let source = list.orderedCards.compactMap { try? JSONDecoder().decode(CardCandidate.self, from: $0.data) }
-        let grouped = Dictionary(grouping: source, by: key)
+    private struct WebsiteVariant: Hashable {
+        let printing: String
+        let sku: String?
+    }
+
+    static func currentQuotes(inventory: [ShowInventoryItem], context: ModelContext,
+                              location: ShowInventoryLocation, store: ShowBudgetStore) -> [UUID: TagMarketQuote] {
+        guard store.isLoaded, inventory.contains(where: { $0.sourceInventoryID != nil }),
+              let mirrors = try? CardShowInventoryService.importedLists(context: context) else { return [:] }
         var result: [UUID: TagMarketQuote] = [:]
-        for item in inventory {
-            guard let matches = grouped[key(item.card)] else { continue }
-            let exact = item.card.identity.skuID.map { sku in matches.filter { $0.identity.skuID == sku } } ?? []
-            let chosen = exact.isEmpty ? matches : exact
-            let prices = Set(chosen.map(\.marketPrice))
-            // Conflicting snapshots are unavailable rather than a guessed quote.
-            result[item.id] = TagMarketQuote(market: prices.count == 1 ? chosen.first?.marketPrice : nil,
-                observedAt: list.cardShowInventory?.refreshedAt)
+        let boundID = store.inventorySourceLocationID(in: location)
+        let namedOrigins: [UUID: ShowInventoryLocation] = Dictionary(uniqueKeysWithValues: store.inventoryReconciliations.compactMap { event in
+            event.scope.map { (event.id, $0) }
+        })
+        let decoder = JSONDecoder()
+        for list in mirrors {
+            guard let link = list.cardShowInventory else { continue }
+            if let scope = link.websiteLocation {
+                guard scope == location, link.locationID == boundID,
+                      link.inventorySnapshotID == store.lastInventorySnapshotID(in: location) else { continue }
+            } else {
+                guard link.locationID == store.inventorySourceLocationID, link.pendingWorkingSync != true,
+                      link.inventorySnapshotID == store.lastInventorySnapshotID else { continue }
+            }
+            // A renamed location can reuse the old remote ID. Its adoption event
+            // distinguishes new lots from copies still held under the combined source.
+            let items = inventory.filter { item in
+                !item.hasPartialRescanSKU && item.sourceLocationID == link.locationID &&
+                    item.acquiredByReconciliationID.flatMap { namedOrigins[$0] } == link.websiteLocation
+            }
+            guard !items.isEmpty else { continue }
+            let decoded = list.cards.compactMap { row -> (id: Int, card: CardCandidate)? in
+                guard let id = row.sourceInventoryID, let card = try? decoder.decode(CardCandidate.self, from: row.data) else { return nil }
+                return (id, card)
+            }
+            guard decoded.count == list.cards.count else { continue }
+            let rows = Dictionary(grouping: decoded, by: { $0.id })
+            let prices = Dictionary(grouping: decoded, by: {
+                WebsiteVariant(printing: key($0.card), sku: ShowInventoryCSVExport.storedSKU(for: $0.card))
+            }).mapValues { Set($0.map { $0.card.marketPrice }) }
+            for item in items {
+                guard let remoteRow = item.sourceInventoryID, let matches = rows[remoteRow], matches.count == 1,
+                      let card = matches.first?.card, key(card) == key(item.recountCard) else { continue }
+                let variant = WebsiteVariant(printing: key(card), sku: ShowInventoryCSVExport.storedSKU(for: card))
+                if let sku = item.recountedSKU ?? ShowInventoryCSVExport.storedSKU(for: item.card),
+                   variant.sku != sku { continue }
+                // Reconciliation groups equal variants into lots and keeps one representative row ID.
+                let market = prices[variant]?.count == 1 ? card.marketPrice : nil
+                result[item.id] = TagMarketQuote(market: market, observedAt: link.refreshedAt)
+            }
         }
         return result
     }
@@ -36,7 +73,7 @@ struct TagSaleSuggestion: Equatable {
     static func draft(for item: ShowInventoryItem, marketQuotes: [UUID: TagMarketQuote] = [:],
                       store: TagApprovalStore = .shared) -> InventoryLabelDraft {
         var snapshot = item
-        if let quote = marketQuotes[item.id] {
+        if !item.hasPartialRescanSKU, let quote = marketQuotes[item.id] {
             let hasNewerSavedQuote = quote.observedAt.map { importedAt in
                 item.card.marketPriceMetadata.map { $0.fetchedAt > importedAt } ?? false
             } ?? false
@@ -151,7 +188,8 @@ struct TagSaleSuggestion: Equatable {
 
     private static func key(_ card: CardCandidate) -> String {
         let identity = card.identity
-        return [identity.game, identity.productID, identity.printing, identity.language, identity.condition]
+        let product = MarketplaceLinks.tcgplayerProductID(identity.productID).map { "p:" + $0 } ?? identity.productID
+        return [identity.game, product, identity.printing, identity.language, identity.condition]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")) }
             .joined(separator: "\u{1f}")
     }

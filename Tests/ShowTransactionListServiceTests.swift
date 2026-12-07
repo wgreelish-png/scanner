@@ -83,6 +83,137 @@ import SwiftData
         assertRejected(try purchase(fixture.list), as: .alreadyInInventory, in: fixture)
     }
 
+    func testOwnedListAddsOnlyNewRowsToTheChosenInventoryWithoutChangingCash() throws {
+        let fixture = try fixture()
+        let original = try XCTUnwrap(fixture.list.orderedCards.first)
+        let shows = fixture.store.book.shows
+        let first = try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: .binder)
+        XCTAssertEqual(first.addedQuantity, 2)
+        XCTAssertTrue(fixture.store.inventory(in: .topLoaders).isEmpty)
+        let binderLot = try XCTUnwrap(fixture.store.inventory(in: .binder).first)
+        XCTAssertEqual(binderLot.quantity, 2)
+
+        try CardListService.add(original.snapshot, to: fixture.list, context: fixture.context)
+        try fixture.context.save()
+        let appended = try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: .topLoaders)
+        XCTAssertEqual(appended.addedQuantity, 1)
+        XCTAssertEqual(appended.alreadyAddedQuantity, 2)
+        let writes = fixture.disk.writes
+        XCTAssertEqual(try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: .binder).alreadyAddedQuantity, 3)
+        XCTAssertEqual(fixture.disk.writes, writes)
+
+        let reopened = budgetStore(fixture.disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).map(\.quantity), [1])
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.id), [binderLot.id])
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.quantity), [2])
+        XCTAssertEqual(reopened.inventoryListAdditions.map(\.location), [.binder, .topLoaders])
+        XCTAssertEqual(reopened.book.shows, shows)
+        XCTAssertTrue(reopened.transactions.isEmpty)
+    }
+
+    func testBinderTradeAndUndoKeepIdenticalTopLoaderStockOutOfCheckout() throws {
+        let fixture = try fixture(), stock = card("p:73", price: 12)
+        try fixture.store.addOwnedInventory(listID: UUID(), listName: "Top Loaders", rows: [.init(card: stock, quantity: 3)])
+        try fixture.store.addOwnedInventory(listID: UUID(), listName: "Binder", rows: [.init(card: stock, quantity: 2)], location: .binder)
+        let top = try XCTUnwrap(fixture.store.inventory(in: .topLoaders).first)
+        let binder = try XCTUnwrap(fixture.store.inventory(in: .binder).first)
+        try fixture.store.setInventoryCost(itemID: binder.id, totalCostCents: 900)
+        try fixture.store.moveInventory(itemID: binder.id, quantity: 1, from: .binder, to: .topLoaders)
+        let before = fixture.store.book, bytes = fixture.disk.data
+        let incoming = try ShowTransactionListService.incomingCards(for: fixture.list)
+        var draft = ShowTransactionDraft(kind: .trade, incomingListID: fixture.list.id, incomingListName: fixture.list.name,
+            incoming: incoming, outgoing: [.init(inventoryID: top.id, quantity: 1)], incomingValueCents: 1_200,
+            outgoingValueCents: 1_200, location: .binder)
+        XCTAssertThrowsError(try ShowTransactionListService.record(draft, showID: fixture.showID,
+            context: fixture.context, store: fixture.store)) {
+            XCTAssertEqual($0 as? ShowTransactionFailure, .insufficientStock)
+        }
+        draft.outgoing = [.init(inventoryID: binder.id, quantity: 2)]
+        XCTAssertThrowsError(try ShowTransactionListService.record(draft, showID: fixture.showID,
+            context: fixture.context, store: fixture.store)) {
+            XCTAssertEqual($0 as? ShowTransactionFailure, .insufficientStock)
+        }
+        XCTAssertEqual(fixture.store.book, before)
+        XCTAssertEqual(fixture.disk.data, bytes)
+
+        draft.outgoing = [.init(inventoryID: binder.id, quantity: 1)]
+        let receipt = try ShowTransactionListService.record(draft, showID: fixture.showID, context: fixture.context, store: fixture.store)
+        XCTAssertEqual(receipt.draft.location, .binder)
+        XCTAssertEqual(receipt.outgoing.map(\.inventoryID), [binder.id])
+        XCTAssertEqual(receipt.accounting?.outgoing.first?.totalCostCents, 450)
+        XCTAssertEqual(receipt.accounting?.incoming.first?.totalCostCents, 450)
+        XCTAssertEqual(fixture.store.inventory(in: .topLoaders).first { $0.id == top.id }, top)
+        XCTAssertEqual(fixture.store.inventory(in: .topLoaders).first { $0.id == binder.id }?.quantity, 1)
+        XCTAssertEqual(fixture.store.inventory(in: .binder).map(\.id), receipt.incoming.map(\.inventoryID))
+        XCTAssertEqual(try XCTUnwrap(fixture.store.activeShow).totals().availableCents, 30_000)
+
+        let reopened = budgetStore(fixture.disk)
+        XCTAssertEqual(reopened.transactions.first?.draft.location, .binder)
+        try reopened.undoTransaction(receipt.id)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).first { $0.id == top.id }, top)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).first { $0.id == binder.id }?.quantity, 1)
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.id), [binder.id])
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.quantity), [1])
+        XCTAssertEqual(reopened.inventory.first { $0.id == binder.id }?.remainingCostCents, 900)
+    }
+
+    func testBinderPurchaseAddsOnlyToBinderAndUsesTheSharedShowBudget() throws {
+        let fixture = try fixture()
+        var draft = try purchase(fixture.list)
+        draft.location = .binder
+        let receipt = try ShowTransactionListService.record(draft, showID: fixture.showID, context: fixture.context, store: fixture.store)
+
+        XCTAssertEqual(receipt.draft.location, .binder)
+        XCTAssertEqual(receipt.paidCents, 14_000)
+        XCTAssertTrue(fixture.store.inventory(in: .topLoaders).isEmpty)
+        XCTAssertEqual(fixture.store.inventory(in: .binder).map(\.quantity), [2])
+        XCTAssertEqual(fixture.store.inventory(in: .binder).map(\.id), receipt.incoming.map(\.inventoryID))
+        XCTAssertEqual(try XCTUnwrap(fixture.store.activeShow).totals().availableCents, 16_000)
+    }
+
+    func testPurchaseUsesScanDestinationsForIdenticalCardsAndUndoRestoresCash() throws {
+        let fixture = try fixture()
+        let first = try XCTUnwrap(fixture.list.cards.first)
+        first.inventoryLocation = .topLoaders
+        let other = try InventoryCard(card: first.snapshot, inventoryLocation: .binder)
+        fixture.context.insert(other)
+        fixture.list.cards.append(other)
+        try fixture.context.save()
+        var draft = try purchase(fixture.list)
+        draft.location = .binder
+        draft.incoming = try ShowTransactionListService.costedIncomingCards(for: fixture.list, kind: .purchase,
+            context: fixture.context)
+        let receipt = try ShowTransactionListService.record(draft, showID: fixture.showID,
+            context: fixture.context, store: fixture.store)
+        let reopened = budgetStore(fixture.disk)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders).map(\.quantity), [2])
+        XCTAssertEqual(reopened.inventory(in: .binder).map(\.quantity), [1])
+        XCTAssertEqual(reopened.transactions.first?.draft.incoming, receipt.draft.incoming)
+        XCTAssertEqual(try XCTUnwrap(reopened.activeShow).totals().availableCents, 16_000)
+        try reopened.undoTransaction(receipt.id)
+        let undone = budgetStore(fixture.disk)
+        XCTAssertTrue(undone.isLoaded)
+        XCTAssertTrue(undone.inventory(in: .binder).isEmpty)
+        XCTAssertTrue(undone.inventory(in: .topLoaders).isEmpty)
+        XCTAssertEqual(try XCTUnwrap(undone.activeShow).totals().availableCents, 30_000)
+    }
+
+    func testChangedScanDestinationRequiresReviewBeforeRecordingAPurchase() throws {
+        let fixture = try fixture()
+        let row = try XCTUnwrap(fixture.list.cards.first)
+        row.inventoryLocation = .topLoaders
+        try fixture.context.save()
+        let draft = try purchase(fixture.list)
+        row.inventoryLocation = .binder
+        try fixture.context.save()
+        assertRejected(draft, as: .sourceChanged, in: fixture)
+    }
+
     func testOwnedListRequiresSavedRowsAndRefusesAListAlreadyPurchased() throws {
         let fixture = try fixture()
         fixture.list.name = "Unsaved owned list"

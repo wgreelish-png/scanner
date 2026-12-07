@@ -41,6 +41,68 @@ import XCTest
         XCTAssertEqual(result.rows[13].card.marketPrice, Decimal(string: "3.50"))
     }
 
+    func testScopedWebsiteLocationsRequestOnlyTheirExactInventoryOnEveryPage() async throws {
+        let scopes: [(ShowInventoryLocation, Int, String)] = [
+            (.binder, 51, "Card Show - Binder"), (.topLoaders, 52, "Card Show - Toploaders")
+        ]
+        let listed = scopes.map { _, id, name -> [String: Any] in
+            ["location_id": id, "name": name, "is_active": 1]
+        }
+        let locationBody = try locations(extra: listed)
+        for (scope, id, name) in scopes {
+            XCTAssertEqual(scope.websiteName, name)
+            let first = (1...500).map { row($0, locationID: id) }
+            let last = [row(501, quantity: 2, locationID: id)]
+            let loader = InventoryImportLoader([.init(locationBody), .init(try page(first, total: 501, pages: 2)),
+                .init(try page(last, number: 2, total: 501, pages: 2))])
+            let provider: any CardShowInventoryProviding = client(loader)
+            let snapshot = try await provider.fetch(in: scope, expectedLocationID: nil)
+            XCTAssertEqual(snapshot.location, .init(id: id, name: name))
+            XCTAssertEqual(snapshot.rows.count, 501)
+            XCTAssertEqual(snapshot.rows.last?.quantity, 2)
+            let requests = await loader.requests
+            XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL,
+                CardShowInventoryWebsiteClient.stockURL(locationID: id, page: 1),
+                CardShowInventoryWebsiteClient.stockURL(locationID: id, page: 2)])
+            XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
+        }
+
+        let legacy = InventoryImportLoader([.init(locationBody), .init(try page([row(1)]))])
+        let oldSnapshot = try await client(legacy).fetch(expectedLocationID: 42)
+        XCTAssertEqual(oldSnapshot.location, .init(id: 42, name: "Card Show"))
+    }
+
+    func testScopedWebsiteLocationsRefuseMissingDuplicatesAndChangedBindingBeforeStockRequests() async throws {
+        let binder = ["location_id": 51, "name": "Card Show - Binder", "is_active": 1] as [String: Any]
+        let topLoaders = ["location_id": 52, "name": "Card Show - Toploaders", "is_active": 1] as [String: Any]
+        let duplicate = ["location_id": 53, "name": "Card Show - Binder", "is_active": 1] as [String: Any]
+        let inactive = ["location_id": 54, "name": "Card Show - Binder", "is_active": 0] as [String: Any]
+        let nearMatches = ["Card Show - binder", "Card Show - Binder ", "Card Show - Binder Extras"]
+            .enumerated().map { ["location_id": 55 + $0.offset, "name": $0.element, "is_active": 1] as [String: Any] }
+        let cases: [([[String: Any]], Int?, CardShowInventoryFailure)] = [
+            ([topLoaders, inactive] + nearMatches, nil, .locationNotFound),
+            ([binder, duplicate], nil, .ambiguousLocation),
+            ([binder, duplicate], 51, .ambiguousLocation),
+            ([binder, topLoaders], 52, .locationChanged),
+            ([topLoaders], 51, .locationChanged)
+        ]
+        for (rows, expectedID, failure) in cases {
+            let loader = InventoryImportLoader([.init(try locations(extra: rows))])
+            await assertFailure(failure) { try await self.client(loader).fetch(in: .binder, expectedLocationID: expectedID) }
+            let requests = await loader.requests
+            XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL])
+        }
+    }
+
+    func testScopedPaginationRejectsAnotherBinsRows() async throws {
+        let binder = ["location_id": 51, "name": "Card Show - Binder", "is_active": 1] as [String: Any]
+        let topLoaders = ["location_id": 52, "name": "Card Show - Toploaders", "is_active": 1] as [String: Any]
+        let loader = InventoryImportLoader([.init(try locations(extra: [binder, topLoaders])),
+            .init(try page((1...500).map { row($0, locationID: 51) }, total: 501, pages: 2)),
+            .init(try page([row(501, locationID: 52)], number: 2, total: 501, pages: 2))])
+        await assertFailure(.invalidResponse) { try await self.client(loader).fetch(in: .binder, expectedLocationID: 51) }
+    }
+
     func testLiteralJSONNumericAndStringQuotesImportWithoutLosingDecimalPrecision() async throws {
         let literals = ["0", #""0""#, "6.77", #""6.77""#, "8.28", #""8.28""#, "8.6",
             "0.1234567890123456789012345678", "1e-9", "6.77e-7", "677e-2", "8.600000000000001", "3.50", "6.77", "8.28"]
@@ -283,8 +345,8 @@ import XCTest
             [["location_id": id, "name": name, "is_active": 1],
              ["location_id": 44, "name": "Card Show Need To Price", "is_active": 1]] + extra])
     }
-    private func row(_ id: Int, quantity: Int = 1, price: Any = "3.50") -> [String: Any] {
-        ["inventory_id": id, "location_id": 42, "quantity": quantity, "product_id": 12, "sku_id": 100,
+    private func row(_ id: Int, quantity: Int = 1, price: Any = "3.50", locationID: Int = 42) -> [String: Any] {
+        ["inventory_id": id, "location_id": locationID, "quantity": quantity, "product_id": 12, "sku_id": 100,
          "product_name": "Synthetic inventory card", "set_name": "Synthetic set", "game_name": "Pokemon",
          "variant_name": "Holofoil", "condition_name": "Lightly Played", "language_name": "English",
          "ext_number": "044", "market_price": price, "my_price": 999, "low_price": 888, "inventory_type": "stock"]

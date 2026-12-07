@@ -58,3 +58,25 @@ enum CardImageQuality: String, CaseIterable, Identifiable, Codable, Sendable {
         return components.url ?? original
     }
 }
+
+/// The review can show the catalog's small rendition while the preferred one loads.
+struct ScannerMatchArtworkRequest: Hashable, Sendable {
+    let preferred: URL
+    let preview: URL?
+
+    init?(card: CardCandidate, quality: CardImageQuality) {
+        let original: URL?
+        if let supplied = card.imageURL, supplied.scheme?.lowercased() == "https",
+           supplied.host != nil, supplied.user == nil, supplied.password == nil {
+            original = supplied
+        } else if let product = MarketplaceLinks.tcgplayerProductID(card.identity.productID) {
+            original = URL(string: "https://cdn.tcgtracking.com/product/\(product)_200w.jpg")
+        } else {
+            return nil
+        }
+        guard let preferred = quality.imageURL(original, context: .thumbnail) else { return nil }
+        self.preferred = preferred
+        let small = CardImageQuality.low.imageURL(original, context: .thumbnail)
+        preview = small == preferred ? nil : small
+    }
+}

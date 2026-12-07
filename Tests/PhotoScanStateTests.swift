@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import CardShowScanner
 
 final class PhotoScanStateTests: XCTestCase {
@@ -84,6 +85,12 @@ final class PhotoScanStateTests: XCTestCase {
 }
 
 @MainActor final class PhotoScanProviderPreferenceTests: XCTestCase {
+    func testCameraPlaybackUsesTheScannerWindow() {
+        let configuration = TCGTrackingScannerProvider().webView.configuration
+        XCTAssertTrue(configuration.allowsInlineMediaPlayback)
+        XCTAssertFalse(configuration.allowsPictureInPictureMediaPlayback)
+    }
+
     func testDiscardedPhotoCanRequestFramingBeforeDismissalAndWaitsForAcknowledgement() {
         let provider = TCGTrackingScannerProvider()
         let model = ScannerViewModel(provider: provider, pricing: StockCountPricing())

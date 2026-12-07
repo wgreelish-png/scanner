@@ -53,6 +53,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     let showScanOperationID: UUID?
     let showScanStockQuantity: Int?
     private(set) var ordinaryPrint: OrdinaryLabelPrintBasis? = nil
+    private(set) var inventoryLocation: ShowInventoryLocation? = nil
+    private(set) var inventoryStockVersion: Int? = nil
     private(set) var inventorySourceID: ShowInventorySource.ID? = nil
     private(set) var inventorySourceQuantity: Int? = nil
     var state: LabelQueueState
@@ -62,8 +64,13 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         showScanOperationID ?? (isRescanReplacement == true ? inventoryRescanID : nil)
     }
 
-    func isStaleInventoryLabel(currentRescanID: UUID?) -> Bool {
-        source != .custom && inventoryRescanID != currentRescanID
+    var stockLocation: ShowInventoryLocation? {
+        source == .custom ? nil : inventoryLocation ?? .legacyDefault
+    }
+
+    func isStaleInventoryLabel(currentRescanID: UUID?, location: ShowInventoryLocation? = nil) -> Bool {
+        guard let stockLocation, location.map({ $0 == stockLocation }) ?? true else { return false }
+        return inventoryRescanID != currentRescanID
     }
 
     func matchesScannedStock(_ result: ShowInventoryTagResult, quantity: Int) -> Bool {
@@ -87,7 +94,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     init(draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int, pricingRevisionID: UUID? = nil,
          inventoryRescanID: UUID? = nil, isRescanReplacement: Bool? = nil, showScanOperationID: UUID? = nil,
          showScanStockQuantity: Int? = nil, ordinaryPrint: OrdinaryLabelPrintBasis? = nil,
-         inventorySourceID: ShowInventorySource.ID? = nil, inventorySourceQuantity: Int? = nil) throws {
+         inventorySourceID: ShowInventorySource.ID? = nil, inventorySourceQuantity: Int? = nil,
+         inventoryLocation: ShowInventoryLocation? = nil, inventoryStockVersion: Int? = nil) throws {
         try draft.validate()
         try raster.validate()
         guard draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
@@ -111,6 +119,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.showScanOperationID = showScanOperationID
         self.showScanStockQuantity = showScanStockQuantity
         self.ordinaryPrint = ordinaryPrint
+        self.inventoryLocation = inventoryLocation ?? ordinaryPrint?.inventoryLocation
+        self.inventoryStockVersion = inventoryStockVersion
         self.inventorySourceID = inventorySourceID ?? ordinaryPrint?.scopeID
         self.inventorySourceQuantity = inventorySourceQuantity ?? ordinaryPrint.flatMap { $0.scopeID == nil ? nil : $0.scopedQuantity }
         self.state = .pending
@@ -168,13 +178,21 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
                   (copyNumber...ShowBudgetBook.maximumQuantity).contains(inventorySourceQuantity) else {
                 throw LabelPrintQueueFailure.invalidEntry
             }
-            if case let .website(location) = inventorySourceID, location <= 0 { throw LabelPrintQueueFailure.invalidEntry }
+            if let websiteID = inventorySourceID.websiteLocationID, websiteID <= 0 { throw LabelPrintQueueFailure.invalidEntry }
         } else if inventorySourceQuantity != nil {
             throw LabelPrintQueueFailure.invalidEntry
+        }
+        guard inventoryLocation == nil || source == .inventory else { throw LabelPrintQueueFailure.invalidEntry }
+        if let inventoryStockVersion {
+            guard inventoryLocation != nil, inventoryStockVersion >= 0,
+                  ordinaryPrint.map({ $0.stockVersion == inventoryStockVersion }) ?? true else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
         }
         if let basis = ordinaryPrint {
             guard source == .inventory, replacementOperationID == nil, inventoryID == basis.inventoryID,
                   basis.isValid, basis.scopeID == inventorySourceID,
+                  basis.inventoryLocation == inventoryLocation,
                   basis.scopeID == nil || basis.scopedQuantity == inventorySourceQuantity,
                   blankPrice == true || (pricingRevisionID != nil && pricingRevisionID == basis.approvalRevision)
             else { throw LabelPrintQueueFailure.invalidEntry }
@@ -259,61 +277,74 @@ private struct LabelQueueFile: Codable {
 
     static let shared = LabelPrintQueue(onChanged: { entries in
         do {
-            let stock = ShowBudgetStore.shared
-            let rescanID = entries.contains(where: { $0.isRescanReplacement == true })
-                ? stock.lastInventoryRescanID : nil
-            let ordinaryCompleted = Set(entries.compactMap { entry -> UUID? in
-                entry.state == .completed && entry.replacementOperationID == nil &&
-                    !entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID) ? entry.inventoryID : nil
-            })
-            var scannedStock: [UUID: (recordedAt: Date, copies: Int)] = [:]
-            if !ordinaryCompleted.isEmpty {
-                for result in stock.inventoryTagResults where result.row.marketReads != nil && ordinaryCompleted.contains(result.row.id) {
-                    let row = result.row
-                    if let item = stock.inventory.first(where: { $0.id == row.id }),
-                       item.quantity == row.stockQuantity {
-                        scannedStock[row.id] = (result.recordedAt, item.quantity)
-                    }
-                }
-            }
-            try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: rescanID, scannedStock: scannedStock,
-                stock: stock)
+            try observeInventoryCompletions(entries)
         }
         catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
     }, approvalIssue: { entry in
+        guard let location = entry.stockLocation else { return TagPricingContext.printingIssue(for: entry) }
         let stock = ShowBudgetStore.shared
-        if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID) {
+        if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID(in: location)) {
             return "Local stock was rescanned. Prepare a new label from inventory."
         }
+        if let id = entry.inventoryID,
+           !stock.isLoaded || stock.availableInventoryQuantity(forLotID: id, source: nil, location: location) < entry.copyNumber {
+            return "The available copies in this inventory changed. Prepare new labels from Price Tags."
+        }
         if let source = entry.inventorySourceID,
-           !stock.isLoaded || entry.inventoryID.map({ stock.availableInventoryQuantity(forLotID: $0, source: source) }) != entry.inventorySourceQuantity {
+           !stock.isLoaded || entry.inventoryID.map({ stock.availableInventoryQuantity(forLotID: $0, source: source, location: location) }) != entry.inventorySourceQuantity {
             return "Available copies in the selected source changed. Prepare new labels from Price Tags."
         }
-        if let basis = entry.ordinaryPrint,
-           !stock.isLoaded || stock.labelStockVersion(for: basis.inventoryID).index != basis.stockVersion {
+        if let id = entry.inventoryID, let version = entry.inventoryStockVersion ?? entry.ordinaryPrint?.stockVersion,
+           !stock.isLoaded || stock.labelStockVersion(for: id, location: location).index != version {
             return "The available copies changed. Prepare a new label from inventory."
         }
         if let operationID = entry.showScanOperationID {
             guard stock.isLoaded, let id = entry.inventoryID,
-                  let result = stock.inventoryTagResults.first(where: { $0.operationID == operationID && $0.row.inventoryID == id }),
-                  let item = stock.inventory.first(where: { $0.id == id }),
-                  !stock.restockedLotsAfterTagCheck.contains(id),
-                  entry.matchesScannedStock(result, quantity: item.quantity) else {
+                  let result = stock.inventoryTagResults(in: location).first(where: { $0.operationID == operationID && $0.row.inventoryID == id }),
+                  !stock.restockedLotsAfterTagCheck(in: location).contains(id),
+                  entry.matchesScannedStock(result, quantity: stock.availableInventoryQuantity(forLotID: id, source: nil, location: location)) else {
                 return "Available copies changed after the tag check. Review scanned tags before printing replacements."
             }
         } else if entry.isRescanReplacement == true {
             guard stock.isLoaded, let id = entry.inventoryID,
-                  let row = stock.book.rescanTagReport?.rows.first(where: { $0.inventoryID == id }),
-                  let item = stock.inventory.first(where: { $0.id == id }),
-                  row.replace > 0, item.quantity == row.stockQuantity else {
+                  let row = stock.book.rescanTagReport(in: location)?.rows.first(where: { $0.inventoryID == id }),
+                  row.replace > 0,
+                  stock.availableInventoryQuantity(forLotID: id, source: nil, location: location) == row.stockQuantity else {
                 return "Available copies changed after the tag check. Review the cards before printing replacements."
             }
         }
         return TagPricingContext.printingIssue(for: entry)
     }, archiveCompletedScanCopies: { entries in
-        let stock = ShowBudgetStore.shared
-        try TagApprovalStore.shared.observeCompletedQueue(entries, currentRescanID: stock.lastInventoryRescanID, stock: stock)
+        try observeInventoryCompletions(entries)
     })
+
+    private static func observeInventoryCompletions(_ entries: [LabelQueueEntry]) throws {
+        let stock = ShowBudgetStore.shared
+        let locations = Dictionary(grouping: entries.compactMap { entry in
+            entry.stockLocation.map { ($0, entry) }
+        }, by: { $0.0 })
+        for (location, locatedEntries) in locations {
+            let rescanID = stock.lastInventoryRescanID(in: location)
+            let batch = locatedEntries.map(\.1).filter { entry in
+                if entry.ordinaryPrint != nil || entry.replacementOperationID != nil { return true }
+                guard let id = entry.inventoryID else { return false }
+                let copies = stock.availableInventoryQuantity(forLotID: id, source: nil, location: location)
+                guard copies > 0, copies == stock.availableInventoryQuantity(forLotID: id, source: nil) else { return false }
+                return !entry.isStaleInventoryLabel(currentRescanID: rescanID)
+            }
+            guard batch.contains(where: { $0.state == .completed }) else { continue }
+            let ordinaryCompleted = Set(batch.compactMap { entry -> UUID? in
+                entry.state == .completed && entry.replacementOperationID == nil && entry.ordinaryPrint == nil ? entry.inventoryID : nil
+            })
+            let scans = ordinaryCompleted.isEmpty ? [] : stock.inventoryTagResults(in: location).filter {
+                $0.row.marketReads != nil && ordinaryCompleted.contains($0.row.id) &&
+                    stock.availableInventoryQuantity(forLotID: $0.row.id, source: nil, location: location) == $0.row.stockQuantity
+            }
+            let scannedStock = Dictionary(uniqueKeysWithValues: scans.map { ($0.row.id, (recordedAt: $0.recordedAt, copies: $0.row.stockQuantity)) })
+            try TagApprovalStore.shared.observeCompletedQueue(batch, currentRescanID: rescanID, scannedStock: scannedStock, stock: stock)
+        }
+    }
+
     static let maximumLabels = 250
     static let maximumBytes = 8 * 1_024 * 1_024
     private static let maximumContinuousGroup = 8
@@ -333,6 +364,11 @@ private struct LabelQueueFile: Codable {
     var completedCount: Int { entryCount(in: .completed) }
     var failedCount: Int { entryCount(in: .failed) }
     var uncertainCount: Int { entryCount(in: .uncertain) }
+
+    func belongsToInventory(_ location: ShowInventoryLocation?) -> Bool {
+        guard let location else { return true }
+        return entries.allSatisfy { $0.stockLocation.map { $0 == location } ?? true }
+    }
 
     private func entryCount(in state: LabelQueueState) -> Int {
         entries.reduce(0) { $0 + ($1.state == state ? 1 : 0) }
@@ -425,10 +461,12 @@ private struct LabelQueueFile: Codable {
     /// Only an explicit user action calls this method. Failure pauses the whole
     /// batch; neither reconnecting nor retrying selected entries starts it.
     func start(using printer: any LabelPrinterSending,
+               expectedPendingIDs: Set<UUID>? = nil,
                onStarted: (@MainActor (UUID) -> Void)? = nil) async {
-        lastRunCompletedSuccessfully = false
         guard canStart, !Task.isCancelled else { return }
         let requestedIDs = Set(entries.filter { $0.state == .pending }.map(\.id))
+        guard expectedPendingIDs.map({ $0 == requestedIDs }) ?? true else { return }
+        lastRunCompletedSuccessfully = false
         isPrinting = true
         stopRequested = false
         let sessionID = UUID()
@@ -789,9 +827,11 @@ private struct LabelQueueFile: Codable {
         DiagnosticLog.shared.record("label.queue_cleanup", ["source": "custom", "quantity": String(ids.count)])
     }
 
-    func discardStaleInventoryLabels(currentRescanID: UUID) throws {
+    func discardStaleInventoryLabels(currentRescanID: UUID, location: ShowInventoryLocation? = nil) throws {
         try requireWritable()
-        let next = entries.filter { $0.state == .completed || !$0.isStaleInventoryLabel(currentRescanID: currentRescanID) }
+        let next = entries.filter {
+            $0.state == .completed || !$0.isStaleInventoryLabel(currentRescanID: currentRescanID, location: location ?? .legacyDefault)
+        }
         if next.count != entries.count { try commit(next) }
     }
 

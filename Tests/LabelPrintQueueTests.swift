@@ -10,7 +10,8 @@ import XCTest
 
     private func labels(copies: Int = 3, name: String = "Fixture card",
                         paperSize: InventoryLabelSize = .small30x14,
-                        style: InventoryLabelStyle = .cardDetails, rescanID: UUID? = nil) throws -> [LabelQueueEntry] {
+                        style: InventoryLabelStyle = .cardDetails, rescanID: UUID? = nil,
+                        inventoryLocation: ShowInventoryLocation? = nil) throws -> [LabelQueueEntry] {
         let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Holofoil"),
             name: name, set: "Fixture set", number: "42", marketPrice: 12,
             confidence: 100, printings: ["Holofoil"])
@@ -21,7 +22,10 @@ import XCTest
         draft.style = style
         let raster = LabelRaster(width: paperSize.headDots, height: paperSize.feedDots,
                                  data: Data(repeating: 0x80, count: 12 * paperSize.feedDots))
-        return try (1...copies).map { try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0, inventoryRescanID: rescanID) }
+        return try (1...copies).map {
+            try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0, inventoryRescanID: rescanID,
+                                inventoryLocation: inventoryLocation)
+        }
     }
 
     private func queue(_ storage: LabelQueueTestStorage) -> LabelPrintQueue {
@@ -55,6 +59,28 @@ import XCTest
         try queue.discardStaleInventoryLabels(currentRescanID: rescanID)
         XCTAssertEqual(queue.entries, [custom, current, receipt])
         XCTAssertEqual(self.queue(storage).entries, [custom, current, receipt])
+    }
+
+    func testBinderRescanLeavesOtherInventoryQueueAndCannotStartItsReplacementBatch() async throws {
+        let top = try XCTUnwrap(labels(copies: 1).first)
+        let binder = try XCTUnwrap(labels(copies: 1, inventoryLocation: .binder).first)
+        let storage = LabelQueueTestStorage(entries: [top, binder])
+        let queue = queue(storage)
+        XCTAssertEqual(top.stockLocation, .topLoaders, "Legacy labels belong to Top Loaders")
+        XCTAssertEqual(queue.entries[1].stockLocation, .binder)
+        XCTAssertFalse(top.isStaleInventoryLabel(currentRescanID: UUID(), location: .binder))
+        XCTAssertFalse(queue.belongsToInventory(.binder))
+
+        try queue.discardStaleInventoryLabels(currentRescanID: UUID(), location: .binder)
+        let reopened = self.queue(storage)
+        XCTAssertEqual(reopened.entries, [top])
+        XCTAssertTrue(reopened.belongsToInventory(.topLoaders))
+        XCTAssertFalse(reopened.belongsToInventory(.binder))
+
+        let printer = LabelQueueTestBatchPrinter()
+        await reopened.start(using: printer, expectedPendingIDs: [binder.id])
+        XCTAssertTrue(printer.batches.isEmpty)
+        XCTAssertEqual(reopened.entries, [top])
     }
 
     func testReorderPendingPersistsOnlyPendingPositionsAndPrinterUsesThatExactSavedOrder() async throws {

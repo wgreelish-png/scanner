@@ -6,6 +6,18 @@ Settings → **TCGTracking sign-in** offers native username/password fields or *
 
 The website session is remembered in WebKit's persistent store. Settings and scanner options reopen the account connection screen. Its fixed, full-width Return button ends editing and closes the presenting cover in one action; scanner startup waits for dismissal. Returning preserves the current list and session; opening an account connection from scanner Options pauses capture until dismissal.
 
+## Top Loaders and Binder
+
+In the scan window, tap **Scan location** and choose **Top Loaders** or **Binder**. The scanner applies that choice to each new card until you change it. A saved list can contain both destinations. **Add to Inventory** and incoming purchases or trades use the destination saved on each row.
+
+Open **Show → Inventory** and choose **Top Loaders** or **Binder**. Existing inventory starts in **Top Loaders**. Tap **Move Cards**, choose a card, then enter how many copies to transfer.
+
+In **Source**, the selected inventory determines which TCGTracking location the app imports. **Binder** uses **Card Show - Binder**. **Top Loaders** uses **Card Show - Toploaders**. You can refresh either location independently. **Export for TCGTracking** writes the selected location’s name into the CSV. Its **Additions Only** count compares that inventory against the same website location, even when the same SKU appears in both.
+
+Matching copies with a confirmed SKU show one quantity in the selected inventory. Filter by a source list to count only its copies. Expand a grouped row to see each lot’s source, purchase cost and last printed tag, or to choose which copies to move or sell.
+
+If a previous scan doubled your inventory, choose **Top Loaders → Source → Clear and Rescan**, scan the cards physically in your top loaders, then tap **Finish Rescan**. Repeat from **Binder** for the cards in your binder. You can leave and resume a count before finishing. Finishing replaces the selected inventory’s quantities, while **Scan More Cards** adds copies.
+
 ## Scan and confirm
 
 Build 113 streamlines manual confirmation into the existing search sheet, adds
@@ -20,14 +32,17 @@ Played**. The camera remembers your choice when you reopen the app.
 
 **Photo Scan** is available in scanner Options → Scan Mode, alongside Live Scan.
 Tap **Take Photo** to capture one card, stop the camera and recognize the static
-image using the saved on-device database. The camera returns to framing after
-you add or discard a matched card. On return it requests the same rear lens
+image using the saved on-device database. The camera returns to full-screen
+framing after you add or discard a match. The frozen photo keeps the same
+framing until the next live picture arrives. On return the app requests the same rear lens
 and gives the preview time to refocus before enabling the shutter. If there is
 no match, choose **Take Another Photo** or search manually. The capture-mode
 preference is remembered.
 See [Photo Scan and phone checks](docs/PhotoScan112.md).
 
 Live scanning uses an edge-to-edge camera with floating controls. Matches use a two-column grid with large full-card artwork (one column at accessibility text sizes). A short consistency check filters early guesses before opening a full-height list of possible matches. Tap the correct match to save it and return to the camera; Discard stays pinned. Tentative names and cached prices never flash over the camera. The camera is no longer confined to a small embedded window.
+
+When a scan finds a match, the app starts loading artwork for the first candidates. A thumbnail can appear while the larger image loads. You can select the card as soon as you recognize it.
 
 The app bundles camera capture, recognition JavaScript, worker/module dependencies and scalar/SIMD OpenCV (embedded WASM) in `Resources/ScannerRuntime`. A loopback-only asset server supplies a stable local WebKit origin. The selected game’s database is saved to native Application Support files with atomic writes, independently of WebKit quota/eviction. A complete validated database is reused when the camera reopens; existing valid IndexedDB data migrates without redownloading. Scanner options → Check Database Updates explicitly checks updates; missing/damaged files are repaired, and storage failures are shown. Market pricing uses the public Open API for exact-condition SKU quotes. Open API can reuse previously downloaded exact-SKU prices from up to four recent sets during connectivity failures, with cached/offline labels and original timestamps.
 
