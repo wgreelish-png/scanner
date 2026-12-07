@@ -138,6 +138,8 @@
         37A8D5E3F1F3EC281DBCBFAA /* CardShowInventoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FD4D6B6A0030182156AE45; };
         126970300D83565C2B6E2059 /* CardShowInventoryDomain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66A73035C0FC0A45CDEC800A; };
         041FF2855834CBB69AFAC397 /* ShowWebsiteLocations.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5392305D78201E8FEECC57A; };
+        BC46800706BCFC80DAB65505 /* WebsiteLocationBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25C595863DA6DCF893991EC9; };
+        5043E07371094FF4AC22804A /* WebsiteLocationDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57EB398810D84F58B96D186B; };
         2F874308A16F7A49512186DE /* CardShowInventoryClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01DE3037D825D06868529E91; };
         46C3091710882202D2777F77 /* CardShowInventoryCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69DD97D738615B2EEE1F97A4; };
         94BAD283B9BBA68C75A5AE71 /* CardResearchModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AF8C726E99A3114C694099A; };
@@ -426,6 +428,8 @@
         C0FD4D6B6A0030182156AE45 /* CardShowInventoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardShowInventoryModel.swift; sourceTree = "<group>"; };
         66A73035C0FC0A45CDEC800A /* CardShowInventoryDomain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardShowInventoryDomain.swift; sourceTree = "<group>"; };
         D5392305D78201E8FEECC57A /* ShowWebsiteLocations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowWebsiteLocations.swift; sourceTree = "<group>"; };
+        25C595863DA6DCF893991EC9 /* WebsiteLocationBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebsiteLocationBrowser.swift; sourceTree = "<group>"; };
+        57EB398810D84F58B96D186B /* WebsiteLocationDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebsiteLocationDirectory.swift; sourceTree = "<group>"; };
         01DE3037D825D06868529E91 /* CardShowInventoryClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardShowInventoryClient.swift; sourceTree = "<group>"; };
         69DD97D738615B2EEE1F97A4 /* CardShowInventoryCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardShowInventoryCardView.swift; sourceTree = "<group>"; };
         1AF8C726E99A3114C694099A /* CardResearchModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardResearchModelTests.swift; sourceTree = "<group>"; };
@@ -795,6 +799,8 @@
                 C0FD4D6B6A0030182156AE45 /* CardShowInventoryModel.swift */,
                 66A73035C0FC0A45CDEC800A /* CardShowInventoryDomain.swift */,
                 D5392305D78201E8FEECC57A /* ShowWebsiteLocations.swift */,
+                25C595863DA6DCF893991EC9 /* WebsiteLocationBrowser.swift */,
+                57EB398810D84F58B96D186B /* WebsiteLocationDirectory.swift */,
                 01DE3037D825D06868529E91 /* CardShowInventoryClient.swift */,
                 69DD97D738615B2EEE1F97A4 /* CardShowInventoryCardView.swift */,
                 2D4237F089096C6CC5E9998C /* CardResearchView.swift */,
@@ -1219,6 +1225,8 @@
                 37A8D5E3F1F3EC281DBCBFAA /* CardShowInventoryModel.swift in Sources */,
                 126970300D83565C2B6E2059 /* CardShowInventoryDomain.swift in Sources */,
                 041FF2855834CBB69AFAC397 /* ShowWebsiteLocations.swift in Sources */,
+                BC46800706BCFC80DAB65505 /* WebsiteLocationBrowser.swift in Sources */,
+                5043E07371094FF4AC22804A /* WebsiteLocationDirectory.swift in Sources */,
                 2F874308A16F7A49512186DE /* CardShowInventoryClient.swift in Sources */,
                 46C3091710882202D2777F77 /* CardShowInventoryCardView.swift in Sources */,
                 1F8EC7938C0E610301919DB7 /* CardResearchView.swift in Sources */,
@@ -1365,7 +1373,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 129;
+				CURRENT_PROJECT_VERSION = 130;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
@@ -1402,7 +1410,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 129;
+				CURRENT_PROJECT_VERSION = 130;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";

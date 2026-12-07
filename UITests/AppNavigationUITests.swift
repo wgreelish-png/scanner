@@ -5,21 +5,9 @@ import XCTest
 @MainActor final class AppNavigationUITests: XCTestCase {
     func testWebsiteLocationsSelectionSurvivesRelaunchAndKeepsDuplicateNamesSeparate() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
-            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
-        }
-        app.launchEnvironment["SCANNER_WEBSITE_LOCATIONS_FIXTURE"] = UUID().uuidString
-        app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+        let app = websiteLocationsApp()
         defer { app.terminate() }
 
-        func openSettings() {
-            app.launch()
-            selectTab("Settings", in: app)
-            let link = app.buttons["settings.websiteInventoryLocations"]
-            XCTAssertTrue(UITestInteraction.tap(link, in: app, identifier: "settings.websiteInventoryLocations"))
-            XCTAssertTrue(app.navigationBars["Website Inventory Locations"].waitForExistence(timeout: 5))
-        }
         func toggle(_ id: Int) -> XCUIElement {
             app.switches["websiteLocations.include." + String(id)].firstMatch
         }
@@ -29,7 +17,8 @@ import XCTest
             XCTAssertEqual(element.value as? String, included ? "1" : "0", file: file, line: line)
         }
 
-        openSettings()
+        app.launch()
+        openWebsiteLocationSettings(in: app)
         for id in 5101...5103 {
             assertIncluded(id, false)
             if id == 5102 || id == 5103 {
@@ -45,7 +34,8 @@ import XCTest
         app.terminate()
 
         app.launchEnvironment["SCANNER_WEBSITE_LOCATIONS_SIGN_IN"] = "1"
-        openSettings()
+        app.launch()
+        openWebsiteLocationSettings(in: app)
         XCTAssertTrue(app.buttons["websiteLocations.signIn"].waitForExistence(timeout: 5))
         assertIncluded(5101, true)
         assertIncluded(5103, true)
@@ -53,6 +43,75 @@ import XCTest
         assertIncluded(5102, false)
         assertIncluded(5104, false)
         XCTAssertFalse(app.buttons["websiteLocations.signIn"].exists)
+    }
+
+    func testWebsiteLocationFoldersAndSearchSelectTheSameWebsiteIDsAcrossReentry() {
+        continueAfterFailure = false
+        let app = websiteLocationsApp()
+        defer { app.terminate() }
+        let batch = app.buttons["websiteLocations.folder.BATCH"]
+        let pokemon = app.buttons["websiteLocations.folder.BATCH_PKMN"]
+        let parent = app.buttons["websiteLocations.parentFolder"]
+        let first = app.switches["websiteLocations.include.5105"].firstMatch
+        let second = app.switches["websiteLocations.include.5106"].firstMatch
+
+        app.launch()
+        openWebsiteLocationSettings(in: app)
+        XCTAssertTrue(batch.waitForExistence(timeout: 5))
+        XCTAssertFalse(first.exists)
+        XCTAssertTrue(UITestInteraction.tap(batch, in: app))
+        XCTAssertTrue(UITestInteraction.tap(pokemon, in: app))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "0")
+        XCTAssertTrue(UITestInteraction.tap(first, in: app))
+        XCTAssertEqual(first.value as? String, "1")
+        XCTAssertTrue(UITestInteraction.tap(parent, in: app))
+        XCTAssertTrue(pokemon.waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.tap(parent, in: app))
+        XCTAssertTrue(batch.waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Website Inventory Locations"].buttons.element(boundBy: 0), in: app))
+
+        openWebsiteLocationSettings(in: app)
+        let search = app.searchFields["Search locations or folders"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("BATCH_PKMN_010")
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertFalse(first.exists)
+        XCTAssertEqual(second.value as? String, "0")
+        XCTAssertTrue(UITestInteraction.tap(second, in: app))
+        XCTAssertEqual(second.value as? String, "1")
+        app.terminate()
+
+        app.launch()
+        openWebsiteLocationSettings(in: app)
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("pkmn")
+        XCTAssertTrue(UITestInteraction.tap(pokemon, in: app))
+        XCTAssertTrue(parent.waitForExistence(timeout: 5))
+        XCTAssertNotEqual((search.value as? String)?.lowercased(), "pkmn")
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "1")
+        XCTAssertEqual(second.value as? String, "1")
+        XCTAssertFalse(app.switches["websiteLocations.include.5107"].exists)
+    }
+
+    private func websiteLocationsApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchEnvironment["SCANNER_WEBSITE_LOCATIONS_FIXTURE"] = UUID().uuidString
+        app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+        return app
+    }
+
+    private func openWebsiteLocationSettings(in app: XCUIApplication) {
+        selectTab("Settings", in: app)
+        let link = app.buttons["settings.websiteInventoryLocations"]
+        XCTAssertTrue(UITestInteraction.tap(link, in: app, identifier: "settings.websiteInventoryLocations"))
+        XCTAssertTrue(app.navigationBars["Website Inventory Locations"].waitForExistence(timeout: 5))
     }
 
     func testSwitchingMainTabsDoesNotCreateListsOrOpenTheCamera() async throws {

@@ -232,7 +232,7 @@ import XCTest
         defer { app.terminate() }
 
         tap(app.buttons["show.inventory"], app: app)
-        chooseWebsiteLocation(9002, in: app)
+        chooseWebsiteLocation(9002, in: app, search: "Trade box")
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
         tap(app.buttons["showInventory.exportTCGTracking"], app: app)
         let export = app.navigationBars["Export for TCGTracking"]
@@ -299,6 +299,40 @@ import XCTest
         XCTAssertFalse(app.descendants(matching: .any)["showExport.fetchedAt"].firstMatch.exists)
     }
 
+    func testWebsiteSourceFolderSwitchImportsIntoPairedInventoryAndReturnsToIt() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-working-inventory-export-fixture", "--show-website-source-folders-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        chooseWebsiteLocation(9001, in: app, search: "East Display")
+        let stock = app.staticTexts["showInventory.quantity"]
+        assertContains("7 cards available", element: stock)
+        tap(app.buttons["showInventory.fromWebsite"], app: app)
+        assertRevealedContains("#9001", identifier: "cardShowInventory.websiteDestination", app: app)
+
+        tap(app.buttons["cardShowInventory.browseLocations"], app: app)
+        XCTAssertTrue(app.navigationBars["Website Locations"].waitForExistence(timeout: 5))
+        let tradeBox = app.buttons["showInventory.location.website:9002"]
+        XCTAssertFalse(tradeBox.exists)
+        tap(app.buttons["websiteLocations.folder.Show"], app: app)
+        tap(app.buttons["websiteLocations.folder.Show_West"], app: app)
+        tap(tradeBox, app: app)
+        assertRevealedContains("#9002", identifier: "cardShowInventory.websiteDestination", app: app)
+        assertRevealedContains("Show_West_Trade box", identifier: "cardShowInventory.localDestination", app: app)
+
+        tap(app.buttons["cardShowInventory.refresh"], app: app)
+        assertRevealedContains("Updated inventory", identifier: "cardShowInventory.status", app: app)
+        assertRevealedContains("9", identifier: "cardShowInventory.workingQuantity", app: app)
+
+        let source = app.navigationBars["Source from TCGTracking"]
+        XCTAssertTrue(UITestInteraction.tapToolbar(source.buttons.element(boundBy: 0), in: app))
+        assertContains("Show_West_Trade box", element: app.buttons["showInventory.chooseLocation"])
+        assertContains("9 cards available", element: stock)
+        chooseWebsiteLocation(9001, in: app, search: "East Display")
+        assertContains("7 cards available", element: stock)
+    }
+
     func testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-working-inventory-export-fixture"])
@@ -353,9 +387,15 @@ import XCTest
         XCTAssertTrue(missing.isEnabled)
     }
 
-    private func chooseWebsiteLocation(_ id: Int, in app: XCUIApplication,
-                                       file: StaticString = #filePath, line: UInt = #line) {
+    private func chooseWebsiteLocation(_ id: Int, in app: XCUIApplication, search: String? = nil,
+                                      file: StaticString = #filePath, line: UInt = #line) {
         tap(app.buttons["showInventory.chooseLocation"], app: app, file: file, line: line)
+        let field = app.searchFields["Search locations or folders"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), file: file, line: line)
+        if let search {
+            field.tap()
+            field.typeText(search)
+        }
         let location = app.buttons["showInventory.location.website:" + String(id)]
         XCTAssertTrue(location.waitForExistence(timeout: 5), file: file, line: line)
         location.tap()

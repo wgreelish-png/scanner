@@ -592,11 +592,7 @@ struct ListDeletionConfirmationView: View {
                         if let location = list.cardShowInventory?.websiteLocation {
                             CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
                         } else {
-                            List(ShowWebsiteLocations.shared.availableLocations) { location in
-                                NavigationLink(location.title) {
-                                    CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
-                                }
-                            }.navigationTitle("Website locations")
+                            CardShowInventoryWebsiteLocationsView(workingStore: transactionStore)
                         }
                     }
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showingInventoryImport = false } } }

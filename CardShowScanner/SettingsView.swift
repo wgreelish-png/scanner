@@ -130,13 +130,27 @@ extension SettingsView {
     @State private var provider: any CardShowInventoryProviding
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
-    @State private var discovered: [CardShowInventoryLocation]?
+    @State private var folderPath: [String] = []
+    @State private var query = ""
+    @State private var discovered: Catalog?
     @State private var request: Task<Void, Never>?
     @State private var discoveryError: String?
     @State private var selectionError: String?
     @State private var restoredBindings = false
     @State private var needsSignIn = false
     @State private var showingConnection = false
+
+    private struct Catalog {
+        let locations: [CardShowInventoryLocation]
+        let ids: Set<Int>
+        let nameCounts: [String: Int]
+
+        init(_ locations: [CardShowInventoryLocation]) {
+            self.locations = locations
+            ids = Set(locations.map(\.id))
+            nameCounts = locations.reduce(into: [:]) { $0[$1.name.localizedLowercase, default: 0] += 1 }
+        }
+    }
 
     init(store: ShowBudgetStore = .shared, provider: (any CardShowInventoryProviding)? = nil,
          registry: ShowWebsiteLocations = .shared) {
@@ -146,10 +160,13 @@ extension SettingsView {
     }
 
     var body: some View {
-        let destinations = discovered ?? registry.knownDestinations
-        let activeIDs = Set(destinations.map(\.id))
-        let missing = registry.knownDestinations.filter { !activeIDs.contains($0.id) && registry.includes(websiteID: $0.id) }
-        let names = Dictionary(grouping: destinations + missing, by: { $0.name.localizedLowercase })
+        let catalog = discovered ?? Catalog(registry.knownDestinations)
+        let included = registry.includedDestinations.values
+        let includedIDs = Set(included.map(\.id))
+        let missing = discovered == nil ? [] : included
+            .filter { !catalog.ids.contains($0.id) }.sorted { $0.id < $1.id }
+        let missingCatalog = Catalog(missing)
+        let locations = missing.isEmpty ? catalog.locations : catalog.locations + missing
         return Form {
             Section {
                 Button { refresh() } label: {
@@ -167,22 +184,25 @@ extension SettingsView {
                 }
             }
             Section {
-                if destinations.isEmpty && discovered != nil {
+                if catalog.locations.isEmpty && discovered != nil {
                     Text("This account has no active inventory locations.").foregroundStyle(.secondary)
                 }
-                locationToggles(destinations, names: names)
+                if !locations.isEmpty {
+                    WebsiteLocationBrowserRows(locations: locations, path: $folderPath, search: $query) { location, title in
+                        let name = location.name.localizedLowercase
+                        let duplicates = catalog.nameCounts[name, default: 0] + missingCatalog.nameCounts[name, default: 0] > 1
+                        locationToggle(location, title: title, included: includedIDs.contains(location.id),
+                                       duplicate: duplicates, missing: missingCatalog.ids.contains(location.id))
+                    }
+                }
             } header: {
                 Text(discovered == nil ? "Saved locations" : "Website locations")
             } footer: {
                 Text("Choose the inventories to use in the app. Turning off a location keeps its saved cards and history.")
             }
-            if !missing.isEmpty {
-                Section("Selected locations missing from this account") {
-                    locationToggles(missing, names: names)
-                }
-            }
             if let selectionError { Section { Text(selectionError).foregroundStyle(.red) } }
         }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search locations or folders")
         .navigationTitle("Website Inventory Locations").navigationBarTitleDisplayMode(.inline)
         .onAppear { refresh() }
         .onDisappear { cancel() }
@@ -194,30 +214,27 @@ extension SettingsView {
         }
     }
 
-    private func locationToggles(_ destinations: [CardShowInventoryLocation], names: [String: [CardShowInventoryLocation]]) -> some View {
-        ForEach(destinations.sorted { lhs, rhs in
-            let order = lhs.name.localizedStandardCompare(rhs.name)
-            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
-        }) { location in
-            let duplicateName = (names[location.name.localizedLowercase]?.count ?? 0) > 1
-            let websiteID = "Website ID " + String(location.id)
-            Toggle(isOn: Binding(get: { registry.includes(websiteID: location.id) }, set: { included in
-                do {
-                    try registry.setIncluded(included, destination: location, store: store)
-                    selectionError = nil
-                } catch {
-                    selectionError = error.localizedDescription
-                }
-            })) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(location.name)
-                    if duplicateName { Text(websiteID).font(.caption).foregroundStyle(.secondary) }
-                }
+    private func locationToggle(_ location: CardShowInventoryLocation, title: String, included: Bool, duplicate: Bool, missing: Bool) -> some View {
+        let websiteID = "Website ID " + String(location.id)
+        let missingMessage = "Missing from this account"
+        let accessibilityName = [title, duplicate ? websiteID : nil, missing ? missingMessage : nil].compactMap { $0 }.joined(separator: ", ")
+        return Toggle(isOn: Binding(get: { included }, set: { included in
+            do {
+                try registry.setIncluded(included, destination: location, store: store)
+                selectionError = nil
+            } catch {
+                selectionError = error.localizedDescription
             }
-            .disabled(!store.isLoaded)
-            .accessibilityLabel(duplicateName ? location.name + ", " + websiteID : location.name)
-            .accessibilityIdentifier("websiteLocations.include." + String(location.id))
+        })) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if duplicate { Text(websiteID).font(.caption).foregroundStyle(.secondary) }
+                if missing { Text(missingMessage).font(.caption).foregroundStyle(.secondary) }
+            }
         }
+        .disabled(!store.isLoaded)
+        .accessibilityLabel(accessibilityName)
+        .accessibilityIdentifier("websiteLocations.include." + String(location.id))
     }
 
     private func refresh() {
@@ -243,7 +260,7 @@ extension SettingsView {
                 let locations = try await provider.locations()
                 try Task.checkCancellation()
                 registry.updateNames(from: locations)
-                discovered = locations
+                discovered = Catalog(locations)
                 needsSignIn = false
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
@@ -273,7 +290,9 @@ extension SettingsView {
             throw CardShowInventoryFailure.signInRequired
         }
         return [.init(id: 5101, name: "Display case"), .init(id: 5102, name: "Trade box"),
-         .init(id: 5103, name: "Trade box"), .init(id: 5104, name: "Vintage")]
+                .init(id: 5103, name: "Trade box"), .init(id: 5104, name: "Vintage"),
+                .init(id: 5105, name: "BATCH_PKMN_001"), .init(id: 5106, name: "BATCH_PKMN_010"),
+                .init(id: 5107, name: "BATCH_MAGIC_001")]
     }
 
     func cancel() {}
