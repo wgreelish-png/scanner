@@ -3,13 +3,22 @@ import UIKit
 import WebKit
 
 @MainActor protocol CardShowInventoryProviding {
+    func locations() async throws -> [CardShowInventoryLocation]
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot
     func cancel()
 }
 
 extension CardShowInventoryProviding {
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+    func locations() async throws -> [CardShowInventoryLocation] {
+        throw CardShowInventoryFailure.locationNotFound
+    }
+
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
+        throw CardShowInventoryFailure.locationChanged
+    }
+
+    func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
         throw CardShowInventoryFailure.locationNotFound
     }
 }
@@ -32,6 +41,12 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
     private var generation = UUID()
     private var currentLoader: (any CardShowInventoryHTTPDataLoading)?
 
+    private struct Request: Sendable {
+        let id: UUID
+        let loader: any CardShowInventoryHTTPDataLoading
+        let deadline: Date
+    }
+
     init(cookies: @escaping @MainActor () async -> [HTTPCookie] = {
         await withCheckedContinuation { continuation in
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
@@ -44,15 +59,34 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
         self.log = log ?? .shared
     }
 
+    func locations() async throws -> [CardShowInventoryLocation] {
+        try await withRequest { request in
+            do {
+                let locations = try await activeLocations(using: request)
+                try checkCurrent(request.id)
+                log.record("card_show_inventory.location_decoded", ["phase": "locations", "records": String(locations.count)])
+                return locations
+            } catch {
+                throw try reportedFailure(error, request: request, phase: "locations")
+            }
+        }
+    }
+
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
+        guard locationID > 0 else { throw CardShowInventoryFailure.locationChanged }
+        return try await fetch { locations in
+            guard let location = locations.first(where: { $0.id == locationID }) else {
+                throw CardShowInventoryFailure.locationChanged
+            }
+            return location
+        }
+    }
+
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        try await fetch(expectedLocationID: expectedLocationID, inventoryLocation: nil)
+        try await fetch { try CardShowInventoryDecoder.location(in: $0, expectedID: expectedLocationID) }
     }
 
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        try await fetch(expectedLocationID: expectedLocationID, inventoryLocation: location)
-    }
-
-    private func fetch(expectedLocationID: Int?, inventoryLocation: ShowInventoryLocation?) async throws -> CardShowInventorySnapshot {
+    private func withRequest<Value: Sendable>(_ operation: @MainActor (Request) async throws -> Value) async throws -> Value {
         cancel()
         let id = generation
         try checkCurrent(id)
@@ -65,22 +99,33 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
         }
         let loader = makeLoader(scoped)
         currentLoader = loader
-        let deadline = now().addingTimeInterval(120)
+        let request = Request(id: id, loader: loader, deadline: now().addingTimeInterval(120))
         defer {
             loader.cancel()
             if generation == id { currentLoader = nil }
         }
         return try await withTaskCancellationHandler {
+            try await operation(request)
+        } onCancel: {
+            loader.cancel()
+        }
+    }
+
+    private func activeLocations(using request: Request) async throws -> [CardShowInventoryLocation] {
+        let data = try await load(Self.locationsURL, phase: "locations", using: request)
+        return try CardShowInventoryDecoder.locations(data)
+    }
+
+    private func fetch(selectLocation: ([CardShowInventoryLocation]) throws -> CardShowInventoryLocation) async throws -> CardShowInventorySnapshot {
+        try await withRequest { request in
             var phase = "locations"
             var requestedPage: Int?
             do {
-                let locations = try await load(Self.locationsURL, phase: "locations", loader: loader, id: id, deadline: deadline)
-                let location = try CardShowInventoryDecoder.location(locations, expectedID: expectedLocationID,
-                    inventoryLocation: inventoryLocation)
+                let catalog = try await activeLocations(using: request)
+                let location = try selectLocation(catalog)
                 log.record("card_show_inventory.location_decoded", ["phase": "locations", "records": "1"])
                 phase = "stock"; requestedPage = 1
-                let firstBody = try await load(Self.stockURL(locationID: location.id, page: 1), phase: "stock", loader: loader,
-                                               id: id, deadline: deadline)
+                let firstBody = try await load(Self.stockURL(locationID: location.id, page: 1), phase: "stock", using: request)
                 let first = try CardShowInventoryDecoder.page(firstBody, location: location, requestedPage: 1)
                 recordPage(first)
                 var rows = first.rows
@@ -88,8 +133,7 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
                 if first.pages > 1 {
                     for page in 2...first.pages {
                         requestedPage = page
-                        let body = try await load(Self.stockURL(locationID: location.id, page: page), phase: "stock", loader: loader,
-                                                  id: id, deadline: deadline)
+                        let body = try await load(Self.stockURL(locationID: location.id, page: page), phase: "stock", using: request)
                         let result = try CardShowInventoryDecoder.page(body, location: location, requestedPage: page)
                         guard result.total == first.total, result.pages == first.pages else {
                             throw CardShowInventoryValidationFailure(.pagination, .changingTotals, page: page)
@@ -103,29 +147,26 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
                         }
                     }
                 }
-                try checkCurrent(id)
+                try checkCurrent(request.id)
                 guard rows.count == first.total else { throw CardShowInventoryValidationFailure(.snapshot, .finalCount) }
                 log.record("card_show_inventory.snapshot_decoded", ["phase": "stock", "records": String(rows.count), "total": String(first.total)])
-                return .init(location: location, rows: rows, fetchedAt: now())
+                return .init(location: location, rows: rows, fetchedAt: now(), activeLocations: catalog)
             } catch {
-                try checkCurrent(id)
-                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-                if let rejection = error as? CardShowInventoryValidationFailure {
-                    var fields = rejection.diagnosticFields
-                    fields["phase"] = phase
-                    if fields["page"] == nil, let requestedPage { fields["page"] = String(requestedPage) }
-                    log.record("card_show_inventory.rejected", fields)
-                    throw rejection.failure
-                }
-                let failure = error as? CardShowInventoryFailure ?? .networkUnavailable
-                var fields = ["phase": phase, "stage": phase == "locations" ? "locations" : "response", "reason": failure.diagnosticReason]
-                if let requestedPage { fields["page"] = String(requestedPage) }
-                log.record("card_show_inventory.rejected", fields)
-                throw failure
+                throw try reportedFailure(error, request: request, phase: phase, page: requestedPage)
             }
-        } onCancel: {
-            loader.cancel()
         }
+    }
+
+    private func reportedFailure(_ error: Error, request: Request, phase: String, page: Int? = nil) throws -> CardShowInventoryFailure {
+        try checkCurrent(request.id)
+        if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+        let rejection = error as? CardShowInventoryValidationFailure
+        let failure = rejection?.failure ?? (error as? CardShowInventoryFailure) ?? .networkUnavailable
+        var fields = rejection?.diagnosticFields ?? ["stage": phase == "locations" ? "locations" : "response", "reason": failure.diagnosticReason]
+        fields["phase"] = phase
+        if fields["page"] == nil, let page { fields["page"] = String(page) }
+        log.record("card_show_inventory.rejected", fields)
+        return failure
     }
 
     private func recordPage(_ page: CardShowInventoryDecoder.Page) {
@@ -144,17 +185,16 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
         guard generation == id, isActive() else { throw CancellationError() }
     }
 
-    private func load(_ url: URL, phase: String, loader: any CardShowInventoryHTTPDataLoading,
-                      id: UUID, deadline: Date) async throws -> Data {
-        try checkCurrent(id)
-        guard now() <= deadline else { throw CardShowInventoryFailure.networkUnavailable }
+    private func load(_ url: URL, phase: String, using operation: Request) async throws -> Data {
+        try checkCurrent(operation.id)
+        guard now() <= operation.deadline else { throw CardShowInventoryFailure.networkUnavailable }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         request.setValue("https://tcgtracking.com/dashboard.php?tab=inventory", forHTTPHeaderField: "Referer")
-        let (data, response) = try await loader.data(for: request)
-        try checkCurrent(id)
+        let (data, response) = try await operation.loader.data(for: request)
+        try checkCurrent(operation.id)
         log.record("card_show_inventory.http_response", ["phase": phase, "code": String(response.statusCode)])
         guard response.url == url else { throw CardShowInventoryValidationFailure(.response, .responseURL) }
         switch response.statusCode {

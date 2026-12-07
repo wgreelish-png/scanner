@@ -12,6 +12,7 @@ import SwiftData
     private(set) var workingSyncFailed = false
     private(set) var requiresFreshInventoryRefresh = false
     let workingStore: ShowBudgetStore
+    let websiteLocations: ShowWebsiteLocations
     private let websiteLocation: ShowInventoryLocation?
     private let provider: any CardShowInventoryProviding
     private let applySnapshot: @MainActor (CardShowInventorySnapshot, ModelContext, ShowInventoryImportMode) throws -> CardList
@@ -23,10 +24,12 @@ import SwiftData
     init(provider: (any CardShowInventoryProviding)? = nil,
          workingStore: ShowBudgetStore = .shared,
          inventoryLocation: ShowInventoryLocation? = nil,
+         websiteLocations: ShowWebsiteLocations = .shared,
          applySnapshot: (@MainActor (CardShowInventorySnapshot, ModelContext) throws -> CardList)? = nil,
          synchronizeWorkingInventory: @escaping @MainActor (CardList, ModelContext, ShowBudgetStore) throws -> ShowInventoryReconciliationSummary = {
              try ShowInventoryBridge.synchronizeImportedList($0, context: $1, store: $2)
          }) {
+        self.websiteLocations = websiteLocations
         self.websiteLocation = inventoryLocation
         self.provider = provider ?? CardShowInventoryWebsiteClient()
         self.applySnapshot = { snapshot, context, mode in
@@ -37,6 +40,8 @@ import SwiftData
         }
         self.workingStore = workingStore; self.synchronizeWorkingInventory = synchronizeWorkingInventory
     }
+
+    var destination: CardShowInventoryLocation? { websiteLocation.flatMap { websiteLocations.destination(for: $0) } }
 
     /// Making the page active opens only the saved copy. Refresh stays explicit.
     func setActive(_ active: Bool) {
@@ -52,7 +57,20 @@ import SwiftData
         do {
             guard !context.hasChanges else { throw CardShowInventoryFailure.persistenceFailed }
             try reloadWorkingStore()
-            let saved = try CardShowInventoryService.importedList(context: context, websiteLocation: websiteLocation)
+            let mirrors = try CardShowInventoryService.importedLists(context: context)
+            if let websiteLocation {
+                websiteLocations.restoreBindings(store: workingStore, mirrors: mirrors)
+                guard destination != nil else {
+                    message = "Choose a website location in Settings before importing."
+                    return
+                }
+                if let selected = destination, let bound = workingStore.book.boundInventoryLocation(forWebsiteID: selected.id),
+                   bound != websiteLocation { throw CardShowInventoryFailure.locationChanged }
+            }
+            let saved = mirrors.first { $0.cardShowInventory?.websiteLocation == websiteLocation }
+            let boundIDs = [saved?.cardShowInventory?.locationID, workingLocationID, destination?.id].compactMap { $0 }
+            guard Set(boundIDs).count <= 1 else { throw CardShowInventoryFailure.locationChanged }
+            expectedLocationID = boundIDs.first
             // Finish a previous interrupted handoff before replacing its durable marker.
             if let saved, saved.cardShowInventory?.pendingWorkingSync == true, !pendingSnapshotIsStale(saved) {
                 if let pendingMode = saved.cardShowInventory?.effectiveImportMode, pendingMode != mode {
@@ -63,11 +81,6 @@ import SwiftData
                 do { _ = try synchronizeWorkingInventory(saved, context, workingStore) }
                 catch { showWorkingSyncFailure(error); return }
             }
-            if let savedLocation = saved?.cardShowInventory?.locationID,
-               let workingLocation = workingLocationID, savedLocation != workingLocation {
-                throw CardShowInventoryFailure.locationChanged
-            }
-            expectedLocationID = saved?.cardShowInventory?.locationID ?? workingLocationID
             importedListID = saved?.id; sourceData = saved?.inventorySourceData
             workingVersion = ShowInventorySyncRevision(store: workingStore, websiteLocation: websiteLocation)
         } catch { showFailure(error); return }
@@ -79,8 +92,9 @@ import SwiftData
             var sourceSaved = false
             do {
                 let snapshot: CardShowInventorySnapshot
-                if let websiteLocation {
-                    snapshot = try await provider.fetch(in: websiteLocation, expectedLocationID: expectedLocationID)
+                if websiteLocation != nil {
+                    guard let expectedLocationID else { throw CardShowInventoryFailure.locationChanged }
+                    snapshot = try await provider.fetch(locationID: expectedLocationID)
                 } else {
                     snapshot = try await provider.fetch(expectedLocationID: expectedLocationID)
                 }
@@ -104,16 +118,20 @@ import SwiftData
                     return
                 }
                 guard expectedLocationID.map({ $0 == snapshot.location.id }) ?? true,
-                      CardShowInventoryDecoder.isLocationName(snapshot.location.name, for: websiteLocation) else {
+                      CardShowInventoryDecoder.isValidLocationName(snapshot.location.name) else {
                     throw CardShowInventoryFailure.locationChanged
                 }
-                if let websiteLocation, self.workingStore.inventorySourceLocationID(in: websiteLocation.other) == snapshot.location.id {
-                    throw CardShowInventoryFailure.locationChanged
+                if let websiteLocation {
+                    guard self.destination?.id == snapshot.location.id,
+                          self.workingStore.book.boundInventoryLocation(forWebsiteID: snapshot.location.id).map({ $0 == websiteLocation }) ?? true
+                    else { throw CardShowInventoryFailure.locationChanged }
                 }
                 DiagnosticLog.shared.record("inventory_import.working_before", ["records": String(self.workingInventory.count), "quantity": String(self.workingQuantity)])
                 DiagnosticLog.shared.record("inventory_import.apply_started", ["phase": "persistence", "records": String(snapshot.rows.count)])
                 let list = try self.applySnapshot(snapshot, context, mode)
                 sourceSaved = true
+                if let active = snapshot.activeLocations { self.websiteLocations.updateNames(from: active) }
+                if let websiteLocation { self.websiteLocations.rememberName(snapshot.location, for: websiteLocation) }
                 _ = try self.synchronizeWorkingInventory(list, context, self.workingStore)
                 self.lastImportedListID = list.id
                 self.isRefreshing = false; self.lookup = nil
@@ -139,6 +157,12 @@ import SwiftData
         do {
             guard let list = try CardShowInventoryService.importedList(context: context, websiteLocation: websiteLocation),
                   list.cardShowInventory?.pendingWorkingSync == true else { return }
+            if let websiteLocation {
+                guard websiteLocations.destination(for: websiteLocation)?.id == list.cardShowInventory?.locationID else {
+                    message = "Choose this website location in Settings before finishing its inventory update."
+                    return
+                }
+            }
             pendingList = list
             let result = try synchronizeWorkingInventory(list, context, workingStore)
             workingSyncFailed = false; requiresFreshInventoryRefresh = false
@@ -189,7 +213,11 @@ import SwiftData
     private func showFailure(_ error: Error) {
         let failure = error as? CardShowInventoryFailure
         if case .signInRequired? = failure { needsSignIn = true } else { needsSignIn = false }
-        message = failure?.message(for: websiteLocation) ?? CardShowInventoryFailure.persistenceFailed.errorDescription
+        if let failure, let destination {
+            message = failure.message(forDestination: destination)
+        } else if failure == .locationChanged, websiteLocation != nil {
+            message = "Website location selection changed during this import. Choose the desired location in Settings."
+        } else { message = failure?.errorDescription ?? CardShowInventoryFailure.persistenceFailed.errorDescription }
         var fields = ServiceDiagnosticFields.failure(error)
         fields["phase"] = needsSignIn ? "sign_in" : "import"
         DiagnosticLog.shared.record("inventory_import.failed", fields)

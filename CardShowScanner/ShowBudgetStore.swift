@@ -62,7 +62,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             var rescan = 0
             var lots: [UUID: Int] = [:]
             for (index, mutation) in mutations.enumerated() {
-                if mutation.kind == .rescan && mutation.location == location { rescan = index + 1 }
+                if mutation.kind.resetsInventory && mutation.location == location { rescan = index + 1 }
                 for change in mutation.changes where change.changesQuantity(in: location) {
                     lots[change.after.id] = index + 1
                 }
@@ -146,9 +146,9 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         scanNamesByLot = names
         return names[item.id]
     }
-    var lastInventoryRescanID: UUID? { book.costMutations.last { $0.kind == .rescan }?.operationID }
+    var lastInventoryRescanID: UUID? { book.costMutations.last { $0.kind.resetsInventory }?.operationID }
     func lastInventoryRescanID(in location: ShowInventoryLocation) -> UUID? {
-        book.costMutations.last { $0.kind == .rescan && $0.location == location }?.operationID
+        book.costMutations.last { $0.kind.resetsInventory && $0.location == location }?.operationID
     }
     var hasInventoryTagResults: Bool { hasInventoryTagResults(in: .legacyDefault) }
     func hasInventoryTagResults(in location: ShowInventoryLocation) -> Bool {
@@ -164,7 +164,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     func inventoryTagResults(in location: ShowInventoryLocation) -> [ShowInventoryTagResult] {
         let latest = latestInventoryTagResults(in: location)
         guard isLoaded, let retained = book.retainedInventoryTagResults(in: location),
-              let checkpoint = book.costMutations.lastIndex(where: { $0.kind == .rescan && $0.location == location }) else { return latest }
+              let checkpoint = book.costMutations.lastIndex(where: { $0.kind.resetsInventory && $0.location == location }) else { return latest }
         let changed = Set(book.costMutations.dropFirst(checkpoint + 1).lazy.flatMap(\.changes)
             .filter { $0.changesQuantity(in: location) }.map { $0.after.id })
         return latest + retained.filter { !changed.contains($0.row.inventoryID) }
@@ -212,7 +212,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
 
     private func additionsSinceRescan(in location: ShowInventoryLocation) -> [ShowOwnedInventoryAddition] {
         let additions = book.inventoryListAdditions.filter { $0.location == location }
-        guard let lastRescan = book.costMutations.lastIndex(where: { $0.kind == .rescan && $0.location == location }) else {
+        guard let lastRescan = book.costMutations.lastIndex(where: { $0.kind.resetsInventory && $0.location == location }) else {
             return additions
         }
         let recentIDs = Set(book.costMutations.dropFirst(lastRescan + 1).lazy
@@ -522,9 +522,9 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         var next = book
         var addedQuantities: [ShowInventoryLocation: Int] = [:]
-        // A receipt describes exactly one physical destination. Both receipts
-        // share the source list and are written together with their stock.
-        for destination in [location.other, location] {
+        // Each destination receives its own receipt. All receipts share the source
+        // list and commit together with their stock.
+        for destination in groups.keys.filter({ $0 != location }).sorted(by: { $0.rawValue < $1.rawValue }) + [location] {
             guard let group = groups[destination] else { continue }
             let additionID = addedQuantities.isEmpty ? (operationID ?? UUID()) : UUID()
             var addition = ShowOwnedInventoryAddition(id: additionID, listID: listID, listName: name,
@@ -629,15 +629,13 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             return tagCheck.report(rescanID: operationID, scanned: rows,
                 inventory: (retained + Array(added)).compactMap { $0.projected(in: location) }, matching: matching)
         }
-        if location == .binder { next.binderRescanTagReport = report }
-        else { next.rescanTagReport = report }
+        next.setRescanReport(report, in: location)
         let totalCopies = rows.reduce(0) { $0 + $1.quantity }
         let tags = report.map(ShowInventoryFinishedTagCounts.init(report:)) ?? .init(unchecked: totalCopies)
         mutation.finishedScan = ShowInventoryScanCompletion(rowCount: rows.count, tags: tags)
         next.costMutations.append(mutation)
         let retainedTags = carryingTagResults(into: next, location: location)
-        if location == .binder { next.binderRetainedInventoryTagResults = retainedTags.isEmpty ? nil : retainedTags }
-        else { next.retainedInventoryTagResults = retainedTags.isEmpty ? nil : retainedTags }
+        next.setRetainedTags(retainedTags, in: location)
         try commit(next)
         DiagnosticLog.shared.record("show_inventory.rescanned", ["quantity": String(totalCopies)])
     }
@@ -725,7 +723,8 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         if let scope { existingSource = book.inventorySourceLocationID(in: scope) }
         else { existingSource = book.inventorySourceLocationID }
         guard sourceLocationID > 0, existingSource.map({ $0 == sourceLocationID }) ?? true,
-              scope.map({ book.inventorySourceLocationID(in: $0.other) != sourceLocationID }) ?? true else {
+              scope.flatMap(\.websiteID).map({ $0 == sourceLocationID }) ?? true,
+              scope.map({ bin in book.boundInventoryLocation(forWebsiteID: sourceLocationID).map { $0 == bin } ?? true }) ?? true else {
             throw ShowTransactionFailure.inventoryLocationConflict
         }
         let rows = seeds.sorted { $0.sourceInventoryID < $1.sourceInventoryID }
@@ -793,12 +792,34 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         guard from != to, quantity > 0, let index = inventory.firstIndex(where: { $0.id == itemID }),
               inventory[index].quantity(in: from) >= quantity else { throw ShowTransactionFailure.insufficientStock }
         var next = book
-        let other = (next.inventory[index].binderQuantity ?? 0) + (to == .legacyDefault ? -quantity : quantity)
-        next.inventory[index].setBinderQuantity(other)
+        next.inventory[index].changeQuantity(by: -quantity, in: from)
+        next.inventory[index].changeQuantity(by: quantity, in: to)
         var mutation = try ShowCostLedgerMutation.capturing(kind: .move, operationID: UUID(), recordedAt: now(),
             itemIDs: [itemID], before: inventory, after: next.inventory)
         mutation.location = to
         next.costMutations.append(mutation)
+        try commit(next)
+    }
+
+    func clearInventory(in location: ShowInventoryLocation) throws {
+        try requireWritable()
+        var next = book
+        var removed: [UUID] = []
+        for index in next.inventory.indices {
+            let item = next.inventory[index]
+            let count = item.quantity(in: location)
+            guard count > 0 else { continue }
+            let after = try ShowCostStockState(item).clearing(location)
+            next.inventory[index].restore(after)
+            removed.append(item.id)
+        }
+        guard !removed.isEmpty else { return }
+        var mutation = try ShowCostLedgerMutation.capturing(kind: .clear, operationID: UUID(), recordedAt: now(),
+            itemIDs: removed, before: book.inventory, after: next.inventory)
+        mutation.location = location
+        next.costMutations.append(mutation)
+        next.setRescanReport(nil, in: location)
+        next.setRetainedTags([], in: location)
         try commit(next)
     }
 
@@ -959,7 +980,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
         let recordedPosition = book.costMutations.lastIndex { $0.kind == .record && $0.operationID == id }
         let later = book.costMutations.dropFirst((recordedPosition ?? -1) + 1)
         if later.contains(where: { mutation in
-            guard mutation.kind == .rescan else { return false }
+            guard mutation.kind.resetsInventory else { return false }
             return affectedLocations.contains(mutation.location) ||
                 mutation.confirmedRescanSKUs?.keys.contains(where: affectedLots.contains) == true
         }) { throw ShowTransactionFailure.inventoryRescanned }
@@ -1038,6 +1059,11 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
                 next.firstSKURecountPosition = next.costMutations.firstIndex { $0.scanSource?.matchingPolicy == .skuAware }
                 next.version = 8
             } else if next.version == 6 && next.usesPhysicalLocations { next.version = 7 }
+            if next.version < 10 && next.usesDynamicInventories {
+                next.firstSKURecountPosition = next.firstSKURecountPosition ?? book.costMutations.count
+                next.firstScopedWebsiteReconciliation = next.firstScopedWebsiteReconciliation ?? next.inventoryReconciliations.count
+                next.version = 10
+            }
             try next.validate()
             let data = try JSONEncoder().encode(next)
             guard data.count <= Self.maximumBytes else { throw ShowBudgetStoreFailure.fileTooLarge }

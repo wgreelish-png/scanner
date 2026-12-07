@@ -1,10 +1,11 @@
 import SwiftUI
 import SwiftData
 
-enum ShowInventorySourceEntry { case sources, scanner, pendingList }
+enum ShowInventorySourceEntry { case sources, website, scanner, newScan, pendingList }
 
 /// Choose a local physical count or a TCGTracking snapshot as the source for show stock.
 @MainActor struct CardShowInventoryView: View {
+    private let websiteLocations: ShowWebsiteLocations
     private let provider: (any CardShowInventoryProviding)?
     private let workingStore: ShowBudgetStore
     private let initialGame: String?
@@ -13,7 +14,8 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
-         inventoryLocation: ShowInventoryLocation = .legacyDefault) {
+         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared) {
+        self.websiteLocations = websiteLocations
         self.provider = provider
         self.workingStore = workingStore
         self.initialGame = initialGame
@@ -23,7 +25,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
 
     var body: some View {
         InventoryLocationSourceView(provider: provider, workingStore: workingStore, initialGame: initialGame,
-                                    entry: entry, inventoryLocation: inventoryLocation)
+                                    entry: entry, inventoryLocation: inventoryLocation, websiteLocations: websiteLocations)
             .id(inventoryLocation)
     }
 }
@@ -56,6 +58,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
     @State private var confirmingDiscard = false
     @State private var handledScannerShortcut = false
     private let initialGame: String?
+    private let provider: (any CardShowInventoryProviding)?
     private let entry: ShowInventorySourceEntry
     private let inventoryLocation: ShowInventoryLocation
     @State private var importMode: ShowInventoryImportMode = .merge
@@ -63,12 +66,13 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
-         inventoryLocation: ShowInventoryLocation = .legacyDefault) {
+         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared) {
+        self.provider = provider
         self.initialGame = initialGame
         self.entry = entry
         self.inventoryLocation = inventoryLocation
         _model = State(initialValue: CardShowInventoryModel(provider: provider, workingStore: workingStore,
-            inventoryLocation: inventoryLocation))
+            inventoryLocation: inventoryLocation, websiteLocations: websiteLocations))
     }
 
     private var savedList: CardList? { lists.first { $0.cardShowInventory?.websiteLocation == inventoryLocation } }
@@ -127,48 +131,72 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
         }
     }
 
+    private var scanActions: some View {
+        Section("Scan \(inventoryLocation.title)") {
+            if hasPendingScan {
+                switch pendingScanMode {
+                case .replace:
+                    Text("Finish Rescan will replace the stock in \(inventoryLocation.title) with the cards you count.")
+                case .add:
+                    Text("Continue your saved scan to add more cards to \(inventoryLocation.title).")
+                case nil:
+                    Text("An unfinished scan is saved on this iPhone.")
+                }
+                Button("Discard Unfinished Scan", role: .destructive) { confirmingDiscard = true }
+                    .accessibilityIdentifier("cardShowInventory.discardScan")
+            } else {
+                Button {
+                    openScan(mode: .add)
+                } label: {
+                    Label(savedSources.isEmpty ? "Scan More Cards" : "Start New Scan List", systemImage: "plus.viewfinder")
+                }
+                .disabled(!canRescan)
+                .accessibilityIdentifier("cardShowInventory.scanMore")
+            }
+            Toggle("Read printed price tags", isOn: priceTagPreference)
+                .accessibilityIdentifier("cardShowInventory.checkPriceTags")
+            if model.workingStore.hasInventoryTagResults(in: inventoryLocation) {
+                NavigationLink {
+                    RescanTagResultsView(store: model.workingStore, paperPreferences: .shared,
+                        inventoryLocation: inventoryLocation)
+                } label: {
+                    Label(model.workingStore.book.rescanTagReport(in: inventoryLocation) == nil ? "Scanned Price Tags" : "Latest Rescan Tags",
+                          systemImage: "tag")
+                }
+                .accessibilityIdentifier("cardShowInventory.rescanTags")
+            }
+        }
+    }
+
     private var sourceList: some View {
         List {
-            scanLists
-            Section("Scan \(inventoryLocation.title)") {
-                if hasPendingScan {
-                    switch pendingScanMode {
-                    case .replace:
-                        Text("Finish Rescan will replace the stock in \(inventoryLocation.title) with the cards you count.")
-                    case .add:
-                        Text("Continue your saved scan to add more cards to \(inventoryLocation.title).")
-                    case nil:
-                        Text("An unfinished scan is saved on this iPhone.")
-                    }
-                    Button("Discard Unfinished Scan", role: .destructive) { confirmingDiscard = true }
-                        .accessibilityIdentifier("cardShowInventory.discardScan")
-                } else {
-                    Button {
-                        openScan(mode: .add)
-                    } label: {
-                        Label(savedSources.isEmpty ? "Scan More Cards" : "Start New Scan List", systemImage: "plus.viewfinder")
-                    }
-                    .disabled(!canRescan)
-                    .accessibilityIdentifier("cardShowInventory.scanMore")
-                }
-                Toggle("Read printed price tags", isOn: priceTagPreference)
-                    .accessibilityIdentifier("cardShowInventory.checkPriceTags")
-                if model.workingStore.hasInventoryTagResults(in: inventoryLocation) {
-                    NavigationLink {
-                        RescanTagResultsView(store: model.workingStore, paperPreferences: .shared,
-                            inventoryLocation: inventoryLocation)
-                    } label: {
-                        Label(model.workingStore.book.rescanTagReport(in: inventoryLocation) == nil ? "Scanned Price Tags" : "Latest Rescan Tags",
-                              systemImage: "tag")
-                    }
-                    .accessibilityIdentifier("cardShowInventory.rescanTags")
-                }
+            if entry != .website {
+                scanLists
+                scanActions
             }
             Section {
                 Label("Website inventory", systemImage: "arrow.down.doc.fill")
                     .font(.title3.bold()).foregroundStyle(.indigo)
-                Text(inventoryLocation.websiteName)
-                    .font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("cardShowInventory.websiteDestination")
+                if let destination = model.destination {
+                    Text("\(destination.name) (#\(String(destination.id)))")
+                        .font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("cardShowInventory.websiteDestination")
+                } else {
+                    NavigationLink {
+                        WebsiteLocationSettingsView(store: model.workingStore, provider: provider, registry: model.websiteLocations)
+                    } label: {
+                        Label("Choose Website Locations", systemImage: "list.bullet")
+                    }.accessibilityIdentifier("cardShowInventory.chooseLocations")
+                    ForEach(model.websiteLocations.availableLocations) { other in
+                        if let selected = model.websiteLocations.destination(for: other) {
+                            NavigationLink {
+                                CardShowInventoryView(provider: provider, workingStore: model.workingStore,
+                                                      entry: .website, inventoryLocation: other, websiteLocations: model.websiteLocations)
+                            } label: {
+                                Text("Open \(selected.name) (#\(String(selected.id)))")
+                            }.accessibilityIdentifier("cardShowInventory.openLocation." + String(selected.id))
+                        }
+                    }
+                }
                 if let list = savedList {
                     LabeledContent("Physical cards", value: list.quantity.formatted()).accessibilityIdentifier("cardShowInventory.quantity")
                     LabeledContent("Inventory rows", value: list.cards.count.formatted()).accessibilityIdentifier("cardShowInventory.rows")
@@ -187,8 +215,8 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                     }.accessibilityIdentifier("cardShowInventory.open")
                     Button("Make an Editable Copy", systemImage: "doc.on.doc") { duplicate(list) }
                         .buttonStyle(.borderless).disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.copy")
-                } else {
-                    Text("Import \(inventoryLocation.websiteName) from TCGTracking to save a copy on this iPhone.")
+                } else if let destination = model.destination {
+                    Text("Import \(destination.name) from TCGTracking to save a copy on this iPhone.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -214,14 +242,16 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                     Label(model.needsSignIn ? "Sign In to TCGTracking" : "TCGTracking Account", systemImage: "person.crop.circle")
                 }.buttonStyle(.borderless).disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.connect")
             } footer: {
-                Text("Website imports update \(inventoryLocation.title) from \(inventoryLocation.websiteName). Merge keeps unmatched local cards. Replace sets this inventory to the website counts.")
+                if let destination = model.destination {
+                    Text("Merge keeps unmatched local cards in \(inventoryLocation.title). Replace uses the quantities from \(destination.name) (#\(String(destination.id))).")
+                }
             }
         }
     }
 
     var body: some View {
         sourceList
-        .navigationTitle("Card Show Inventory").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(entry == .website ? "Source from TCGTracking" : "Card Show Inventory").navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) { importActions }
         .toolbar {
             if savedList != nil {
@@ -244,9 +274,12 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
         } message: { Text("Your local working stock, transactions and budget are kept. Website inventory is unchanged.") }
         .confirmationDialog("Replace available inventory in \(inventoryLocation.title)?", isPresented: $confirmingReplace, titleVisibility: .visible) {
             Button("Replace \(inventoryLocation.title)", role: .destructive) { beginRefresh(mode: .replace) }
+                .accessibilityIdentifier("cardShowInventory.confirmReplace")
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Copies in \(inventoryLocation.title) will match \(inventoryLocation.websiteName), including removal of local copies missing from that website location.")
+            if let destination = model.destination {
+                Text("Copies in \(inventoryLocation.title) will match \(destination.name) (#\(String(destination.id))), including removal of local copies missing from that website location.")
+            }
         }
         .alert("Clear and rescan \(inventoryLocation.title)?", isPresented: $confirmingRescan) {
             Button("Cancel", role: .cancel) {}
@@ -267,7 +300,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
             scanListDetail(selection)
         }
         .fullScreenCover(isPresented: $showingScanner, onDismiss: scannerClosed) {
-            ShowInventoryScanScreen(presentation: $rescan, onFinish: commitScan,
+            ShowInventoryScanScreen(presentation: $rescan, websiteLocations: model.websiteLocations, onFinish: commitScan,
                 savedScanModeAtLocation: { location in
                     ShowInventoryScanDraft.savedMode(store: model.workingStore, location: location)
                 }, onSwitchInventoryLocation: switchScan)
@@ -293,6 +326,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
         }
         .onAppear {
             visible = true
+            model.websiteLocations.restoreBindings(store: model.workingStore, mirrors: lists)
             refreshPendingScan()
             activateSource()
         }
@@ -302,29 +336,33 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
 
     private var importActions: some View {
         VStack(spacing: 8) {
-            Picker("Import mode", selection: $importMode) {
-                Text("Merge").tag(ShowInventoryImportMode.merge)
-                Text("Replace").tag(ShowInventoryImportMode.replace)
-            }.pickerStyle(.segmented).disabled(model.isRefreshing)
-                .accessibilityIdentifier("cardShowInventory.importMode")
-            Text(importMode == .merge ? "Keep unmatched \(inventoryLocation.title) cards." : "Match \(inventoryLocation.title) to its website counts.")
-                .font(.caption).foregroundStyle(.secondary)
-            Button(action: requestRefresh) {
-                Label(savedList == nil ? "Import Inventory" : (importMode == .merge ? "Merge Inventory" : "Replace Inventory"),
-                      systemImage: "arrow.clockwise")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent).tint(importMode == .merge ? Color.indigo : Color.red)
-                .disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.refresh")
-            Button {
-                if hasPendingScan { openScan(mode: .add) }
-                else { confirmingRescan = true }
-            } label: {
-                Label(hasPendingScan ? "Continue Scanning" : "Clear and Rescan", systemImage: "viewfinder")
-                    .frame(maxWidth: .infinity, minHeight: 44)
+            if model.destination != nil {
+                Picker("Import mode", selection: $importMode) {
+                    Text("Merge").tag(ShowInventoryImportMode.merge)
+                    Text("Replace").tag(ShowInventoryImportMode.replace)
+                }.pickerStyle(.segmented).disabled(model.isRefreshing)
+                    .accessibilityIdentifier("cardShowInventory.importMode")
+                Text(importMode == .merge ? "Keep unmatched \(inventoryLocation.title) cards." : "Match \(inventoryLocation.title) to its website counts.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(action: requestRefresh) {
+                    Label(savedList == nil ? "Import Inventory" : (importMode == .merge ? "Merge Inventory" : "Replace Inventory"),
+                          systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent).tint(importMode == .merge ? Color.indigo : Color.red)
+                    .disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.refresh")
             }
-            .buttonStyle(.bordered)
-            .disabled(!canRescan)
-            .accessibilityIdentifier(hasPendingScan ? "cardShowInventory.continueScan" : "showInventory.clearAndRescan")
+            if entry != .website {
+                Button {
+                    if hasPendingScan { openScan(mode: .add) }
+                    else { confirmingRescan = true }
+                } label: {
+                    Label(hasPendingScan ? "Continue Scanning" : "Clear and Rescan", systemImage: "viewfinder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!canRescan)
+                .accessibilityIdentifier(hasPendingScan ? "cardShowInventory.continueScan" : "showInventory.clearAndRescan")
+            }
             if model.isRefreshing {
                 ProgressView("Downloading complete inventory…").accessibilityIdentifier("cardShowInventory.loading")
             }
@@ -334,7 +372,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
                     .accessibilityIdentifier("cardShowInventory.pendingMode")
                 Button("Retry Inventory Update", systemImage: "arrow.triangle.2.circlepath") {
                     model.retryWorkingInventory(context: context)
-                }.disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.retryWorkingSync")
+                }.disabled(model.isRefreshing || model.destination == nil).accessibilityIdentifier("cardShowInventory.retryWorkingSync")
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
     }
@@ -378,9 +416,10 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
             handledScannerShortcut = true
             switch entry {
             case .scanner: openScan(mode: .add, continuing: hasPendingScan ? nil : savedSources.first)
+            case .newScan: openScan(mode: .add)
             case .pendingList:
                 if let pendingList { showPendingList(pendingList) }
-            case .sources: break
+            case .sources, .website: break
             }
         }
     }
@@ -457,7 +496,7 @@ enum ShowInventorySourceEntry { case sources, scanner, pendingList }
     private func switchScan(_ current: ShowInventoryScanDraft, to location: ShowInventoryLocation,
                             mode: ShowInventoryScanDraft.Mode) throws {
         guard canRescan, showingScanner, rescan?.draft.id == current.id,
-              current.location != location else { throw ShowInventoryRescanFailure.draftUnavailable }
+              model.websiteLocations.availableLocations.contains(location), current.location != location else { throw ShowInventoryRescanFailure.draftUnavailable }
         let store = model.workingStore
         let next: ShowInventoryScanDraft
         if let saved = try ShowInventoryScanDraft.restore(store: store,
@@ -543,6 +582,7 @@ private struct ShowInventoryScanPresentation {
 
 @MainActor private struct ShowInventoryScanScreen: View {
     @Binding var presentation: ShowInventoryScanPresentation?
+    let websiteLocations: ShowWebsiteLocations
     let onFinish: (ShowInventoryScanDraft) throws -> Void
     let savedScanModeAtLocation: (ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?
     let onSwitchInventoryLocation: (ShowInventoryScanDraft, ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void
@@ -564,7 +604,8 @@ private struct ShowInventoryScanPresentation {
                     onFinishRescan: { try onFinish(draft) }, rescanTagCheck: draft, onSaveAndClose: { try draft.pause() },
                     onBackgroundSave: { try draft.persistPendingChanges() }, previousSourceRows: presentation.previousSourceRows,
                     previousSourcePrices: presentation.previousSourcePrices, savedScanModeAtLocation: savedScanModeAtLocation,
-                    onSwitchInventoryLocation: { location, mode in try onSwitchInventoryLocation(draft, location, mode) })
+                    onSwitchInventoryLocation: { location, mode in try onSwitchInventoryLocation(draft, location, mode) },
+                    websiteLocations: websiteLocations)
                     .environment(\.modelContext, draft.container.mainContext)
             }
             .modelContainer(draft.container)
@@ -581,36 +622,44 @@ private struct ShowInventoryScanPresentation {
     @State private var container: ModelContainer
     @State private var workingStore: ShowBudgetStore
     private let provider = CardShowInventoryFixtureProvider()
+    private let websiteLocations: ShowWebsiteLocations
+    private static let locationID = 9001
     init() {
         _container = State(initialValue: try! ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)))
         let file = CardShowInventoryFixtureFile()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        _workingStore = State(initialValue: ShowBudgetStore(url: url, read: { _ in file.data }, write: { data, _ in file.data = data }))
+        let store = ShowBudgetStore(url: url, read: { _ in file.data }, write: { data, _ in file.data = data })
+        _workingStore = State(initialValue: store)
+        let defaults = UserDefaults(suiteName: "SourceFixture." + UUID().uuidString)!
+        websiteLocations = ShowWebsiteLocations(defaults: defaults)
+        try! websiteLocations.setIncluded(true, destination: .init(id: Self.locationID, name: "Trade Case"), store: store)
     }
     var body: some View {
-        NavigationStack { CardShowInventoryView(provider: provider, workingStore: workingStore) }.modelContainer(container)
+        NavigationStack {
+            CardShowInventoryView(provider: provider, workingStore: workingStore,
+                                  inventoryLocation: .website(Self.locationID), websiteLocations: websiteLocations)
+        }.modelContainer(container)
     }
 }
 
 @MainActor private final class CardShowInventoryFixtureFile { var data: Data? }
 
 @MainActor private final class CardShowInventoryFixtureProvider: CardShowInventoryProviding {
-    private var counts: [ShowInventoryLocation: Int] = [:]
+    private var counts: [Int: Int] = [:]
 
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
         throw CardShowInventoryFailure.locationNotFound
     }
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
         try Task.checkCancellation()
-        let locationID = location == .topLoaders ? 9001 : 9002
-        guard expectedLocationID == nil || expectedLocationID == locationID else { throw CardShowInventoryFailure.locationChanged }
-        counts[location, default: 0] += 1
+        guard locationID == 9001 else { throw CardShowInventoryFailure.locationChanged }
+        counts[locationID, default: 0] += 1
         let card = CardCandidate(identity: CardIdentity(game: "Pokémon", productID: "p:42", skuID: "100", printing: "Holofoil"),
             name: "Synthetic show inventory", set: "Synthetic test set", number: "42", marketPrice: 10,
             confidence: 100, printings: ["Holofoil"])
-        return CardShowInventorySnapshot(location: .init(id: locationID, name: location.websiteName),
-            rows: [.init(inventoryID: 7001, card: card, quantity: counts[location] == 1 ? 2 : 3)], fetchedAt: .now)
+        return CardShowInventorySnapshot(location: .init(id: locationID, name: "Trade Case"),
+            rows: [.init(inventoryID: 7001, card: card, quantity: counts[locationID] == 1 ? 2 : 3)], fetchedAt: .now)
     }
     func cancel() {}
 }

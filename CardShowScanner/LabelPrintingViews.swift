@@ -603,6 +603,9 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private var labelCount: Int { printableDrafts.reduce(0) { $0 + $1.copies } }
     private var bulkCount: Int { printableDrafts.filter(\.isBulk).reduce(0) { $0 + $1.copies } }
     private var validation: String? {
+        guard ShowWebsiteLocations.shared.availableLocations.contains(inventoryLocation) else {
+            return "This inventory is excluded. Include it in Settings before preparing labels."
+        }
         guard inventoryRescanID == inventoryStore.lastInventoryRescanID(in: inventoryLocation) else {
             return "Local stock was rescanned. Reopen Price Tags to select cards from current stock."
         }
@@ -1228,7 +1231,11 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     @ViewBuilder private var savedQueueSection: some View {
         if !queue.belongsToInventory(inventoryLocation), queue.entries.contains(where: { $0.state != .completed }) {
             Section("Printer queue in use") {
-                Text("Finish the other inventory’s saved queue before preparing this batch.")
+                let included = Set(ShowWebsiteLocations.shared.availableLocations)
+                let excluded = queue.entries.contains { $0.state != .completed && ($0.stockLocation.map { !included.contains($0) } ?? false) }
+                Text(excluded
+                     ? "The saved queue uses an excluded inventory. Include it in Settings, or clear the queue in Label Printer Settings."
+                     : "Finish the other inventory’s saved queue before preparing this batch.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         } else if !queue.isLoaded || queue.entries.contains(where: { $0.state != .completed }) {
@@ -1707,6 +1714,12 @@ private struct LabelActionBar<Content: View>: View {
         return location
     }
     private var queueMatchesInventory: Bool { queue.belongsToInventory(inventoryLocation) }
+    private var queueInventoriesIncluded: Bool {
+        let included = Set(ShowWebsiteLocations.shared.availableLocations)
+        return queue.entries.allSatisfy { entry in
+            entry.state == .completed || (entry.stockLocation.map(included.contains) ?? true)
+        }
+    }
     private func sourceName(for id: ShowInventorySource.ID) -> String {
         InventorySourcePicker.displayNames(stock.availableInventorySources)[id] ?? "Selected Source"
     }
@@ -1719,7 +1732,7 @@ private struct LabelActionBar<Content: View>: View {
             : queue.isPrinting || progress.isRunning || printer.isConfiguringPaper ? .printerBusy
             : !printer.isConnected && !usesFixturePrinter ? .printerDisconnected
             : stockIssue != nil ? .stockMismatch
-            : scenePhase != .active ? .notActive
+            : scenePhase != .active || !queueInventoriesIncluded ? .notActive
             : !queue.canStart ? .noSelection : .ready
         return DiagnosticActivityState(selectedCount: selected.count, labelCount: queue.entries.count,
             pendingCount: queue.pendingCount, completedCount: queue.completedCount,
@@ -1765,7 +1778,7 @@ private struct LabelActionBar<Content: View>: View {
                                 DiagnosticLog.shared.activity(.action, screen: .labelQueue, action: .retryLabels, state: activityState)
                                 if selectedUncertain { acknowledged = false; showingRetry = true }
                                 else { retrySelected() }
-                            }.disabled(selected.isEmpty || queue.isPrinting)
+                            }.disabled(selected.isEmpty || queue.isPrinting || !queueInventoriesIncluded)
                                 .accessibilityIdentifier("labelQueue.retrySelected")
                         } header: { Text("Manual retry") }
                     }
@@ -1866,6 +1879,11 @@ private struct LabelActionBar<Content: View>: View {
             selected.formIntersection(ids)
             if selected.isEmpty { showingRetry = false }
             if let previewEntry, !ids.contains(previewEntry.id) { self.previewEntry = nil }
+        }
+        .onChange(of: queueInventoriesIncluded) { _, included in
+            guard !included else { return }
+            showingRetry = false
+            if queueMatchesInventory, queue.isPrinting { queue.stop(using: printer) }
         }
         .onDisappear {
             DiagnosticLog.shared.activity(.exit, screen: .labelQueue, state: activityState)
@@ -1989,11 +2007,11 @@ private struct LabelActionBar<Content: View>: View {
                     } else {
                         Button("Print Queued Labels") {
                             DiagnosticLog.shared.activity(.action, screen: .labelQueue, action: .printLabels, state: activityState)
-                            guard queueMatchesInventory, !printer.isConfiguringPaper, stockIssue == nil else { return }
+                            guard queueMatchesInventory, queueInventoriesIncluded, !printer.isConfiguringPaper, stockIssue == nil else { return }
                             progress.start(queue: queue, using: printSender(), deferUntilPresented: true,
                                 canFinish: { UIApplication.shared.applicationState == .active })
                         }.buttonStyle(.borderedProminent)
-                            .disabled(!queue.canStart || progress.isRunning || (!printer.isConnected && !usesFixturePrinter) || printer.isConfiguringPaper
+                            .disabled(!queue.canStart || !queueInventoriesIncluded || progress.isRunning || (!printer.isConnected && !usesFixturePrinter) || printer.isConfiguringPaper
                                       || stockIssue != nil || scenePhase != .active)
                             .accessibilityIdentifier("labelQueue.print")
                     }
@@ -2059,6 +2077,7 @@ private struct LabelActionBar<Content: View>: View {
         if queue.isPrinting {
             return "Pausing stops new labels. The printer may finish labels already buffered. Check uncertain labels before retrying."
         }
+        if !queueInventoriesIncluded { return "Include the queued inventory in Settings before printing its labels." }
         if let stockIssue { return stockIssue }
         if printer.supportsContinuousPrinting {
             return "D110-M batches keep the printer supplied; identical consecutive labels use the printer’s copy count."
@@ -2086,13 +2105,14 @@ private struct LabelActionBar<Content: View>: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     LabelActionBar {
                         Button("Requeue Selected Labels") { retrySelected(); showingRetry = false }
-                            .buttonStyle(.borderedProminent).disabled(!acknowledged || selected.isEmpty)
+                            .buttonStyle(.borderedProminent).disabled(!acknowledged || selected.isEmpty || !queueInventoriesIncluded)
                             .accessibilityIdentifier("labelQueue.confirmRetry")
                     }
                 }
         }
     }
     private func retrySelected() {
+        guard queueInventoriesIncluded else { return }
         perform { try queue.retry(ids: selected, acknowledgeUncertain: acknowledged); selected = [] }
     }
     private func perform(_ action: () throws -> Void) {

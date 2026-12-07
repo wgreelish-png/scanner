@@ -61,6 +61,9 @@ import SwiftData
         }
         if ProcessInfo.processInfo.arguments.contains("--show-working-inventory-export-fixture") {
             if store.inventory.isEmpty { seedWorkingInventoryExportFixture() }
+            for location in [Self.exportDisplay, Self.exportTrades, Self.exportVintage] {
+                try! ShowWebsiteLocations.shared.setIncluded(true, destination: location, store: store)
+            }
         } else if store.inventorySourceLocationID == nil {
             var inventory: [ShowInventorySeed] = [
                 .init(sourceInventoryID: 1, card: Self.card("Stock A", price: 35), quantity: 2),
@@ -184,36 +187,39 @@ import SwiftData
     }
 
     private func seedWorkingInventoryExportFixture() {
+        let display = ShowInventoryLocation.website(Self.exportDisplay.id)
+        let trades = ShowInventoryLocation.website(Self.exportTrades.id)
         let baseline = Self.exportWebsiteRows(otherGameQuantity: 2).map {
             ShowInventorySeed(sourceInventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity)
         }
-        try! store.reconcileInventory(baseline, sourceLocationID: Self.topLoaderWebsiteID,
-            snapshotID: Data("fixture-export-toploaders".utf8), scope: .topLoaders)
+        try! store.reconcileInventory(baseline, sourceLocationID: Self.exportDisplay.id,
+            snapshotID: Data("fixture-export-toploaders".utf8), scope: display)
         let remainingLot = store.inventory.first { $0.sourceInventoryID == 1 }!
         let soldLot = store.inventory.first { $0.sourceInventoryID == 2 }!
         _ = try! store.recordTransaction(.init(kind: .sale,
             outgoing: [.init(inventoryID: remainingLot.id, quantity: 1), .init(inventoryID: soldLot.id, quantity: 1)],
-            saleReceivedCents: 1_500), showID: store.activeShow!.id)
+            saleReceivedCents: 1_500, location: display), showID: store.activeShow!.id)
         try! store.addOwnedInventory(listID: UUID(), listName: "Local Top Loader Scan",
-            rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan, location: .topLoaders)
+            rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan, location: display)
 
         if Self.exportBinderRequiresSignIn {
             try! store.addOwnedInventory(listID: UUID(), listName: "Local Binder Scan",
                 rows: [.init(card: Self.exportBinderCard), .init(card: Self.exportLocalAddition, quantity: 3)],
-                source: .showScan, location: .binder)
+                source: .showScan, location: trades)
         } else {
             let binder = Self.exportBinderWebsiteRows(uniqueQuantity: 1, sharedQuantity: 2).map {
                 ShowInventorySeed(sourceInventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity)
             }
-            try! store.reconcileInventory(binder, sourceLocationID: Self.binderWebsiteID,
-                snapshotID: Data("fixture-export-binder".utf8), scope: .binder)
+            try! store.reconcileInventory(binder, sourceLocationID: Self.exportTrades.id,
+                snapshotID: Data("fixture-export-binder".utf8), scope: trades)
             try! store.addOwnedInventory(listID: UUID(), listName: "Local Binder Scan",
-                rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan, location: .binder)
+                rows: [.init(card: Self.exportLocalAddition, quantity: 3)], source: .showScan, location: trades)
         }
     }
 
-    fileprivate static let topLoaderWebsiteID = 9001
-    fileprivate static let binderWebsiteID = 9002
+    fileprivate static let exportDisplay = CardShowInventoryLocation(id: 9001, name: "Display case")
+    fileprivate static let exportTrades = CardShowInventoryLocation(id: 9002, name: "Trade box")
+    fileprivate static let exportVintage = CardShowInventoryLocation(id: 9003, name: "Vintage")
 
     fileprivate static var exportBinderRequiresSignIn: Bool {
         ProcessInfo.processInfo.arguments.contains("--show-export-binder-sign-in-fixture")
@@ -253,31 +259,22 @@ import SwiftData
 }
 
 @MainActor private struct ShowInventoryExportFixtureProvider: CardShowInventoryProviding {
-    func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        throw CardShowInventoryFailure.locationNotFound
-    }
-
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        let sourceID: Int
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
+        let location: CardShowInventoryLocation
         let rows: [CardShowInventoryRow]
-        switch location {
-        case .topLoaders:
-            sourceID = ShowTransactionFixtureStore.topLoaderWebsiteID
-            // Simulate some previously exported additions now on the website,
-            // plus separate website changes that must stay out of local stock.
+        switch locationID {
+        case ShowTransactionFixtureStore.exportDisplay.id:
+            location = ShowTransactionFixtureStore.exportDisplay
             rows = ShowTransactionFixtureStore.exportWebsiteRows(otherGameQuantity: 4) + [
                 .init(inventoryID: 4, card: ShowTransactionFixtureStore.exportLocalAddition, quantity: 2)
             ]
-        case .binder:
-            if ShowTransactionFixtureStore.exportBinderRequiresSignIn {
-                guard expectedLocationID == nil else { throw CardShowInventoryFailure.locationChanged }
-                throw CardShowInventoryFailure.signInRequired
-            }
-            sourceID = ShowTransactionFixtureStore.binderWebsiteID
+        case ShowTransactionFixtureStore.exportTrades.id:
+            if ShowTransactionFixtureStore.exportBinderRequiresSignIn { throw CardShowInventoryFailure.signInRequired }
+            location = ShowTransactionFixtureStore.exportTrades
             rows = ShowTransactionFixtureStore.exportBinderWebsiteRows(uniqueQuantity: 4, sharedQuantity: 3)
+        default: throw CardShowInventoryFailure.locationChanged
         }
-        guard expectedLocationID == sourceID else { throw CardShowInventoryFailure.locationChanged }
-        return .init(location: .init(id: sourceID, name: location.websiteName), rows: rows, fetchedAt: Date())
+        return .init(location: location, rows: rows, fetchedAt: Date())
     }
 
     func cancel() {}

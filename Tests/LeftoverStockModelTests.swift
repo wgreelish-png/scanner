@@ -18,10 +18,19 @@ import SwiftData
             confidence: 100, printings: ["Normal"])
     }
     private func snapshot(_ rows: [(CardCandidate, Int)]? = nil,
-                          location: CardShowInventoryLocation = .init(id: 9123, name: "Card Show")) -> CardShowInventorySnapshot {
+                          location: CardShowInventoryLocation = .init(id: 9123, name: "Card Show"),
+                          activeLocations: [CardShowInventoryLocation]? = nil) -> CardShowInventorySnapshot {
         .init(location: location, rows: (rows ?? [(card(), 3)]).enumerated().map {
             .init(inventoryID: $0.offset + 1, card: $0.element.0, quantity: $0.element.1)
-        }, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        }, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), activeLocations: activeLocations)
+    }
+    private func registeredLocations(_ destinations: CardShowInventoryLocation...) throws -> ShowWebsiteLocations {
+        let suite = "LeftoverLocations-" + UUID().uuidString
+        let locations = ShowWebsiteLocations(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        for destination in destinations { try locations.setIncluded(true, destination: destination, store: ledger) }
+        return locations
     }
     @discardableResult private func list(_ rows: [(CardCandidate, Int)], context: ModelContext) throws -> CardList {
         let list = CardList(name: "Independent count")
@@ -35,29 +44,40 @@ import SwiftData
     }
 
     func testStartFreezesWebsiteSnapshotWithoutImportingFinancialInventory() async throws {
-        for scope in ShowInventoryLocation.allCases {
+        let destinations: [CardShowInventoryLocation] = [
+            .init(id: 9124, name: "Show Shelf"), .init(id: 9125, name: "Display Wall")
+        ]
+        let locations = try registeredLocations(destinations[0], destinations[1])
+        for destination in destinations {
             let container = try container(), context = container.mainContext, store = savedStore()
             let unrelated = try list([(card("99", sku: "9900"), 11)], context: context)
-            let location = CardShowInventoryLocation(id: scope == .binder ? 9124 : 9123, name: scope.websiteName)
+            let scope = ShowInventoryLocation.website(destination.id)
+            let location = CardShowInventoryLocation(id: destination.id, name: destination.name + " / Weekend")
             let provider = LeftoverModelProvider(snapshot: snapshot(location: location))
-            let model = LeftoverStockModel(store: store, provider: provider)
+            let model = LeftoverStockModel(store: store, provider: provider, websiteLocations: locations)
             await model.startNewCount(context: context, location: scope)
-            XCTAssertEqual(provider.requestedScopes, [scope])
-            XCTAssertEqual(provider.expectedLocations, [nil])
+            XCTAssertEqual(provider.requestedIDs, [location.id])
             XCTAssertEqual(model.session?.baseline.location, location)
+            XCTAssertEqual(model.session?.baseline.scope, scope)
             XCTAssertEqual(model.session?.baseline.rows.first?.quantity, 3)
             XCTAssertEqual(model.comparison?.countedQuantity, 0)
             XCTAssertEqual(unrelated.quantity, 11)
             XCTAssertEqual(try context.fetch(FetchDescriptor<CardList>()).count, 1)
 
             store.reload()
-            provider.snapshot = snapshot([(card(), 90)], location: location)
-            let resumed = LeftoverStockModel(store: store, provider: provider)
+            let renamed = CardShowInventoryLocation(id: location.id, name: "Renamed in website settings")
+            provider.snapshot = snapshot([(card(), 90)], location: renamed)
+            let resumed = LeftoverStockModel(store: store, provider: provider, websiteLocations: locations)
             resumed.refresh(context: context)
-            XCTAssertEqual(provider.requestedScopes, [scope])
+            XCTAssertEqual(provider.requestedIDs, [location.id])
             XCTAssertEqual(resumed.comparison?.location, location)
+            XCTAssertEqual(resumed.session?.baseline.scope, scope)
             XCTAssertEqual(resumed.comparison?.baselineQuantity, 3)
             XCTAssertFalse(resumed.isComplete)
+            let scan = try resumed.prepareScan(context: context)
+            XCTAssertEqual(scan.websiteLocation, location)
+            XCTAssertEqual(scan.inventoryScope, scope)
+            resumed.scanClosed(scan, context: context)
             let row = try XCTUnwrap(resumed.comparison?.rows.first)
             try resumed.setCount(2, for: row, context: context)
             try resumed.finishCount(context: context)
@@ -65,7 +85,12 @@ import SwiftData
             let comparison = try resumed.comparisonCSV(context: context)
             XCTAssertTrue(replacement.hasSuffix(",\"2\",\"\(location.name)\"\r\n"))
             XCTAssertTrue(comparison.hasSuffix(",\"\(location.name)\"\r\n"))
-            XCTAssertFalse(replacement.contains(scope.other.websiteName))
+            XCTAssertFalse(replacement.contains(renamed.name))
+
+            locations.rememberName(renamed, for: scope)
+            XCTAssertFalse(resumed.canExportReplacement)
+            XCTAssertThrowsError(try resumed.replacementCSV(context: context))
+            XCTAssertTrue(try resumed.comparisonCSV(context: context).hasSuffix(",\"\(location.name)\"\r\n"))
         }
     }
 
@@ -77,28 +102,30 @@ import SwiftData
         try store.setCountComplete(true, sessionID: legacy.id, counts: counted.cards.map {
             .init(id: $0.id, card: $0.snapshot, quantity: $0.quantity)
         })
-        let binder = CardShowInventoryLocation(id: 9124, name: ShowInventoryLocation.binder.websiteName)
-        let topLoaders = CardShowInventoryLocation(id: 9125, name: ShowInventoryLocation.topLoaders.websiteName)
-        let provider = LeftoverModelProvider(snapshot: snapshot(location: topLoaders))
+        let shelf = CardShowInventoryLocation(id: 9124, name: "Display")
+        let lookalike = CardShowInventoryLocation(id: 9125, name: shelf.name)
+        let scope = ShowInventoryLocation.website(shelf.id)
+        let locations = try registeredLocations(shelf, lookalike)
+        let provider = LeftoverModelProvider(snapshot: snapshot(location: lookalike))
         store.reload()
-        let model = LeftoverStockModel(store: store, provider: provider)
+        let model = LeftoverStockModel(store: store, provider: provider, websiteLocations: locations)
         model.refresh(context: context)
         XCTAssertTrue(model.isComplete)
         XCTAssertTrue(try model.replacementCSV(context: context).hasSuffix(",\"Card Show\"\r\n"))
         let original = model.session
 
-        await model.startNewCount(context: context, location: .binder)
-        XCTAssertTrue(provider.requestedScopes.isEmpty, "Starting must not replace an active count implicitly")
-        await model.startNewCount(context: context, location: .binder, replacing: legacy.id)
-        XCTAssertEqual(provider.requestedScopes, [.binder])
+        await model.startNewCount(context: context, location: scope)
+        XCTAssertTrue(provider.requestedIDs.isEmpty, "Starting must not replace an active count implicitly")
+        await model.startNewCount(context: context, location: scope, replacing: legacy.id)
+        XCTAssertEqual(provider.requestedIDs, [shelf.id])
         XCTAssertEqual(model.session, original)
         XCTAssertTrue(model.isComplete)
 
-        provider.snapshot = snapshot([(card(), 9)], location: binder)
-        await model.startNewCount(context: context, location: .binder, replacing: legacy.id)
-        XCTAssertEqual(provider.requestedScopes, [.binder, .binder])
+        provider.snapshot = snapshot([(card(), 9)], location: shelf)
+        await model.startNewCount(context: context, location: scope, replacing: legacy.id)
+        XCTAssertEqual(provider.requestedIDs, [shelf.id, shelf.id])
         XCTAssertNotEqual(model.session?.id, legacy.id)
-        XCTAssertEqual(model.session?.baseline.location, binder)
+        XCTAssertEqual(model.session?.baseline.location, shelf)
         XCTAssertEqual(model.comparison?.baselineQuantity, 9)
         XCTAssertEqual(model.comparison?.countedQuantity, 0)
         XCTAssertFalse(model.isComplete)
@@ -106,19 +133,47 @@ import SwiftData
         XCTAssertEqual(try context.fetch(FetchDescriptor<CardList>()).map(\.id), [counted.id])
     }
 
-    func testLegacyFetchRequiresRestartingAnExistingLegacyCount() async throws {
+    func testRestartingAnExistingLegacyCountUsesItsOriginalWebsiteID() async throws {
         let container = try container(), context = container.mainContext, store = savedStore()
-        let newLegacyLocation = CardShowInventoryLocation(id: 9124, name: "Card Show")
-        let provider = LeftoverModelProvider(snapshot: snapshot(location: newLegacyLocation))
+        let duplicate = CardShowInventoryLocation(id: 9124, name: "Card Show")
+        let provider = LeftoverModelProvider(snapshot: snapshot(location: duplicate))
         let model = LeftoverStockModel(store: store, provider: provider)
         await model.startNewCount(context: context, location: nil)
-        XCTAssertTrue(provider.requestedScopes.isEmpty)
+        XCTAssertTrue(provider.requestedIDs.isEmpty)
         XCTAssertNil(model.session)
 
         let legacy = try store.start(baseline: .init(snapshot: snapshot()))
         await model.startNewCount(context: context, location: nil, replacing: legacy.id)
-        XCTAssertEqual(provider.requestedScopes, [nil])
-        XCTAssertEqual(model.session?.baseline.location, newLegacyLocation)
+        XCTAssertEqual(provider.requestedIDs, [legacy.baseline.location.id])
+        XCTAssertEqual(model.session?.id, legacy.id)
+
+        let renamed = CardShowInventoryLocation(id: legacy.baseline.location.id, name: "Retitled Legacy Shelf")
+        provider.snapshot = snapshot(location: renamed)
+        await model.startNewCount(context: context, location: nil, replacing: legacy.id)
+        XCTAssertEqual(model.session?.baseline.location, renamed)
+        XCTAssertEqual(model.session?.baseline.scope, .website(legacy.baseline.location.id))
+    }
+
+    func testDuplicateUnselectedWebsiteNameBlocksOnlyTheStockCSV() async throws {
+        let container = try container(), context = container.mainContext, store = savedStore()
+        let destination = CardShowInventoryLocation(id: 9124, name: "Travel Display")
+        let unselected = CardShowInventoryLocation(id: 9125, name: destination.name)
+        let locations = try registeredLocations(destination)
+        let response = snapshot(location: destination, activeLocations: [destination, unselected])
+        let model = LeftoverStockModel(store: store, provider: LeftoverModelProvider(snapshot: response),
+                                       websiteLocations: locations)
+        await model.startNewCount(context: context, location: .website(destination.id))
+        let row = try XCTUnwrap(model.comparison?.rows.first)
+        try model.setCount(2, for: row, context: context)
+        try model.finishCount(context: context)
+        XCTAssertFalse(model.canExportReplacement)
+        XCTAssertThrowsError(try model.replacementCSV(context: context))
+        XCTAssertTrue(try model.comparisonCSV(context: context).contains(destination.name))
+        XCTAssertEqual(model.session?.baseline.location, destination)
+
+        locations.updateNames(from: [destination])
+        XCTAssertTrue(model.canExportReplacement)
+        XCTAssertNoThrow(try model.replacementCSV(context: context))
     }
 
     func testEmptyScanKeepsOnlyPendingSidecarReferenceAndCreatesNoList() throws {
@@ -271,9 +326,10 @@ import SwiftData
 
     func testCanceledBaselineReplyCannotStartCount() async throws {
         let container = try container(), store = savedStore()
-        let provider = LeftoverModelProvider(snapshot: snapshot(location: .init(id: 9124, name: ShowInventoryLocation.binder.websiteName)), hold: true)
-        let model = LeftoverStockModel(store: store, provider: provider)
-        let task = Task { await model.startNewCount(context: container.mainContext, location: .binder) }
+        let destination = CardShowInventoryLocation(id: 9124, name: "Wall Display")
+        let provider = LeftoverModelProvider(snapshot: snapshot(location: destination), hold: true)
+        let model = LeftoverStockModel(store: store, provider: provider, websiteLocations: try registeredLocations(destination))
+        let task = Task { await model.startNewCount(context: container.mainContext, location: .website(destination.id)) }
         for _ in 0..<100 where provider.pending == nil { await Task.yield() }
         XCTAssertNotNil(provider.pending)
         model.cancel(); provider.finish()
@@ -286,19 +342,11 @@ import SwiftData
 @MainActor private final class LeftoverModelProvider: CardShowInventoryProviding {
     var snapshot: CardShowInventorySnapshot
     let hold: Bool
-    var requestedScopes: [ShowInventoryLocation?] = []
-    var expectedLocations: [Int?] = []
+    var requestedIDs: [Int] = []
     var pending: CheckedContinuation<CardShowInventorySnapshot, Error>?
     init(snapshot: CardShowInventorySnapshot, hold: Bool = false) { self.snapshot = snapshot; self.hold = hold }
-    func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        try await fetch(scope: nil, expectedLocationID: expectedLocationID)
-    }
-    func fetch(in location: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        try await fetch(scope: location, expectedLocationID: expectedLocationID)
-    }
-    private func fetch(scope: ShowInventoryLocation?, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-        requestedScopes.append(scope)
-        expectedLocations.append(expectedLocationID)
+    func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
+        requestedIDs.append(locationID)
         if hold { return try await withCheckedThrowingContinuation { pending = $0 } }
         return snapshot
     }

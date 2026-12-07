@@ -5,7 +5,7 @@ keeps the scanned cards in that list. **Continue Scanning** appends to it.
 **Add to Inventory** transfers the pending copies to local stock. In a **Clear
 and Rescan** count, **Finish Rescan** replaces local stock with the counted cards.
 
-Under **Source → Scan lists**, open a finished list to review it or scan more
+Under **Show → Inventory → Add New Cards → Scan Lists and Rescan**, open a finished list to review it or scan more
 cards for the same source. The camera preview separates previously added cards
 from the ones waiting to be added. Swipe left on a pending row to delete that
 row and its quantity.
@@ -62,7 +62,7 @@ Open **Show → Inventory → Export for TCGTracking** to export committed show
 stock across all games. Each row groups available copies of one exact TCGplayer
 SKU. Finish any open scan first if its pending cards belong in the export.
 
-- For a populated **Card Show** location, tap **Refresh Website Counts** and
+- For a populated website location, tap **Refresh Website Counts** and
   choose **Additions only**. The refresh reads website quantities and keeps
   your local inventory intact. Five available copies here and three on the
   website produce a row with quantity two. If the website has five or more,
@@ -75,13 +75,16 @@ Review the copy count and resolve any missing SKUs. Tap **Look Up Missing
 SKUs** or enter the exact SKU for the card's printing, condition and language.
 SKU corrections apply to this export. Save the CSV to Files or share it.
 In TCGTracking's **Bulk Import**, upload the file, select
-**Card Show** and **Add**, then verify the matched SKUs, destination and total
+the same website location and **Add**, then verify the matched SKUs, destination and total
 before confirming. Import each file once. After an upload, tap **Refresh
 Website Counts** before preparing another additions file. The CSV carries
 quantities and variants. Your listing prices stay under your control on
 TCGTracking.
 
 ## Website inventory import
+
+Choose your account locations in **Settings → Website inventory locations**. Each selected website ID has its own inventory. In **Show → Inventory**, choose a location and tap **Source from TCGTracking** to review a Merge or Replace. **Source from List** adds newly eligible copies of a saved list to the selected inventory. **Add New Cards** offers manual entry and scanning. **Clear Inventory** removes all local copies in the selected inventory after confirmation.
+
 
 Build 64 adds [inline transaction selection and Merge/Replace imports](InventorySelectionAndImportModes.md).
 Merge keeps unmatched local acquisitions and reconciles later matching website

@@ -13,16 +13,17 @@ struct LeftoverStockBaseline: Codable, Equatable, Sendable {
     let location: CardShowInventoryLocation
     let fetchedAt: Date
     let rows: [LeftoverStockSourceRow]
+    let scope: ShowInventoryLocation?
 
-    var isLegacyLocation: Bool { CardShowInventoryDecoder.isLocationName(location.name, for: nil) }
-
-    init(location: CardShowInventoryLocation, fetchedAt: Date, rows: [LeftoverStockSourceRow]) {
+    init(location: CardShowInventoryLocation, fetchedAt: Date, rows: [LeftoverStockSourceRow], scope: ShowInventoryLocation? = nil) {
         self.location = location; self.fetchedAt = fetchedAt; self.rows = rows
+        self.scope = scope
     }
 
-    init(snapshot: CardShowInventorySnapshot) {
+    init(snapshot: CardShowInventorySnapshot, scope: ShowInventoryLocation? = nil) {
         location = snapshot.location; fetchedAt = snapshot.fetchedAt
         rows = snapshot.rows.map { .init(inventoryID: $0.inventoryID, card: $0.card, quantity: $0.quantity) }
+        self.scope = scope
     }
 }
 
@@ -314,11 +315,13 @@ enum LeftoverStockReconciliation {
 
     static func websiteStockCSV(rows: [(skuID: String, card: CardCandidate, quantity: Int)], location: String) -> String {
         let header = "tcgplayer_sku,name,set_name,collector_number,condition,foil,language,quantity,location"
+        // TCGTracking uses this field to select its location. Keep the verified name exact.
+        let destination = "\"" + location.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         let records = rows.map { row in
             let card = row.card
-            return [row.skuID, card.name, card.set, card.number, card.identity.condition,
-                    card.identity.printing, card.identity.language, String(row.quantity), location]
-                .map(humanCSV).joined(separator: ",")
+            let fields = [row.skuID, card.name, card.set, card.number, card.identity.condition,
+                          card.identity.printing, card.identity.language, String(row.quantity)].map(humanCSV)
+            return (fields + [destination]).joined(separator: ",")
         }
         return ([header] + records).joined(separator: "\r\n") + "\r\n"
     }
@@ -356,11 +359,9 @@ enum LeftoverStockReconciliation {
     }
 
     static func validate(baseline: LeftoverStockBaseline) throws {
-        let supportedLocation = baseline.isLegacyLocation || ShowInventoryLocation.allCases.contains {
-            CardShowInventoryDecoder.isLocationName(baseline.location.name, for: $0)
-        }
         guard baseline.location.id > 0, validText(baseline.location.name, maximum: 200),
-              supportedLocation, baseline.fetchedAt.timeIntervalSince1970.isFinite
+              baseline.scope?.websiteID.map({ $0 == baseline.location.id }) ?? true,
+              baseline.fetchedAt.timeIntervalSince1970.isFinite
         else { throw LeftoverStockFailure.invalidBaseline }
         try validateSourceRows(baseline.rows)
     }

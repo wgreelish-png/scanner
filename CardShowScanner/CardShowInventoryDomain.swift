@@ -1,16 +1,7 @@
 import Foundation
 import CoreFoundation
 
-extension ShowInventoryLocation {
-    var websiteName: String {
-        switch self {
-        case .topLoaders: return "Card Show - Toploaders"
-        case .binder: return "Card Show - Binder"
-        }
-    }
-}
-
-struct CardShowInventoryLocation: Codable, Equatable, Sendable {
+struct CardShowInventoryLocation: Codable, Hashable, Identifiable, Sendable {
     let id: Int
     let name: String
 }
@@ -25,6 +16,7 @@ struct CardShowInventorySnapshot: Sendable {
     let location: CardShowInventoryLocation
     let rows: [CardShowInventoryRow]
     let fetchedAt: Date
+    var activeLocations: [CardShowInventoryLocation]? = nil
 }
 
 enum CardShowInventoryFailure: LocalizedError, Equatable, Sendable {
@@ -71,16 +63,10 @@ enum CardShowInventoryFailure: LocalizedError, Equatable, Sendable {
         }
     }
 
-    func message(for inventoryLocation: ShowInventoryLocation?) -> String? {
-        guard let inventoryLocation else { return errorDescription }
-        let expectedName = inventoryLocation.websiteName
+    func message(forDestination destination: CardShowInventoryLocation) -> String? {
         switch self {
-        case .locationNotFound:
-            return "No active TCGTracking location named \(expectedName) was found. Your saved copy is kept."
-        case .ambiguousLocation:
-            return "More than one active TCGTracking location is named \(expectedName). Give the intended location a unique name before importing."
-        case .locationChanged:
-            return "The website location does not match the saved \(expectedName) location. Sign in to the original account and verify the location name."
+        case .locationChanged, .locationNotFound:
+            return "TCGTracking did not return \(destination.name) (#\(destination.id)) as an active location. Check the signed-in account and that location’s status."
         default: return errorDescription
         }
     }
@@ -163,41 +149,45 @@ enum CardShowInventoryDecoder {
         }
     }
 
-    static func location(_ data: Data, expectedID: Int?,
-                         inventoryLocation: ShowInventoryLocation? = nil) throws -> CardShowInventoryLocation {
+    static func locations(_ data: Data) throws -> [CardShowInventoryLocation] {
         let body = try object(data)
-        guard let locations = body["locations"] as? [[String: Any]], locations.count <= 10_000 else {
+        guard let rows = body["locations"] as? [[String: Any]], rows.count <= 10_000 else {
             throw CardShowInventoryValidationFailure(.locations, .locationsShape)
         }
         var seen = Set<Int>()
-        var matches: [CardShowInventoryLocation] = []
-        for (index, row) in locations.enumerated() {
+        var locations: [CardShowInventoryLocation] = []
+        for (index, row) in rows.enumerated() {
             guard let id = integer(row["location_id"]), id > 0 else {
                 throw CardShowInventoryValidationFailure(.locations, .locationID, recordIndex: index)
             }
             guard seen.insert(id).inserted else {
                 throw CardShowInventoryValidationFailure(.locations, .duplicateLocation, recordIndex: index)
             }
-            guard let rawName = row["name"] as? String, let name = text(rawName, maximum: 200), !name.isEmpty else {
+            guard let name = row["name"] as? String, isValidLocationName(name) else {
                 throw CardShowInventoryValidationFailure(.locations, .locationName, recordIndex: index)
             }
             guard let active = integer(row["is_active"]), active == 0 || active == 1 else {
                 throw CardShowInventoryValidationFailure(.locations, .locationActive, recordIndex: index)
             }
-            if active == 1 && isLocationName(rawName, for: inventoryLocation) {
-                matches.append(.init(id: id, name: name))
-            }
+            if active == 1 { locations.append(.init(id: id, name: name)) }
         }
-        if inventoryLocation != nil && matches.count > 1 { throw CardShowInventoryFailure.ambiguousLocation }
+        return locations
+    }
+
+    static func location(in locations: [CardShowInventoryLocation], expectedID: Int?) throws -> CardShowInventoryLocation {
+        let matches = locations.filter { isCardShowLocationName($0.name) }
+        let match: CardShowInventoryLocation
         if let expectedID {
             guard expectedID > 0, let saved = matches.first(where: { $0.id == expectedID }) else {
                 throw CardShowInventoryFailure.locationChanged
             }
-            return saved
+            match = saved
+        } else {
+            guard !matches.isEmpty else { throw CardShowInventoryFailure.locationNotFound }
+            guard matches.count == 1 else { throw CardShowInventoryFailure.ambiguousLocation }
+            match = matches[0]
         }
-        guard !matches.isEmpty else { throw CardShowInventoryFailure.locationNotFound }
-        guard matches.count == 1 else { throw CardShowInventoryFailure.ambiguousLocation }
-        return matches[0]
+        return .init(id: match.id, name: match.name.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     static func page(_ data: Data, location: CardShowInventoryLocation, requestedPage: Int) throws -> Page {
@@ -368,9 +358,8 @@ enum CardShowInventoryDecoder {
     }
     static func isCardShowLocationName(_ name: String) -> Bool { normalized(name) == "card show" }
 
-    static func isLocationName(_ name: String, for inventoryLocation: ShowInventoryLocation?) -> Bool {
-        guard let inventoryLocation else { return isCardShowLocationName(name) }
-        return name == inventoryLocation.websiteName
+    static func isValidLocationName(_ name: String) -> Bool {
+        text(name, maximum: 200).map { !$0.isEmpty } ?? false
     }
 
     private static func normalized(_ value: String) -> String {

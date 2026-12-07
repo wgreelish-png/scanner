@@ -73,7 +73,9 @@ struct ScannerManualSearchPromptPolicy {
     private let inventoryLocationDefaults: UserDefaults
     private var preferredInventoryLocation: ShowInventoryLocation
     private var scopedInventoryLocation: ShowInventoryLocation?
-    private var restoredInventoryLocation: ShowInventoryLocation?
+    private var availableInventoryLocations: [ShowInventoryLocation]?
+    // An undone confirmation can restore an explicitly unassigned row.
+    private var restoredInventoryLocation: ShowInventoryLocation??
     // Injection makes a failed transaction/retry testable without corrupting a store.
     private let saveCard: SessionService.CardSave
     private let undoCard: @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void
@@ -90,8 +92,10 @@ struct ScannerManualSearchPromptPolicy {
         selected == nil && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
     }
     var canAddAnotherCopy: Bool { canUndoLastAdd }
-    var scanInventoryLocation: ShowInventoryLocation {
-        scopedInventoryLocation ?? restoredInventoryLocation ?? preferredInventoryLocation
+    var scanInventoryLocation: ShowInventoryLocation? {
+        if let scopedInventoryLocation { return scopedInventoryLocation }
+        if let restoredInventoryLocation { return restoredInventoryLocation }
+        return availableInventoryLocations?.contains(preferredInventoryLocation) == false ? nil : preferredInventoryLocation
     }
     init(provider: (any ScannerProvider)? = nil, pricing: any MarketPricing = StandardMarketPricing(),
          confirmationTimeout: Duration = .seconds(4),
@@ -131,8 +135,14 @@ struct ScannerManualSearchPromptPolicy {
         defaults.string(forKey: scanInventoryLocationDefaultsKey).flatMap(ShowInventoryLocation.init(rawValue:)) ?? .legacyDefault
     }
 
+    func updateAvailableInventoryLocations(_ locations: [ShowInventoryLocation]) {
+        if locations != availableInventoryLocations { availableInventoryLocations = locations }
+    }
+
     func setScanInventoryLocation(_ location: ShowInventoryLocation) {
-        guard scopedInventoryLocation == nil, selected == nil, !saving, !selectionInProgress else { return }
+        guard scopedInventoryLocation == nil, selected == nil, !saving, !selectionInProgress,
+              availableInventoryLocations?.contains(location) ?? true,
+              ShowInventoryLocation(rawValue: location.rawValue) != nil else { return }
         preferredInventoryLocation = location
         inventoryLocationDefaults.set(location.rawValue, forKey: Self.scanInventoryLocationDefaultsKey)
     }
@@ -404,7 +414,7 @@ struct ScannerManualSearchPromptPolicy {
         addSelected(list: list, context: context, inventoryLocation: scanInventoryLocation)
     }
 
-    private func addSelected(list: CardList, context: ModelContext, inventoryLocation: ShowInventoryLocation) {
+    private func addSelected(list: CardList, context: ModelContext, inventoryLocation: ShowInventoryLocation?) {
         let list = scanDraft?.list ?? list
         guard confirmed, !saving, !priceLoading, let selected,
               let session = scanDraft?.session ?? self.session else { return }
@@ -488,7 +498,7 @@ struct ScannerManualSearchPromptPolicy {
                 confirmationDeadline?.cancel(); confirmationDeadline = nil; pendingConfirmation = nil
                 priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
                 result = review; selected = last.receipt.card; confirmed = true
-                restoredInventoryLocation = last.receipt.inventoryLocation
+                restoredInventoryLocation = .some(last.receipt.inventoryLocation)
                 candidatePrintings = last.printings
                 chosenPrintings = last.chosenPrintings
                 waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil

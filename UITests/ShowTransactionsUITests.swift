@@ -43,14 +43,15 @@ import XCTest
         assertBalances(available: "$200.00", saved: "$0.00", app: app)
     }
 
-    func testShowInventoryOpensAdditiveScanWithOneTap() {
+    func testAddNewCardsMenuOpensTheAdditiveScanner() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
         tap(app.buttons["show.inventory"], app: app)
+        tap(app.buttons["showInventory.addCards"], app: app)
         let scan = app.buttons["showInventory.scanMore"]
-        assertContains("Scan More Cards", element: scan)
-        tap(scan, app: app)
+        assertContains("Scan Cards", element: scan)
+        scan.tap()
         assertAdditiveScannerOpened(app)
     }
 
@@ -144,15 +145,16 @@ import XCTest
         defer { app.terminate() }
 
         tap(app.buttons["show.inventory"], app: app)
+        chooseWebsiteLocation(9001, in: app)
         tap(app.buttons["showInventory.game"], app: app)
         tap(app.buttons["Yu-Gi-Oh!"], app: app)
         let stock = app.staticTexts["showInventory.quantity"]
         assertContains("2 cards available", element: stock)
 
         tap(app.buttons["showInventory.exportLocation"], app: app)
-        let physicalExport = app.navigationBars["Export Top Loaders"]
+        let physicalExport = app.navigationBars["Export Display case"]
         XCTAssertTrue(physicalExport.waitForExistence(timeout: 5))
-        assertRevealedContains("Top Loaders", identifier: "showExport.physicalInventory", app: app)
+        assertRevealedContains("Display case", identifier: "showExport.physicalInventory", app: app)
         assertRevealedContains("7", identifier: "showExport.copies", app: app)
         XCTAssertFalse(app.buttons["showExport.additionsOnly"].exists)
         XCTAssertTrue(UITestInteraction.tapToolbar(physicalExport.buttons.element(boundBy: 0), in: app))
@@ -168,11 +170,11 @@ import XCTest
         let guidance = app.staticTexts["showExport.importGuidance"]
         XCTAssertTrue(additions.waitForExistence(timeout: 5))
         XCTAssertTrue(additions.isSelected)
-        assertRevealedContains("Card Show - Toploaders", identifier: "showExport.websiteDestination", app: app)
+        assertRevealedContains("Display case", identifier: "showExport.websiteDestination", app: app)
         assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
         XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
         assertContains("Refresh Website Counts", element: guidance)
-        assertContains("Card Show - Toploaders", element: guidance)
+        assertContains("Display case", element: guidance)
         assertRevealedContains("6", identifier: "showExport.websiteCopies", app: app)
         XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
 
@@ -195,7 +197,7 @@ import XCTest
         XCTAssertTrue(allStock.isSelected)
         assertExportTotals(available: 7, copies: 7, skus: 3, app: app)
         XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
-        assertContains("Card Show - Toploaders is new or empty", element: guidance)
+        assertContains("Display case is new or empty", element: guidance)
         XCTAssertTrue(save.isEnabled); XCTAssertTrue(share.isEnabled)
 
         XCTAssertTrue(UITestInteraction.reveal(additions, in: app, towardTopWhenMissing: true))
@@ -224,21 +226,18 @@ import XCTest
         assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
     }
 
-    func testNamedWebsiteExportKeepsBinderAndTopLoaderCountsSeparate() {
+    func testNamedWebsiteExportsKeepSelectedWebsiteIDsAndCountsSeparate() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-working-inventory-export-fixture"])
         defer { app.terminate() }
 
         tap(app.buttons["show.inventory"], app: app)
-        let binder = app.buttons["showInventory.location.binder"]
-        let topLoaders = app.buttons["showInventory.location.topLoaders"]
-        tap(binder, app: app)
-        XCTAssertEqual(binder.value as? String, "6 cards")
-        XCTAssertEqual(topLoaders.value as? String, "7 cards")
+        chooseWebsiteLocation(9002, in: app)
+        assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
         tap(app.buttons["showInventory.exportTCGTracking"], app: app)
         let export = app.navigationBars["Export for TCGTracking"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
-        assertRevealedContains("Card Show - Binder", identifier: "showExport.websiteDestination", app: app)
+        assertRevealedContains("Trade box", identifier: "showExport.websiteDestination", app: app)
         XCTAssertTrue(app.buttons["showExport.additionsOnly"].isSelected)
         assertExportTotals(available: 6, copies: 3, skus: 1, app: app)
         assertRevealedContains("3", identifier: "showExport.websiteCopies", app: app)
@@ -261,25 +260,25 @@ import XCTest
         XCTAssertFalse(app.staticTexts["Export Yu-Gi-Oh!"].exists)
 
         XCTAssertTrue(UITestInteraction.tapToolbar(export.buttons.element(boundBy: 0), in: app))
-        tap(topLoaders, app: app)
+        chooseWebsiteLocation(9001, in: app)
         tap(app.buttons["showInventory.exportTCGTracking"], app: app)
         XCTAssertTrue(export.waitForExistence(timeout: 5))
-        assertRevealedContains("Card Show - Toploaders", identifier: "showExport.websiteDestination", app: app)
+        assertRevealedContains("Display case", identifier: "showExport.websiteDestination", app: app)
         assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
         assertRevealedContains("6", identifier: "showExport.websiteCopies", app: app)
         XCTAssertFalse(fetched.exists)
     }
 
-    func testBinderExportWithoutItsWebsiteBaselineRequiresSignInForAdditions() {
+    func testSelectedInventoryWithoutAWebsiteBaselineRequiresSignInForAdditions() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-working-inventory-export-fixture", "--show-export-binder-sign-in-fixture"])
         defer { app.terminate() }
 
         tap(app.buttons["show.inventory"], app: app)
-        tap(app.buttons["showInventory.location.binder"], app: app)
+        chooseWebsiteLocation(9002, in: app)
         tap(app.buttons["showInventory.exportTCGTracking"], app: app)
         XCTAssertTrue(app.navigationBars["Export for TCGTracking"].waitForExistence(timeout: 5))
-        assertRevealedContains("Card Show - Binder", identifier: "showExport.websiteDestination", app: app)
+        assertRevealedContains("Trade box", identifier: "showExport.websiteDestination", app: app)
         let additions = app.buttons["showExport.additionsOnly"]
         XCTAssertTrue(additions.waitForExistence(timeout: 5))
         XCTAssertFalse(additions.isEnabled, "Top Loaders' saved counts cannot enable Binder additions")
@@ -289,7 +288,7 @@ import XCTest
         XCTAssertTrue(app.buttons["showExport.save"].isEnabled)
         let guidance = app.staticTexts["showExport.importGuidance"]
         XCTAssertTrue(UITestInteraction.reveal(guidance, in: app, towardTopWhenMissing: true))
-        assertContains("Card Show - Binder is new or empty", element: guidance)
+        assertContains("Trade box is new or empty", element: guidance)
 
         tap(app.buttons["showExport.refreshWebsite"], app: app)
         let failure = app.staticTexts["showExport.refreshFailure"]
@@ -298,6 +297,68 @@ import XCTest
         assertContains("Additions are unavailable", element: failure)
         XCTAssertTrue(UITestInteraction.reveal(app.buttons["showExport.signIn"], in: app))
         XCTAssertFalse(app.descendants(matching: .any)["showExport.fetchedAt"].firstMatch.exists)
+    }
+
+    func testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-working-inventory-export-fixture"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        chooseWebsiteLocation(9003, in: app)
+        let stock = app.staticTexts["showInventory.quantity"]
+        func expectStock(_ count: Int, file: StaticString = #filePath, line: UInt = #line) {
+            let matches = NSPredicate(format: "exists == true AND label MATCHES %@", String(count) + " cards? available")
+            let updated = XCTNSPredicateExpectation(predicate: matches, object: stock)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, file: file, line: line)
+        }
+        expectStock(0)
+        tap(app.buttons["showInventory.fromList"], app: app)
+        XCTAssertTrue(app.navigationBars["Source from List"].waitForExistence(timeout: 5))
+        let trade = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+            "showInventory.listAddSource.", "Trade 5")).firstMatch
+        tap(trade, app: app)
+        XCTAssertTrue(app.navigationBars["Add Saved List"].waitForExistence(timeout: 5))
+        assertRevealedContains("Vintage", identifier: "showInventory.listAddReviewDestination", app: app)
+        tap(app.buttons["showInventory.confirmListAdd"], app: app)
+        expectStock(1)
+        tap(app.buttons["showInventory.clearInventory"], app: app)
+        let confirmation = app.buttons["showInventory.confirmClearInventory"].firstMatch
+        let confirm = confirmation.waitForExistence(timeout: 1) ? confirmation : app.sheets.buttons["Clear Inventory"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        expectStock(0)
+        chooseWebsiteLocation(9001, in: app)
+        expectStock(7)
+        chooseWebsiteLocation(9002, in: app)
+        expectStock(6)
+        app.terminate()
+        app.launch()
+        tap(app.buttons["show.inventory"], app: app)
+        chooseWebsiteLocation(9003, in: app)
+        expectStock(0)
+
+        returnToShow(app: app)
+        tap(app.buttons["show.priceTags"], app: app)
+        let picker = app.buttons["priceTags.inventoryPicker"]
+        tap(picker, app: app)
+        app.buttons["Vintage"].tap()
+        assertContains("Vintage", element: app.staticTexts["priceTags.inventoryLocation"])
+        let missing = app.buttons["priceTags.unprinted"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5))
+        XCTAssertFalse(missing.isEnabled)
+        tap(picker, app: app)
+        app.buttons["Trade box"].tap()
+        assertContains("Trade box", element: app.staticTexts["priceTags.inventoryLocation"])
+        XCTAssertTrue(app.staticTexts["6 cards · 3 inventory entries"].exists)
+        XCTAssertTrue(missing.isEnabled)
+    }
+
+    private func chooseWebsiteLocation(_ id: Int, in app: XCUIApplication,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons["showInventory.chooseLocation"], app: app, file: file, line: line)
+        let location = app.buttons["showInventory.location.website:" + String(id)]
+        XCTAssertTrue(location.waitForExistence(timeout: 5), file: file, line: line)
+        location.tap()
     }
 
     private func assertExportTotals(available: Int, copies: Int, skus: Int, app: XCUIApplication,
@@ -318,7 +379,7 @@ import XCTest
         let app = launch(arguments: ["--show-unfinished-inventory-scan"])
         defer { app.terminate() }
         tap(app.buttons["show.inventory"], app: app)
-        let scan = app.buttons["showInventory.scanMore"]
+        let scan = app.buttons["showInventory.resumeScan"]
         assertContains("Continue Scanning", element: scan)
         tap(scan, app: app)
         assertAdditiveScannerOpened(app)
@@ -414,7 +475,7 @@ import XCTest
         defer { app.terminate() }
         tap(app.buttons["show.inventory"], app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
-        let resume = app.buttons["showInventory.scanMore"]
+        let resume = app.buttons["showInventory.resumeScan"]
         assertContains("Continue Scanning", element: resume)
         tap(resume, app: app)
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
@@ -443,7 +504,7 @@ import XCTest
         tap(app.buttons["show.inventory"], app: app)
         tap(app.buttons["showInventory.location.topLoaders"], app: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
-        tap(app.buttons["showInventory.scanMore"], app: app)
+        tap(app.buttons["showInventory.resumeScan"], app: app)
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
 
         let destination = app.buttons["scanner.inventoryLocation"]
@@ -1428,7 +1489,8 @@ import XCTest
     }
     private func assertContains(_ value: String, element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element.waitForExistence(timeout: 5), file: file, line: line)
-        let text = element.label + " " + element.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+        let text = ([element.label, element.value as? String ?? ""] + element.staticTexts.allElementsBoundByIndex.map(\.label))
+            .joined(separator: " ")
         XCTAssertTrue(text.contains(value), "Expected \(value), received \(text)", file: file, line: line)
     }
     private func enter(_ value: String, field: XCUIElement, app: XCUIApplication) {

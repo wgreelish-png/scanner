@@ -282,6 +282,9 @@ private struct LabelQueueFile: Codable {
         catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
     }, approvalIssue: { entry in
         guard let location = entry.stockLocation else { return TagPricingContext.printingIssue(for: entry) }
+        guard ShowWebsiteLocations.shared.availableLocations.contains(location) else {
+            return "This inventory is excluded. Include it in Settings before printing its labels."
+        }
         let stock = ShowBudgetStore.shared
         if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID(in: location)) {
             return "Local stock was rescanned. Prepare a new label from inventory."

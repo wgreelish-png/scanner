@@ -83,6 +83,8 @@ struct StockCountPricing: MarketPricing {
     private let previousSourceQuantity: Int
     private let rescanTagCheck: ShowInventoryScanDraft?
     private let leftoverStockWebsiteLocation: CardShowInventoryLocation?
+    private let leftoverStockInventoryScope: ShowInventoryLocation?
+    private let websiteLocations: ShowWebsiteLocations
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -124,7 +126,8 @@ struct StockCountPricing: MarketPricing {
          previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:],
          savedScanModeAtLocation: ((ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?)? = nil,
          onSwitchInventoryLocation: ((ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void)? = nil,
-         leftoverStockWebsiteLocation: CardShowInventoryLocation? = nil) {
+         leftoverStockWebsiteLocation: CardShowInventoryLocation? = nil,
+         leftoverStockInventoryScope: ShowInventoryLocation? = nil, websiteLocations: ShowWebsiteLocations? = nil) {
         self.session = session; self.list = list; self.draft = draft
         let savedCount = LeftoverStockStore.shared.active
         let continuingCount = savedCount?.countListIDs.contains(list.id) == true
@@ -132,6 +135,9 @@ struct StockCountPricing: MarketPricing {
         self.purpose = purpose
         self.leftoverStockWebsiteLocation = purpose == .leftoverStock
             ? (leftoverStockWebsiteLocation ?? (continuingCount ? savedCount?.baseline.location : nil)) : nil
+        self.leftoverStockInventoryScope = purpose == .leftoverStock
+            ? (leftoverStockInventoryScope ?? (continuingCount ? savedCount?.baseline.scope : nil)) : nil
+        self.websiteLocations = websiteLocations ?? .shared
         self.onFinishRescan = onFinishRescan
         self.onSaveAndClose = onSaveAndClose
         self.onBackgroundSave = onBackgroundSave
@@ -243,7 +249,7 @@ struct StockCountPricing: MarketPricing {
                                  focusSearchOnAppear: true, pricing: scannerPricing,
                                  usesIsolatedDraft: purpose.updatesShowInventory,
                                  initialCondition: manualSearchReviewCondition ?? model.scanCondition,
-                                 inventoryLocation: manualSearchReviewLocation ?? scanInventoryLocation)
+                                 inventoryLocation: manualSearchReviewCondition == nil ? scanInventoryLocation : manualSearchReviewLocation)
         }
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
@@ -254,9 +260,13 @@ struct StockCountPricing: MarketPricing {
         scannerPresentations
         .onAppear {
             visible = true
+            model.updateAvailableInventoryLocations(availableScanLocations)
             DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState)
             DiagnosticLog.shared.record("navigation.scanner_appeared")
             startIfReady()
+        }
+        .onChange(of: availableScanLocations) { _, locations in
+            model.updateAvailableInventoryLocations(locations)
         }
         .onDisappear {
             DiagnosticLog.shared.activity(.exit, screen: .scanner, state: activityState)
@@ -317,13 +327,13 @@ struct StockCountPricing: MarketPricing {
             get: { pendingInventoryDestination != nil },
             set: { if !$0 { pendingInventoryDestination = nil } }),
             titleVisibility: .visible, presenting: pendingInventoryDestination) { destination in
-            Button("Switch to \(destination.location.title)") { switchInventoryLocation(to: destination) }
+            Button("Switch to \(locationTitle(destination.location))") { switchInventoryLocation(to: destination) }
             Button("Cancel", role: .cancel) {}
         } message: { destination in
             if destination.mode == .replace {
-                Text("Your current draft is saved separately. Finish Rescan will replace stock only in \(destination.location.title).")
+                Text("Your current draft is saved separately. Finish Rescan will replace stock only in \(locationTitle(destination.location)).")
             } else {
-                Text("Your current count is saved separately. Scan cards to add to \(destination.location.title).")
+                Text("Your current count is saved separately. Scan cards to add to \(locationTitle(destination.location)).")
             }
         }
     }
@@ -550,19 +560,31 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
-    private var scanInventoryLocation: ShowInventoryLocation {
-        rescanTagCheck?.location ?? leftoverStockInventoryLocation ?? model.scanInventoryLocation
+    private var scanInventoryLocation: ShowInventoryLocation? {
+        rescanTagCheck?.location ?? leftoverStockInventoryScope ?? model.scanInventoryLocation
     }
 
-    private var leftoverStockInventoryLocation: ShowInventoryLocation? {
-        guard let name = leftoverStockWebsiteLocation?.name else { return nil }
-        return ShowInventoryLocation.allCases.first { CardShowInventoryDecoder.isLocationName(name, for: $0) }
+    private var availableScanLocations: [ShowInventoryLocation] {
+        purpose == .leftoverStock ? [] : websiteLocations.availableLocations
+    }
+
+    private var scanLocationOptions: [ShowInventoryLocation] {
+        let options = availableScanLocations
+        guard let current = scanInventoryLocation, !options.contains(current) else { return options }
+        return options + [current]
+    }
+
+    private var scanLocationLabel: String { scanInventoryLocation.map(locationTitle) ?? "Unassigned" }
+
+    private func locationTitle(_ scope: ShowInventoryLocation) -> String {
+        guard let destination = websiteLocations.destination(for: scope) else { return scope.title }
+        return websiteLocations.hasDuplicateWebsiteName(destination) ? "\(destination.name) (#\(destination.id))" : destination.name
     }
 
     private var scanInventoryLocationMenu: some View {
         Menu {
             if let draft = rescanTagCheck {
-                ForEach(ShowInventoryLocation.allCases) { location in
+                ForEach(scanLocationOptions) { location in
                     Button {
                         guard location != draft.location, canChangeScanLocation else { return }
                         let mode = savedScanModeAtLocation?(location) ?? draft.mode
@@ -573,30 +595,31 @@ struct StockCountPricing: MarketPricing {
                             switchInventoryLocation(to: destination)
                         }
                     } label: {
-                        if location == draft.location { Label(location.title, systemImage: "checkmark") }
-                        else { Text(location.title) }
+                        if location == draft.location { Label(locationTitle(location), systemImage: "checkmark") }
+                        else { Text(locationTitle(location)) }
                     }
                 }
             } else {
                 Picker("Scan location", selection: Binding(get: { model.scanInventoryLocation }, set: { location in
-                    guard canChangeScanLocation else { return }
+                    guard canChangeScanLocation, let location else { return }
                     model.setScanInventoryLocation(location)
                 })) {
-                    ForEach(ShowInventoryLocation.allCases) { Text($0.title).tag($0) }
+                    if scanInventoryLocation == nil { Text("Unassigned").tag(nil as ShowInventoryLocation?) }
+                    ForEach(scanLocationOptions) { Text(locationTitle($0)).tag(Optional($0)) }
                 }.pickerStyle(.inline)
             }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Scan location").font(.caption2)
-                Text(scanInventoryLocation.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(scanLocationLabel).font(.subheadline.weight(.semibold)).lineLimit(1)
             }.padding(.horizontal, 8).frame(minHeight: 44)
                 .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
             .accessibilityLabel("Scan location")
-            .accessibilityValue(scanInventoryLocation.title)
+            .accessibilityValue(scanLocationLabel)
             .accessibilityHint("Sets the destination for upcoming cards.")
             .accessibilityIdentifier("scanner.inventoryLocation")
-            .disabled(!canChangeScanLocation)
+            .disabled(!canChangeScanLocation || scanLocationOptions.isEmpty)
     }
 
     private var canChangeScanLocation: Bool {
@@ -606,7 +629,7 @@ struct StockCountPricing: MarketPricing {
     }
 
     private func switchInventoryLocation(to destination: InventoryDestination) {
-        guard canChangeScanLocation, let onSwitchInventoryLocation else { return }
+        guard canChangeScanLocation, availableScanLocations.contains(destination.location), let onSwitchInventoryLocation else { return }
         do {
             try onSwitchInventoryLocation(destination.location, destination.mode)
             model.stop()
@@ -838,7 +861,7 @@ struct StockCountPricing: MarketPricing {
                                 LabeledContent("Website location", value: leftoverStockWebsiteLocation.name)
                                     .font(.caption).accessibilityIdentifier("scanReview.leftoverStockLocation")
                             } else if purpose != .leftoverStock {
-                                LabeledContent("Inventory destination", value: scanInventoryLocation.title)
+                                LabeledContent("Inventory destination", value: scanLocationLabel)
                                     .font(.caption).accessibilityIdentifier("scanReview.inventoryLocation")
                             }
                         }.padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity)
@@ -1013,8 +1036,9 @@ struct StockCountPricing: MarketPricing {
             model.onPriceTagCapture = nil
         }
         model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck?.checkPriceTags == true)
+        model.updateAvailableInventoryLocations(availableScanLocations)
         model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft,
-            inventoryLocation: rescanTagCheck?.location ?? leftoverStockInventoryLocation)
+            inventoryLocation: rescanTagCheck?.location ?? leftoverStockInventoryScope)
     }
 
     private func restart() {

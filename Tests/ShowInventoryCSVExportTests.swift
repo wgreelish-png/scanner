@@ -9,8 +9,7 @@ import XCTest
 
     private final class WebsiteProvider: CardShowInventoryProviding {
         private var responses: [Result<CardShowInventorySnapshot, CardShowInventoryFailure>]
-        private(set) var expectedLocations: [Int?] = []
-        private(set) var scopes: [ShowInventoryLocation] = []
+        private(set) var expectedLocations: [Int] = []
 
         init(_ responses: [Result<CardShowInventorySnapshot, CardShowInventoryFailure>]) {
             self.responses = responses
@@ -21,9 +20,8 @@ import XCTest
             throw CardShowInventoryFailure.locationNotFound
         }
 
-        func fetch(in scope: ShowInventoryLocation, expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
-            scopes.append(scope)
-            expectedLocations.append(expectedLocationID)
+        func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
+            expectedLocations.append(locationID)
             return try XCTUnwrap(responses.isEmpty ? nil : responses.removeFirst()).get()
         }
 
@@ -54,10 +52,10 @@ import XCTest
 
     private func makeExport(inventory: [ShowInventoryItem], websiteRows: [ShowInventorySeed]?,
                             resolvedSKUs: [UUID: String] = [:], location: ShowInventoryLocation = .topLoaders) -> ShowInventoryCSVExport {
-        let website = websiteRows.map {
-            ShowInventoryExportWebsiteSnapshot(location: .init(id: 9, name: location.websiteName), seeds: $0, fetchedAt: .distantPast)
-        }
-        return ShowInventoryCSVExport(inventory: inventory, location: location, website: website, resolvedSKUs: resolvedSKUs)
+        let destination = CardShowInventoryLocation(id: location.websiteID ?? (location == .binder ? 10 : 9), name: location.fixtureWebsiteName)
+        let website = websiteRows.map { ShowInventoryExportWebsiteSnapshot(location: destination, seeds: $0, fetchedAt: .distantPast) }
+        return ShowInventoryCSVExport(inventory: inventory, location: location, destination: destination,
+            website: website, resolvedSKUs: resolvedSKUs)
     }
 
     func testPhysicalAndWebsiteCSVsUseOnlySelectedStorageAndItsOwnWebsiteCounts() throws {
@@ -107,25 +105,51 @@ import XCTest
     func testSavedComparisonsExcludeLegacyCombinedCountsAndRejectAnotherPhysicalScope() throws {
         let disk = Disk(), ledger = store(disk), shared = card()
         try ledger.seedInventory([seed(3, shared, 11)], sourceLocationID: 9)
-        XCTAssertNil(ShowInventoryExportWebsiteSnapshot.saved(in: ledger.book, for: .topLoaders))
-        XCTAssertNil(ShowInventoryExportWebsiteSnapshot.saved(in: ledger.book, for: .binder))
+        let topDestination = CardShowInventoryLocation(id: 21, name: "Card Show - Toploaders")
+        let binderDestination = CardShowInventoryLocation(id: 20, name: "Card Show - Binder")
+        XCTAssertNil(ShowInventoryExportWebsiteSnapshot.saved(in: ledger.book, for: .topLoaders, destination: topDestination))
+        XCTAssertNil(ShowInventoryExportWebsiteSnapshot.saved(in: ledger.book, for: .binder, destination: binderDestination))
 
         try ledger.seedInventory([seed(10, shared, 3)], sourceLocationID: 20, scope: .binder)
         try ledger.seedInventory([], sourceLocationID: 21, scope: .topLoaders)
         let book = store(disk).book
-        let fromBinder = try XCTUnwrap(ShowInventoryExportWebsiteSnapshot.saved(in: book, for: .binder))
-        let fromTop = try XCTUnwrap(ShowInventoryExportWebsiteSnapshot.saved(in: book, for: .topLoaders))
+        let fromBinder = try XCTUnwrap(ShowInventoryExportWebsiteSnapshot.saved(in: book, for: .binder, destination: binderDestination))
+        let fromTop = try XCTUnwrap(ShowInventoryExportWebsiteSnapshot.saved(in: book, for: .topLoaders, destination: topDestination))
         XCTAssertEqual(fromBinder.location, .init(id: 20, name: "Card Show - Binder"))
         XCTAssertEqual(fromBinder.seeds, [seed(10, shared, 3)])
         XCTAssertEqual(fromTop.location, .init(id: 21, name: "Card Show - Toploaders"))
         XCTAssertTrue(fromTop.seeds.isEmpty)
 
-        let wrong = ShowInventoryCSVExport(inventory: book.inventory, location: .topLoaders, website: fromBinder)
-        let correct = ShowInventoryCSVExport(inventory: book.inventory, location: .topLoaders, website: fromTop)
+        let wrong = ShowInventoryCSVExport(inventory: book.inventory, location: .topLoaders, destination: topDestination, website: fromBinder)
+        let correct = ShowInventoryCSVExport(inventory: book.inventory, location: .topLoaders, destination: topDestination, website: fromTop)
         XCTAssertFalse(wrong.hasWebsiteBaseline)
         XCTAssertThrowsError(try wrong.csv(for: .additionsOnly))
         XCTAssertTrue(correct.hasWebsiteBaseline)
         XCTAssertEqual(quantities(correct, .additionsOnly), ["42101": 11])
+    }
+
+    func testNamedWebsiteExportUsesItsStableIDAndExactRenamedCSVLabel() throws {
+        let disk = Disk(), ledger = store(disk), shared = card()
+        let scope = ShowInventoryLocation.website(417)
+        let old = CardShowInventoryLocation(id: 417, name: "Vendor table")
+        let renamed = CardShowInventoryLocation(id: 417, name: "=Friday, \"Main table\"")
+        let other = CardShowInventoryLocation(id: 612, name: renamed.name)
+        try ledger.seedInventory([seed(1, shared, 2)], sourceLocationID: old.id, scope: scope)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "New stock", rows: [.init(card: shared)], location: scope)
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Other stock", rows: [.init(card: shared, quantity: 6)], location: .website(other.id))
+        let snapshot = try XCTUnwrap(ShowInventoryExportWebsiteSnapshot.saved(in: ledger.book, for: scope, destination: old))
+        let export = ShowInventoryCSVExport(inventory: ledger.inventory, location: scope, destination: renamed, website: snapshot)
+        XCTAssertEqual(quantities(export, .allStock), ["42101": 3])
+        XCTAssertEqual(quantities(export, .additionsOnly), ["42101": 1])
+        XCTAssertTrue(try export.csv(for: .additionsOnly).contains(",\"=Friday, \"\"Main table\"\"\"\r\n"))
+        XCTAssertEqual(ShowInventoryExportWebsiteSnapshot.saved(in: ledger.book, for: scope, destination: renamed)?.location, renamed)
+
+        let differentID = ShowInventoryCSVExport(inventory: ledger.inventory, location: scope, destination: other, website: snapshot)
+        XCTAssertNil(differentID.destination)
+        XCTAssertFalse(differentID.hasWebsiteBaseline)
+        XCTAssertThrowsError(try differentID.csv(for: .allStock))
+        let unverified = ShowInventoryCSVExport(inventory: ledger.inventory, location: scope, destination: nil, website: snapshot)
+        XCTAssertThrowsError(try unverified.csv(for: .allStock))
     }
 
     func testAllAndAdditionsUseAvailableStockAcrossImportedAndLocalLotsAfterSaleAndUndo() throws {
@@ -211,29 +235,28 @@ import XCTest
         let resolver = ShowInventorySKUResolver(location: .binder)
         try resolver.setSKU("42102", for: foilLot, currentInventory: ledger.inventory, allowSavedSKUReplacement: true)
         let overrides = resolver.skuOverrides(for: ledger.inventory)
-        let cached = ShowInventoryCSVExport(inventory: ledger.inventory, location: .binder,
-            website: .saved(in: ledger.book, for: .binder), resolvedSKUs: overrides)
+        let destination = CardShowInventoryLocation(id: 9, name: "Card Show - Binder")
+        let cached = ShowInventoryCSVExport(inventory: ledger.inventory, location: .binder, destination: destination,
+            website: .saved(in: ledger.book, for: .binder, destination: destination), resolvedSKUs: overrides)
         XCTAssertEqual(quantities(cached, .additionsOnly), ["42102": 3])
         let fullBefore = try cached.csv(for: .allStock)
         let beforeBook = ledger.book
         let beforeBytes = disk.bytes
 
-        let snapshot = CardShowInventorySnapshot(location: .init(id: 9, name: ShowInventoryLocation.binder.websiteName), rows: [
+        let snapshot = CardShowInventorySnapshot(location: destination, rows: [
             .init(inventoryID: 91, card: normal, quantity: 5),
             .init(inventoryID: 92, card: correctFoil, quantity: 3),
             .init(inventoryID: 93, card: card("p:427", sku: "42701"), quantity: 20)
         ], fetchedAt: Date(timeIntervalSince1970: 1_900_000_000))
         let provider = WebsiteProvider([.success(snapshot)])
-        let refreshed = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider,
-            in: .binder, expectedLocationID: ledger.inventorySourceLocationID(in: .binder))
+        let refreshed = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, locationID: destination.id)
         XCTAssertEqual(provider.expectedLocations, [9])
-        XCTAssertEqual(provider.scopes, [.binder])
         XCTAssertEqual(refreshed.location, snapshot.location)
         XCTAssertEqual(refreshed.fetchedAt, snapshot.fetchedAt)
         XCTAssertEqual(refreshed.seeds.map(\.sourceInventoryID), [91, 92, 93])
 
         XCTAssertEqual(resolver.skuOverrides(for: ledger.inventory), [foilLot.id: "42102"])
-        let export = ShowInventoryCSVExport(inventory: ledger.inventory, location: .binder, website: refreshed,
+        let export = ShowInventoryCSVExport(inventory: ledger.inventory, location: .binder, destination: destination, website: refreshed,
             resolvedSKUs: resolver.skuOverrides(for: ledger.inventory))
         XCTAssertEqual(quantities(export, .allStock), ["42102": 3])
         XCTAssertEqual(try export.csv(for: .allStock), fullBefore)
@@ -248,12 +271,12 @@ import XCTest
 
     func testRejectedWebsiteExportRefreshReturnsNoComparisonForWrongLocationOrIncompleteStock() async throws {
         let date = Date(timeIntervalSince1970: 1_900_000_000)
-        let location = CardShowInventoryLocation(id: 10, name: ShowInventoryLocation.topLoaders.websiteName)
+        let location = CardShowInventoryLocation(id: 10, name: ShowInventoryLocation.topLoaders.fixtureWebsiteName)
         let row = CardShowInventoryRow(inventoryID: 91, card: card(), quantity: 2)
         let incomplete = CardShowInventorySnapshot(location: location, rows: [row, row], fetchedAt: date)
-        let wrongLocation = CardShowInventorySnapshot(location: .init(id: 10, name: ShowInventoryLocation.binder.websiteName),
+        let wrongLocation = CardShowInventorySnapshot(location: .init(id: 10, name: " "),
             rows: [row], fetchedAt: date)
-        let changedLocation = CardShowInventorySnapshot(location: .init(id: 11, name: ShowInventoryLocation.topLoaders.websiteName),
+        let changedLocation = CardShowInventorySnapshot(location: .init(id: 11, name: ShowInventoryLocation.topLoaders.fixtureWebsiteName),
             rows: [row], fetchedAt: date)
         let empty = CardShowInventorySnapshot(location: location, rows: [], fetchedAt: date)
         let provider = WebsiteProvider([.failure(.signInRequired), .failure(.networkUnavailable),
@@ -263,16 +286,16 @@ import XCTest
             .invalidResponse, .invalidResponse, .locationChanged]
         for expected in failures {
             do {
-                _ = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, in: .topLoaders, expectedLocationID: 10)
+                _ = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, locationID: 10)
                 XCTFail("A rejected website response must not publish a comparison.")
             } catch {
                 XCTAssertEqual(error as? CardShowInventoryFailure, expected)
             }
         }
-        let result = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, in: .topLoaders, expectedLocationID: nil)
+        let result = try await ShowInventoryExportWebsiteSnapshot.fetch(using: provider, locationID: 10)
         XCTAssertTrue(result.seeds.isEmpty)
-        XCTAssertTrue(ShowInventoryCSVExport(inventory: [], location: .topLoaders, website: result).hasWebsiteBaseline)
-        XCTAssertEqual(provider.expectedLocations, [10, 10, 10, 10, 10, nil])
+        XCTAssertTrue(ShowInventoryCSVExport(inventory: [], location: .topLoaders, destination: location, website: result).hasWebsiteBaseline)
+        XCTAssertEqual(provider.expectedLocations, [10, 10, 10, 10, 10, 10])
     }
 
     func testGamePrintingConditionAndLanguageAllParticipateInUniqueSKUResolution() throws {

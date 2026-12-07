@@ -16,7 +16,9 @@ import SwiftData
     @State private var selectedSourceID: ShowInventorySource.ID?
     @State private var sourceGame: String
     @State private var selectedSourceName: String?
-    private let inventoryLocation: ShowInventoryLocation
+    @State private var selectedInventoryLocation: ShowInventoryLocation?
+    private let pinnedInventoryLocation: ShowInventoryLocation?
+    private let followsSharedGameSelection: Bool
 
     private enum Destination: Hashable { case custom, bulk, queue, printer }
 
@@ -39,8 +41,10 @@ import SwiftData
     init(store: ShowBudgetStore = .shared, paperPreferences: LabelPaperPreferences = .shared,
          initialSourceID: ShowInventorySource.ID? = nil, initialGame: String? = nil, initialSourceName: String? = nil,
          inventoryLocation: ShowInventoryLocation? = nil) {
-        let location = inventoryLocation ?? .legacyDefault
-        self.inventoryLocation = location
+        pinnedInventoryLocation = inventoryLocation
+        let location = inventoryLocation ?? ShowWebsiteLocations.shared.availableLocations.first ?? .legacyDefault
+        _selectedInventoryLocation = State(initialValue: inventoryLocation == nil ? ShowWebsiteLocations.shared.availableLocations.first : nil)
+        followsSharedGameSelection = initialGame == nil
         _store = State(initialValue: store)
         _paperPreferences = State(initialValue: paperPreferences)
         _selectedSourceID = State(initialValue: initialSourceID)
@@ -50,10 +54,17 @@ import SwiftData
         _sourceGame = State(initialValue: initialGame ?? "")
     }
 
+    private var availableLocations: [ShowInventoryLocation] { ShowWebsiteLocations.shared.availableLocations }
+    private var inventoryLocation: ShowInventoryLocation {
+        pinnedInventoryLocation ?? selectedInventoryLocation ?? availableLocations.first ?? .legacyDefault
+    }
+    private var inventoryIncluded: Bool { availableLocations.contains(inventoryLocation) }
     private var sourceOptions: [ShowInventorySource] { store.availableInventorySources(in: inventoryLocation) }
-    private var sourceInventory: [ShowInventoryItem] { store.availableInventory(forSource: selectedSourceID, location: inventoryLocation) }
+    private var sourceInventory: [ShowInventoryItem] {
+        inventoryIncluded ? store.availableInventory(forSource: selectedSourceID, location: inventoryLocation) : []
+    }
     private var gameSelection: Binding<String> {
-        selectedSourceID == nil && inventoryLocation == .legacyDefault ? $gamePreferences.selectedGame : $sourceGame
+        selectedSourceID == nil && followsSharedGameSelection ? $gamePreferences.selectedGame : $sourceGame
     }
     private var gameInventory: [ShowInventoryItem] {
         InventoryGameFilter.filtered(sourceInventory, game: gameSelection.wrappedValue)
@@ -83,6 +94,7 @@ import SwiftData
                     Text("Choose a batch, check the labels, then print.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
+                if pinnedInventoryLocation == nil, !availableLocations.isEmpty { inventoryPicker }
                 InventorySourcePicker(sources: sourceOptions, selection: Binding(get: { selectedSourceID }, set: { id in
                     selectedSourceID = id
                     selectedSourceName = id.flatMap { InventorySourcePicker.displayNames(sourceOptions)[$0] }
@@ -124,6 +136,9 @@ import SwiftData
                             .font(.footnote).foregroundStyle(.orange)
                         Button("Reload Saved Data") { store.reload(); approvals.reload() }
                     }
+                } else if !inventoryIncluded {
+                    ContentUnavailableView("Inventory excluded", systemImage: "shippingbox",
+                        description: Text("Include this inventory in Settings to print its price tags."))
                 } else if gameInventory.isEmpty {
                     ContentUnavailableView("No available cards", systemImage: "shippingbox",
                         description: Text(gameSelection.wrappedValue.isEmpty
@@ -205,6 +220,20 @@ import SwiftData
         DiagnosticLog.shared.activity(.outcome, screen: .priceTags, action: .finish, state: activityState)
         batch = nil
         destination = nil
+    }
+
+    private var inventoryPicker: some View {
+        Picker("Inventory", selection: Binding(get: { inventoryLocation }, set: { next in
+            guard availableLocations.contains(next), next != inventoryLocation else { return }
+            selectedInventoryLocation = next
+            selectedSourceID = nil; selectedSourceName = nil; sourceGame = ""
+        })) {
+            if !inventoryIncluded { Text(inventoryLocation.title).tag(inventoryLocation).disabled(true) }
+            ForEach(availableLocations) { location in Text(location.title).tag(location) }
+        }
+        .pickerStyle(.menu)
+        .disabled(queue.isPrinting || batch != nil)
+        .accessibilityIdentifier("priceTags.inventoryPicker")
     }
 
     private var queueStatus: String {
@@ -310,6 +339,7 @@ import SwiftData
     private func batchButton(_ mode: InventoryLabelBatchMode, title: String, subtitle: String,
                              symbol: String, count: Int?, identifier: String? = nil) -> some View {
         Button {
+            guard inventoryIncluded else { return }
             DiagnosticLog.shared.activity(.action, screen: .priceTags,
                 action: mode == .all ? .selectAll : .selectCards, state: activityState)
             batch = BatchRequest(mode: mode, inventory: gameInventory, inventoryLocation: inventoryLocation, sourceID: selectedSourceID,
@@ -318,7 +348,7 @@ import SwiftData
             routeLabel(title: title, subtitle: subtitle, symbol: symbol, count: count)
         }
         .buttonStyle(.plain)
-        .disabled(!store.isLoaded || !approvals.isLoaded || gameInventory.isEmpty || count == 0)
+        .disabled(!inventoryIncluded || !store.isLoaded || !approvals.isLoaded || gameInventory.isEmpty || count == 0)
         .accessibilityIdentifier(identifier ?? "priceTags." + (mode == .priceChanged ? "changed" : mode.rawValue))
     }
 
@@ -601,7 +631,7 @@ struct InventorySourcePicker: View {
     @ViewBuilder private func previewActions(marketIDs: Set<UUID>, marketCount: Int,
                                               earlierReplacements: [UUID: InventoryLabelRescanBatch.Replacement]) -> some View {
         let earlierCount = earlierReplacements.values.reduce(0) { $0 + $1.copies }
-        if marketCount > 0 || earlierCount > 0 {
+        if ShowWebsiteLocations.shared.availableLocations.contains(inventoryLocation), marketCount > 0 || earlierCount > 0 {
             VStack(spacing: 8) {
                 if marketCount > 0 {
                     Button {

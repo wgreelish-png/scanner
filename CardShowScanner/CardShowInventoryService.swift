@@ -17,7 +17,7 @@ struct ShowInventorySyncRevision: Codable, Equatable, Sendable {
     @MainActor init(store: ShowBudgetStore, websiteLocation: ShowInventoryLocation? = nil) {
         if let location = websiteLocation {
             mutations = store.book.costMutations.lazy.filter { mutation in
-                (mutation.kind == .rescan && mutation.location == location) || mutation.changes.contains {
+                (mutation.kind.resetsInventory && mutation.location == location) || mutation.changes.contains {
                     $0.changesQuantity(in: location) || (mutation.kind == .adjustment &&
                         $0.after.quantity(in: location) > 0 && $0.before?.remainingCostCents != $0.after.remainingCostCents)
                 }
@@ -95,7 +95,8 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
         case 2: return websiteLocation == nil && syncID != nil && pendingWorkingSync != nil && (workingRevision?.isValid ?? true)
         case 3:
             guard let websiteLocation, workingDestination == websiteLocation,
-                  CardShowInventoryDecoder.isLocationName(locationName, for: websiteLocation) else { return false }
+                  CardShowInventoryDecoder.isValidLocationName(locationName),
+                  websiteLocation.websiteID.map({ $0 == locationID }) ?? true else { return false }
             return syncID != nil && pendingWorkingSync != nil && workingImportMode != nil && (workingRevision?.isValid ?? true)
         default: return false
         }
@@ -169,7 +170,8 @@ extension CardList {
         websiteLocation: ShowInventoryLocation? = nil,
         save: (@MainActor (ModelContext) throws -> Void)? = nil) throws -> CardList {
         guard snapshot.location.id > 0, snapshot.location.name.count <= 200,
-              CardShowInventoryDecoder.isLocationName(snapshot.location.name, for: websiteLocation),
+              CardShowInventoryDecoder.isValidLocationName(snapshot.location.name),
+              (websiteLocation?.websiteID).map({ $0 == snapshot.location.id }) ?? true,
               websiteLocation == nil || workingDestination == nil || websiteLocation == workingDestination, snapshot.fetchedAt.timeIntervalSince1970.isFinite,
               snapshot.rows.count <= 10_000 else { throw CardShowInventoryFailure.invalidResponse }
         var identifiers = Set<Int>()
@@ -194,7 +196,7 @@ extension CardList {
             DiagnosticLog.shared.record("inventory_import.save_blocked", ["phase": "persistence", "reason": "unsaved_changes"])
             throw CardShowInventoryFailure.persistenceFailed
         }
-        let list = existing ?? CardList(name: websiteLocation?.websiteName ?? "Card Show")
+        let list = existing ?? CardList(name: snapshot.location.name)
         let previous = State(list: list)
         var bySource: [Int: InventoryCard] = [:]
         for item in list.cards {
@@ -211,6 +213,7 @@ extension CardList {
             websiteLocation: websiteLocation))
         do {
             if existing == nil { context.insert(list) }
+            if websiteLocation != nil { list.name = snapshot.location.name }
             var nextDate = list.orderedCards.last?.addedAt ?? snapshot.fetchedAt.addingTimeInterval(-0.001)
             var nextRows = list.orderedCards.filter { identifiers.contains($0.sourceInventoryID ?? -1) }
             for value in prepared {
@@ -289,9 +292,11 @@ extension CardList {
     private struct State {
         let list: CardList
         let sourceData: Data?
+        let name: String
         let rows: [RowState]
-        init(list: CardList) { self.list = list; sourceData = list.inventorySourceData; rows = list.cards.map(RowState.init) }
+        init(list: CardList) { self.list = list; name = list.name; sourceData = list.inventorySourceData; rows = list.cards.map(RowState.init) }
         func restore(context: ModelContext) {
+            if list.name != name { list.name = name }
             if list.inventorySourceData != sourceData { list.inventorySourceData = sourceData }
             for row in rows { row.restore() }
             if Set(list.cards.map(\.id)) != Set(rows.map { $0.item.id }) { list.cards = rows.map(\.item) }

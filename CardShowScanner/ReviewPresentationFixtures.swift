@@ -127,7 +127,8 @@ private struct ManualAddFixturePricing: MarketPricing {
             if let stock = fixture.reopenedReviewStore {
                 CardListView(list: fixture.list, session: fixture.session, transactionStore: stock)
             } else {
-                ScannerView(session: fixture.session, list: fixture.list, model: fixture.model)
+                ScannerView(session: fixture.session, list: fixture.list, model: fixture.model,
+                            websiteLocations: fixture.websiteLocations)
             }
         }.modelContainer(fixture.container)
     }
@@ -139,6 +140,7 @@ private struct ManualAddFixturePricing: MarketPricing {
     let session: ScanSession
     let model: ScannerViewModel
     let reopenedReviewStore: ShowBudgetStore?
+    let websiteLocations: ShowWebsiteLocations?
 
     init() {
         let prefix = "--scanner-destination-fixture-id="
@@ -171,9 +173,19 @@ private struct ManualAddFixturePricing: MarketPricing {
             model.paused = true
             reopenedReviewStore = arguments.contains("--scanner-destinations-open-list")
                 ? ShowBudgetStore(url: directory.appendingPathComponent("inventory.json")) : nil
+            if arguments.contains("--scanner-arbitrary-destination") {
+                let registry = ShowWebsiteLocations(defaults: defaults)
+                let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+                for destination in [CardShowInventoryLocation(id: 7701, name: "Cabinet"),
+                                    .init(id: 7702, name: "Trading Table"), .init(id: 7703, name: "Display Wall")] {
+                    try! registry.setIncluded(true, destination: destination, store: ledger)
+                }
+                websiteLocations = registry
+            } else { websiteLocations = nil }
             return
         }
         reopenedReviewStore = nil
+        websiteLocations = nil
         container = try! ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         list = CardList(name: "Scanner recent-card fixture")

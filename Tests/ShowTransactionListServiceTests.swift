@@ -6,6 +6,7 @@ import SwiftData
     private final class Disk {
         var data: Data?
         var writes = 0
+        var failAfterPersist = false
         let now = Date(timeIntervalSince1970: 1_800_000_000)
     }
 
@@ -34,6 +35,7 @@ import SwiftData
             read: { _ in disk.data }, write: { data, _ in
                 disk.writes += 1
                 disk.data = data
+                if disk.failAfterPersist { throw CocoaError(.fileWriteUnknown) }
             }, now: { disk.now })
     }
 
@@ -113,6 +115,149 @@ import SwiftData
         XCTAssertEqual(reopened.inventoryListAdditions.map(\.location), [.binder, .topLoaders])
         XCTAssertEqual(reopened.book.shows, shows)
         XCTAssertTrue(reopened.transactions.isEmpty)
+    }
+
+    func testReviewedListPostsOnlyNewCopiesToTheChosenNamedInventory() throws {
+        let fixture = try fixture(), location = ShowInventoryLocation.website(71)
+        let row = try XCTUnwrap(fixture.list.orderedCards.first)
+        row.inventoryLocation = .binder
+        try fixture.context.save()
+        let shows = fixture.store.book.shows
+        let stale = try ShowOwnedInventoryListService.review(fixture.list, to: location, store: fixture.store)
+        row.quantity = 3
+        try fixture.context.save()
+        XCTAssertThrowsError(try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: location, review: stale)) {
+            XCTAssertEqual($0 as? ShowTransactionListFailure, .sourceChanged)
+        }
+        XCTAssertTrue(fixture.store.inventory.isEmpty)
+
+        let review = try ShowOwnedInventoryListService.review(fixture.list, to: location, store: fixture.store)
+        XCTAssertEqual(review.quantity, 3)
+        let first = try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: location, review: review)
+        XCTAssertEqual(first.addedQuantity, 3)
+        XCTAssertEqual(fixture.store.inventory(in: location).map(\.quantity), [3])
+        XCTAssertTrue(fixture.store.inventory(in: .binder).isEmpty)
+        XCTAssertEqual(fixture.store.inventoryListAdditions.last?.listID, fixture.list.id)
+        XCTAssertEqual(row.inventoryLocation, .binder)
+        XCTAssertEqual(fixture.store.book.shows, shows)
+        XCTAssertTrue(fixture.store.transactions.isEmpty)
+        let writes = fixture.disk.writes
+        let repeated = try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: location, review: review)
+        XCTAssertEqual(repeated.addedQuantity, 0)
+        XCTAssertEqual(repeated.alreadyAddedQuantity, 3)
+        XCTAssertEqual(fixture.disk.writes, writes)
+    }
+
+    func testClearedListCanBeRestoredOncePerClearWithoutRestoringSoldOrMovedCopies() throws {
+        let fixture = try fixture(), store = fixture.store
+        let selected = ShowInventoryLocation.website(81), other = ShowInventoryLocation.website(82)
+        let row = try XCTUnwrap(fixture.list.orderedCards.first)
+        row.quantity = 5
+        try fixture.context.save()
+        let first = try ShowOwnedInventoryListService.review(fixture.list, to: selected, store: store)
+        XCTAssertEqual(try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: store, location: selected, review: first).addedQuantity, 5)
+        XCTAssertThrowsError(try ShowOwnedInventoryListService.review(fixture.list, to: selected, store: store)) {
+            XCTAssertEqual($0 as? ShowTransactionListFailure, .alreadyInInventory)
+        }
+
+        let lotID = try XCTUnwrap(store.inventory(in: selected).first?.id)
+        try store.moveInventory(itemID: lotID, quantity: 2, from: selected, to: other)
+        _ = try store.recordTransaction(.init(kind: .sale, outgoing: [.init(inventoryID: lotID, quantity: 1)],
+            saleReceivedCents: 100, location: selected), showID: fixture.showID)
+        try store.clearInventory(in: selected)
+        let restore = try ShowOwnedInventoryListService.review(fixture.list, to: selected, store: store)
+        XCTAssertTrue(restore.newRows.isEmpty)
+        XCTAssertEqual(restore.clearedRows.map(\.quantity), [2])
+        XCTAssertEqual(restore.clearedRows.map(\.card), [row.snapshot])
+        XCTAssertThrowsError(try ShowOwnedInventoryListService.review(fixture.list, to: other, store: store))
+
+        fixture.disk.failAfterPersist = true
+        XCTAssertThrowsError(try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: store, location: selected, review: restore))
+        fixture.disk.failAfterPersist = false
+        let writes = fixture.disk.writes
+        let reopened = budgetStore(fixture.disk)
+        let retry = try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: reopened, location: selected, review: restore)
+        XCTAssertEqual(retry.addedQuantity, 0)
+        XCTAssertEqual(retry.alreadyAddedQuantity, 2)
+        XCTAssertEqual(fixture.disk.writes, writes)
+        XCTAssertThrowsError(try ShowOwnedInventoryListService.review(fixture.list, to: selected, store: reopened))
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(fixture.list.id), location: selected).map(\.quantity), [2])
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(fixture.list.id), location: other).map(\.quantity), [2])
+
+        try reopened.clearInventory(in: selected)
+        let restoreAgain = try ShowOwnedInventoryListService.review(fixture.list, to: selected, store: reopened)
+        XCTAssertNotEqual(restoreAgain.clearedRows.map(\.id), restore.clearedRows.map(\.id))
+        XCTAssertEqual(try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: reopened, location: selected, review: restoreAgain).addedQuantity, 2)
+        XCTAssertEqual(reopened.inventory(in: selected).map(\.quantity), [2])
+        XCTAssertEqual(reopened.inventory(in: other).map(\.quantity), [2])
+        XCTAssertEqual(reopened.transactions.count, 1)
+        XCTAssertEqual(row.quantity, 5)
+    }
+
+    func testWebsiteUpdateInvalidatesAnEarlierClearedListReview() throws {
+        let fixture = try fixture(), scope = ShowInventoryLocation.website(91)
+        let first = try ShowOwnedInventoryListService.review(fixture.list, to: scope, store: fixture.store)
+        _ = try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: scope, review: first)
+        try fixture.store.clearInventory(in: scope)
+        let restore = try ShowOwnedInventoryListService.review(fixture.list, to: scope, store: fixture.store)
+        XCTAssertEqual(restore.clearedRows.map(\.quantity), [2])
+
+        try fixture.store.reconcileInventory([.init(sourceInventoryID: 1, card: first.newRows[0].card, quantity: 2)],
+            sourceLocationID: 91, snapshotID: Data("fresh".utf8), scope: scope)
+        XCTAssertThrowsError(try ShowOwnedInventoryListService.add(fixture.list, context: fixture.context,
+            store: fixture.store, location: scope, review: restore)) {
+            XCTAssertEqual($0 as? ShowTransactionListFailure, .sourceChanged)
+        }
+        XCTAssertEqual(fixture.store.inventory(in: scope).map(\.quantity), [2])
+    }
+
+    func testManualInventoryPostRetriesOnceAndRefusesAnExcludedDestination() throws {
+        let fixture = try fixture()
+        let suite = "ShowManualInventoryAddition-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let locations = ShowWebsiteLocations(defaults: defaults)
+        let selected = CardShowInventoryLocation(id: 72, name: "Display cabinet")
+        try locations.setIncluded(true, destination: selected, store: fixture.store)
+        let scope = ShowInventoryLocation.website(selected.id)
+        let destination = ShowInventoryAddDestination(scope, websiteLocations: locations)
+        var manualCard = card("p:100", price: nil)
+        manualCard.identity.condition = "Lightly Played"
+        let draft = ShowManualInventoryAddition()
+        let shows = fixture.store.book.shows
+        fixture.disk.failAfterPersist = true
+        XCTAssertThrowsError(try draft.post(manualCard, quantity: 4, store: fixture.store,
+            destination: destination, websiteLocations: locations))
+        fixture.disk.failAfterPersist = false
+        let writes = fixture.disk.writes
+        let retry = try draft.post(manualCard, quantity: 4, store: fixture.store,
+            destination: destination, websiteLocations: locations)
+        XCTAssertEqual(retry.addedQuantity, 0)
+        XCTAssertEqual(retry.alreadyAddedQuantity, 4)
+        XCTAssertEqual(fixture.disk.writes, writes)
+        let lot = try XCTUnwrap(fixture.store.inventory(in: scope).first)
+        XCTAssertEqual(lot.card, manualCard)
+        XCTAssertEqual(lot.quantity, 4)
+        XCTAssertNil(lot.remainingCostCents)
+        XCTAssertEqual(fixture.store.book.shows, shows)
+        XCTAssertTrue(fixture.store.transactions.isEmpty)
+        XCTAssertEqual(try fixture.context.fetchCount(FetchDescriptor<CardList>()), 1)
+
+        try locations.setIncluded(false, destination: selected, store: fixture.store)
+        XCTAssertThrowsError(try ShowManualInventoryAddition().post(manualCard, quantity: 1, store: fixture.store,
+            destination: destination, websiteLocations: locations)) {
+            XCTAssertEqual($0 as? ShowInventoryAddFailure, .destinationUnavailable)
+        }
+        XCTAssertEqual(fixture.store.inventory(in: scope).map(\.quantity), [4])
+        XCTAssertEqual(fixture.disk.writes, writes)
     }
 
     func testBinderTradeAndUndoKeepIdenticalTopLoaderStockOutOfCheckout() throws {

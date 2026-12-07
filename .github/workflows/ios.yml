@@ -246,19 +246,23 @@ jobs:
               CardShowScannerTests/ScannerManualSearchLifecycleTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowWebsiteLocationsTests \
               CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/CardShowInventoryServiceTests \
               CardShowScannerTests/CardShowInventoryModelTests \
               CardShowScannerTests/CardShowInventoryRoutingTests \
+              CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/ScannerDiagnosticsTests \
               CardShowScannerTests/ShowBudgetTests \
               CardShowScannerTests/ShowInventoryBridgeTests \
+              CardShowScannerTests/ShowTransactionListServiceTests \
               CardShowScannerTests/ShowInventoryReconciliationTests \
               CardShowScannerTests/ShowCostLedgerTests \
               CardShowScannerTests/ShowInventoryCSVExportTests \
               CardShowScannerTests/ShowInventorySKUResolverTests \
               CardShowScannerTests/TagPricingContextTests \
               CardShowScannerTests/InventoryLabelBatchTests \
+              CardShowScannerTests/TagApprovalStoreTests \
               CardShowScannerTests/LeftoverStockStoreTests \
               CardShowScannerTests/LeftoverStockModelTests \
               CardShowScannerTests/LeftoverStockReconciliationTests
@@ -363,9 +367,12 @@ jobs:
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/CardShowInventoryUITests \
+              CardShowScannerUITests/ShowTransactionsUITests/testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations \
+              CardShowScannerUITests/AppNavigationUITests/testWebsiteLocationsSelectionSurvivesRelaunchAndKeepsDuplicateNamesSeparate \
+              CardShowScannerUITests/ScanConfirmationUITests/testScannerSelectsAndRemembersArbitraryWebsiteDestination \
               CardShowScannerUITests/ShowTransactionsUITests/testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes \
-              CardShowScannerUITests/ShowTransactionsUITests/testNamedWebsiteExportKeepsBinderAndTopLoaderCountsSeparate \
-              CardShowScannerUITests/ShowTransactionsUITests/testBinderExportWithoutItsWebsiteBaselineRequiresSignInForAdditions \
+              CardShowScannerUITests/ShowTransactionsUITests/testNamedWebsiteExportsKeepSelectedWebsiteIDsAndCountsSeparate \
+              CardShowScannerUITests/ShowTransactionsUITests/testSelectedInventoryWithoutAWebsiteBaselineRequiresSignInForAdditions \
               CardShowScannerUITests/LeftoverStockFlowTests/testChoosesWebsiteLocationAndExplicitlyRestartsWithAnotherBaseline
           elif [ "$SCANNER_TEST_SCOPE" = show_readiness ]; then
             bash scripts/run_ios_tests.sh \
@@ -378,7 +385,7 @@ jobs:
               CardShowScannerUITests/ScanConfirmationUITests/testMixedScanDestinationsSurviveRelaunchAndAddToTheirInventories \
               CardShowScannerUITests/ShowTransactionsUITests/testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock \
-              CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryOpensAdditiveScanWithOneTap \
+              CardShowScannerUITests/ShowTransactionsUITests/testAddNewCardsMenuOpensTheAdditiveScanner \
               CardShowScannerUITests/ShowTransactionsUITests/testShowInventoryContinuesStagedScanAfterRelaunch \
               CardShowScannerUITests/ShowTransactionsUITests/testShowSourceRestoresPrintedPriceAndAppendsCardsToTheSameList \
               CardShowScannerUITests/ShowTransactionsUITests/testFinishingReplacementScanShowsSummaryBeforeReturningToShowInventory \

@@ -9,21 +9,24 @@ import UniformTypeIdentifiers
     let inventoryLocation: ShowInventoryLocation
     let format: Format
     private let websiteProvider: (any CardShowInventoryProviding)?
+    private let websiteLocations: ShowWebsiteLocations
 
     init(store: ShowBudgetStore, pendingQuantity: Int?, websiteProvider: (any CardShowInventoryProviding)? = nil,
-         inventoryLocation: ShowInventoryLocation, format: Format = .physical) {
+         inventoryLocation: ShowInventoryLocation, format: Format = .physical,
+         websiteLocations: ShowWebsiteLocations = .shared) {
         self.store = store; self.pendingQuantity = pendingQuantity; self.websiteProvider = websiteProvider
-        self.inventoryLocation = inventoryLocation; self.format = format
+        self.inventoryLocation = inventoryLocation; self.format = format; self.websiteLocations = websiteLocations
     }
 
     var body: some View {
         switch format {
         case .physical:
-            PhysicalInventoryExportView(store: store, location: inventoryLocation, pendingQuantity: pendingQuantity)
+            PhysicalInventoryExportView(store: store, location: inventoryLocation, pendingQuantity: pendingQuantity,
+                websiteLocations: websiteLocations)
                 .id(inventoryLocation)
         case .tcgTracking:
             TCGTrackingInventoryExportView(store: store, pendingQuantity: pendingQuantity,
-                location: inventoryLocation, websiteProvider: websiteProvider)
+                location: inventoryLocation, websiteProvider: websiteProvider, websiteLocations: websiteLocations)
                 .id(inventoryLocation)
         }
     }
@@ -33,6 +36,7 @@ import UniformTypeIdentifiers
     let store: ShowBudgetStore
     let pendingQuantity: Int?
     let location: ShowInventoryLocation
+    let websiteLocations: ShowWebsiteLocations
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var resolver: ShowInventorySKUResolver
@@ -59,10 +63,11 @@ import UniformTypeIdentifiers
     @State private var comparisonBlocked = false
 
     init(store: ShowBudgetStore, pendingQuantity: Int?, location: ShowInventoryLocation,
-         websiteProvider: (any CardShowInventoryProviding)?) {
+         websiteProvider: (any CardShowInventoryProviding)?, websiteLocations: ShowWebsiteLocations) {
         self.store = store
         self.pendingQuantity = pendingQuantity
         self.location = location
+        self.websiteLocations = websiteLocations
         _resolver = State(initialValue: ShowInventorySKUResolver(location: location))
         #if DEBUG
         let provider = websiteProvider ?? ShowTransactionFixtureScreen.inventoryExportWebsiteProvider()
@@ -86,6 +91,7 @@ import UniformTypeIdentifiers
     private struct Revision: Equatable, Sendable {
         let stock: ShowInventorySyncRevision
         let importedSource: ImportedSource
+        let destination: CardShowInventoryLocation?
         let freshCountsID: UUID?
         let comparisonBlocked: Bool
         let resolution: Int
@@ -107,7 +113,8 @@ import UniformTypeIdentifiers
                          website: ShowInventoryExportWebsiteSnapshot?, overrides: [UUID: String]) {
             self.revision = revision
             self.overrides = overrides
-            let report = ShowInventoryCSVExport(inventory: inventory, location: location, website: website, resolvedSKUs: overrides)
+            let report = ShowInventoryCSVExport(inventory: inventory, location: location, destination: revision.destination,
+                website: website, resolvedSKUs: overrides)
             export = report
             websiteQuantity = report.hasWebsiteBaseline ? website?.seeds.reduce(0) { $0 + $1.quantity } : nil
             importedAt = website?.fetchedAt
@@ -128,30 +135,64 @@ import UniformTypeIdentifiers
         ImportedSource(locationID: store.inventorySourceLocationID(in: location), snapshotID: store.lastInventorySnapshotID(in: location))
     }
 
+    private var selectedDestination: CardShowInventoryLocation? {
+        guard let destination = websiteLocations.destination(for: location),
+              ShowInventoryCSVExport.isVerifiedDestination(destination, for: location),
+              importedSource.locationID.map({ $0 == destination.id }) ?? true else { return nil }
+        return destination
+    }
+
+    private var verifiedDestination: CardShowInventoryLocation? {
+        guard let selectedDestination,
+              websiteLocations.verifiedDestination(for: location) == selectedDestination else { return nil }
+        return selectedDestination
+    }
+
+    private var destinationName: String { verifiedDestination?.name ?? "the selected TCGTracking inventory" }
+
+    private var duplicateDestinationName: Bool {
+        guard let verifiedDestination else { return false }
+        return websiteLocations.hasDuplicateWebsiteName(verifiedDestination)
+    }
+
     private var currentFreshCounts: FreshCounts? {
-        !comparisonBlocked && freshCounts?.importedSource == importedSource ? freshCounts : nil
+        guard !comparisonBlocked, let freshCounts, freshCounts.importedSource == importedSource,
+              freshCounts.snapshot.location.id == verifiedDestination?.id else { return nil }
+        return freshCounts
     }
 
     private var revision: Revision {
-        Revision(stock: .init(store: store), importedSource: importedSource,
+        Revision(stock: .init(store: store), importedSource: importedSource, destination: verifiedDestination,
                  freshCountsID: currentFreshCounts?.id, comparisonBlocked: comparisonBlocked,
                  resolution: resolutionRevision, loaded: store.isLoaded)
     }
 
-    var body: some View {
+    private var exportList: some View {
         List {
             Section {
                 LabeledContent("Inventory", value: location.title)
                     .accessibilityIdentifier("showExport.physicalInventory")
-                LabeledContent("TCGTracking destination", value: location.websiteName)
+                LabeledContent("TCGTracking destination", value: verifiedDestination?.name ?? "Name unverified")
                     .accessibilityIdentifier("showExport.websiteDestination")
             }
             if !store.isLoaded {
                 Text(store.error ?? "Open your saved show inventory to prepare an export.")
                 Button("Retry Loading") { store.reload() }
+            } else if selectedDestination == nil {
+                Text("Choose an included TCGTracking inventory in Settings to export this location.")
+                    .accessibilityIdentifier("showExport.noDestination")
             } else if let review, review.revision == revision {
+                if verifiedDestination == nil {
+                    Text("Refresh Website Counts to verify the name of the selected TCGTracking inventory.")
+                        .accessibilityIdentifier("showExport.unverifiedDestination")
+                } else {
+                    if duplicateDestinationName {
+                        Text("More than one TCGTracking inventory has this name. Give the selected inventory a unique name on the website, then refresh the inventory list in Settings.")
+                            .accessibilityIdentifier("showExport.duplicateDestination")
+                    }
+                    modeSection(review, mode: selectedMode(review))
+                }
                 let mode = selectedMode(review)
-                modeSection(review, mode: mode)
                 totalsSection(review, mode: mode)
                 websiteSection(review)
                 if !review.export.issues.isEmpty { issueSection(review) }
@@ -164,6 +205,10 @@ import UniformTypeIdentifiers
         .navigationTitle("Export for TCGTracking")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) { fileActions }
+    }
+
+    private var observedExport: some View {
+        exportList
         .task(id: revision) { await prepareReview() }
         .onDisappear {
             cancelWebsiteRefresh()
@@ -181,6 +226,24 @@ import UniformTypeIdentifiers
             needsSignIn = false
             comparisonBlocked = false
         }
+        .onChange(of: selectedDestination?.id) { _, _ in
+            cancelWebsiteRefresh()
+            resolvingTask?.cancel()
+            resolver.cancel()
+            resolver = ShowInventorySKUResolver(location: location)
+            resolutionRevision += 1
+            freshCounts = nil
+            refreshFailure = nil
+            comparisonBlocked = false
+        }
+        .onChange(of: verifiedDestination) { _, _ in closeExportFiles() }
+        .onChange(of: duplicateDestinationName) { _, duplicated in
+            if duplicated { closeExportFiles() }
+        }
+    }
+
+    var body: some View {
+        observedExport
         .fullScreenCover(isPresented: $showingSignIn, onDismiss: {
             if scenePhase == .active { refreshWebsiteCounts() }
         }) {
@@ -225,7 +288,9 @@ import UniformTypeIdentifiers
         let fresh = currentFreshCounts?.snapshot
         let overrides = resolver.skuOverrides(for: book.inventory)
         let result = await Task.detached(priority: .userInitiated) {
-            let website = startingRevision.comparisonBlocked ? nil : (fresh ?? .saved(in: book, for: scope))
+            let website = startingRevision.comparisonBlocked ? nil : (fresh ?? startingRevision.destination.flatMap {
+                ShowInventoryExportWebsiteSnapshot.saved(in: book, for: scope, destination: $0)
+            })
             return Review(revision: startingRevision, inventory: book.inventory, location: scope,
                 website: website, overrides: overrides)
         }.value
@@ -245,13 +310,13 @@ import UniformTypeIdentifiers
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if !review.export.hasWebsiteBaseline {
-                    Text("Refresh Website Counts to compare with \(location.websiteName) before exporting additions.")
+                    Text("Refresh Website Counts to compare with \(destinationName) before exporting additions.")
                 }
                 if mode == .additionsOnly {
-                    Text("In TCGTracking, confirm \(location.websiteName), check the matches and quantities, then use Add once. Refresh Website Counts here after uploading to avoid adding the same copies again.")
+                    Text("In TCGTracking, confirm \(destinationName), check the matches and quantities, then use Add once. Refresh Website Counts here after uploading to avoid adding the same copies again.")
                         .accessibilityIdentifier("showExport.importGuidance")
                 } else {
-                    Text("Use this file when \(location.websiteName) is new or empty. Confirm that destination and the matched quantities in TCGTracking, then use Add once. Adding this file to existing stock can duplicate cards.")
+                    Text("Use this file when \(destinationName) is new or empty. Confirm that destination and the matched quantities in TCGTracking, then use Add once. Adding this file to existing stock can duplicate cards.")
                         .accessibilityIdentifier("showExport.importGuidance")
                 }
             }
@@ -306,10 +371,10 @@ import UniformTypeIdentifiers
                 if let date = review.importedAt {
                     LabeledContent("Using saved import", value: date.formatted(date: .abbreviated, time: .shortened))
                         .accessibilityIdentifier("showExport.lastImport")
-                } else { Text("Using counts from the saved import for \(location.websiteName).") }
+                } else { Text("Using counts from the saved import for \(destinationName).") }
             } else { Text("No complete website counts available.") }
             if websiteRequestID != nil {
-                ProgressView("Reading \(location.websiteName) quantities…")
+                ProgressView("Reading \(destinationName) quantities…")
             } else {
                 Button("Refresh Website Counts", systemImage: "arrow.clockwise") { refreshWebsiteCounts() }
                     .disabled(fileTask != nil || exporting || sharing || resolver.isResolving)
@@ -328,16 +393,14 @@ import UniformTypeIdentifiers
         } header: {
             Text("Website counts")
         } footer: {
-            Text("Refresh reads \(location.websiteName) without changing your local inventory.")
+            Text("Refresh reads \(destinationName) without changing your local inventory.")
         }
     }
 
     private func refreshWebsiteCounts() {
         guard store.isLoaded, scenePhase == .active, websiteRequestID == nil, fileTask == nil,
-              !resolver.isResolving, !exporting, !sharing else { return }
+              !resolver.isResolving, !exporting, !sharing, let destination = selectedDestination else { return }
         let source = importedSource
-        let previousID = freshCounts?.importedSource == source ? freshCounts?.snapshot.location.id : nil
-        let expectedID = source.locationID ?? previousID
         let id = UUID()
         websiteRequestID = id
         needsSignIn = false
@@ -348,26 +411,29 @@ import UniformTypeIdentifiers
                 if websiteRequestID == id { websiteRequestID = nil; websiteTask = nil }
             }
             do {
-                let snapshot = try await ShowInventoryExportWebsiteSnapshot.fetch(using: websiteProvider,
-                    in: location, expectedLocationID: expectedID)
-                guard !Task.isCancelled, websiteRequestID == id, importedSource == source else { return }
+                let snapshot = try await ShowInventoryExportWebsiteSnapshot.fetch(using: websiteProvider, locationID: destination.id)
+                guard !Task.isCancelled, websiteRequestID == id, importedSource == source,
+                      selectedDestination == destination else { return }
+                if let active = snapshot.activeLocations { websiteLocations.updateNames(from: active) }
+                websiteLocations.rememberName(snapshot.location, for: location)
                 freshCounts = FreshCounts(id: id, importedSource: source, snapshot: snapshot)
                 comparisonBlocked = false
             } catch {
-                guard !Task.isCancelled, websiteRequestID == id, importedSource == source else { return }
+                guard !Task.isCancelled, websiteRequestID == id, importedSource == source,
+                      selectedDestination == destination else { return }
                 let failure = error as? CardShowInventoryFailure
                 needsSignIn = failure == .signInRequired || failure == .locationChanged
                 switch failure {
                 case .signInRequired: refreshFailure = "Sign in to TCGTracking to read the website counts."
                 case .locationChanged:
                     comparisonBlocked = true
-                    refreshFailure = "The active \(location.websiteName) does not match the verified website location. Check the signed-in account."
+                    refreshFailure = "This TCGTracking account does not have the selected inventory ID. Check the signed-in account."
                 case .locationNotFound:
                     comparisonBlocked = true
-                    refreshFailure = "This TCGTracking account has no active location named \(location.websiteName)."
+                    refreshFailure = "The selected inventory is no longer active in this TCGTracking account."
                 case .ambiguousLocation:
                     comparisonBlocked = true
-                    refreshFailure = "This account has more than one active location named \(location.websiteName). Give the intended location a unique name."
+                    refreshFailure = "This account has more than one active location named \(destinationName). Give the intended location a unique name."
                 default: refreshFailure = error.localizedDescription
                 }
             }
@@ -467,7 +533,7 @@ import UniformTypeIdentifiers
             }
         } else if export.issues.isEmpty {
             Text(export.availableQuantity == 0 ? "There are no available cards to export."
-                 : "No quantities exceed the website counts for \(location.websiteName).")
+                 : "No quantities exceed the website counts for \(destinationName).")
                 .foregroundStyle(.secondary)
         }
     }
@@ -492,23 +558,23 @@ import UniformTypeIdentifiers
 
     private var readyForFile: Bool {
         guard let review, review.revision == revision, !store.isSaving, !resolver.isResolving,
-              fileTask == nil, websiteRequestID == nil, !exporting, shareURL == nil else { return false }
+              verifiedDestination != nil, !duplicateDestinationName, !comparisonBlocked, fileTask == nil, websiteRequestID == nil,
+              !exporting, shareURL == nil else { return false }
         return review.export.issues.isEmpty && !review.export.rows(for: selectedMode(review)).isEmpty
     }
 
     private func prepareFile(share: Bool) {
-        guard readyForFile, let review else { return }
+        guard readyForFile, let review, let destination = verifiedDestination else { return }
         let mode = selectedMode(review)
-        let locationName = location == .binder ? "Binder" : "Toploaders"
         let modeName = mode == .additionsOnly ? "Additions" : "All-Stock"
-        let name = "Card-Show-\(locationName)-\(modeName).csv"
+        let name = "\(inventoryFileStem(destination.name))-\(destination.id)-\(modeName).csv"
         savedFilename = nil
         fileTask = Task {
             defer { fileTask = nil }
             do {
                 let csv = try await Task.detached(priority: .userInitiated) { try review.export.csv(for: mode) }.value
                 guard !Task.isCancelled else { return }
-                guard revision == review.revision, mode == selectedMode(review) else {
+                guard revision == review.revision, mode == selectedMode(review), !duplicateDestinationName else {
                     error = "Inventory changed while preparing the file. Review the updated quantities and try again."
                     return
                 }
@@ -535,12 +601,21 @@ import UniformTypeIdentifiers
         if let shareURL { try? FileManager.default.removeItem(at: shareURL.deletingLastPathComponent()) }
         shareURL = nil
     }
+
+    private func closeExportFiles() {
+        fileTask?.cancel()
+        exporting = false; document = CSVDocument(text: "")
+        sharing = false; cleanUpShare()
+        editing = nil
+        savedFilename = nil
+    }
 }
 
 @MainActor private struct PhysicalInventoryExportView: View {
     let store: ShowBudgetStore
     let location: ShowInventoryLocation
     let pendingQuantity: Int?
+    let websiteLocations: ShowWebsiteLocations
     @State private var document = CSVDocument(text: "")
     @State private var exporting = false
     @State private var fileTask: Task<Void, Never>?
@@ -548,7 +623,9 @@ import UniformTypeIdentifiers
     @State private var sharing = false
     @State private var error: String?
 
-    private var fileName: String { "\(location.title)-Inventory.csv" }
+    private var enabled: Bool { websiteLocations.availableLocations.contains(location) }
+    private var inventoryName: String { websiteLocations.destination(for: location)?.name ?? location.title }
+    private var fileName: String { "\(inventoryFileStem(inventoryName))-Inventory.csv" }
 
     var body: some View {
         let inventory = store.inventory(in: location).filter { $0.quantity > 0 }
@@ -560,7 +637,7 @@ import UniformTypeIdentifiers
                 }
             } else {
                 Section {
-                    LabeledContent("Inventory", value: location.title)
+                    LabeledContent("Inventory", value: inventoryName)
                         .accessibilityIdentifier("showExport.physicalInventory")
                     LabeledContent("Copies in CSV", value: inventory.reduce(0) { $0 + $1.quantity }.formatted())
                         .accessibilityIdentifier("showExport.copies")
@@ -569,7 +646,11 @@ import UniformTypeIdentifiers
                             .accessibilityIdentifier("showExport.draft")
                     }
                 } footer: {
-                    Text("This stock list includes all games and sources in \(location.title). Use Export for TCGTracking to prepare a file for \(location.websiteName).")
+                    if enabled {
+                        Text("This stock list includes all games and sources in \(inventoryName). Use Export for TCGTracking for a website import file.")
+                    } else {
+                        Text("Include this inventory in Settings to export its stock.")
+                    }
                 }
                 Section("Cards in CSV") {
                     ForEach(inventory) { item in
@@ -582,7 +663,7 @@ import UniformTypeIdentifiers
                 }
             }
         }
-        .navigationTitle("Export \(location.title)")
+        .navigationTitle("Export \(inventoryName)")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
@@ -593,7 +674,7 @@ import UniformTypeIdentifiers
                     Label("Share CSV", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 36)
                 }.buttonStyle(.bordered).accessibilityIdentifier("showExport.share")
             }
-            .disabled(!store.isLoaded || store.isSaving || inventory.isEmpty || fileTask != nil || exporting || sharing)
+            .disabled(!enabled || !store.isLoaded || store.isSaving || inventory.isEmpty || fileTask != nil || exporting || sharing)
             .padding().background(.bar)
         }
         .sheet(isPresented: $sharing, onDismiss: cleanUpShare) {
@@ -606,11 +687,17 @@ import UniformTypeIdentifiers
             }
         }
         .onDisappear { fileTask?.cancel() }
+        .onChange(of: enabled) { _, active in
+            guard !active else { return }
+            fileTask?.cancel()
+            exporting = false; document = CSVDocument(text: "")
+            sharing = false; cleanUpShare()
+        }
         .failureAlert($error)
     }
 
     private func prepareFile(share: Bool) {
-        guard store.isLoaded, !store.isSaving, fileTask == nil, !exporting, !sharing else { return }
+        guard enabled, store.isLoaded, !store.isSaving, fileTask == nil, !exporting, !sharing else { return }
         let snapshot = store.inventory
         let location = self.location
         fileTask = Task {
@@ -621,7 +708,7 @@ import UniformTypeIdentifiers
                     return export.rows.isEmpty ? nil : export.csv
                 }.value
                 guard !Task.isCancelled else { return }
-                guard store.isLoaded, store.inventory == snapshot, let csv else {
+                guard enabled, store.isLoaded, store.inventory == snapshot, let csv else {
                     error = "Available stock changed. Review the current quantities and try again."
                     return
                 }
@@ -647,6 +734,11 @@ import UniformTypeIdentifiers
         if let shareURL { try? FileManager.default.removeItem(at: shareURL.deletingLastPathComponent()) }
         shareURL = nil
     }
+}
+
+private func inventoryFileStem(_ name: String) -> String {
+    let safe = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
+    return safe.isEmpty ? "Inventory" : String(safe.prefix(60))
 }
 
 private func cardLabel(_ card: CardCandidate) -> some View {
