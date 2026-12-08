@@ -96,6 +96,171 @@ import XCTest
         await assertFailure(.invalidResponse) { try await self.client(duplicate).locations() }
     }
 
+    func testPickInventoryUsesOneSessionAndDirectoryForHundredsOfActiveLocations() async throws {
+        let ids = Array(2_000..<2_642)
+        let declared = ids.map { listedLocation($0, $0 < 2_002 ? "Same name" : "Bin \($0)") }
+            + [listedLocation(2_642, "Archived", active: false)]
+        let directory = try JSONSerialization.data(withJSONObject: ["success": true, "locations": declared])
+        let firstPage = try page((1...500).map { row($0, locationID: 2_000) }, total: 501, pages: 2)
+        let lastPage = try page([row(501, quantity: 2, locationID: 2_000)], number: 2, total: 501, pages: 2)
+        let nextLocation = try page([row(1, quantity: 4, locationID: 2_001)])
+        let empty = try page([], pages: 0)
+        let loader = InventoryImportLoader([.init(directory), .init(firstPage), .init(lastPage), .init(nextLocation)]
+            + Array(repeating: .init(empty), count: ids.count - 2))
+        let capture = try diagnosticCapture()
+        defer { capture.cleanup() }
+        let session = cookie("tcgtracking.com")
+        let began = Date()
+        var simulatedClock = began, sessionReads = 0, loaderCreations = 0
+        let provider: any ShowPickInventoryProviding = CardShowInventoryWebsiteClient(cookies: {
+            sessionReads += 1
+            return [session]
+        }, makeLoader: { cookies in
+            loaderCreations += 1
+            XCTAssertEqual(cookies.count, 1)
+            return loader
+        }, isActive: { true }, now: { simulatedClock }, log: capture.log)
+        var progress: [[Int]] = []
+        let result = try await provider.fetchPickInventory { completed, total in
+            progress.append([completed, total])
+            simulatedClock = began.addingTimeInterval(Double(completed) * 3)
+        }
+        XCTAssertEqual(result.map(\.location.id), ids)
+        XCTAssertEqual(result.prefix(2).map(\.location.name), ["Same name", "Same name"])
+        XCTAssertEqual(result[0].rows.count, 501)
+        XCTAssertEqual(result[0].rows.last?.quantity, 2)
+        XCTAssertEqual(result[1].rows.map(\.inventoryID), [1], "Inventory IDs are scoped to their website location")
+        XCTAssertEqual(result[1].rows.map(\.quantity), [4])
+        XCTAssertTrue(result.dropFirst(2).allSatisfy { $0.rows.isEmpty })
+        XCTAssertEqual(progress, (0...ids.count).map { [$0, ids.count] })
+        XCTAssertEqual(sessionReads, 1)
+        XCTAssertEqual(loaderCreations, 1)
+        let requests = await loader.requests
+        let expected = [CardShowInventoryWebsiteClient.locationsURL,
+            CardShowInventoryWebsiteClient.stockURL(locationID: 2_000, page: 1),
+            CardShowInventoryWebsiteClient.stockURL(locationID: 2_000, page: 2)]
+            + ids.dropFirst().map { CardShowInventoryWebsiteClient.stockURL(locationID: $0, page: 1) }
+        XCTAssertEqual(requests.compactMap(\.url), expected)
+        XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
+        let (_, events) = try capture.events()
+        XCTAssertEqual(events.map { $0["event"] as? String }, ["card_show_inventory.http_response",
+            "card_show_inventory.location_decoded", "card_show_inventory.pick_inventory_decoded"])
+        XCTAssertEqual(events.last?["fields"] as? [String: String],
+            ["phase": "stock", "records": "502", "observed_count": "642"])
+    }
+
+    func testPickInventoryRejectsALateFailureInsteadOfReturningPartialStock() async throws {
+        let oversized = CardShowInventoryDecoder.maximumPickRows + 1
+        let ordered: [(InventoryImportLoader.Reply, CardShowInventoryFailure)] = [
+            (.init(Data(), status: 401), .signInRequired),
+            (.init(Data(), status: 429), .rateLimited),
+            (.init(try page([row(2)])), .invalidResponse),
+            (.init(try page([], total: oversized, pages: CardShowInventoryDecoder.maximumPickPages + 1)), .responseTooLarge)
+        ]
+        for (reply, expected) in ordered {
+            let loader = InventoryImportLoader([.init(try locations()), .init(try page([row(1)])), reply])
+            var progress: [[Int]] = []
+            await assertFailure(expected) {
+                try await self.client(loader).fetchPickInventory { progress.append([$0, $1]) }
+            }
+            XCTAssertEqual(progress, [[0, 2], [1, 2]])
+        }
+    }
+
+    func testPickInventoryReadsPastTheLegacyLimitButHonorsItsRemainingAccountBudget() async throws {
+        let total = 10_001, pages = 21, limit = CardShowInventoryDecoder.pageLimit
+        let directory = try locations()
+        let stockPages = try (1...pages).map { number -> Data in
+            let first = (number - 1) * limit + 1
+            let last = min(number * limit, total)
+            return try page((first...last).map { row($0) }, number: number, total: total, pages: pages)
+        }
+        let loader = InventoryImportLoader([.init(directory)] + stockPages.map { .init($0) } + [.init(try page([]))])
+        var progress: [[Int]] = []
+        let result = try await client(loader).fetchPickInventory { progress.append([$0, $1]) }
+        XCTAssertEqual(result.map { $0.rows.count }, [total, 0])
+        XCTAssertEqual(result.first?.rows.last?.inventoryID, total)
+        XCTAssertEqual(progress, [[0, 2], [1, 2], [2, 2]])
+        let requests = await loader.requests
+        XCTAssertTrue(requests.contains { $0.url == CardShowInventoryWebsiteClient.stockURL(locationID: 42, page: pages) })
+
+        let legacy = InventoryImportLoader([.init(directory), .init(stockPages[0])])
+        await assertFailure(.responseTooLarge) { try await self.client(legacy).fetch(locationID: 42) }
+        let legacyRequests = await legacy.requests
+        XCTAssertEqual(legacyRequests.count, 2)
+
+        XCTAssertThrowsError(try CardShowInventoryDecoder.page(stockPages[0], location: .init(id: 42, name: "Card Show"),
+            requestedPage: 1, remainingPickRows: total - 1)) {
+            XCTAssertEqual(($0 as? CardShowInventoryValidationFailure)?.failure, .responseTooLarge)
+        }
+    }
+
+    func testPickInventoryAnEmptyActiveDirectoryNeedsNoStockRequests() async throws {
+        let directory = try JSONSerialization.data(withJSONObject: ["success": true,
+            "locations": [listedLocation(42, "Archived", active: false)]])
+        let loader = InventoryImportLoader([.init(directory)])
+        var progress: [[Int]] = []
+        let result = try await client(loader).fetchPickInventory { progress.append([$0, $1]) }
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertEqual(progress, [[0, 0]])
+        let requests = await loader.requests
+        XCTAssertEqual(requests.compactMap(\.url), [CardShowInventoryWebsiteClient.locationsURL])
+    }
+
+    func testPickInventoryAcceptsSeparateCustomStockOnlyWithIndependentStockTotalsOnEveryPage() async throws {
+        let directory = try locations()
+        let first = try page((1...500).map { row($0) }, total: 501, pages: 2, customTotal: 2)
+        let second = try page([row(501)], number: 2, total: 501, pages: 2, customTotal: 3)
+        let empty = try page([])
+        let complete = InventoryImportLoader([.init(directory), .init(first), .init(second), .init(empty)])
+        let outcome = try await client(complete).fetchPickInventory { _, _ in }
+        XCTAssertEqual(outcome.map(\.reportsSeparateCustomStock), [true, false])
+        XCTAssertEqual(outcome[0].rows.count, 501)
+
+        let lostSeparation = try page([row(501)], number: 2, total: 501, pages: 2)
+        let partial = InventoryImportLoader([.init(directory), .init(first), .init(lostSeparation)])
+        await assertFailure(.invalidResponse) { try await self.client(partial).fetchPickInventory { _, _ in } }
+
+        let legacy = InventoryImportLoader([.init(directory), .init(first)])
+        await assertFailure(.invalidResponse) { try await self.client(legacy).fetch(locationID: 42) }
+    }
+
+    func testPickInventoryExplicitlyRejectsUnverifiedCustomStock() async throws {
+        var catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: page([], customTotal: 2)) as? [String: Any])
+        catalog.removeValue(forKey: "stock_total")
+        let customBody = try JSONSerialization.data(withJSONObject: catalog)
+        let customRow = row(3, locationID: 44).merging(["inventory_type": "custom", "sku_id": NSNull()]) { _, new in new }
+        for body in [customBody, try page([customRow])] {
+            let loader = InventoryImportLoader([.init(try locations()), .init(try page([row(1)])), .init(body)])
+            do {
+                _ = try await client(loader).fetchPickInventory { _, _ in }
+                XCTFail("Unsupported custom stock must prevent a complete Pick List")
+            } catch {
+                XCTAssertEqual(error as? ShowPickInventoryFailure,
+                    .unsupportedStock(location: .init(id: 44, name: "Card Show Need To Price")))
+            }
+        }
+        catalog["stock_total"] = 1
+        let wrongTotal = InventoryImportLoader([.init(try locations()), .init(try JSONSerialization.data(withJSONObject: catalog))])
+        await assertFailure(.invalidResponse) { try await self.client(wrongTotal).fetchPickInventory { _, _ in } }
+        let malformed = InventoryImportLoader([.init(try locations()), .init(try page([], customTotal: "malformed"))])
+        await assertFailure(.invalidResponse) { try await self.client(malformed).fetchPickInventory { _, _ in } }
+    }
+
+    func testPickInventoryCancellationRetiresStockAndProgressFromAnInFlightLocation() async throws {
+        let loader = HeldInventoryImportLoader(prefix: [try locations(), try page([row(1)])])
+        let provider = client(loader)
+        var progress: [[Int]] = []
+        let operation = Task { try await provider.fetchPickInventory { progress.append([$0, $1]) } }
+        try await loader.waitForRequest()
+        XCTAssertEqual(progress, [[0, 2], [1, 2]])
+        provider.cancel()
+        await loader.finish(try page([row(1, locationID: 44)]))
+        do { _ = try await operation.value; XCTFail("The stopped request must not publish ready data") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(progress, [[0, 2], [1, 2]])
+    }
+
     func testFetchByStableIDUsesRenamedLocationAcrossAllPagesEvenWhenAnotherNameMatches() async throws {
         let previous = try locations(extra: [listedLocation(71, "Display Case")])
         let renamed = "Event stock – Case 2"
@@ -251,6 +416,7 @@ import XCTest
         await assertFailure(.signInRequired) { try await provider.fetch(expectedLocationID: nil) }
         await assertFailure(.signInRequired) { try await provider.locations() }
         await assertFailure(.signInRequired) { try await provider.fetch(locationID: 42) }
+        await assertFailure(.signInRequired) { try await provider.fetchPickInventory { _, _ in XCTFail("No verified directory") } }
         let calls = await loader.requests; XCTAssertTrue(calls.isEmpty)
     }
 
@@ -282,6 +448,10 @@ import XCTest
     func testTransportOnlyAllowsFixedReadEndpointsAndScopesCookiesToAccountHost() throws {
         XCTAssertTrue(NativeCardShowInventoryHTTPDataLoader.allowed(CardShowInventoryWebsiteClient.locationsURL))
         XCTAssertTrue(NativeCardShowInventoryHTTPDataLoader.allowed(CardShowInventoryWebsiteClient.stockURL(locationID: 42, page: 1)))
+        XCTAssertTrue(NativeCardShowInventoryHTTPDataLoader.allowed(CardShowInventoryWebsiteClient.stockURL(locationID: 42,
+            page: CardShowInventoryDecoder.maximumPickPages)))
+        XCTAssertFalse(NativeCardShowInventoryHTTPDataLoader.allowed(CardShowInventoryWebsiteClient.stockURL(locationID: 42,
+            page: CardShowInventoryDecoder.maximumPickPages + 1)))
         for raw in ["https://example.com/dash/controllers/ajax/inventory-stock.php?action=list",
                     "http://tcgtracking.com/dash/controllers/ajax/inventory-locations.php?action=list",
                     "https://tcgtracking.com/dash/controllers/ajax/inventory-locations.php?action=delete",
@@ -391,9 +561,10 @@ import XCTest
          "variant_name": "Holofoil", "condition_name": "Lightly Played", "language_name": "English",
          "ext_number": "044", "market_price": price, "my_price": 999, "low_price": 888, "inventory_type": "stock"]
     }
-    private func page(_ rows: [[String: Any]], number: Int = 1, total: Int? = nil, pages: Int = 1) throws -> Data {
+    private func page(_ rows: [[String: Any]], number: Int = 1, total: Int? = nil, pages: Int = 1,
+                      customTotal: Any = 0) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["success": true, "items": rows, "total": total ?? rows.count,
-            "stock_total": total ?? rows.count, "custom_total": 0, "inventory_type": "stock", "page": number, "pages": pages, "limit": 500])
+            "stock_total": total ?? rows.count, "custom_total": customTotal, "inventory_type": "stock", "page": number, "pages": pages, "limit": 500])
     }
     private func pageWithLiteralPrices(_ literals: [String]) throws -> Data {
         let rows = literals.indices.map { row($0 + 1, price: "SYNTHETIC_PRICE_LITERAL_\($0)") }
@@ -453,9 +624,15 @@ private actor InventoryImportLoader: CardShowInventoryHTTPDataLoading {
 }
 
 private actor HeldInventoryImportLoader: CardShowInventoryHTTPDataLoading {
+    private var prefix: [Data]
     private var pending: CheckedContinuation<(Data, HTTPURLResponse), Error>?
     private var request: URLRequest?
+    init(prefix: [Data] = []) { self.prefix = prefix }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        if !prefix.isEmpty, let url = request.url {
+            return (prefix.removeFirst(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"])!)
+        }
         self.request = request
         return try await withCheckedThrowingContinuation { pending = $0 }
     }

@@ -466,6 +466,26 @@ class UIRunnerFlowTests(unittest.TestCase):
         self.assertEqual([argument for argument in invocation if argument.startswith("-only-testing:")],
                          ["-only-testing:" + target for target in targets])
 
+    def test_pick_lists_runs_the_website_client_pick_list_store_and_ui_suites(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
+        expected = {
+            "native": ["CardShowScannerTests/CardShowInventoryClientTests", "CardShowScannerTests/ShowPickListTests",
+                       "CardShowScannerTests/ShowPickListStoreTests"],
+            "ui": ["CardShowScannerUITests/ShowPickListUITests"],
+        }
+        self.assertIn("          - pick_lists\n", workflow.split("      test_scope:\n", 1)[1])
+        for name, targets in expected.items():
+            with self.subTest(job=name):
+                scope = jobs[name].split('elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then', 1)[1].split("elif [", 1)[0]
+                self.assertEqual(re.findall(r"CardShowScanner(?:UI)?Tests/[A-Za-z0-9_]+", scope), targets)
+                result, commands, _ = self.run_flow(target=targets[0], additional_targets=targets[1:])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                action = "test-without-building" if name == "ui" else "test"
+                args = next(row["args"] for row in commands if row["tool"] == "xcodebuild" and row["args"][0] == action)
+                self.assertEqual([arg for arg in args if arg.startswith("-only-testing:")],
+                                 ["-only-testing:" + target for target in targets])
+
     def test_camera_lifecycle_scope_preserves_focused_native_selection(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ios.yml").read_text()

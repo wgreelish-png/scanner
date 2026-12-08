@@ -8,6 +8,10 @@ The website session is remembered in WebKit's persistent store. Settings and sca
 
 ## Show inventory
 
+Open **Show → Pick Lists → New Pick List** to review the catalog cards in every active location of your signed-in TCGTracking account, including locations outside your local show inventory. Choose a game or set, enter an optional minimum or maximum USD market price per copy, and review the matches. The price limits include their endpoints. Cards without a market price appear when both limits are blank.
+
+Choose the copies to bring and save your list. Open it at the shelves to see what to pull from each website location. Mark a row picked or enter a partial quantity. Saved lists reopen offline with their progress. Checking off cards updates only the local pick list. If TCGTracking reports custom stock separately, the app identifies it as outside the catalog card list.
+
 Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Browse **BATCH → PKMN → 001** to select **BATCH_PKMN_001**, or search for a folder or a full or partial location name. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 
 **Show → Inventory** opens on **All Inventory** the first time. The list totals the copies in every included location. Choose an individual location from the top selector to see just its cards. The app remembers that choice when you reopen Inventory. A link from a saved list still opens its specific location.

@@ -51,6 +51,8 @@
         CD42EE19358413AF2E6F33F4 /* LabelBatchPriceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68C4339E98F48DB1FA8677EE; };
         C666ED381B43EA35D41E1F86 /* InventoryLabelBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF113A68E174E51CE1E31A1; };
         22F6B04AD9FB439A5D97F941 /* ShowInventorySortTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF8A54E53C11C0B88AB6C00A; };
+        0E3D1E2C77A141F9BA1C6794 /* ShowPickListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8155F21ECDAE4DA7A25CB212; };
+        3D9BC8FCA1154ABDBF98E80E /* ShowPickListStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E80A8DB66AF4ACBA2D624E1; };
         502899F469AF39D2CC521059 /* OwnedListInventoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FEB71A213299EE20511B9F6; };
         6185735D0CD109773752E473 /* ResearchScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 344A0FFA7E3944F52A32EF92; };
         9E57EF578F3BFB7B29322EF7 /* ShowInventorySort.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4FA6E8C36645420A4CEB454; };
@@ -90,6 +92,7 @@
         0CCD61129E14827A956CF412 /* TagApprovalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB8C8715E353B862FB495D11; };
         A010F88FDCBFC3852A75AC09 /* RepricingPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A94FD7F38C66C5FA086B4C6C; };
         B7CECD2CC03A26EC34B15868 /* InventoryLabelsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 646D15CFFA029575D106B91E; };
+        DF18C7CD174E4A58AFAACE03 /* ShowPickListUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72CEA99848EE4479A6D6963D; };
         E8D243F21174DBD7E78ED9C2 /* NiimbotProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56D60BD16FDD19AF38CCD570; };
         70A18BA53D5DB5407CFE2055 /* NiimbotImageTransferPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CED5013024F3BE74914FE08; };
         F9A62D43CC797A646D8C4017 /* LabelPrintQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C33015E72EC423950F0E61C; };
@@ -119,6 +122,12 @@
         6B7DD9C3A4124F03E8561BC01 /* ShowCombinedInventoryList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7DD9C3A4124F03E8561BC02; };
         AC288ECBEF284630AA123A01 /* ShowWorkingInventorySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC288ECBEF284630AA123A02; };
         AC288ECBEF284630AA123A03 /* ShowInventoryDeleteReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC288ECBEF284630AA123A04; };
+        2AA6BCA27AEB4ECEB42008A7 /* ShowPickList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9629E839721F4E59849AC74C; };
+        563B8E871B91436C8A10F73D /* ShowPickListStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6153444435B4002A11D660A; };
+        B3BB2B0E0E1342E5A0A56A77 /* ShowPickListBuilderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F87F926B06A64F7BB8875EA4; };
+        8F8B3CF8EC34457EBCCFAC94 /* ShowPickListDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 905AD3E7A3434ED4B67F280A; };
+        E3E69FAF00A64EB0BACC348A /* ShowPickListsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B031107238B6496C8287F3C3; };
+        4AD5C210AEA84CFCBF2A8B6C /* ShowPickListFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFD0614A6F164478A23F0FDE; };
         39A818178C4D91A3A4E3BACD /* BetaAllowlistIPHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6737A2B0DA486F3F88FD3828; };
         81BCE8BEA4843F2835A4E27D /* BetaAllowlistIPHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76A3261E80910BF4890B42C3; };
         EDC132897E3F407AA270ABE9 /* ListBulkDeletionUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 430DE836C6389FEB23E9E725; };
@@ -344,6 +353,8 @@
         68C4339E98F48DB1FA8677EE /* LabelBatchPriceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelBatchPriceEditor.swift; sourceTree = "<group>"; };
         EEF113A68E174E51CE1E31A1 /* InventoryLabelBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryLabelBatch.swift; sourceTree = "<group>"; };
         CF8A54E53C11C0B88AB6C00A /* ShowInventorySortTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventorySortTests.swift; sourceTree = "<group>"; };
+        8155F21ECDAE4DA7A25CB212 /* ShowPickListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListTests.swift; sourceTree = "<group>"; };
+        7E80A8DB66AF4ACBA2D624E1 /* ShowPickListStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListStoreTests.swift; sourceTree = "<group>"; };
         6FEB71A213299EE20511B9F6 /* OwnedListInventoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnedListInventoryTests.swift; sourceTree = "<group>"; };
         344A0FFA7E3944F52A32EF92 /* ResearchScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResearchScanTests.swift; sourceTree = "<group>"; };
         D4FA6E8C36645420A4CEB454 /* ShowInventorySort.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventorySort.swift; sourceTree = "<group>"; };
@@ -383,6 +394,7 @@
         BB8C8715E353B862FB495D11 /* TagApprovalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagApprovalStore.swift; sourceTree = "<group>"; };
         A94FD7F38C66C5FA086B4C6C /* RepricingPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepricingPolicy.swift; sourceTree = "<group>"; };
         646D15CFFA029575D106B91E /* InventoryLabelsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryLabelsUITests.swift; sourceTree = "<group>"; };
+        72CEA99848EE4479A6D6963D /* ShowPickListUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListUITests.swift; sourceTree = "<group>"; };
         56D60BD16FDD19AF38CCD570 /* NiimbotProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiimbotProtocolTests.swift; sourceTree = "<group>"; };
         8CED5013024F3BE74914FE08 /* NiimbotImageTransferPreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiimbotImageTransferPreferencesTests.swift; sourceTree = "<group>"; };
         4C33015E72EC423950F0E61C /* LabelPrintQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelPrintQueueTests.swift; sourceTree = "<group>"; };
@@ -412,6 +424,12 @@
         6B7DD9C3A4124F03E8561BC02 /* ShowCombinedInventoryList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowCombinedInventoryList.swift; sourceTree = "<group>"; };
         AC288ECBEF284630AA123A02 /* ShowWorkingInventorySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowWorkingInventorySettingsView.swift; sourceTree = "<group>"; };
         AC288ECBEF284630AA123A04 /* ShowInventoryDeleteReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryDeleteReview.swift; sourceTree = "<group>"; };
+        9629E839721F4E59849AC74C /* ShowPickList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickList.swift; sourceTree = "<group>"; };
+        F6153444435B4002A11D660A /* ShowPickListStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListStore.swift; sourceTree = "<group>"; };
+        F87F926B06A64F7BB8875EA4 /* ShowPickListBuilderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListBuilderView.swift; sourceTree = "<group>"; };
+        905AD3E7A3434ED4B67F280A /* ShowPickListDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListDetailView.swift; sourceTree = "<group>"; };
+        B031107238B6496C8287F3C3 /* ShowPickListsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListsView.swift; sourceTree = "<group>"; };
+        FFD0614A6F164478A23F0FDE /* ShowPickListFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowPickListFixture.swift; sourceTree = "<group>"; };
         6737A2B0DA486F3F88FD3828 /* BetaAllowlistIPHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaAllowlistIPHistoryTests.swift; sourceTree = "<group>"; };
         76A3261E80910BF4890B42C3 /* BetaAllowlistIPHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaAllowlistIPHistory.swift; sourceTree = "<group>"; };
         430DE836C6389FEB23E9E725 /* ListBulkDeletionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListBulkDeletionUITests.swift; sourceTree = "<group>"; };
@@ -610,6 +628,7 @@
                 A11200000000000000000302 /* PhotoScanUITests.swift */,
                 0E26FE86D5C724EEB8D2BF97 /* UIInteraction.swift */,
                 646D15CFFA029575D106B91E /* InventoryLabelsUITests.swift */,
+                72CEA99848EE4479A6D6963D /* ShowPickListUITests.swift */,
                 0180A5CE6C4A3D46B9ED12F7 /* ShowTransactionsUITests.swift */,
                 430DE836C6389FEB23E9E725 /* ListBulkDeletionUITests.swift */,
                 ADB4ECED8C2078FE86B93E06 /* ReviewPresentationUITests.swift */,
@@ -644,6 +663,8 @@
                 630D9A0BC07C8290DC07AFA2 /* CustomLabelQueueTests.swift */,
                 7E9F41D1E9A9A13C6898A419 /* InventoryLabelBatchTests.swift */,
                 CF8A54E53C11C0B88AB6C00A /* ShowInventorySortTests.swift */,
+                8155F21ECDAE4DA7A25CB212 /* ShowPickListTests.swift */,
+                7E80A8DB66AF4ACBA2D624E1 /* ShowPickListStoreTests.swift */,
                 6FEB71A213299EE20511B9F6 /* OwnedListInventoryTests.swift */,
                 344A0FFA7E3944F52A32EF92 /* ResearchScanTests.swift */,
                 0B0E7CC06A967E77C77102F5 /* ForegroundMinuteScheduleTests.swift */,
@@ -797,6 +818,12 @@
                 6B7DD9C3A4124F03E8561BC02 /* ShowCombinedInventoryList.swift */,
                 AC288ECBEF284630AA123A02 /* ShowWorkingInventorySettingsView.swift */,
                 AC288ECBEF284630AA123A04 /* ShowInventoryDeleteReview.swift */,
+                9629E839721F4E59849AC74C /* ShowPickList.swift */,
+                F6153444435B4002A11D660A /* ShowPickListStore.swift */,
+                F87F926B06A64F7BB8875EA4 /* ShowPickListBuilderView.swift */,
+                905AD3E7A3434ED4B67F280A /* ShowPickListDetailView.swift */,
+                B031107238B6496C8287F3C3 /* ShowPickListsView.swift */,
+                FFD0614A6F164478A23F0FDE /* ShowPickListFixture.swift */,
                 76A3261E80910BF4890B42C3 /* BetaAllowlistIPHistory.swift */,
                 262B89E423EBFC24B13A5E9B /* ListBulkDeletion.swift */,
                 06675DF2DAB7D9AF5D84CB98 /* ListBudgetOutcome.swift */,
@@ -1051,6 +1078,7 @@
                 A11200000000000000000301 /* PhotoScanUITests.swift in Sources */,
                 C6EC48BC845B64EBBF2AEE38 /* UIInteraction.swift in Sources */,
                 B7CECD2CC03A26EC34B15868 /* InventoryLabelsUITests.swift in Sources */,
+                DF18C7CD174E4A58AFAACE03 /* ShowPickListUITests.swift in Sources */,
                 A90717DCF440AD5FD6AE25E9 /* ShowTransactionsUITests.swift in Sources */,
                 EDC132897E3F407AA270ABE9 /* ListBulkDeletionUITests.swift in Sources */,
                 5BA1EAA709E5DEEF6392A917 /* ReviewPresentationUITests.swift in Sources */,
@@ -1075,6 +1103,8 @@
                 22B48C46ED7BF98D06A69D09 /* CustomLabelQueueTests.swift in Sources */,
                 8C5D4FCCDB0C4D28A9D21F58 /* InventoryLabelBatchTests.swift in Sources */,
                 22F6B04AD9FB439A5D97F941 /* ShowInventorySortTests.swift in Sources */,
+                0E3D1E2C77A141F9BA1C6794 /* ShowPickListTests.swift in Sources */,
+                3D9BC8FCA1154ABDBF98E80E /* ShowPickListStoreTests.swift in Sources */,
                 502899F469AF39D2CC521059 /* OwnedListInventoryTests.swift in Sources */,
                 6185735D0CD109773752E473 /* ResearchScanTests.swift in Sources */,
                 21247DB126C686B77391AFED /* ForegroundMinuteScheduleTests.swift in Sources */,
@@ -1227,6 +1257,12 @@
                 6B7DD9C3A4124F03E8561BC01 /* ShowCombinedInventoryList.swift in Sources */,
                 AC288ECBEF284630AA123A01 /* ShowWorkingInventorySettingsView.swift in Sources */,
                 AC288ECBEF284630AA123A03 /* ShowInventoryDeleteReview.swift in Sources */,
+                2AA6BCA27AEB4ECEB42008A7 /* ShowPickList.swift in Sources */,
+                563B8E871B91436C8A10F73D /* ShowPickListStore.swift in Sources */,
+                B3BB2B0E0E1342E5A0A56A77 /* ShowPickListBuilderView.swift in Sources */,
+                8F8B3CF8EC34457EBCCFAC94 /* ShowPickListDetailView.swift in Sources */,
+                E3E69FAF00A64EB0BACC348A /* ShowPickListsView.swift in Sources */,
+                4AD5C210AEA84CFCBF2A8B6C /* ShowPickListFixture.swift in Sources */,
                 81BCE8BEA4843F2835A4E27D /* BetaAllowlistIPHistory.swift in Sources */,
                 FE687C12767D86085F33F461 /* ListBulkDeletion.swift in Sources */,
                 F5F4B8A2C7718B18F9BCE655 /* ListBudgetOutcome.swift in Sources */,
@@ -1385,7 +1421,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 132;
+				CURRENT_PROJECT_VERSION = 133;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
@@ -1422,7 +1458,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 132;
+				CURRENT_PROJECT_VERSION = 133;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";

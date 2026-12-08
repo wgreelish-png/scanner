@@ -35,6 +35,10 @@ import UIKit
                             ShowHomeRouteCard(title: "Inventory", subtitle: "\(availableQuantity.formatted()) cards in local stock",
                                               symbol: "shippingbox.fill", color: .indigo)
                         }.buttonStyle(.plain).accessibilityIdentifier("show.inventory")
+                        NavigationLink { ShowPickListsView() } label: {
+                            ShowHomeRouteCard(title: "Pick Lists", subtitle: "Pull cards from TCGTracking for a show",
+                                              symbol: "checklist", color: .indigo)
+                        }.buttonStyle(.plain).accessibilityIdentifier("show.pickLists")
                         NavigationLink { LeftoverStockView() } label: {
                             ShowHomeRouteCard(title: "Count Leftover Stock", subtitle: "Compare with Card Show and export replacement CSV",
                                               symbol: "checklist", color: .teal)

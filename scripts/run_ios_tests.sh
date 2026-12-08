@@ -6,6 +6,7 @@ SCANNER_TEST_SELECTION=(-only-testing:"$SCANNER_TEST_TARGET")
 SCANNER_UI_RUN=false
 for SCANNER_ALLOWED_TARGET in "$@"; do
   case "$SCANNER_ALLOWED_TARGET" in
+    CardShowScannerTests/ShowPickListTests|CardShowScannerTests/ShowPickListStoreTests|CardShowScannerUITests/ShowPickListUITests) ;;
     CardShowScannerTests/CardShowInventoryServiceTests|CardShowScannerTests/CardShowInventoryModelTests|CardShowScannerTests/CardShowInventoryRoutingTests|CardShowScannerTests/ShowWebsiteLocationsTests|CardShowScannerTests/LeftoverStockStoreTests|CardShowScannerTests/LeftoverStockModelTests) ;;
     CardShowScannerTests/NiimbotProtocolTests|CardShowScannerTests/ScannerDiagnosticsTests|CardShowScannerTests/NiimbotImageTransferPreferencesTests) ;;
     CardShowScannerTests/NiimbotRollReadCoordinatorTests|CardShowScannerTests/NiimbotLabelCatalogTests|CardShowScannerTests/NiimbotLabelProductResolverTests) ;;

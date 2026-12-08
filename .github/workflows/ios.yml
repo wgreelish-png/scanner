@@ -42,6 +42,7 @@ on:
           - label_queue
           - show_readiness
           - inventory_locations
+          - pick_lists
           - navigation_price
           - camera_lifecycle
       image_session:
@@ -244,8 +245,15 @@ jobs:
               CardShowScannerTests/DeviceHealthValuesTests \
               CardShowScannerTests/ScannerPageRecoveryTests \
               CardShowScannerTests/ScannerManualSearchLifecycleTests
+          elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/CardShowInventoryClientTests \
+              CardShowScannerTests/ShowPickListTests \
+              CardShowScannerTests/ShowPickListStoreTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowPickListTests \
+              CardShowScannerTests/ShowPickListStoreTests \
               CardShowScannerTests/ShowInventorySortTests \
               CardShowScannerTests/ShowWebsiteLocationsTests \
               CardShowScannerTests/CardShowInventoryClientTests \
@@ -365,8 +373,11 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewRetainsUnprintedLabelsUntilQueueIsLeft \
               CardShowScannerUITests/InventoryLabelsUITests/testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences \
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
+          elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
+            bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ShowPickListUITests \
               CardShowScannerUITests/CardShowInventoryUITests \
               CardShowScannerUITests/ShowTransactionsUITests/testInventorySelectionAndConfirmationCartKeepStockUntilTheSaleIsRecorded \
               CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \

@@ -17,6 +17,7 @@ struct CardShowInventorySnapshot: Sendable {
     let rows: [CardShowInventoryRow]
     let fetchedAt: Date
     var activeLocations: [CardShowInventoryLocation]? = nil
+    var reportsSeparateCustomStock: Bool = false
 }
 
 enum CardShowInventoryFailure: LocalizedError, Equatable, Sendable {
@@ -98,13 +99,15 @@ struct CardShowInventoryValidationFailure: Error, Sendable {
     let reason: Reason
     var page: Int? = nil
     var recordIndex: Int? = nil
+    let unsupportedStock: Bool
     init(_ stage: Stage, _ reason: Reason, failure: CardShowInventoryFailure = .invalidResponse,
-         page: Int? = nil, recordIndex: Int? = nil) {
+         page: Int? = nil, recordIndex: Int? = nil, unsupportedStock: Bool = false) {
         self.failure = failure; self.stage = stage; self.reason = reason; self.page = page; self.recordIndex = recordIndex
+        self.unsupportedStock = unsupportedStock
     }
     var diagnosticFields: [String: String] {
         var fields = ["stage": stage.rawValue, "reason": reason.rawValue]
-        if let page, (1...20).contains(page) { fields["page"] = String(page) }
+        if let page, (1...CardShowInventoryDecoder.maximumPickPages).contains(page) { fields["page"] = String(page) }
         if let recordIndex, (0..<10_000).contains(recordIndex) { fields["record_index"] = String(recordIndex) }
         return fields
     }
@@ -116,7 +119,8 @@ enum CardShowInventoryDecoder {
     static let maximumPageBytes = 8 * 1_024 * 1_024
     static let pageLimit = 500
     static let maximumRows = 10_000
-    static let maximumPages = maximumRows / pageLimit
+    static let maximumPickRows = 250_000
+    static let maximumPickPages = maximumPickRows / pageLimit
 
     struct Page: Sendable {
         let page: Int
@@ -124,6 +128,7 @@ enum CardShowInventoryDecoder {
         let total: Int
         let rows: [CardShowInventoryRow]
         let invalidPriceRecords: Int
+        let reportsSeparateCustomStock: Bool
 
         var marketPriceDiagnosticFields: [String: String] {
             let priced = rows.filter { $0.card.marketPrice != nil }.count
@@ -190,7 +195,8 @@ enum CardShowInventoryDecoder {
         return .init(id: match.id, name: match.name.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    static func page(_ data: Data, location: CardShowInventoryLocation, requestedPage: Int) throws -> Page {
+    static func page(_ data: Data, location: CardShowInventoryLocation, requestedPage: Int,
+                     remainingPickRows: Int? = nil) throws -> Page {
         do {
             let body = try object(data)
             guard let page = integer(body["page"]), page == requestedPage, page > 0 else {
@@ -205,26 +211,41 @@ enum CardShowInventoryDecoder {
             guard let limit = integer(body["limit"]), limit == pageLimit else {
                 throw CardShowInventoryValidationFailure(.pagination, .limit)
             }
-            guard let type = text(body["inventory_type"], maximum: 40), type == "stock" else {
-                throw CardShowInventoryValidationFailure(.pagination, .inventoryType)
+            let inventoryType = text(body["inventory_type"], maximum: 40)
+            guard inventoryType == "stock" else {
+                throw CardShowInventoryValidationFailure(.pagination, .inventoryType, unsupportedStock: inventoryType == "custom")
             }
             guard let items = body["items"] as? [[String: Any]], items.count <= limit else {
                 throw CardShowInventoryValidationFailure(.pagination, .itemsShape)
             }
             let pages = max(1, returnedPages)
             guard returnedPages > 0 || total == 0 else { throw CardShowInventoryValidationFailure(.pagination, .pages) }
-            guard total <= maximumRows, pages <= maximumPages else {
+            let rowLimit = remainingPickRows ?? maximumRows
+            guard (0...maximumPickRows).contains(rowLimit), total <= rowLimit,
+                  pages <= max(1, (rowLimit + limit - 1) / limit) else {
                 throw CardShowInventoryValidationFailure(.pagination, .responseTooLarge, failure: .responseTooLarge)
             }
             guard pages == max(1, (total + limit - 1) / limit), page <= pages,
                   items.count == min(limit, max(0, total - (page - 1) * limit)) else {
                 throw CardShowInventoryValidationFailure(.pagination, .pageShape)
             }
-            if let stockTotal = body["stock_total"], integer(stockTotal) != total {
+            let stockTotal = integer(body["stock_total"])
+            if body["stock_total"] != nil, stockTotal != total {
                 throw CardShowInventoryValidationFailure(.pagination, .stockTotal)
             }
-            if let customTotal = body["custom_total"], integer(customTotal) != 0 {
-                throw CardShowInventoryValidationFailure(.pagination, .customTotal)
+            var reportsSeparateCustomStock = false
+            if let reported = body["custom_total"] {
+                guard let count = integer(reported), count >= 0 else {
+                    throw CardShowInventoryValidationFailure(.pagination, .customTotal)
+                }
+                if count > 0 {
+                    // Only a verified stock-only total can prove these custom
+                    // rows are excluded from this page's catalog stock count.
+                    guard remainingPickRows != nil, stockTotal == total else {
+                        throw CardShowInventoryValidationFailure(.pagination, .customTotal, unsupportedStock: true)
+                    }
+                    reportsSeparateCustomStock = true
+                }
             }
             guard let prices = try? JSONDecoder().decode(MarketPrices.self, from: data),
                   prices.items.count == items.count else {
@@ -245,7 +266,8 @@ enum CardShowInventoryDecoder {
                     error.recordIndex = index; throw error
                 }
             }
-            return .init(page: page, pages: pages, total: total, rows: rows, invalidPriceRecords: invalidPriceRecords)
+            return .init(page: page, pages: pages, total: total, rows: rows, invalidPriceRecords: invalidPriceRecords,
+                         reportsSeparateCustomStock: reportsSeparateCustomStock)
         } catch var error as CardShowInventoryValidationFailure {
             error.page = requestedPage; throw error
         }
@@ -253,6 +275,9 @@ enum CardShowInventoryDecoder {
 
     private static func inventoryRow(_ item: [String: Any], location: CardShowInventoryLocation,
                                      marketPrice: Decimal?) throws -> CardShowInventoryRow {
+        if let declared = item["inventory_type"], declared as? String != "stock" {
+            throw CardShowInventoryValidationFailure(.row, .inventoryType, unsupportedStock: declared as? String == "custom")
+        }
         guard let inventoryID = integer(item["inventory_id"]), inventoryID > 0 else { throw invalidRow(.inventoryID) }
         guard integer(item["location_id"]) == location.id else { throw invalidRow(.locationMismatch) }
         guard let quantity = integer(item["quantity"]), (0...1_000_000).contains(quantity) else { throw invalidRow(.quantity) }
@@ -264,7 +289,6 @@ enum CardShowInventoryDecoder {
         guard let printing = text(item["variant_name"], maximum: 200), !printing.isEmpty else { throw invalidRow(.printing) }
         guard let condition = text(item["condition_name"], maximum: 200), !condition.isEmpty else { throw invalidRow(.condition) }
         guard let language = text(item["language_name"], maximum: 200), !language.isEmpty else { throw invalidRow(.language) }
-        guard item["inventory_type"] == nil || item["inventory_type"] as? String == "stock" else { throw invalidRow(.inventoryType) }
         if let returnedName = item["location_name"] {
             guard let name = text(returnedName, maximum: 500), normalized(name) == normalized(location.name) else {
                 throw invalidRow(.locationName)
