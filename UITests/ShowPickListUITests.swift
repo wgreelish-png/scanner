@@ -1,12 +1,10 @@
 import XCTest
 
 @MainActor final class ShowPickListUITests: XCTestCase {
-    func testCombinedFiltersIncludeStockOutsideShowLocationsAndResumePickingOffline() {
+    func testFiltersSortAcrossLocationsAndKeepEarlierPicksOnFinalReview() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        let originalLots = showInventoryLots(in: app)
-
         openBuilder(in: app)
         setText("Saturday show", field: "showPickList.builder.name", in: app)
         finishTyping(in: app)
@@ -14,45 +12,83 @@ import XCTest
         tap("Pokémon", in: app)
         tap("showPickList.builder.set", in: app)
         tap("showPickList.builder.chooseSet.Pokémon.Frontier", in: app)
+        tap("showPickList.builder.condition", in: app)
+        tap("Near Mint", in: app)
         setText("5", field: "showPickList.builder.minimumPrice", in: app)
         finishTyping(in: app)
         setText("10", field: "showPickList.builder.maximumPrice", in: app)
         finishTyping(in: app)
+        tap("showPickList.builder.sort", in: app)
+        tap("Market Price: High to Low", in: app)
         tap("showPickList.builder.preview", in: app)
-
         expectText("5 copies in 2 stock rows across 2 locations", id: "showPickList.builder.matches", in: app)
-        tap("showPickList.builder.selectAll", in: app)
-        expectText("5 copies selected in 2 stock rows", id: "showPickList.builder.selection", in: app)
-        for sourceID in [8401, 8402] {
-            let row = app.buttons["showPickList.builder.row.\(sourceID).11"]
-            XCTAssertTrue(UITestInteraction.reveal(row, in: app))
-            XCTAssertTrue(row.label.contains("Trail Scout"))
-        }
-        tap("showPickList.builder.create", in: app)
-        expectText("0 of 5 picked", id: "showPickList.progress", in: app)
 
-        tap("showPickList.quantity.8401.11", in: app)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "showPickList.builder.row."))
+        let higher = "showPickList.builder.row.8402.11"
+        let lower = "showPickList.builder.row.8401.11"
+        XCTAssertTrue(UITestInteraction.reveal(app.buttons[higher], in: app))
+        XCTAssertTrue(app.buttons[lower].waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier), [higher, lower])
+        tap(higher, in: app)
+        tap("showPickList.builder.condition", in: app, towardTop: true)
+        tap("Lightly Played", in: app)
+        tap("showPickList.builder.preview", in: app)
+        expectText("1 copy in 1 stock row", id: "showPickList.builder.matches", in: app)
+        tap("showPickList.builder.selectAll", in: app)
+        expectText("2 copies", id: "showPickList.builder.selection", in: app)
+        tap("showPickList.builder.reviewSelection", in: app)
+        for id in ["8402.11", "8401.17"] {
+            XCTAssertTrue(app.descendants(matching: .any)["showPickList.builder.reviewRow." + id].firstMatch
+                .waitForExistence(timeout: 5))
+        }
+        chooseDestinationAndCreate(in: app)
+        XCTAssertTrue(app.buttons["showPickList.start"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 planned copies across 2 locations"].exists)
+        XCTAssertTrue(app.navigationBars["Saturday show"].exists)
+    }
+
+    func testGuidedRunResumesOfflineAndExportsOnlyPickedCopiesAcrossLocations() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-pick-list-guided-fixture"])
+        defer { app.terminate() }
+        let originalLots = showInventoryLots(in: app)
+        openBuilder(in: app)
+        tap("showPickList.builder.preview", in: app)
+        tap("showPickList.builder.selectAll", in: app)
+        tap("showPickList.builder.reviewSelection", in: app)
+        chooseDestinationAndCreate(in: app)
+        tap("showPickList.start", in: app)
+        expectText("Cabinet A", id: "showPickList.run.location", in: app)
+        tap("showPickList.run.partial", in: app)
         setText("2", field: "showPickList.quantityField", in: app)
         tap("showPickList.saveQuantity", in: app)
-        tap("showPickList.toggle.8402.11", in: app)
-        expectText("4 of 5 picked", id: "showPickList.progress", in: app)
-        XCTAssertFalse(app.buttons["showPickList.toggle.8402.11"].exists)
+        tap("showPickList.run.skip", in: app)
+        expectText("Reserve B", id: "showPickList.run.location", in: app)
+        tap("showPickList.run.chooseLocation", in: app)
+        tap("showPickList.run.jump.8403", in: app)
+        expectText("Shelf C", id: "showPickList.run.location", in: app)
 
         app.terminate()
         app.launchArguments.append("--show-pick-list-offline")
         app.launch()
         tap("show.pickLists", in: app)
-        let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
-                                                    "pickLists.open.", "Saturday show")).firstMatch
-        XCTAssertTrue(UITestInteraction.tap(saved, in: app))
-        expectText("4 of 5 picked", id: "showPickList.progress", in: app)
-        XCTAssertEqual(app.buttons["showPickList.quantity.8401.11"].value as? String, "2 of 3 picked, 1 remaining")
-        XCTAssertFalse(app.buttons["showPickList.toggle.8402.11"].exists)
-        tap("showPickList.toggle.8401.11", in: app)
-        expectText("5 of 5 picked", id: "showPickList.progress", in: app)
-        let complete = app.descendants(matching: .any).matching(identifier: "showPickList.complete").firstMatch
-        XCTAssertTrue(complete.waitForExistence(timeout: 5))
-        back(from: "Saturday show", in: app)
+        let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pickLists.open.")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        expectText("Shelf C", id: "showPickList.run.location", in: app)
+        tap("showPickList.run.pick", in: app)
+        expectText("Reserve B", id: "showPickList.run.location", in: app)
+        tap("showPickList.run.missing", in: app)
+        tap("showPickList.run.finish", in: app)
+        expectText("3", id: "showPickList.run.pickedCount", in: app)
+        expectText("1", id: "showPickList.run.skippedCount", in: app)
+        expectText("2", id: "showPickList.run.missingCount", in: app)
+        expectText("3 picked copies in 2 transfer rows", id: "showPickList.transfer.counts", in: app)
+        XCTAssertTrue(app.buttons["showPickList.transfer.share"].isEnabled)
+        XCTAssertTrue(app.buttons["showPickList.transfer.save"].isEnabled)
+        expectText(".csv", id: "showPickList.transfer.filename", in: app)
+
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app))
         back(from: "Pick Lists", in: app)
         XCTAssertEqual(showInventoryLots(in: app), originalLots)
     }
@@ -63,31 +99,48 @@ import XCTest
         defer { app.terminate() }
         openBuilder(in: app)
         let name = app.textFields["showPickList.builder.name"]
-        XCTAssertTrue(UITestInteraction.reveal(name, in: app))
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
         let defaultName = try XCTUnwrap(name.placeholderValue)
         XCTAssertTrue(defaultName.hasPrefix("Pick List"))
+        tap("showPickList.builder.condition", in: app)
+        tap("Damaged", in: app)
         tap("showPickList.builder.preview", in: app)
         tap("showPickList.builder.row.8403.16", in: app)
         tap("showPickList.builder.quantity.8403.16", in: app)
         setText("3", field: "showPickList.builder.quantityInput", in: app)
         tap("showPickList.builder.saveQuantity", in: app)
-        tap("showPickList.builder.create", in: app)
-        expectText("0 of 3 picked", id: "showPickList.progress", in: app)
+        tap("showPickList.builder.reviewSelection", in: app)
+        chooseDestinationAndCreate(in: app)
+        XCTAssertTrue(app.buttons["showPickList.start"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "3 planned copies")).firstMatch.exists)
         XCTAssertTrue(app.navigationBars[defaultName].exists)
-        tap("showPickList.toggle.8403.16", in: app)
-        expectText("3 of 3 picked", id: "showPickList.progress", in: app)
-        tap("showPickList.undo", in: app)
-        expectText("0 of 3 picked", id: "showPickList.progress", in: app)
+
+        tap("showPickList.editPlan", in: app)
+        tap("showPickList.builder.reviewSelection", in: app)
+        tap("showPickList.builder.reviewQuantity.8403.16", in: app)
+        setText("2", field: "showPickList.builder.quantityInput", in: app)
+        tap("showPickList.builder.saveQuantity", in: app)
+        tap("showPickList.builder.create", in: app)
+        let revisedCount = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "2 planned copies")).firstMatch
+        XCTAssertTrue(revisedCount.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars[defaultName].exists)
     }
 
-    private func launch() -> XCUIApplication {
+    private func chooseDestinationAndCreate(in app: XCUIApplication,
+                                            file: StaticString = #filePath, line: UInt = #line) {
+        tap("showPickList.builder.destination", in: app, file: file, line: line)
+        tap("showPickList.builder.chooseDestination.8404", in: app, file: file, line: line)
+        tap("showPickList.builder.create", in: app, file: file, line: line)
+    }
+
+    private func launch(arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO",
                                "--show-transactions-ui-fixture", "--show-pick-list-fixture",
-                               "--show-transactions-fixture-id=" + UUID().uuidString]
+                               "--show-transactions-fixture-id=" + UUID().uuidString] + arguments
         app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
         return app
@@ -115,9 +168,15 @@ import XCTest
         return ids
     }
 
-    private func tap(_ id: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(UITestInteraction.tap(app.buttons[id].firstMatch, in: app, file: file, line: line),
-                      file: file, line: line)
+    private func tap(_ id: String, in app: XCUIApplication, towardTop: Bool = false,
+                     file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[id].firstMatch
+        if !button.waitForExistence(timeout: 1) || !button.isHittable {
+            guard UITestInteraction.reveal(button, in: app, towardTopWhenMissing: towardTop, file: file, line: line)
+            else { return }
+        }
+        XCTAssertTrue(button.isEnabled, file: file, line: line)
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     private func back(from title: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
@@ -128,7 +187,12 @@ import XCTest
     private func setText(_ text: String, field id: String, in app: XCUIApplication,
                          file: StaticString = #filePath, line: UInt = #line) {
         let field = app.textFields[id]
-        guard UITestInteraction.tap(field, in: app, file: file, line: line) else { return }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"),
+                                               object: field)
+        if XCTWaiter.wait(for: [ready], timeout: 2) != .completed {
+            guard UITestInteraction.reveal(field, in: app, file: file, line: line) else { return }
+        }
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         if let current = field.value as? String, current != field.placeholderValue, !current.isEmpty {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
         }

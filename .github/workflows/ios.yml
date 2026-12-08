@@ -249,11 +249,13 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/ShowPickListTests \
-              CardShowScannerTests/ShowPickListStoreTests
+              CardShowScannerTests/ShowPickListStoreTests \
+              CardShowScannerTests/ShowPickListTransferCSVTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ShowPickListTests \
               CardShowScannerTests/ShowPickListStoreTests \
+              CardShowScannerTests/ShowPickListTransferCSVTests \
               CardShowScannerTests/ShowInventorySortTests \
               CardShowScannerTests/ShowWebsiteLocationsTests \
               CardShowScannerTests/CardShowInventoryClientTests \

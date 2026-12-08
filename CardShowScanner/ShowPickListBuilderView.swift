@@ -7,19 +7,27 @@ import UIKit
     @FocusState private var focusedField: Field?
     @State private var provider: any ShowPickInventoryProviding
     private let store: ShowPickListStore
+    private let edit: Edit?
     private let onCreated: (ShowPickList) -> Void
 
     @State private var name = ""
     @State private var openedAt = Date.now
     @State private var filters = Filters()
-    @State private var requestedReview: Filters?
+    @State private var sort: ShowPickListSort = .location
+    @State private var requestedReview: ReviewRequest?
     @State private var filterError: String?
     @State private var stock: WebsiteStock?
     @State private var review: Matches?
     @State private var selection = Selection()
-    @State private var selectionScope: Set<ShowPickListRowID> = []
+    @State private var selectAllTask: Task<Void, Never>?
+    @State private var showingFinalReview = false
+    @State private var finalReviewID = UUID()
+    @State private var destination: CardShowInventoryLocation?
+    @State private var destinationNotice: String?
+    @State private var stockChanges: [StockChange] = []
     @State private var locationLimit = 20
     @State private var rowLimits: [Int: Int] = [:]
+    @State private var sortedRowLimit = 40
     @State private var showingSets = false
     @State private var editingRow: ShowPickListStockRow?
     @State private var showingSignIn = false
@@ -34,19 +42,39 @@ import UIKit
     @State private var saveError: String?
 
     init(store: ShowPickListStore = .shared, provider: (any ShowPickInventoryProviding)? = nil,
+         editing list: ShowPickList? = nil, expectedRevision: Int? = nil,
          onCreated: @escaping (ShowPickList) -> Void) {
         self.store = store
         self.onCreated = onCreated
+        edit = list.map { Edit(list: $0, revision: expectedRevision ?? store.revision(for: $0.id)) }
+        _name = State(initialValue: list?.name ?? "")
         _provider = State(initialValue: provider ?? CardShowInventoryWebsiteClient())
     }
 
     private enum Field: Hashable { case name, minimumPrice, maximumPrice }
 
+    private struct Edit: Sendable {
+        let list: ShowPickList
+        let revision: Int
+    }
+
+    private struct StockChange: Identifiable, Sendable {
+        let previous: ShowPickListTarget
+        let restoredQuantity: Int
+        var id: ShowPickListRowID { previous.id }
+    }
+
     private struct Filters: Equatable, Sendable {
         var game: String?
         var set: ShowPickListSet?
+        var condition: String?
         var minimumPrice = ""
         var maximumPrice = ""
+    }
+
+    private struct ReviewRequest: Equatable, Sendable {
+        let filters: Filters
+        let sort: ShowPickListSort
     }
 
     private struct WebsiteStock: Sendable {
@@ -56,6 +84,7 @@ import UIKit
         let titles: [Int: String]
         let games: [String]
         let sets: [ShowPickListSet]
+        let conditions: [String]
         let locations: [CardShowInventoryLocation]
         let reportsSeparateCustomStock: Bool
 
@@ -65,6 +94,8 @@ import UIKit
             games = catalog.games()
             guard !Task.isCancelled else { return nil }
             sets = catalog.sets()
+            guard !Task.isCancelled else { return nil }
+            conditions = catalog.conditions()
             reportsSeparateCustomStock = snapshots.contains(where: \.reportsSeparateCustomStock)
             var rows = 0, copies = 0
             for snapshot in snapshots {
@@ -84,6 +115,31 @@ import UIKit
                 return (location.id, (duplicates[name.lowercased()]?.count ?? 0) > 1 ? "\(name) (#\(location.id))" : name)
             }, uniquingKeysWith: { first, _ in first })
         }
+
+        func groups(for rows: [ShowPickListStockRow]) -> [LocationGroup] {
+            let byLocation = Dictionary(grouping: rows) { $0.location.id }
+            return locations.compactMap { location in
+                guard let rows = byLocation[location.id] else { return nil }
+                return LocationGroup(location: location, title: titles[location.id] ?? location.name, rows: rows)
+            }
+        }
+
+        func restoredSelection(from edit: Edit?) -> (selection: Selection, changes: [StockChange]) {
+            guard let edit else { return (Selection(), []) }
+            let targets = edit.list.targets
+            let ids = Set(targets.map(\.id))
+            var result = Selection()
+            for row in catalog.rows(identifiedBy: ids, isCancelled: { Task.isCancelled }) {
+                guard !Task.isCancelled else { return (Selection(), []) }
+                guard let saved = edit.list.target(for: row.id), saved.stock.card.identity == row.card.identity else { continue }
+                result.set(min(saved.plannedQuantity, row.quantity), for: row)
+            }
+            let changes = targets.compactMap { target -> StockChange? in
+                let restored = result.quantity(for: target.stock)
+                return restored == target.plannedQuantity ? nil : StockChange(previous: target, restoredQuantity: restored)
+            }
+            return (result, changes)
+        }
     }
 
     private struct LocationGroup: Identifiable, Sendable {
@@ -94,88 +150,88 @@ import UIKit
     }
 
     private struct Matches: Sendable {
-        let filters: Filters
+        let request: ReviewRequest
         let groups: [LocationGroup]
+        let orderedRows: [ShowPickListStockRow]
         let rowIDs: Set<ShowPickListRowID>
         let copyCount: Int
+        let locationCount: Int
 
-        init(filters: Filters, rows: [ShowPickListStockRow], stock: WebsiteStock) {
-            self.filters = filters
+        init(request: ReviewRequest, rows: [ShowPickListStockRow], stock: WebsiteStock) {
+            self.request = request
             var ids: Set<ShowPickListRowID> = []
             var copies = 0
-            var byLocation: [Int: [ShowPickListStockRow]] = [:]
+            var locationIDs: Set<Int> = []
             ids.reserveCapacity(rows.count)
             for row in rows {
                 ids.insert(row.id)
                 copies += row.quantity
-                byLocation[row.location.id, default: []].append(row)
+                locationIDs.insert(row.location.id)
             }
             rowIDs = ids
             copyCount = copies
-            groups = stock.locations.compactMap { location in
-                guard let rows = byLocation[location.id] else { return nil }
-                return LocationGroup(location: location, title: stock.titles[location.id] ?? location.name, rows: rows)
-            }
+            locationCount = locationIDs.count
+            groups = request.sort == .location ? stock.groups(for: rows) : []
+            orderedRows = request.sort == .location ? [] : rows
         }
     }
 
-    /// Treat a bulk pick as a default plus individual edits so selecting all is immediate.
+    /// Selections stay keyed to physical rows even as filters or sort order change.
     private struct Selection: Sendable {
-        private var includesAll = false
-        private var edits: [ShowPickListRowID: Int] = [:]
-        private(set) var rowCount = 0
+        private var quantities: [ShowPickListRowID: Int] = [:]
+        private var locationQuantities: [Int: Int] = [:]
         private(set) var copyCount = 0
+        var rowCount: Int { quantities.count }
+        var ids: Set<ShowPickListRowID> { Set(quantities.keys) }
 
-        func quantity(for row: ShowPickListStockRow) -> Int {
-            edits[row.id] ?? (includesAll ? row.quantity : 0)
-        }
+        func quantity(for row: ShowPickListStockRow) -> Int { quantities[row.id, default: 0] }
+        func copies(at locationID: Int) -> Int { locationQuantities[locationID, default: 0] }
 
         mutating func set(_ quantity: Int, for row: ShowPickListStockRow) {
             guard (0...row.quantity).contains(quantity) else { return }
             let old = self.quantity(for: row)
             guard old != quantity else { return }
-            copyCount += quantity - old
-            rowCount += (quantity > 0 ? 1 : 0) - (old > 0 ? 1 : 0)
-            edits[row.id] = quantity == (includesAll ? row.quantity : 0) ? nil : quantity
+            let delta = quantity - old
+            copyCount += delta
+            locationQuantities[row.location.id, default: 0] += delta
+            quantities[row.id] = quantity > 0 ? quantity : nil
         }
 
-        init(all matches: Matches? = nil) {
-            guard let matches else { return }
-            includesAll = true
-            rowCount = matches.rowIDs.count
-            copyCount = matches.copyCount
-        }
-
-        func retained(from previousIDs: Set<ShowPickListRowID>, for current: Matches) -> Selection {
-            guard copyCount > 0 else { return Selection() }
-            var result = Selection(all: includesAll && current.rowIDs.isSubset(of: previousIDs) ? current : nil)
-            for group in current.groups {
-                if Task.isCancelled { return Selection() }
-                for row in group.rows where previousIDs.contains(row.id) {
-                    result.set(quantity(for: row), for: row)
-                }
+        mutating func includeAll(_ matches: Matches) {
+            for group in matches.groups {
+                if Task.isCancelled { return }
+                includeAll(group.rows)
             }
-            return result
+            includeAll(matches.orderedRows)
+        }
+
+        private mutating func includeAll(_ rows: [ShowPickListStockRow]) {
+            for (index, row) in rows.enumerated() {
+                if index.isMultiple(of: 256), Task.isCancelled { return }
+                set(row.quantity, for: row)
+            }
         }
     }
 
+    private var currentRequest: ReviewRequest { .init(filters: filters, sort: sort) }
     private var currentMatches: Matches? {
-        guard requestedReview == filters, review?.filters == filters else { return nil }
+        guard requestedReview == currentRequest, review?.request == currentRequest else { return nil }
         return review
     }
 
     var body: some View {
         List {
             websiteSection
+            if !stockChanges.isEmpty { StockChangesSection(changes: stockChanges) }
             if let stock, stock.rowCount > 0 {
                 filtersSection(stock)
                 if let matches = currentMatches { matchSections(matches) }
             }
         }
-        .navigationTitle("New Pick List")
+        .navigationTitle(edit == nil ? "New Pick List" : "Edit Pick List")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) { createActions }
+        .safeAreaInset(edge: .bottom, spacing: 0) { reviewActions }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }.disabled(isCreating)
@@ -197,6 +253,14 @@ import UIKit
                 selection.set(quantity, for: row)
             }
         }
+        .navigationDestination(isPresented: $showingFinalReview) {
+            if let stock {
+                FinalReview(stock: stock, name: listName, isEditing: edit != nil, selection: $selection,
+                    destination: $destination, isCreating: $isCreating, error: $saveError,
+                    stockChanges: stockChanges, destinationNotice: destinationNotice, onConfirm: create)
+                    .id(finalReviewID)
+            }
+        }
         .fullScreenCover(isPresented: $showingSignIn, onDismiss: loadWebsiteStock) {
             TCGTrackingConnectionView(continueTitle: "Return to Pick List") { showingSignIn = false }
         }
@@ -210,10 +274,17 @@ import UIKit
             requestedReview = nil
             review = nil
             filterError = nil
-            locationLimit = 20
-            rowLimits.removeAll()
+            resetReviewPages()
         }
-        .onDisappear { cancelLoad() }
+        .onChange(of: sort) { _, _ in
+            if requestedReview?.filters == filters, filterError == nil { requestedReview = currentRequest }
+            resetReviewPages()
+        }
+        .onDisappear {
+            cancelLoad()
+            selectAllTask?.cancel()
+            selectAllTask = nil
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
@@ -222,7 +293,6 @@ import UIKit
             default: restoreIdleTimer()
             }
         }
-        .failureAlert($saveError)
     }
 
     private var websiteSection: some View {
@@ -287,6 +357,11 @@ import UIKit
                 } label: {
                     LabeledContent("Set", value: selectedSetTitle)
                 }.accessibilityIdentifier("showPickList.builder.set")
+                Picker("Condition", selection: $filters.condition) {
+                    Text("Any Condition").tag(nil as String?)
+                    ForEach(stock.conditions, id: \.self) { condition in Text(condition).tag(Optional(condition)) }
+                }.pickerStyle(.menu)
+                    .accessibilityIdentifier("showPickList.builder.condition")
                 LabeledContent("Minimum USD") {
                     TextField("No minimum", text: $filters.minimumPrice)
                         .keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($focusedField, equals: .minimumPrice)
@@ -297,15 +372,25 @@ import UIKit
                         .keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($focusedField, equals: .maximumPrice)
                         .accessibilityIdentifier("showPickList.builder.maximumPrice")
                 }
+                Picker("Sort results", selection: $sort) {
+                    Text("By Location").tag(ShowPickListSort.location)
+                        .accessibilityIdentifier("showPickList.builder.sort.location")
+                    Text("Market Price: Low to High").tag(ShowPickListSort.priceAscending)
+                        .accessibilityIdentifier("showPickList.builder.sort.priceAscending")
+                    Text("Market Price: High to Low").tag(ShowPickListSort.priceDescending)
+                        .accessibilityIdentifier("showPickList.builder.sort.priceDescending")
+                }.pickerStyle(.menu)
+                    .accessibilityIdentifier("showPickList.builder.sort")
                 Button("Review Matches", systemImage: "list.bullet.rectangle") {
                     focusedField = nil
-                    requestedReview = filters
-                }.disabled(requestedReview == filters)
+                    filterError = nil
+                    requestedReview = currentRequest
+                }.disabled(requestedReview == currentRequest)
                     .accessibilityIdentifier("showPickList.builder.preview")
                 if let filterError {
                     Text(filterError).foregroundStyle(.red)
                         .accessibilityIdentifier("showPickList.builder.filterError")
-                } else if requestedReview == filters, currentMatches == nil {
+                } else if requestedReview == currentRequest, currentMatches == nil {
                     ProgressView("Finding matches…")
                 }
             } header: {
@@ -313,11 +398,16 @@ import UIKit
             } footer: {
                 Text("Price bounds use USD market value per copy. Cards without a market quote appear when both price fields are blank.")
             }
-        }.disabled(isCreating)
+        }.disabled(selectAllTask != nil)
     }
 
     private var defaultName: String {
         "Pick List · \(openedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))"
+    }
+
+    private var listName: String {
+        let enteredName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return enteredName.isEmpty ? defaultName : enteredName
     }
 
     private var gameSelection: Binding<String?> {
@@ -334,40 +424,54 @@ import UIKit
 
     @ViewBuilder private func matchSections(_ matches: Matches) -> some View {
         Section("Matching cards") {
-            Text("\(copies(matches.copyCount)) in \(stockRows(matches.rowIDs.count)) across \(locations(matches.groups.count))")
+            Text("\(copies(matches.copyCount)) in \(stockRows(matches.rowIDs.count)) across \(locations(matches.locationCount))")
                 .accessibilityIdentifier("showPickList.builder.matches")
-            if matches.groups.isEmpty {
+            if matches.rowIDs.isEmpty {
                 Text("No cards match these filters.").foregroundStyle(.secondary)
+            } else if selectAllTask != nil {
+                ProgressView("Selecting matches…")
             } else {
-                Button("Select All Matches") { selection = Selection(all: matches) }
+                Button("Select All Matches") { selectAll(matches) }
                     .accessibilityIdentifier("showPickList.builder.selectAll")
-                if selection.rowCount > 0 {
-                    Button("Clear Selection") { selection = Selection() }
-                        .accessibilityIdentifier("showPickList.builder.clearSelection")
-                }
             }
-        }.disabled(isCreating)
-        ForEach(matches.groups.prefix(locationLimit)) { group in
-            Section {
-                let limit = rowLimits[group.id] ?? 40
-                ForEach(group.rows.prefix(limit)) { row in stockRow(row) }
-                if group.rows.count > limit {
-                    Button("Show more cards") { rowLimits[group.id] = limit + 40 }
-                        .accessibilityHint("Show more matching cards in \(group.title).")
-                        .accessibilityIdentifier("showPickList.builder.moreCards.\(group.id)")
-                }
-            } header: {
-                Text(group.title).accessibilityIdentifier("showPickList.builder.location.\(group.id)")
-            }.disabled(isCreating)
+            if selection.rowCount > 0 {
+                Button("Clear Selection") { selection = Selection() }
+                    .disabled(selectAllTask != nil)
+                    .accessibilityIdentifier("showPickList.builder.clearSelection")
+            }
         }
-        if matches.groups.count > locationLimit {
-            Button("Show more locations") { locationLimit += 20 }
-                .disabled(isCreating)
-                .accessibilityIdentifier("showPickList.builder.moreLocations")
+        if matches.request.sort == .location {
+            ForEach(matches.groups.prefix(locationLimit)) { group in
+                Section {
+                    let limit = rowLimits[group.id] ?? 40
+                    ForEach(group.rows.prefix(limit)) { row in stockRow(row) }
+                    if group.rows.count > limit {
+                        Button("Show more cards") { rowLimits[group.id] = limit + 40 }
+                            .accessibilityHint("Show more matching cards in \(group.title).")
+                            .accessibilityIdentifier("showPickList.builder.moreCards.\(group.id)")
+                    }
+                } header: {
+                    Text(group.title).accessibilityIdentifier("showPickList.builder.location.\(group.id)")
+                }.disabled(selectAllTask != nil)
+            }
+            if matches.groups.count > locationLimit {
+                Button("Show more locations") { locationLimit += 20 }
+                    .accessibilityIdentifier("showPickList.builder.moreLocations")
+            }
+        } else if !matches.orderedRows.isEmpty {
+            Section("Sorted across all locations") {
+                ForEach(matches.orderedRows.prefix(sortedRowLimit)) { row in
+                    stockRow(row, sourceTitle: stock?.titles[row.location.id] ?? row.location.name)
+                }
+                if matches.orderedRows.count > sortedRowLimit {
+                    Button("Show more cards") { sortedRowLimit += 40 }
+                        .accessibilityIdentifier("showPickList.builder.moreSortedCards")
+                }
+            }.disabled(selectAllTask != nil)
         }
     }
 
-    private func stockRow(_ row: ShowPickListStockRow) -> some View {
+    private func stockRow(_ row: ShowPickListStockRow, sourceTitle: String? = nil) -> some View {
         let quantity = selection.quantity(for: row)
         let key = "\(row.location.id).\(row.inventoryID)"
         return VStack(alignment: .leading, spacing: 8) {
@@ -379,6 +483,7 @@ import UIKit
                         ShowTransactionCardRow(card: row.card, quantity: row.quantity, quantityTitle: "Available")
                         Text("\(row.card.identity.game) · \(row.card.identity.language)")
                             .font(.caption).foregroundStyle(.secondary)
+                        if let sourceTitle { Text(sourceTitle).font(.subheadline).foregroundStyle(.secondary) }
                     }
                     Image(systemName: quantity == 0 ? "circle" : "checkmark.circle.fill")
                         .font(.title2).foregroundStyle(quantity == 0 ? Color.secondary : Color.accentColor)
@@ -397,8 +502,8 @@ import UIKit
         }.padding(.vertical, 4)
     }
 
-    @ViewBuilder private var createActions: some View {
-        if currentMatches?.groups.isEmpty == false {
+    @ViewBuilder private var reviewActions: some View {
+        if selection.rowCount > 0 || currentMatches?.rowIDs.isEmpty == false {
             VStack(spacing: 8) {
                 if !store.isLoaded {
                     Text(store.error ?? "Your saved Pick Lists are unavailable.").font(.footnote)
@@ -406,14 +511,16 @@ import UIKit
                 } else {
                     Text("\(copies(selection.copyCount)) selected in \(stockRows(selection.rowCount))")
                         .font(.subheadline).accessibilityIdentifier("showPickList.builder.selection")
-                    Button(action: create) {
-                        Group {
-                            if isCreating { ProgressView().accessibilityLabel("Saving Pick List") }
-                            else { Text("Create Pick List") }
-                        }.frame(maxWidth: .infinity, minHeight: 32)
+                    Button {
+                        focusedField = nil
+                        saveError = nil
+                        finalReviewID = UUID()
+                        showingFinalReview = true
+                    } label: {
+                        Text("Review Pick List").frame(maxWidth: .infinity, minHeight: 32)
                     }.buttonStyle(.borderedProminent)
-                        .disabled(isCreating || selection.rowCount == 0)
-                        .accessibilityIdentifier("showPickList.builder.create")
+                        .disabled(selectAllTask != nil || selection.rowCount == 0)
+                        .accessibilityIdentifier("showPickList.builder.reviewSelection")
                 }
             }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
         }
@@ -442,10 +549,23 @@ import UIKit
                     progress = (completed, total)
                 }
                 guard !Task.isCancelled, loadID == id else { return }
-                let work = Task.detached(priority: .userInitiated) { WebsiteStock(snapshots) }
+                let edit = self.edit
+                let work = Task.detached(priority: .userInitiated) { () -> (WebsiteStock, Selection, [StockChange])? in
+                    guard let stock = WebsiteStock(snapshots) else { return nil }
+                    let restored = stock.restoredSelection(from: edit)
+                    return (stock, restored.selection, restored.changes)
+                }
                 let loaded = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-                guard !Task.isCancelled, loadID == id, let loaded else { return }
+                guard !Task.isCancelled, loadID == id, let (loaded, previousSelection, changes) = loaded else { return }
                 stock = loaded
+                selection = previousSelection
+                stockChanges = changes
+                if let saved = edit?.list.destination {
+                    destination = loaded.locations.first { $0 == saved }
+                    if destination == nil {
+                        destinationNotice = "\(saved.name) (#\(saved.id)) is no longer available under its saved name. Choose the current show destination."
+                    }
+                }
             } catch {
                 guard !Task.isCancelled, loadID == id else { return }
                 let failure = error as? CardShowInventoryFailure
@@ -492,34 +612,52 @@ import UIKit
     }
 
     private func prepareReview() async {
-        guard let input = requestedReview, input == filters, currentMatches == nil, let stock else { return }
+        guard let input = requestedReview, input == currentRequest, currentMatches == nil, let stock else { return }
         do {
-            let criteria = try ShowPickListFilters(game: input.game, set: input.set,
-                minimumPrice: input.minimumPrice, maximumPrice: input.maximumPrice)
-            let previousIDs = selectionScope
-            let picked = selection
-            let work = Task.detached(priority: .userInitiated) { () -> (matches: Matches, selection: Selection)? in
-                let rows = stock.catalog.rows(matching: criteria, isCancelled: { Task.isCancelled })
+            let filters = input.filters
+            let criteria = try ShowPickListFilters(game: filters.game, set: filters.set, condition: filters.condition,
+                minimumPrice: filters.minimumPrice, maximumPrice: filters.maximumPrice)
+            let work = Task.detached(priority: .userInitiated) { () -> Matches? in
+                let rows = stock.catalog.rows(matching: criteria, sort: input.sort, isCancelled: { Task.isCancelled })
                 guard !Task.isCancelled else { return nil }
-                let matches = Matches(filters: input, rows: rows, stock: stock)
-                return (matches, picked.retained(from: previousIDs, for: matches))
+                return Matches(request: input, rows: rows, stock: stock)
             }
             let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-            guard !Task.isCancelled, requestedReview == input, filters == input, let result else { return }
-            review = result.matches
-            selectionScope = result.matches.rowIDs
-            selection = result.selection
+            guard !Task.isCancelled, requestedReview == input, currentRequest == input, let result else { return }
+            review = result
         } catch {
-            guard requestedReview == input, filters == input else { return }
+            guard requestedReview == input, currentRequest == input else { return }
             filterError = error.localizedDescription
         }
     }
 
-    private func create() {
-        guard !isCreating, store.isLoaded, let matches = currentMatches, selection.rowCount > 0 else { return }
-        let enteredName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let listName = enteredName.isEmpty ? defaultName : enteredName
-        focusedField = nil
+    private func resetReviewPages() {
+        locationLimit = 20
+        rowLimits.removeAll()
+        sortedRowLimit = 40
+    }
+
+    private func selectAll(_ matches: Matches) {
+        guard selectAllTask == nil else { return }
+        let picked = selection
+        selectAllTask = Task {
+            let work = Task.detached(priority: .userInitiated) {
+                var next = picked
+                next.includeAll(matches)
+                return next
+            }
+            let next = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            selectAllTask = nil
+            guard currentMatches?.request == matches.request else { return }
+            selection = next
+        }
+    }
+
+    private func create(_ destination: CardShowInventoryLocation, groups: [LocationGroup]) {
+        guard !isCreating, stock?.locations.contains(destination) == true,
+              selection.copyCount > selection.copies(at: destination.id) else { return }
+        let listName = self.listName
         isCreating = true
         let picked = selection
         Task {
@@ -527,7 +665,7 @@ import UIKit
             let targets = await Task.detached(priority: .userInitiated) {
                 var targets: [ShowPickListTarget] = []
                 targets.reserveCapacity(picked.rowCount)
-                for group in matches.groups {
+                for group in groups where group.id != destination.id {
                     for row in group.rows {
                         let quantity = picked.quantity(for: row)
                         if quantity > 0 { targets.append(.init(stock: row, plannedQuantity: quantity)) }
@@ -535,8 +673,16 @@ import UIKit
                 }
                 return targets
             }.value
-            do { onCreated(try await store.create(name: listName, targets: targets)) }
-            catch { saveError = error.localizedDescription }
+            do {
+                let saved: ShowPickList
+                if let edit {
+                    saved = try await store.replaceUnstarted(id: edit.list.id, expectedRevision: edit.revision,
+                        name: listName, targets: targets, destination: destination)
+                } else {
+                    saved = try await store.create(name: listName, targets: targets, destination: destination)
+                }
+                onCreated(saved)
+            } catch { saveError = error.localizedDescription }
         }
     }
 
@@ -545,6 +691,251 @@ import UIKit
     private func locations(_ count: Int, activeWebsite: Bool = false) -> String {
         let description = activeWebsite ? "active website " : ""
         return "\(count.formatted()) \(description)\(count == 1 ? "location" : "locations")"
+    }
+
+    private struct StockChangesSection: View {
+        let changes: [StockChange]
+        @State private var limit = 20
+
+        var body: some View {
+            Section {
+                Text("\(changes.count.formatted()) saved rows have fewer available copies in the latest website stock.")
+                    .accessibilityIdentifier("showPickList.builder.stockChanges")
+                ForEach(changes.prefix(limit)) { change in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(change.previous.stock.card.name).font(.headline)
+                        Text("\(change.previous.stock.location.name) (#\(change.previous.stock.location.id))")
+                        Text("\(change.previous.stock.card.identity.condition) · \(change.previous.stock.card.identity.printing) · \(change.previous.stock.card.identity.language)")
+                        Text("Previously planned: \(change.previous.plannedQuantity.formatted()) · Restored: \(change.restoredQuantity.formatted())")
+                    }.font(.subheadline)
+                    .accessibilityIdentifier("showPickList.builder.stockChange.\(change.id.locationID).\(change.id.inventoryID)")
+                }
+                if changes.count > limit {
+                    Button("Show more changed rows") { limit += 20 }
+                }
+            } header: {
+                Text("Changes to saved cards")
+            }
+        }
+    }
+
+    @MainActor private struct FinalReview: View {
+        private struct ReviewGroup: Sendable {
+            let source: LocationGroup
+            var selected: IndexSet
+
+            init(_ source: LocationGroup) {
+                self.source = source
+                selected = IndexSet(integersIn: source.rows.indices)
+            }
+        }
+
+        let stock: WebsiteStock
+        let name: String
+        let isEditing: Bool
+        @Binding var selection: Selection
+        @Binding var destination: CardShowInventoryLocation?
+        @Binding var isCreating: Bool
+        @Binding var error: String?
+        let stockChanges: [StockChange]
+        let destinationNotice: String?
+        let onConfirm: (CardShowInventoryLocation, [LocationGroup]) -> Void
+
+        @State private var groups: [ReviewGroup]?
+        @State private var showingDestinations = false
+        @State private var editingRow: ShowPickListStockRow?
+        @State private var locationLimit = 20
+        @State private var rowLimits: [Int: Int] = [:]
+
+        init(stock: WebsiteStock, name: String, isEditing: Bool, selection: Binding<Selection>,
+             destination: Binding<CardShowInventoryLocation?>, isCreating: Binding<Bool>, error: Binding<String?>,
+             stockChanges: [StockChange], destinationNotice: String?,
+             onConfirm: @escaping (CardShowInventoryLocation, [LocationGroup]) -> Void) {
+            self.stock = stock
+            self.name = name
+            self.isEditing = isEditing
+            self.stockChanges = stockChanges
+            self.destinationNotice = destinationNotice
+            self.onConfirm = onConfirm
+            _selection = selection
+            _destination = destination
+            _isCreating = isCreating
+            _error = error
+        }
+
+        private var alreadyThere: Int { destination.map { selection.copies(at: $0.id) } ?? 0 }
+        private var toPick: Int { selection.copyCount - alreadyThere }
+
+        var body: some View {
+            List {
+                Section {
+                    LabeledContent("Pick list name", value: name)
+                    Button { showingDestinations = true } label: {
+                        LabeledContent("Show destination", value: destination.map { "\($0.name) (#\($0.id))" } ?? "Choose Location")
+                    }.accessibilityIdentifier("showPickList.builder.destination")
+                    if destination == nil, let destinationNotice {
+                        Text(destinationNotice).foregroundStyle(.secondary)
+                    }
+                    if let destination, alreadyThere > 0 {
+                        Text("\(alreadyThere.formatted()) selected \(alreadyThere == 1 ? "copy is" : "copies are") already at \(destination.name). Only copies from other locations need picking.")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("showPickList.builder.alreadyAtDestination")
+                    }
+                } header: {
+                    Text("Confirm pick list")
+                } footer: {
+                    Text("Choose the active website location where these cards will go after you pick them.")
+                }
+                if !stockChanges.isEmpty { StockChangesSection(changes: stockChanges) }
+                if let groups { selectedSections(groups) }
+                else { ProgressView("Preparing selected cards…") }
+            }
+            .disabled(isCreating)
+            .navigationTitle("Review Pick List")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(isCreating)
+            .interactiveDismissDisabled(isCreating)
+            .safeAreaInset(edge: .bottom, spacing: 0) { confirmActions }
+            .sheet(isPresented: $showingDestinations) {
+                PickListDestinationPicker(locations: stock.locations, selected: $destination)
+            }
+            .sheet(item: $editingRow) { row in
+                PickListPlannedQuantityEditor(row: row, selectedQuantity: selection.quantity(for: row)) { quantity in
+                    if selection.quantity(for: row) > 0 { selection.set(quantity, for: row) }
+                }
+            }
+            .task { await prepare() }
+            .failureAlert($error)
+        }
+
+        @ViewBuilder private func selectedSections(_ groups: [ReviewGroup]) -> some View {
+            let nonempty = groups.indices.filter { !groups[$0].selected.isEmpty }
+            if nonempty.isEmpty {
+                ContentUnavailableView("No cards selected", systemImage: "checklist",
+                    description: Text("Go back to choose cards for this pick list."))
+            }
+            ForEach(nonempty.prefix(locationLimit), id: \.self) { index in
+                let group = groups[index]
+                let limit = rowLimits[group.source.id] ?? 40
+                Section {
+                    ForEach(Array(group.selected.prefix(limit)), id: \.self) { position in
+                        reviewRow(group.source.rows[position], groupIndex: index, position: position)
+                    }
+                    if group.selected.count > limit {
+                        Button("Show more cards") { rowLimits[group.source.id] = limit + 40 }
+                            .accessibilityIdentifier("showPickList.builder.moreReviewCards.\(group.source.id)")
+                    }
+                } header: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(group.source.title)
+                            .accessibilityIdentifier("showPickList.builder.reviewLocation.\(group.source.id)")
+                        if group.source.id == destination?.id { Text("Already at destination").foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            if nonempty.count > locationLimit {
+                Button("Show more locations") { locationLimit += 20 }
+                    .accessibilityIdentifier("showPickList.builder.moreReviewLocations")
+            }
+        }
+
+        private func reviewRow(_ row: ShowPickListStockRow, groupIndex: Int, position: Int) -> some View {
+            let quantity = selection.quantity(for: row)
+            let key = "\(row.location.id).\(row.inventoryID)"
+            return VStack(alignment: .leading, spacing: 8) {
+                ShowTransactionCardRow(card: row.card, quantity: row.quantity, quantityTitle: "Available")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("showPickList.builder.reviewRow.\(key)")
+                HStack {
+                    if row.quantity > 1 {
+                        Button {
+                            editingRow = row
+                        } label: {
+                            Label("\(quantity.formatted()) selected", systemImage: "pencil")
+                        }
+                            .accessibilityHint("Change the quantity to pick.")
+                            .accessibilityIdentifier("showPickList.builder.reviewQuantity.\(key)")
+                    } else {
+                        Text("1 selected").font(.subheadline)
+                    }
+                    Spacer()
+                    Button("Remove", role: .destructive) {
+                        selection.set(0, for: row)
+                        groups?[groupIndex].selected.remove(position)
+                    }.accessibilityIdentifier("showPickList.builder.remove.\(key)")
+                }.buttonStyle(.borderless)
+            }.padding(.vertical, 4)
+        }
+
+        private var confirmActions: some View {
+            VStack(spacing: 8) {
+                Text("\(toPick.formatted()) \(toPick == 1 ? "copy" : "copies") to pick")
+                    .font(.subheadline).accessibilityIdentifier("showPickList.builder.confirmQuantity")
+                Button {
+                    guard let destination, let groups else { return }
+                    onConfirm(destination, groups.map(\.source))
+                } label: {
+                    Group {
+                        if isCreating { ProgressView().accessibilityLabel("Saving Pick List") }
+                        else { Text(isEditing ? "Save Pick List" : "Create Pick List") }
+                    }.frame(maxWidth: .infinity, minHeight: 32)
+                }.buttonStyle(.borderedProminent)
+                    .disabled(isCreating || destination == nil || groups?.isEmpty != false || toPick == 0)
+                    .accessibilityIdentifier("showPickList.builder.create")
+            }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
+        }
+
+        private func prepare() async {
+            guard groups == nil else { return }
+            let chosen = selection
+            let work = Task.detached(priority: .userInitiated) { [stock] () -> [ReviewGroup]? in
+                let rows = stock.catalog.rows(identifiedBy: chosen.ids, isCancelled: { Task.isCancelled })
+                guard !Task.isCancelled, rows.count == chosen.rowCount else { return nil }
+                return stock.groups(for: rows).map(ReviewGroup.init)
+            }
+            let prepared = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            groups = prepared ?? []
+            if prepared == nil { error = "The selection could not be verified. Go back and review the selected stock." }
+        }
+    }
+}
+
+@MainActor private struct PickListDestinationPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    let locations: [CardShowInventoryLocation]
+    @Binding var selected: CardShowInventoryLocation?
+
+    var body: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = query.isEmpty ? locations : locations.filter {
+            $0.name.localizedStandardContains(query) || "#\($0.id)".contains(query)
+        }
+        NavigationStack {
+            List {
+                if matches.isEmpty { ContentUnavailableView.search(text: query) }
+                ForEach(matches) { destination in
+                    Button {
+                        selected = destination
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(destination.name)
+                                Text("#\(destination.id)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selected?.id == destination.id { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        }.contentShape(Rectangle())
+                    }.accessibilityAddTraits(selected?.id == destination.id ? .isSelected : [])
+                        .accessibilityIdentifier("showPickList.builder.chooseDestination.\(destination.id)")
+                }
+            }.navigationTitle("Choose Show Destination")
+                .navigationBarTitleDisplayMode(.inline)
+                .searchable(text: $search, prompt: "Search location names or IDs")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+        }
     }
 }
 

@@ -12,6 +12,7 @@ import WebKit
 /// Read stock from every active location in the signed-in account. Progress is
 /// completed locations and total active locations; stock returns only as a whole.
 @MainActor protocol ShowPickInventoryProviding {
+    func locations() async throws -> [CardShowInventoryLocation]
     func fetchPickInventory(progress: @escaping @MainActor (Int, Int) -> Void) async throws -> [CardShowInventorySnapshot]
     func cancel()
 }

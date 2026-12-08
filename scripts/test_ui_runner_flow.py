@@ -471,7 +471,7 @@ class UIRunnerFlowTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         expected = {
             "native": ["CardShowScannerTests/CardShowInventoryClientTests", "CardShowScannerTests/ShowPickListTests",
-                       "CardShowScannerTests/ShowPickListStoreTests"],
+                       "CardShowScannerTests/ShowPickListStoreTests", "CardShowScannerTests/ShowPickListTransferCSVTests"],
             "ui": ["CardShowScannerUITests/ShowPickListUITests"],
         }
         self.assertIn("          - pick_lists\n", workflow.split("      test_scope:\n", 1)[1])

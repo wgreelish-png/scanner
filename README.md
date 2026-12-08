@@ -8,9 +8,13 @@ The website session is remembered in WebKit's persistent store. Settings and sca
 
 ## Show inventory
 
-Open **Show → Pick Lists → New Pick List** to review the catalog cards in every active location of your signed-in TCGTracking account, including locations outside your local show inventory. Choose a game or set, enter an optional minimum or maximum USD market price per copy, and review the matches. The price limits include their endpoints. Cards without a market price appear when both limits are blank.
+Open **Show → Pick Lists → New Pick List** to review catalog cards across your active TCGTracking locations, including boxes outside your local show inventory. TCGTracking can also report custom stock separately. The app identifies that exclusion when it occurs. Filter by game, set, condition, and minimum or maximum USD market price per copy. Sort by price to compare cards across boxes. Price limits include their endpoints. Leave both limits blank to include unpriced cards.
 
-Choose the copies to bring and save your list. Open it at the shelves to see what to pull from each website location. Mark a row picked or enter a partial quantity. Saved lists reopen offline with their progress. Checking off cards updates only the local pick list. If TCGTracking reports custom stock separately, the app identifies it as outside the catalog card list.
+Select the cards and quantities to bring. Your selection stays with you as you change filters. Review the selected copies, choose the website location you use for the show, and confirm. You can edit the plan until you start picking.
+
+During a run, follow the cards by source location or jump to another box. Pick the full quantity or enter how many you found. **Skip** sets a card aside for later. **Not in Location** records the outstanding copies as missing from that box. Your progress is saved on this iPhone and reopens offline.
+
+Finish the list to save or share its transfer CSV. Each row identifies the source stock row, the destination, the card variant, and the number of copies you actually picked. Use the file to apply the moves in TCGTracking. Its documented **Bulk Import → Add** operation adds copies at the destination and leaves stock at the source. A direct CSV transfer importer is unverified.
 
 Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Browse **BATCH → PKMN → 001** to select **BATCH_PKMN_001**, or search for a folder or a full or partial location name. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 

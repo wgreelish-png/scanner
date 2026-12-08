@@ -36,14 +36,15 @@ import SwiftUI
                 ContentUnavailableView {
                     Label("No pick lists yet", systemImage: "checklist")
                 } description: {
-                    Text("Choose cards from your TCGTracking inventory, then check them off as you pull them for a show.")
+                    Text("Choose the cards to bring and the show location to move them to.")
                 } actions: {
                     newListButton.buttonStyle(.borderedProminent)
                 }
             } else {
                 List {
-                    listSection("To Pick", lists: store.lists.filter { !$0.isComplete })
-                    listSection("Completed", lists: store.lists.filter(\.isComplete))
+                    listSection("In Progress", lists: store.lists.filter { $0.hasStarted && !$0.isFinished })
+                    listSection("Ready to Pick", lists: store.lists.filter { !$0.hasStarted && !$0.isFinished })
+                    listSection("Finished", lists: store.lists.filter(\.isFinished))
                 }
             }
         }
@@ -67,7 +68,7 @@ import SwiftUI
             }
         }
         .navigationDestination(item: $selectedID) { id in
-            ShowPickListDetailView(listID: id, store: store)
+            ShowPickListDetailView(listID: id, store: store, provider: provider)
         }
         .confirmationDialog("Delete this pick list?", isPresented: $confirmingDelete,
                             titleVisibility: .visible, presenting: deleteTarget) { list in
@@ -97,8 +98,18 @@ import SwiftUI
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(list.name).font(.headline)
+                                if let destination = list.destination {
+                                    Label(destination.name, systemImage: "mappin.and.ellipse")
+                                        .font(.subheadline)
+                                }
                                 Text(list.createdAt, format: .dateTime.month().day().year())
                                     .font(.caption).foregroundStyle(.secondary)
+                                if list.skippedQuantity > 0 {
+                                    Text("\(list.skippedQuantity.formatted()) skipped").font(.caption)
+                                }
+                                if list.missingQuantity > 0 {
+                                    Text("\(list.missingQuantity.formatted()) not in location").font(.caption)
+                                }
                             }
                             Spacer()
                             Text("\(list.pickedQuantity.formatted()) / \(list.plannedQuantity.formatted())")

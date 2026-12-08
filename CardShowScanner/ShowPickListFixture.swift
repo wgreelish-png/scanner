@@ -13,34 +13,54 @@ import Foundation
             .appendingPathComponent("ShowTransactionsFixture-" + id.uuidString, isDirectory: true)
             .appendingPathComponent("PickLists", isDirectory: true)
         return (ShowPickListStore(directory: directory),
-                ShowPickListFixtureProvider(offline: arguments.contains("--show-pick-list-offline")))
+                ShowPickListFixtureProvider(offline: arguments.contains("--show-pick-list-offline"),
+                                            guidedRun: arguments.contains("--show-pick-list-guided-fixture")))
     }
 }
 
 @MainActor private struct ShowPickListFixtureProvider: ShowPickInventoryProviding {
     let offline: Bool
+    let guidedRun: Bool
+
+    private let sources = [
+        CardShowInventoryLocation(id: 8401, name: "Cabinet A"),
+        CardShowInventoryLocation(id: 8402, name: "Reserve B"),
+        CardShowInventoryLocation(id: 8403, name: "Shelf C"),
+        CardShowInventoryLocation(id: 8404, name: "Card Show")
+    ]
+
+    func locations() async throws -> [CardShowInventoryLocation] {
+        if offline { throw CardShowInventoryFailure.networkUnavailable }
+        return sources
+    }
 
     func fetchPickInventory(progress: @escaping @MainActor (Int, Int) -> Void) async throws -> [CardShowInventorySnapshot] {
         if offline { throw CardShowInventoryFailure.networkUnavailable }
 
-        let sharedProduct = "411"
-        let cabinet = CardShowInventoryLocation(id: 8401, name: "Cabinet A")
-        let reserve = CardShowInventoryLocation(id: 8402, name: "Reserve B")
-        let overflow = CardShowInventoryLocation(id: 8403, name: "Overflow C")
-        let sources = [cabinet, reserve, overflow]
         func row(_ id: Int, _ product: String, _ name: String, _ price: Decimal?, _ quantity: Int,
-                 game: String = "Pokémon", set: String = "Frontier") -> CardShowInventoryRow {
-            let candidate = CardCandidate(identity: .init(game: game, productID: product, skuID: "9" + product, printing: "Normal"),
-                name: name, set: set, number: product, marketPrice: price, confidence: 100, printings: ["Normal"])
+                 game: String = "Pokémon", set: String = "Frontier", condition: String = "Near Mint") -> CardShowInventoryRow {
+            let identity = CardIdentity(game: game, productID: product, skuID: "9" + product, printing: "Normal",
+                                        condition: condition)
+            let candidate = CardCandidate(identity: identity, name: name, set: set, number: product,
+                                          marketPrice: price, confidence: 100, printings: ["Normal"])
             return .init(inventoryID: id, card: candidate, quantity: quantity)
         }
-        let batches: [[CardShowInventoryRow]] = [
-            [row(11, sharedProduct, "Trail Scout", 5, 3), row(12, "412", "Below minimum", 4, 1),
-             row(13, "413", "Another set", 7, 1, set: "Summit")],
-            [row(11, sharedProduct, "Trail Scout", 10, 2), row(14, "414", "Above maximum", 11, 1)],
-            [row(15, "415", "Another game", 7, 1, game: "Magic: The Gathering"),
-             row(16, "416", "Unpriced card", nil, 4)]
-        ]
+
+        let cabinet = row(11, "411", "Trail Scout", 5, 3)
+        let reserve = row(11, "411", "Trail Scout", 10, 2)
+        let shelf = row(15, "415", "Festival Guide", 7, 1, game: "Magic: The Gathering")
+        let batches: [[CardShowInventoryRow]]
+        if guidedRun {
+            batches = [[cabinet], [reserve], [shelf], []]
+        } else {
+            batches = [
+                [cabinet, row(12, "412", "Below minimum", 4, 1), row(13, "413", "Another set", 7, 1, set: "Summit"),
+                 row(17, "417", "Worn Trail Map", 6, 1, condition: "Lightly Played")],
+                [reserve, row(14, "414", "Above maximum", 11, 1)],
+                [shelf, row(16, "416", "Unpriced card", nil, 4, condition: "Damaged")],
+                []
+            ]
+        }
         let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
         progress(0, sources.count)
         return zip(sources, batches).enumerated().map { index, pair in

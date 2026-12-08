@@ -4,12 +4,13 @@ import SwiftUI
     let listID: UUID
     let store: ShowPickListStore
 
-    private enum Filter: Hashable { case remaining, all }
+    private enum Filter: Hashable { case remaining, deferred, all }
+    private let provider: (any ShowPickInventoryProviding)?
     private struct Change {
         let rowID: ShowPickListRowID
         let name: String
-        let before: Int
-        let after: Int
+        let before: ShowPickListProgress
+        let after: ShowPickListProgress
         let position: Int
         let planned: Int
     }
@@ -27,6 +28,15 @@ import SwiftUI
 
     @State private var filter = Filter.remaining
     @State private var editing: Editor?
+    @State private var editingPlan: PlanEdit?
+    @State private var showDestination = false
+    @State private var reviewing = false
+
+    private struct PlanEdit: Identifiable {
+        let list: ShowPickList
+        let revision: Int
+        var id: UUID { list.id }
+    }
     @State private var history: [Change] = []
     @State private var groups: PickListGroups?
     @State private var loadError: String?
@@ -35,7 +45,8 @@ import SwiftUI
     @State private var rowLimits: [Int: Int] = [:]
     @State private var error: String?
 
-    init(listID: UUID, store: ShowPickListStore) {
+    init(listID: UUID, store: ShowPickListStore, provider: (any ShowPickInventoryProviding)? = nil) {
+        self.provider = provider
         self.listID = listID
         self.store = store
     }
@@ -56,8 +67,13 @@ import SwiftUI
                         attempt += 1
                     }
                 }
-            } else if let list, let groups, groups.listID == listID, groups.revision == revision {
-                checklist(list, groups: groups)
+            } else if let list, let summary = store.summary(for: listID), let groups,
+                      groups.listID == listID, groups.revision == revision {
+                if !summary.hasStarted || reviewing {
+                    checklist(list, groups: groups, summary: summary)
+                } else {
+                    run(list, groups: groups, summary: summary)
+                }
             } else {
                 ProgressView("Opening pick list…")
             }
@@ -66,7 +82,7 @@ import SwiftUI
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("showPickList.detail")
         .toolbar {
-            if let change = history.last, groups?.listID == listID, store.isLoaded, list != nil {
+            if let change = history.last, groups?.listID == listID, store.isLoaded, store.summary(for: listID)?.isComplete == false {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Undo") { undo(change) }
                         .accessibilityHint("Restore the previous picked quantity for \(change.name).")
@@ -77,6 +93,8 @@ import SwiftUI
         .task(id: Load(listID: listID, revision: revision, attempt: attempt, hydrated: list != nil)) { await open() }
         .onChange(of: listID) { _, _ in
             history.removeAll()
+            editingPlan = nil
+            reviewing = false
             editing = nil
             filter = .remaining
             rowLimits.removeAll()
@@ -85,7 +103,24 @@ import SwiftUI
         }
         .sheet(item: $editing) { editor in
             PickListQuantityEditor(target: editor.target) { quantity in
-                try setPicked(quantity, for: editor.target, position: editor.position)
+                let disposition = quantity == editor.target.plannedQuantity ? .pending : editor.target.disposition
+                try changeProgress(.init(pickedQuantity: quantity, disposition: disposition), target: editor.target, position: editor.position)
+            }
+        }
+        .sheet(item: $editingPlan) { plan in
+            NavigationStack {
+                ShowPickListBuilderView(store: store, provider: provider, editing: plan.list, expectedRevision: plan.revision) { _ in
+                    editingPlan = nil
+                    history.removeAll()
+                }
+            }
+        }
+        .sheet(isPresented: $showDestination) {
+            PickListDestinationChooser(provider: provider) { destination in
+                guard let groups else { throw ShowPickListStoreFailure.changed }
+                try store.assignDestination(destination, listID: listID, expectedRevision: groups.revision)
+                self.groups?.acknowledge(revision: store.revision(for: listID))
+                showDestination = false
             }
         }
         .failureAlert($error)
@@ -113,42 +148,105 @@ import SwiftUI
         }
     }
 
-    private func checklist(_ list: ShowPickList, groups: PickListGroups) -> some View {
-        let sections = groups.sections.filter { filter == .all || $0.remaining > 0 }
+    private func run(_ list: ShowPickList, groups: PickListGroups, summary: ShowPickListSummary) -> some View {
+        let current = groups.next(in: list, preferred: summary.cursor)
+        return ShowPickListRunView(list: list, summary: summary, revision: groups.revision, current: current,
+            locations: groups.pendingLocations(in: list),
+            jump: { rowID in
+                do {
+                    try store.setCursor(rowID, listID: listID, expectedRevision: groups.revision)
+                    self.groups?.acknowledge(revision: store.revision(for: listID))
+                } catch { self.error = error.localizedDescription }
+            },
+            editCount: { card in editing = Editor(target: card.target, position: card.position) },
+            update: { card, progress in
+                do {
+                    try changeProgress(progress, target: card.target, position: card.position)
+                } catch { self.error = error.localizedDescription }
+            },
+            review: {
+                filter = list.pendingQuantity == 0 && list.skippedQuantity + list.missingQuantity > 0 ? .deferred : .all
+                reviewing = true
+            },
+            chooseDestination: { showDestination = true },
+            finish: {
+                do {
+                    try store.finishPicking(listID: listID, expectedRevision: groups.revision)
+                    self.groups?.acknowledge(revision: store.revision(for: listID))
+                    history.removeAll()
+                } catch { self.error = error.localizedDescription }
+            }, reopen: {
+                do {
+                    try store.reopenPicking(listID: listID, expectedRevision: groups.revision)
+                    self.groups?.acknowledge(revision: store.revision(for: listID))
+                    filter = list.skippedQuantity + list.missingQuantity > 0 ? .deferred : .all
+                    reviewing = true
+                } catch { self.error = error.localizedDescription }
+            })
+    }
+
+    private func checklist(_ list: ShowPickList, groups: PickListGroups, summary: ShowPickListSummary) -> some View {
+        let effectiveFilter: Filter = summary.hasStarted ? filter : .all
+        let sections = groups.sections.filter { section in
+            switch effectiveFilter {
+            case .all: true
+            case .remaining: !section.unfinished.isEmpty
+            case .deferred: !section.deferred.isEmpty
+            }
+        }
         return List {
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("\(groups.picked.formatted()) of \(groups.planned.formatted()) picked")
-                        .font(.headline).accessibilityIdentifier("showPickList.progress")
-                    ProgressView(value: Double(groups.picked), total: Double(max(groups.planned, 1)))
-                        .accessibilityHidden(true)
-                    if groups.picked == groups.planned {
-                        Label("Pick list complete", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green).accessibilityIdentifier("showPickList.complete")
-                    } else {
-                        Text("\((groups.planned - groups.picked).formatted()) remaining")
-                            .foregroundStyle(.secondary).accessibilityIdentifier("showPickList.remaining")
-                    }
+                if !summary.hasStarted {
+                    LabeledContent("Destination", value: list.destination?.name ?? "Not selected")
+                    if list.destination == nil { destinationButton }
+                    Text("\(groups.planned.formatted()) planned \(groups.planned == 1 ? "copy" : "copies") across \(groups.sections.count.formatted()) \(groups.sections.count == 1 ? "location" : "locations")")
                     Text("Planned \(list.createdAt.formatted(date: .abbreviated, time: .omitted))")
                         .font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        do {
+                            try store.startPicking(listID: listID, expectedRevision: groups.revision)
+                            self.groups?.acknowledge(revision: store.revision(for: listID))
+                            reviewing = false
+                        } catch { self.error = error.localizedDescription }
+                    } label: { Label("Start Picking", systemImage: "checklist") }
+                    .buttonStyle(.borderedProminent).accessibilityIdentifier("showPickList.start")
+                    Button("Edit Plan") { editingPlan = PlanEdit(list: list, revision: groups.revision) }
+                        .accessibilityIdentifier("showPickList.editPlan")
+                } else {
+                    Button(summary.isComplete ? "Back to Results" : "Back to Guided Picking") { reviewing = false }
+                        .accessibilityIdentifier("showPickList.run.resume")
+                    Text("\(list.pickedQuantity.formatted()) of \(groups.planned.formatted()) picked")
+                        .font(.headline).accessibilityIdentifier("showPickList.progress")
+                    Picker("Show cards", selection: $filter) {
+                        Text("To pick").tag(Filter.remaining)
+                        Text("To revisit").tag(Filter.deferred)
+                        Text("All").tag(Filter.all)
+                    }
+                    .pickerStyle(.segmented).accessibilityIdentifier("showPickList.filter")
                 }
-                Picker("Show cards", selection: $filter) {
-                    Text("Remaining").tag(Filter.remaining)
-                    Text("All").tag(Filter.all)
-                }
-                .pickerStyle(.segmented).accessibilityIdentifier("showPickList.filter")
+            }
+            if sections.isEmpty {
+                Text(effectiveFilter == .deferred ? "No skipped or missing cards." : "No cards waiting to be picked.")
+                    .foregroundStyle(.secondary)
             }
             ForEach(sections.prefix(locationLimit)) { section in
                 Section {
                     let limit = rowLimits[section.id] ?? 40
-                    let positions = filter == .all
-                        ? Array(section.offsets.indices.prefix(limit)) : Array(section.unfinished.prefix(limit))
+                    let positions = section.page(limit: limit, all: effectiveFilter == .all, deferredOnly: effectiveFilter == .deferred)
                     ForEach(positions, id: \.self) { position in
                         let target = list.targets[section.offsets[position]]
-                        PickListCardRow(target: target, toggle: { toggle(target, position: position) },
-                            edit: { editing = Editor(target: target, position: position) })
+                        PickListCardRow(target: target, editable: summary.hasStarted && !summary.isComplete,
+                            toggle: { toggle(target, position: position) },
+                            edit: { editing = Editor(target: target, position: position) },
+                            revisit: {
+                                do {
+                                    try changeProgress(.init(pickedQuantity: target.pickedQuantity), target: target, position: position)
+                                    reviewing = false
+                                } catch { self.error = error.localizedDescription }
+                            })
                     }
-                    if positions.count < (filter == .all ? section.offsets.count : section.unfinished.count) {
+                    if positions.count < (effectiveFilter == .all ? section.offsets.count :
+                            effectiveFilter == .deferred ? section.deferred.count : section.unfinished.count) {
                         Button("Show more cards") { rowLimits[section.id] = limit + 40 }
                     }
                 } header: {
@@ -169,26 +267,36 @@ import SwiftUI
         }
     }
 
+    private var destinationButton: some View {
+        Button("Choose Destination") { showDestination = true }
+            .accessibilityIdentifier("showPickList.destination.choose")
+    }
+
     private func toggle(_ target: ShowPickListTarget, position: Int) {
         let quantity = target.remainingQuantity == 0 ? 0 : target.plannedQuantity
-        do { try setPicked(quantity, for: target, position: position) }
+        do { try changeProgress(.init(pickedQuantity: quantity), target: target, position: position) }
         catch { self.error = error.localizedDescription }
     }
 
-    private func setPicked(_ quantity: Int, for target: ShowPickListTarget, position: Int) throws {
-        guard quantity != target.pickedQuantity else { return }
-        let change = Change(rowID: target.id, name: target.stock.card.name, before: target.pickedQuantity, after: quantity,
+    private func changeProgress(_ progress: ShowPickListProgress, target: ShowPickListTarget, position: Int) throws {
+        guard progress != target.progress else { return }
+        let change = Change(rowID: target.id, name: target.stock.card.name, before: target.progress, after: progress,
                             position: position, planned: target.plannedQuantity)
         try apply(change, from: change.before, to: change.after)
         history.append(change)
     }
 
-    private func apply(_ change: Change, from before: Int, to after: Int) throws {
+    private func apply(_ change: Change, from before: ShowPickListProgress, to after: ShowPickListProgress) throws {
         let revision = store.revision(for: listID)
-        try store.setPickedQuantity(after, listID: listID, rowID: change.rowID, expectedPickedQuantity: before)
+        guard let list = store.list(id: listID), let currentGroups = groups, currentGroups.revision == revision else {
+            throw ShowPickListStoreFailure.changed
+        }
+        let next = after.disposition == .pending && after.pickedQuantity < change.planned ? change.rowID :
+            currentGroups.nextRow(after: change.rowID.locationID, position: change.position, in: list)
+        try store.setProgress(after, listID: listID, rowID: change.rowID, expected: before, nextCursor: next, expectedRevision: revision)
         if groups?.listID == listID, groups?.revision == revision {
-            groups?.update(locationID: change.rowID.locationID, position: change.position, delta: after - before,
-                           complete: after == change.planned, revision: store.revision(for: listID))
+            groups?.update(locationID: change.rowID.locationID, position: change.position, before: before,
+                           after: after, planned: change.planned, revision: store.revision(for: listID))
         }
     }
 
@@ -210,6 +318,12 @@ private struct PickListGroups: Sendable {
         var remaining = 0
         var offsets: [Int] = []
         var unfinished = IndexSet()
+        var deferred = IndexSet()
+
+        func page(limit: Int, all: Bool, deferredOnly: Bool) -> [Int] {
+            if all { return Array(offsets.indices.prefix(limit)) }
+            return Array((deferredOnly ? deferred : unfinished).prefix(limit))
+        }
     }
 
     private(set) var sections: [LocationSection] = []
@@ -237,10 +351,12 @@ private struct PickListGroups: Sendable {
             }
             planned += target.plannedQuantity
             picked += target.pickedQuantity
-            if target.remainingQuantity > 0 {
-                let position = sections[section].offsets.count
+            let position = sections[section].offsets.count
+            if target.pendingQuantity > 0 {
                 sections[section].unfinished.insert(position)
-                sections[section].remaining += target.remainingQuantity
+                sections[section].remaining += target.pendingQuantity
+            } else if target.disposition != .pending {
+                sections[section].deferred.insert(position)
             }
             sections[section].offsets.append(offset)
         }
@@ -255,20 +371,77 @@ private struct PickListGroups: Sendable {
         }
     }
 
-    mutating func update(locationID: Int, position: Int, delta: Int, complete: Bool, revision: Int) {
+    func pendingLocations(in list: ShowPickList) -> [PickListRunLocation] {
+        sections.compactMap { section in
+            guard let first = section.unfinished.first else { return nil }
+            return .init(id: section.id, title: section.title, pending: section.remaining,
+                         next: list.targets[section.offsets[first]].id)
+        }
+    }
+
+    func next(in list: ShowPickList, preferred: ShowPickListRowID?) -> PickListRunCard? {
+        let index: Int, position: Int
+        if let id = preferred, let offset = list.targets.offset(for: id), let section = positions[id.locationID],
+           let p = self.position(of: offset, in: sections[section].offsets), sections[section].unfinished.contains(p) {
+            index = section; position = p
+        } else {
+            guard let section = sections.firstIndex(where: { !$0.unfinished.isEmpty }),
+                  let first = sections[section].unfinished.first else { return nil }
+            index = section; position = first
+        }
+        let section = sections[index]
+        return PickListRunCard(target: list.targets[section.offsets[position]], position: position, locationTitle: section.title,
+            locationNumber: index + 1, locationCount: sections.count, rowCount: section.offsets.count)
+    }
+
+    private func position(of offset: Int, in offsets: [Int]) -> Int? {
+        var low = 0, high = offsets.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if offsets[mid] < offset { low = mid + 1 } else { high = mid }
+        }
+        return low < offsets.count && offsets[low] == offset ? low : nil
+    }
+
+    func nextRow(after locationID: Int, position: Int, in list: ShowPickList) -> ShowPickListRowID? {
+        guard let current = positions[locationID] else { return nil }
+        let section = sections[current]
+        if let next = section.unfinished.integerGreaterThan(position) {
+            return list.targets[section.offsets[next]].id
+        }
+        if let first = section.unfinished.first, first != position {
+            return list.targets[section.offsets[first]].id
+        }
+        for distance in 1..<sections.count {
+            let next = sections[(current + distance) % sections.count]
+            if let first = next.unfinished.first { return list.targets[next.offsets[first]].id }
+        }
+        return nil
+    }
+
+    mutating func acknowledge(revision: Int) { self.revision = revision }
+
+    mutating func update(locationID: Int, position: Int, before: ShowPickListProgress, after: ShowPickListProgress,
+                         planned: Int, revision: Int) {
         guard let section = positions[locationID] else { return }
         self.revision = revision
-        picked += delta
-        sections[section].remaining -= delta
-        if complete { sections[section].unfinished.remove(position) }
-        else { sections[section].unfinished.insert(position) }
+        picked += after.pickedQuantity - before.pickedQuantity
+        let oldPending = before.disposition == .pending ? planned - before.pickedQuantity : 0
+        let newPending = after.disposition == .pending ? planned - after.pickedQuantity : 0
+        sections[section].remaining += newPending - oldPending
+        if newPending > 0 { sections[section].unfinished.insert(position) }
+        else { sections[section].unfinished.remove(position) }
+        if after.disposition != .pending { sections[section].deferred.insert(position) }
+        else { sections[section].deferred.remove(position) }
     }
 }
 
 private struct PickListCardRow: View {
     let target: ShowPickListTarget
+    let editable: Bool
     let toggle: () -> Void
     let edit: () -> Void
+    let revisit: () -> Void
 
     var body: some View {
         let card = target.stock.card
@@ -279,15 +452,17 @@ private struct PickListCardRow: View {
         let variant = [card.identity.game, card.identity.printing, card.identity.condition, card.identity.language]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(alignment: .top, spacing: 8) {
-            Button(action: toggle) {
-                Image(systemName: complete ? "checkmark.circle.fill" : target.pickedQuantity > 0 ? "circle.lefthalf.filled" : "circle")
-                    .font(.title2).foregroundStyle(complete ? Color.green : Color.accentColor)
-                    .frame(minWidth: 44, minHeight: 44)
+            if editable && target.disposition == .pending {
+                Button(action: toggle) {
+                    Image(systemName: complete ? "checkmark.circle.fill" : target.pickedQuantity > 0 ? "circle.lefthalf.filled" : "circle")
+                        .font(.title2).foregroundStyle(complete ? Color.green : Color.accentColor)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(complete ? "Unpick \(card.name)" : "Pick all \(card.name)")
+                .accessibilityValue("\(target.pickedQuantity) of \(target.plannedQuantity) picked")
+                .accessibilityIdentifier("showPickList.toggle." + key)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(complete ? "Unpick \(card.name)" : "Pick all \(card.name)")
-            .accessibilityValue("\(target.pickedQuantity) of \(target.plannedQuantity) picked")
-            .accessibilityIdentifier("showPickList.toggle." + key)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: card.name).font(.headline)
@@ -296,18 +471,31 @@ private struct PickListCardRow: View {
                 if let price = card.marketPrice {
                     Text("\(price.money) each").font(.caption).foregroundStyle(.secondary)
                 }
-                Button(action: edit) {
-                    HStack(spacing: 6) {
-                        Text("\(target.pickedQuantity.formatted()) of \(target.plannedQuantity.formatted()) picked · \(target.remainingQuantity.formatted()) remaining")
-                        Image(systemName: "pencil")
+                if target.disposition != .pending {
+                    Text(target.disposition == .missing ? "\(target.missingQuantity.formatted()) not in location" : "\(target.skippedQuantity.formatted()) skipped")
+                        .font(.subheadline)
+                    if editable {
+                        Button("Revisit Card", action: revisit).buttonStyle(.borderless)
+                            .accessibilityIdentifier("showPickList.run.revisit." + key)
                     }
-                    .font(.subheadline)
-                    .frame(minHeight: 44, alignment: .leading)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Edit picked quantity for \(card.name)")
-                .accessibilityValue("\(target.pickedQuantity) of \(target.plannedQuantity) picked, \(target.remainingQuantity) remaining")
-                .accessibilityIdentifier("showPickList.quantity." + key)
+                if editable {
+                    Button(action: edit) {
+                        HStack(spacing: 6) {
+                            Text("\(target.pickedQuantity.formatted()) of \(target.plannedQuantity.formatted()) picked · \(target.remainingQuantity.formatted()) remaining")
+                            Image(systemName: "pencil")
+                        }
+                        .font(.subheadline)
+                        .frame(minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Edit picked quantity for \(card.name)")
+                    .accessibilityValue("\(target.pickedQuantity) of \(target.plannedQuantity) picked, \(target.remainingQuantity) remaining")
+                    .accessibilityIdentifier("showPickList.quantity." + key)
+                } else {
+                    Text("\(target.plannedQuantity.formatted()) planned · \(target.pickedQuantity.formatted()) picked")
+                        .font(.subheadline)
+                }
             }
         }
         .accessibilityElement(children: .contain)

@@ -143,9 +143,10 @@ import XCTest
         XCTAssertEqual(requests.compactMap(\.url), expected)
         XCTAssertTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
         let (_, events) = try capture.events()
-        XCTAssertEqual(events.map { $0["event"] as? String }, ["card_show_inventory.http_response",
+        let inventoryEvents = events.filter { ($0["event"] as? String)?.hasPrefix("card_show_inventory.") == true }
+        XCTAssertEqual(inventoryEvents.map { $0["event"] as? String }, ["card_show_inventory.http_response",
             "card_show_inventory.location_decoded", "card_show_inventory.pick_inventory_decoded"])
-        XCTAssertEqual(events.last?["fields"] as? [String: String],
+        XCTAssertEqual(inventoryEvents.last?["fields"] as? [String: String],
             ["phase": "stock", "records": "502", "observed_count": "642"])
     }
 
