@@ -5,8 +5,7 @@ import SwiftUI
 @MainActor struct ShowCombinedInventoryList: View {
     let store: ShowBudgetStore
     let locations: [ShowInventoryLocation]
-    let items: [ShowInventoryItem]
-    let sort: ShowInventorySort
+    let groups: [ShowInventoryGroup]
     let search: String
     let sourceID: ShowInventorySource.ID?
     let onOpenLocation: (ShowInventoryLocation) -> Void
@@ -21,7 +20,6 @@ import SwiftUI
     }
 
     var body: some View {
-        let groups = sort.groups(items, search: search)
         let locationOrder = Dictionary(locations.enumerated().map { ($0.element, $0.offset) },
                                        uniquingKeysWith: { first, _ in first })
         if groups.isEmpty {
@@ -68,7 +66,7 @@ import SwiftUI
         } label: {
             summaryRow(item: group.representative, origin: nil,
                        skuLabel: group.skuLabel, quantity: group.quantity, key: key,
-                       shares: stockShares(group.lots, locationOrder: locationOrder))
+                       shares: stockShares(group.lots, locationOrder: locationOrder), lotCount: group.lots.count)
         }
     }
 
@@ -103,17 +101,12 @@ import SwiftUI
     }
 
     private func summaryRow(item: ShowInventoryItem, origin: String?, skuLabel: String?, quantity: Int,
-                            key: String, shares: [StockShare], showsLotDetails: Bool = false) -> some View {
-        let stockByLocation = breakdown(shares)
-        return VStack(alignment: .leading, spacing: 3) {
-            ShowWorkingInventoryRow(item: item, origin: origin, lastPrinted: nil, skuLabel: skuLabel,
-                                    displayedQuantity: quantity, accessibilitySuffix: "combined." + key,
-                                    showsLotDetails: showsLotDetails)
-            Text(stockByLocation).font(.caption).foregroundStyle(.secondary)
-                .padding(.leading, showsLotDetails ? 76 : 60)
-                .accessibilityLabel("Stock by location. \(stockByLocation)")
-                .accessibilityIdentifier("showInventory.combined.locations." + key)
-        }
+                            key: String, shares: [StockShare], showsLotDetails: Bool = false,
+                            lotCount: Int? = nil) -> some View {
+        ShowWorkingInventoryRow(item: item, origin: origin, lastPrinted: nil, skuLabel: skuLabel,
+                                displayedQuantity: quantity, accessibilitySuffix: "combined." + key,
+                                showsLotDetails: showsLotDetails, usesInventoryRowStyle: true,
+                                stockByLocation: (breakdown(shares), "showInventory.combined.locations." + key), lotCount: lotCount)
     }
 
     private func expander<Label: View>(expanded: Bool, key: String, contents: String, action: @escaping () -> Void,

@@ -42,6 +42,7 @@ on:
           - label_queue
           - show_readiness
           - inventory_locations
+          - inventory_browse
           - pick_lists
           - navigation_price
           - camera_lifecycle
@@ -251,6 +252,11 @@ jobs:
               CardShowScannerTests/ShowPickListTests \
               CardShowScannerTests/ShowPickListStoreTests \
               CardShowScannerTests/ShowPickListTransferCSVTests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowInventorySortTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests/testCombinedAvailableInventoryProjectsEachVisibleLotOnceAndMatchesScopedCostAndSourceTotals \
+              CardShowScannerTests/ShowInventoryReconciliationTests/testCombinedAvailableInventoryFollowsWebsiteAdoptionAndInvalidatesAfterClearAndSale
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ShowPickListTests \
@@ -377,10 +383,17 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
           elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections \
+              CardShowScannerUITests/ShowTransactionsUITests/testAccessibilitySizeSelectionMenuClearsTheChosenLotWithoutChangingStock \
+              CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \
+              CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ShowPickListUITests \
               CardShowScannerUITests/CardShowInventoryUITests \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections \
               CardShowScannerUITests/ShowTransactionsUITests/testInventorySelectionAndConfirmationCartKeepStockUntilTheSaleIsRecorded \
               CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \
               CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \

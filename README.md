@@ -18,7 +18,7 @@ Finish the list to save or share its transfer CSV. Each row identifies the sourc
 
 Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Browse **BATCH → PKMN → 001** to select **BATCH_PKMN_001**, or search for a folder or a full or partial location name. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 
-**Show → Inventory** opens on **All Inventory** the first time. The list totals the copies in every included location. Choose an individual location from the top selector to see just its cards. The app remembers that choice when you reopen Inventory. A link from a saved list still opens its specific location.
+**Show → Inventory** opens on **All Inventory** the first time. Search by name, set, card number, or SKU to see how many physical copies match across the included locations. Choose a location beneath the search field to narrow the list and its count. The app remembers that choice when you reopen Inventory. A link from a saved list still opens its specific location. [Inventory browse and selection mockup](docs/mockups/ShowInventory.png)
 
 Tap **Select** to choose copies for a **Transaction**, **Price Tags**, or **Delete**. Each row starts at one copy. Adjust the quantity for that card and location, or keep searching to add other cards to the selection. A transaction can include copies from several locations on one receipt. Deleting shows the cards and quantities by location for confirmation.
 

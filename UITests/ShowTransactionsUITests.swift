@@ -281,6 +281,89 @@ import XCTest
         assertContains("13 cards available", element: quantity)
     }
 
+    func testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-working-inventory-export-fixture"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        let search = app.textFields["showInventory.search"]
+        let count = app.staticTexts["showInventory.quantity"]
+        let scope = app.buttons["showInventory.chooseLocation"]
+
+        assertContains("All Inventory", element: scope)
+        assertContains("13 cards available", element: count)
+        tap(search, app: app)
+        search.typeText("104")
+        assertContains("8 of 13 cards", element: count)
+        XCTAssertTrue(UITestInteraction.submitSearch(in: app, doneIdentifier: "showInventory.keyboardDone"))
+        let shared = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                                                       "showInventory.combined.group.104.")).firstMatch
+        assertContains("Local Show Addition", element: shared)
+        assertContains("Display case × 3", element: shared)
+        assertContains("Trade box × 5", element: shared)
+
+        chooseWebsiteLocation(9002, in: app)
+        assertContains("Trade box", element: scope)
+        XCTAssertEqual(search.value as? String, "104")
+        assertContains("5 of 6 cards", element: count)
+        chooseWebsiteLocation(9001, in: app)
+        assertContains("Display case", element: scope)
+        assertContains("3 of 7 cards", element: count)
+        let displayLot = inventory("Local Show Addition", app: app)
+        XCTAssertTrue(displayLot.waitForExistence(timeout: 5))
+        let lotID = displayLot.identifier
+        tap(app.buttons["showInventory.select"], app: app)
+        let choice = app.buttons[lotID]
+        tap(choice, app: app)
+        XCTAssertTrue(choice.isSelected)
+        let selected = app.staticTexts["showInventory.selectedQuantity"]
+        assertContains("1 selected", element: selected)
+
+        tap(app.buttons["showInventory.clearSearch"], app: app)
+        search.typeText("Binder Only")
+        assertContains("0 of 7 cards", element: count)
+        XCTAssertTrue(UITestInteraction.submitSearch(in: app, doneIdentifier: "showInventory.keyboardDone"))
+        XCTAssertFalse(choice.exists)
+        assertContains("1 selected", element: selected)
+        tap(app.buttons["showInventory.clearSearch"], app: app)
+        assertContains("7 cards available", element: count)
+        search.typeText("104")
+        XCTAssertTrue(UITestInteraction.submitSearch(in: app, doneIdentifier: "showInventory.keyboardDone"))
+        assertContains("3 of 7 cards", element: count)
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        XCTAssertTrue(choice.isSelected)
+    }
+
+    func testAccessibilitySizeSelectionMenuClearsTheChosenLotWithoutChangingStock() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        tap(app.buttons["showInventory.select"], app: app)
+        let lot = inventory("Stock A", app: app)
+        reveal(lot, app: app)
+        XCTAssertTrue(lot.identifier.hasSuffix(".topLoaders"))
+        assertContains("Qty 2", element: lot)
+        tap(lot, app: app)
+        XCTAssertTrue(lot.isSelected)
+        let selected = app.staticTexts["showInventory.selectedQuantity"]
+        assertContains("1 selected", element: selected)
+
+        let menu = app.buttons["showInventory.selectionActions"]
+        assertContains("Selection actions", element: menu)
+        tap(menu, app: app)
+        for action in ["recordTransaction", "printSelected", "deleteSelected", "clearSelection"] {
+            let option = app.buttons["showInventory." + action]
+            XCTAssertTrue(option.waitForExistence(timeout: 5), action)
+            XCTAssertTrue(option.isEnabled, action)
+        }
+        app.buttons["showInventory.clearSelection"].tap()
+        assertContains("0 selected", element: selected)
+        XCTAssertFalse(lot.isSelected)
+        assertContains("Qty 2", element: lot)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+    }
+
     func testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-working-inventory-export-fixture"])

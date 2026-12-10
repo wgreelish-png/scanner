@@ -91,11 +91,14 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
     private var usesMenu: Bool { (1...6).contains(locations.count) }
 
     private func displayName(for location: ShowInventoryLocation) -> String {
-        let name = location.title
+        let registry = ShowWebsiteLocations.shared
+        let destination = registry.destination(for: location)
+        let name = destination?.name ?? location.title
         let matchesAll = name.localizedCaseInsensitiveCompare("All Inventory") == .orderedSame
         let matchesLocation = usesMenu && locations.contains { $0 != location && $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame }
-        guard matchesAll || matchesLocation,
-              let websiteID = location.websiteID ?? ShowWebsiteLocations.shared.destination(for: location)?.id else { return name }
+        let duplicateWebsiteName = destination.map { registry.hasDuplicateWebsiteName($0) } ?? false
+        guard matchesAll || matchesLocation || duplicateWebsiteName,
+              let websiteID = location.websiteID ?? destination?.id else { return name }
         return "\(name) (#\(websiteID))"
     }
 
@@ -122,14 +125,22 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
     }
 
     private func header(_ title: String) -> some View {
-        HStack {
-            Label(title, systemImage: selection == nil ? "tray.full" : "folder")
+        HStack(spacing: 8) {
+            Image(systemName: selection == nil ? "tray.full" : "folder")
+                .accessibilityHidden(true)
+            Text(verbatim: title)
                 .font(.headline)
-            Spacer()
-            Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "chevron.down").font(.caption.weight(.semibold))
                 .accessibilityHidden(true)
         }
-        .frame(minHeight: 44).contentShape(Rectangle())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
     }
 
     private func option(_ scope: ShowInventoryLocation?, title: String) -> some View {

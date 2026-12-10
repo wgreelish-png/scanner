@@ -467,18 +467,34 @@ class UIRunnerFlowTests(unittest.TestCase):
                          ["-only-testing:" + target for target in targets])
 
     def test_pick_lists_runs_the_website_client_pick_list_store_and_ui_suites(self):
-        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
-        jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
-        expected = {
+        self.assert_focused_inventory_targets("pick_lists", {
             "native": ["CardShowScannerTests/CardShowInventoryClientTests", "CardShowScannerTests/ShowPickListTests",
                        "CardShowScannerTests/ShowPickListStoreTests", "CardShowScannerTests/ShowPickListTransferCSVTests"],
             "ui": ["CardShowScannerUITests/ShowPickListUITests"],
-        }
-        self.assertIn("          - pick_lists\n", workflow.split("      test_scope:\n", 1)[1])
+        })
+
+    def test_inventory_browse_runs_only_page_grouping_source_and_selection_cases(self):
+        ledger = "CardShowScannerTests/ShowInventoryReconciliationTests/"
+        page = "CardShowScannerUITests/ShowTransactionsUITests/"
+        self.assert_focused_inventory_targets("inventory_browse", {
+            "native": ["CardShowScannerTests/ShowInventorySortTests",
+                       ledger + "testCombinedAvailableInventoryProjectsEachVisibleLotOnceAndMatchesScopedCostAndSourceTotals",
+                       ledger + "testCombinedAvailableInventoryFollowsWebsiteAdoptionAndInvalidatesAfterClearAndSale"],
+            "ui": [page + "testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections",
+                   page + "testAccessibilitySizeSelectionMenuClearsTheChosenLotWithoutChangingStock",
+                   page + "testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation",
+                   page + "testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate"],
+        })
+
+    def assert_focused_inventory_targets(self, scope_name, expected):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
+        jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
+        self.assertIn(f"          - {scope_name}\n", workflow.split("      test_scope:\n", 1)[1])
+        branch = f'elif [ "$SCANNER_TEST_SCOPE" = {scope_name} ]; then'
         for name, targets in expected.items():
             with self.subTest(job=name):
-                scope = jobs[name].split('elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then', 1)[1].split("elif [", 1)[0]
-                self.assertEqual(re.findall(r"CardShowScanner(?:UI)?Tests/[A-Za-z0-9_]+", scope), targets)
+                scope = jobs[name].split(branch, 1)[1].split("elif [", 1)[0]
+                self.assertEqual(re.findall(r"CardShowScanner(?:UI)?Tests/[\w/]+", scope), targets)
                 result, commands, _ = self.run_flow(target=targets[0], additional_targets=targets[1:])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 action = "test-without-building" if name == "ui" else "test"

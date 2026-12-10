@@ -45,30 +45,30 @@ enum ShowInventorySelection {
 /// Reuses the inventory's variant grouping while selecting exact copies from each location.
 @MainActor struct ShowInventorySelectionRows: View {
     let store: ShowBudgetStore
-    let items: [ShowInventoryItem]
+    let groups: [ShowInventoryGroup]
     let locations: [ShowInventoryLocation]
-    let sort: ShowInventorySort
     let search: String
     let showsLocations: Bool
     let staleKeys: Set<ShowInventorySelectionKey>
+    let usesInventoryRowStyle: Bool
     @Binding var quantities: [ShowInventorySelectionKey: Int]
     @State private var expanded: Set<ShowInventoryGroup.ID> = []
 
-    init(store: ShowBudgetStore, items: [ShowInventoryItem], locations: [ShowInventoryLocation],
-         sort: ShowInventorySort, search: String, showsLocations: Bool,
-         staleKeys: Set<ShowInventorySelectionKey> = [], quantities: Binding<[ShowInventorySelectionKey: Int]>) {
+    init(store: ShowBudgetStore, groups: [ShowInventoryGroup], locations: [ShowInventoryLocation],
+         search: String, showsLocations: Bool,
+         staleKeys: Set<ShowInventorySelectionKey> = [], usesInventoryRowStyle: Bool = false,
+         quantities: Binding<[ShowInventorySelectionKey: Int]>) {
         self.store = store
-        self.items = items
+        self.groups = groups
         self.locations = locations
-        self.sort = sort
         self.search = search
         self.showsLocations = showsLocations
         self.staleKeys = staleKeys
+        self.usesInventoryRowStyle = usesInventoryRowStyle
         _quantities = quantities
     }
 
     var body: some View {
-        let groups = sort.groups(items, search: search)
         let order = Dictionary(locations.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         if groups.isEmpty {
             ContentUnavailableView.search(text: search)
@@ -99,7 +99,8 @@ enum ShowInventorySelection {
         } label: {
             HStack(spacing: 10) {
                 ShowWorkingInventoryRow(item: group.representative, origin: origin, lastPrinted: nil,
-                    skuLabel: group.skuLabel, displayedQuantity: available, accessibilitySuffix: "group." + group.accessibilityID)
+                    skuLabel: group.skuLabel, displayedQuantity: available, accessibilitySuffix: "group." + group.accessibilityID,
+                    usesInventoryRowStyle: usesInventoryRowStyle)
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary).accessibilityHidden(true)
             }.contentShape(Rectangle())
@@ -117,7 +118,7 @@ enum ShowInventorySelection {
         let source = showsLotDetails ? store.inventorySource(forLotID: key.lotID)?.name ?? item.originTitle : nil
         let components = [showsLocations ? key.location.title : nil, source].compactMap { $0 }
         let origin = components.isEmpty ? nil : components.joined(separator: " · ")
-        return VStack(alignment: .leading, spacing: 6) {
+        let content = VStack(alignment: .leading, spacing: 6) {
             Button {
                 if selected > 0 { quantities.removeValue(forKey: key) }
                 else { quantities[key] = 1 }
@@ -125,9 +126,10 @@ enum ShowInventorySelection {
             } label: {
                 HStack(spacing: 12) {
                     ShowWorkingInventoryRow(item: item, origin: origin, lastPrinted: nil, skuLabel: skuLabel,
-                        accessibilitySuffix: suffix, showsLotDetails: showsLotDetails)
+                        accessibilitySuffix: suffix, showsLotDetails: showsLotDetails, usesInventoryRowStyle: usesInventoryRowStyle)
                     Image(systemName: selected > 0 ? "checkmark.circle.fill" : "circle")
-                        .font(.title2).foregroundStyle(.indigo).accessibilityHidden(true)
+                        .font(.title2).foregroundStyle(usesInventoryRowStyle && selected == 0 ? Color.secondary : .indigo)
+                        .accessibilityHidden(true)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil; $0.disablesAnimations = true }
                 }.frame(minHeight: 44).contentShape(Rectangle())
@@ -138,12 +140,38 @@ enum ShowInventorySelection {
                 Text("Stock changed. Reselect this row.").font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
             } else if selected > 0 {
-                Stepper("Quantity: \(selected)", value: Binding(get: { quantities[key] ?? 1 }, set: {
+                let quantity = Binding(get: { quantities[key] ?? 1 }, set: {
                     guard (1...item.quantity).contains($0) else { return }
                     quantities[key] = $0
                     record(.changeQuantity)
-                }), in: 1...item.quantity)
-                .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
+                })
+                if usesInventoryRowStyle {
+                    Stepper(value: quantity, in: 1...item.quantity) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Copies to select").font(.subheadline)
+                            Spacer(minLength: 4)
+                            Text(selected.formatted()).font(.subheadline.weight(.semibold)).monospacedDigit()
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Copies to select")
+                    .accessibilityValue(selected.formatted())
+                    .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
+                } else {
+                    Stepper("Quantity: \(selected)", value: quantity, in: 1...item.quantity)
+                        .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
+                }
+            }
+        }
+        return Group {
+            if usesInventoryRowStyle {
+                content.listRowBackground(
+                    Color(uiColor: .systemBackground).overlay {
+                        if selected > 0 { Color.indigo.opacity(0.07) }
+                    }
+                )
+            } else {
+                content
             }
         }
     }
@@ -296,7 +324,7 @@ enum ShowInventorySelection {
         let locations = ShowWebsiteLocations.shared.availableLocations
         let stock = store.availableInventory(forSource: sourceID, in: locations)
         List {
-            ShowInventorySelectionRows(store: store, items: stock, locations: locations, sort: .nameAscending,
+            ShowInventorySelectionRows(store: store, groups: ShowInventorySort.nameAscending.groups(stock, search: search), locations: locations,
                 search: search, showsLocations: true, quantities: $quantities)
         }
         .navigationTitle("Select Inventory Cards").navigationBarTitleDisplayMode(.inline)
