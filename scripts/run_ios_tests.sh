@@ -27,6 +27,8 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerTests/ManualCatalogFilterTests|CardShowScannerTests/LocalScannerServerTests) ;;
     CardShowScannerTests/OpportunitiesTests|CardShowScannerTests/MarketActivityPresentationTests|CardShowScannerTests/MarketEvidenceTests|CardShowScannerTests/MarketInsightsTests) ;;
     CardShowScannerTests/CardResearchModelTests|CardShowScannerTests/ResearchEvidenceTests|CardShowScannerTests/ResearchTests) ;;
+    CardShowScannerTests/DirectResearchTests|CardShowScannerTests/BetaAPICadenceTests|CardShowScannerTests/ResearchConnectionTests) ;;
+    CardShowScannerTests/OpenAPISetResolverTests|CardShowScannerTests/OpenAPIProductLookupTests) ;;
     CardShowScannerTests/CardImageQualityTests|CardShowScannerUITests/CardImageQualityUITests|CardShowScannerTests/CardShowScannerTests/testBridgeKeepsExactCandidateArtworkAndIgnoresUnusableOptionalArtwork) ;;
     CardShowScannerTests/ScannerDownloadPreviewTests|CardShowScannerTests/ScannerDownloadGateTests) ;;
     CardShowScannerTests/ScannerDatabaseCacheTests|CardShowScannerTests/ScannerDatabaseUpdaterTests|CardShowScannerTests/ScannerGameCatalogTests) ;;

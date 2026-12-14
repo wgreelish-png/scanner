@@ -6,6 +6,10 @@ export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const UPSTREAM = 'https://beta.tcgtracking.com';
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
+const RESEARCH_TTL = 15 * 60_000;
+const researchCategories = new Set(['1', '2', '3', '27', '66', '68', '71', '80', '85', '89']);
+const opportunitiesCategories = new Set(['1', '2', '3']);
+const supportsCategory = (kind, category) => (kind === 'research' ? researchCategories : opportunitiesCategories).has(category);
 const META_FIELDS = ['schema_version', 'status', 'category_id', 'game_name', 'group_id', 'set_name', 'set_abbr', 'published_on', 'generated_at', 'etag', 'product_count', 'grade_row_count', 'catalog_ref_url', 'opportunities_ref_url'];
 const PRODUCT_FIELDS = ['product_id', 'name', 'ext_number', 'ext_rarity', 'catalog_market_price'];
 const GRADE_FIELDS = ['grader', 'grade', 'grade_sort', 'pop', 'sales', 'guide_value', 'market_value', 'confidence', 'last_sold_at', 'synced_on'];
@@ -19,6 +23,8 @@ const MAX_LISTINGS = 20;
 const pick = (value, fields) => Object.fromEntries(fields.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const identifier = value => /^[1-9][0-9]{0,11}$/.test(String(value)) && Number.isSafeInteger(Number(value));
+// HTTP entity tags are quoted opaque tokens. A wildcard is not a stored response validator.
+const validResearchETag = value => typeof value === 'string' && value.length <= 512 && /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/.test(value);
 const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
 const secret = value => typeof value === 'string' && value.length >= 16 && value.length <= 512 && /^[\x21-\x7e]+$/.test(value);
 const digest = value => createHash('sha256').update(value).digest();
@@ -34,8 +40,12 @@ function errorResponse(error) {
   const safe = error instanceof APIError ? error : new APIError(500, 'internal_error', 'The research service could not complete this request.');
   return json(safe.status, { error: { code: safe.code, message: safe.message } }, safe.retryAfter ? { 'Retry-After': String(safe.retryAfter) } : {});
 }
-function retrySeconds(value, fallback = 30) {
-  if (/^[0-9]{1,6}$/.test(value ?? '')) return Math.max(1, Math.min(3600, Number(value)));
+function retrySeconds(value, time, fallback) {
+  if (/^[0-9]{1,12}$/.test(value ?? '')) return Math.max(1, Number(value));
+  if (value?.endsWith(' GMT')) {
+    const deadline = Date.parse(value);
+    if (Number.isFinite(deadline)) return Math.max(1, Math.ceil((deadline - time) / 1000));
+  }
   return fallback;
 }
 async function boundedJSON(response) {
@@ -65,7 +75,7 @@ async function boundedJSON(response) {
 
 function sanitizeGrade(row) {
   if (!record(row) || !text(row.grader, 16) || !text(row.grade, 24)) throw invalid();
-  const result = pick(row, GRADE_FIELDS);
+  const result = { ...pick(row, GRADE_FIELDS), ...fields(row, { numbers: ['val_low', 'val_high', 'last_sale_price'] }) };
   if (row.daily_history === null) result.daily_history = null;
   else if (row.daily_history !== undefined) {
     if (!record(row.daily_history)) throw invalid();
@@ -261,10 +271,11 @@ function validateOpportunitiesShard(body, category, group) {
   }
   return { meta, products };
 }
-function validateIndex(body) {
+function validateIndex(body, kind) {
   if (!record(body) || !record(body.categories)) throw invalid();
   const categories = Object.create(null);
   for (const [category, value] of Object.entries(body.categories)) {
+    if (kind === 'research' && !supportsCategory(kind, category)) continue;
     if (!identifier(category) || !record(value) || !record(value.sets) || (value.category_id !== undefined && value.category_id !== Number(category))) throw invalid();
     const sets = Object.create(null);
     for (const [group, row] of Object.entries(value.sets)) {
@@ -300,10 +311,10 @@ export function normalizePSACertificate(value, certificateNumber) {
 
 /** All upstream credentials stay in this process. The phone uses its own token. */
 export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImpl = fetch, now = Date.now, psaLookup = null,
-  ttlMs = DAY, indexTTLms = DAY, syncIndex = true, cacheDirectory = null, maxUpstreamRequestsPerMinute = 120,
+  ttlMs, indexTTLms, syncIndex = true, cacheDirectory = null, maxUpstreamRequestsPerMinute = 120,
   maxEntries = 4, maxRequestsPerMinute = 120, rateWindowMs = 60_000, maxClients = 1024, maxPending = 4 } = {}) {
   if (!secret(deviceToken) || deviceToken.length < 32) throw new Error('RESEARCH_DEVICE_TOKEN must be a strong 32–512 character printable token.');
-  if (!Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 16 || !Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > DAY || !Number.isFinite(indexTTLms) || indexTTLms <= 0 || indexTTLms > DAY || typeof syncIndex !== 'boolean' || (cacheDirectory !== null && (typeof cacheDirectory !== 'string' || !cacheDirectory.length)) || !Number.isInteger(maxUpstreamRequestsPerMinute) || maxUpstreamRequestsPerMinute < 1 || maxUpstreamRequestsPerMinute > 120 || !Number.isInteger(maxRequestsPerMinute) || maxRequestsPerMinute < 1 || !Number.isFinite(rateWindowMs) || rateWindowMs <= 0 || !Number.isInteger(maxClients) || maxClients < 1 || !Number.isInteger(maxPending) || maxPending < 1) throw new Error('Invalid bounded cache or rate limit configuration.');
+  if (!Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 16 || [ttlMs, indexTTLms].some(value => value !== undefined && !(Number.isFinite(value) && value > 0 && value <= DAY)) || typeof syncIndex !== 'boolean' || (cacheDirectory !== null && (typeof cacheDirectory !== 'string' || !cacheDirectory.length)) || !Number.isInteger(maxUpstreamRequestsPerMinute) || maxUpstreamRequestsPerMinute < 1 || maxUpstreamRequestsPerMinute > 120 || !Number.isInteger(maxRequestsPerMinute) || maxRequestsPerMinute < 1 || !Number.isFinite(rateWindowMs) || rateWindowMs <= 0 || !Number.isInteger(maxClients) || maxClients < 1 || !Number.isInteger(maxPending) || maxPending < 1) throw new Error('Invalid bounded cache or rate limit configuration.');
   const expectedToken = digest(deviceToken);
   const researchConfigured = identifier(shipperID) && secret(apiKey);
   const cache = new Map(), pending = new Map(), clients = new Map(), cooldown = new Map();
@@ -317,16 +328,20 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
         const stat = await lstat(snapshotPath);
         if (!stat.isFile() || stat.size > maxEntries * MAX_RESPONSE_BYTES + 65_536) return;
         const saved = JSON.parse(await readFile(snapshotPath, 'utf8'));
-        if (!record(saved) || saved.version !== 1 || !Array.isArray(saved.entries) || saved.entries.length > maxEntries) return;
+        if (!record(saved) || ![1, 2].includes(saved.version) || !Array.isArray(saved.entries) || saved.entries.length > maxEntries) return;
         const restored = [];
         for (const row of saved.entries) {
           if (!record(row) || typeof row.key !== 'string' || !Number.isFinite(row.checkedAt) || row.checkedAt < 0 || row.checkedAt > now() || (row.etag !== undefined && !validETag(row.etag)) || Buffer.byteLength(JSON.stringify(row.body)) > MAX_RESPONSE_BYTES) return;
+          // Older sanitized Research bodies omitted price ranges and last-sale prices.
+          if (saved.version === 1 && (row.key === 'index:research' || row.key.startsWith('research:'))) continue;
           let body;
-          const shard = /^(research|opportunities):([123]):([1-9][0-9]{0,11})$/.exec(row.key);
-          if (/^index:(research|opportunities)$/.test(row.key)) body = validateIndex(row.body);
-          else if (shard) body = (shard[1] === 'research' ? validateShard : validateOpportunitiesShard)(row.body, Number(shard[2]), Number(shard[3]));
+          const shard = /^(research|opportunities):([1-9][0-9]{0,11}):([1-9][0-9]{0,11})$/.exec(row.key);
+          if (/^index:(research|opportunities)$/.test(row.key)) body = validateIndex(row.body, row.key.slice('index:'.length));
+          else if (shard && supportsCategory(shard[1], shard[2])) body = (shard[1] === 'research' ? validateShard : validateOpportunitiesShard)(row.body, Number(shard[2]), Number(shard[3]));
           else return;
-          restored.push([row.key, { body, etag: row.etag, checkedAt: row.checkedAt }]);
+          const research = row.key === 'index:research' || row.key.startsWith('research:');
+          const etag = research && !validResearchETag(row.etag) ? undefined : row.etag;
+          restored.push([row.key, { body, etag, checkedAt: row.checkedAt }]);
         }
         for (const [key, value] of restored) cache.set(key, value);
       } catch { /* Missing, corrupt or inaccessible cache is a cold start. */ }
@@ -337,7 +352,7 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
     if (!snapshotPath) return;
     // Serialize writes so an older network completion cannot overwrite newer
     // state. Only sanitized bodies, validators and timestamps are persisted.
-    const snapshot = JSON.stringify({ version: 1, entries: [...cache].map(([key, value]) => ({ key, ...value })) });
+    const snapshot = JSON.stringify({ version: 2, entries: [...cache].map(([key, value]) => ({ key, ...value })) });
     persistPromise = persistPromise.then(async () => {
       const temporary = `${snapshotPath}.${randomUUID()}.tmp`;
       try {
@@ -363,7 +378,7 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
     upstreamRate.inFlight++;
     if (upstreamRate.remaining !== null) upstreamRate.remaining = Math.max(0, upstreamRate.remaining - 1);
   }
-  function observeUpstream(response) {
+  function observeUpstream(response, kind) {
     const number = name => { const value = response.headers.get(name); return /^[0-9]{1,6}$/.test(value ?? '') ? Number(value) : null; };
     const limit = number('X-RateLimit-Limit'), remaining = number('X-RateLimit-Remaining'), reset = number('X-RateLimit-Reset');
     if (limit !== null && limit > 0) upstreamRate.limit = Math.min(maxUpstreamRequestsPerMinute, limit);
@@ -374,7 +389,12 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
       upstreamRate.remaining = upstreamRate.remaining === null ? available : Math.min(upstreamRate.remaining, available);
       upstreamRate.resetAt = Math.max(upstreamRate.resetAt, reset !== null ? now() + Math.max(1, Math.min(3600, reset)) * 1000 : upstreamRate.window + 60_000);
     }
-    if ([429, 503].includes(response.status)) upstreamRate.blockedUntil = Math.max(upstreamRate.blockedUntil, now() + retrySeconds(response.headers.get('Retry-After')) * 1000);
+    const limited = response.status === 429;
+    if (limited || response.status === 503 || (kind === 'research' && response.status >= 500)) {
+      const seconds = retrySeconds(response.headers.get('Retry-After'), now(), limited || kind === 'opportunities' ? 30 : undefined);
+      if (seconds) upstreamRate.blockedUntil = Math.max(upstreamRate.blockedUntil, now() + seconds * 1000);
+      return seconds;
+    }
   }
   function rateLimit(clientIP) {
     const time = now();
@@ -391,46 +411,63 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
     cache.delete(key); cache.set(key, value);
     while (cache.size > maxEntries) cache.delete(cache.keys().next().value);
   }
-  async function loadRemote(key, kind, url, validate, previous) {
+  async function loadRemote(key, kind, url, validate, previous, checkGeneration) {
     const opportunities = kind === 'opportunities';
     const label = opportunities ? 'market insights' : 'research';
     const time = now();
     const blocked = cooldown.get(key);
-    if (blocked && time < blocked.until) throw blocked.error;
-    if (blocked) cooldown.delete(key);
+    if (blocked && time < blocked.until) {
+      const error = blocked.error;
+      if (error.retryAfter) throw new APIError(error.status, error.code, error.message, Math.ceil((blocked.until - time) / 1000));
+      throw error;
+    }
+
     if (pending.has(key)) return pending.get(key);
     if (pending.size >= maxPending) throw new APIError(503, 'server_busy', 'The research service is busy. Please retry shortly.', 2);
     const task = (async () => {
       const headers = { Accept: 'application/json', 'X-Shipper-Id': String(shipperID), 'X-Api-Key': apiKey };
       if (previous?.etag) headers['If-None-Match'] = previous.etag;
+      let responseStatus, providerRetryAfter;
       try {
         reserveUpstream();
         let response;
         try {
           response = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(15_000) });
-          if (!response.url || response.url === url) observeUpstream(response);
+          responseStatus = response.status;
+          if (!response.url || response.url === url) providerRetryAfter = observeUpstream(response, kind);
         } finally { upstreamRate.inFlight--; }
         if (response.status !== 200 || (response.url && response.url !== url)) {
           try { await response.body?.cancel(); } catch { /* Retain the safe status error. */ }
         }
         if (response.url && response.url !== url) throw invalid();
         if (response.status === 304) {
-          if (!previous) throw invalid();
-          remember(key, { ...previous, checkedAt: now() }); await persist(); return previous.body;
+          if (!previous?.etag) throw invalid();
+          const etag = response.headers.get('ETag');
+          if (!opportunities && etag !== null && etag.replace(/^W\//, '') !== previous.etag.replace(/^W\//, '')) throw invalid();
+          checkGeneration?.(previous.body);
+          cooldown.delete(key);
+          remember(key, { ...previous, etag: !opportunities && etag !== null ? etag : previous.etag, checkedAt: now() }); await persist(); return previous.body;
         }
         if (response.status === 404) { cache.delete(key); await persist(); throw new APIError(404, 'not_covered', opportunities ? 'Market insights are not available for this set.' : 'Research is not available for this set.'); }
         if ([401, 403].includes(response.status)) throw new APIError(502, `${kind}_access_denied`, opportunities ? 'The Beta provider rejected server access. Check the server’s credentials, Beta access, and IP allowlist.' : 'The research provider rejected server access. Check the server’s credentials, subscription, and IP allowlist.');
-        if (response.status === 429 || response.status === 503) throw new APIError(503, `${kind}_temporarily_unavailable`, `The ${label} provider is temporarily unavailable. Please retry later.`, retrySeconds(response.headers.get('Retry-After')));
-        if (response.status !== 200) throw new APIError(502, `${kind}_unavailable`, `The ${label} provider could not complete this request.`);
+        if (response.status === 429 || response.status === 503) throw new APIError(503, `${kind}_temporarily_unavailable`, `The ${label} provider is temporarily unavailable. Please retry later.`, providerRetryAfter);
+        if (response.status !== 200) throw new APIError(502, `${kind}_unavailable`, `The ${label} provider could not complete this request.`, providerRetryAfter);
         const body = validate(await boundedJSON(response));
+        checkGeneration?.(body);
         const etag = response.headers.get('ETag');
-        remember(key, { body, etag: validETag(etag) ? etag : undefined, checkedAt: now() });
+        cooldown.delete(key);
+        remember(key, { body, etag: (opportunities ? validETag(etag) : validResearchETag(etag)) ? etag : undefined, checkedAt: now() });
         await persist();
         return body;
       } catch (error) {
         const safe = error instanceof APIError ? error : new APIError(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 504 : 502, `${kind}_unavailable`, `The ${label} provider could not complete this request.`);
-        const delay = safe.retryAfter ?? (safe.code === `${kind}_access_denied` ? 60 : safe.code === 'not_covered' ? 60 : 2);
-        cooldown.delete(key); cooldown.set(key, { until: now() + delay * 1000, error: safe });
+        const transient = !opportunities && !safe.retryAfter &&
+          (safe.code === 'research_unavailable' && (!(error instanceof APIError) || responseStatus >= 500) || safe.code === 'research_temporarily_unavailable');
+        const failures = transient ? Math.min(4, (blocked?.failures ?? 0) + 1) : 0;
+        const backoff = failures ? 2 ** (failures - 1) * (0.75 + 0.25 * Math.random()) : undefined;
+        const delay = safe.retryAfter ?? backoff ?? (safe.code === `${kind}_access_denied` ? 60 : safe.code === 'not_covered' ? 60 : 2);
+        if (transient) safe.retryAfter = Math.ceil(delay);
+        cooldown.delete(key); cooldown.set(key, { until: now() + delay * 1000, error: safe, failures });
         while (cooldown.size > maxEntries) cooldown.delete(cooldown.keys().next().value);
         throw safe;
       }
@@ -440,23 +477,42 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
   }
   async function loadIndex(kind, force) {
     const key = `index:${kind}`, previous = cache.get(key), time = now();
-    if (!force && previous && time >= previous.checkedAt && time < previous.checkedAt + indexTTLms) { remember(key, previous); return previous.body; }
+    if (!force && previous && time >= previous.checkedAt && time < previous.checkedAt + (indexTTLms ?? (kind === 'research' ? RESEARCH_TTL : DAY))) { remember(key, previous); return previous.body; }
     const url = `${UPSTREAM}/v1/${kind === 'research' ? 'research/' : ''}meta`;
-    return loadRemote(key, kind, url, validateIndex, previous);
+    return loadRemote(key, kind, url, body => validateIndex(body, kind), previous);
   }
   async function loadSet(category, group, kind = 'research', force = false) {
     if (!researchConfigured) throw new APIError(503, `${kind}_not_configured`, kind === 'opportunities' ? 'Configure Beta API credentials on the server before requesting market insights.' : 'Configure Research API credentials on the server before requesting research.');
     await restore();
     const index = syncIndex ? await loadIndex(kind, force) : null;
     const key = `${kind}:${category}:${group}`, previous = cache.get(key), time = now();
-    const dataHash = index?.categories?.[category]?.sets?.[group]?.etag;
+    const indexedSet = index?.categories[category]?.sets[group];
+    if (kind === 'research' && index && !indexedSet) {
+      if (cache.delete(key)) await persist();
+      throw new APIError(404, 'not_covered', 'Research is not available for this set.');
+    }
+    const dataHash = indexedSet?.etag;
     // The data hash is only a comparison token. HTTP If-None-Match always
     // comes from the matching endpoint's stored HTTP ETag header.
     if (previous && dataHash && previous.body.meta.etag === dataHash) { remember(key, previous); return previous.body; }
     const changed = dataHash && previous && previous.body.meta.etag !== dataHash;
-    if (!force && !changed && previous && time >= previous.checkedAt && time < previous.checkedAt + ttlMs) { remember(key, previous); return previous.body; }
+    if (!force && !changed && previous && time >= previous.checkedAt && time < previous.checkedAt + (ttlMs ?? (kind === 'research' ? RESEARCH_TTL : DAY))) { remember(key, previous); return previous.body; }
     const url = `${UPSTREAM}/v1/${category}/sets/${group}${kind === 'opportunities' ? '' : '/research'}`;
-    return loadRemote(key, kind, url, body => (kind === 'opportunities' ? validateOpportunitiesShard : validateShard)(body, category, group), previous);
+    if (kind === 'opportunities') return loadRemote(key, kind, url, body => validateOpportunitiesShard(body, category, group), previous);
+    // An index-advertised change requires a body. A 304 for the old data cannot satisfy it.
+    function checkGeneration(body) {
+      if (dataHash && body.meta.etag !== dataHash) throw invalid();
+      // A manual check may have replaced the index while this shard was in flight.
+      const currentIndex = cache.get('index:research')?.body;
+      if (!currentIndex || currentIndex === index) return;
+      const currentSet = currentIndex.categories[category]?.sets[group];
+      if (!currentSet) throw new APIError(404, 'not_covered', 'Research is not available for this set.');
+      if (currentSet.etag && currentSet.etag !== body.meta.etag) throw invalid();
+    }
+    const body = await loadRemote(key, kind, url, raw => validateShard(raw, category, group), changed ? undefined : previous, checkGeneration);
+    // A coalesced caller must also validate the generation it requested.
+    checkGeneration(body);
+    return body;
   }
   return async function handle(request, { clientIP = 'unknown' } = {}) {
     try {
@@ -471,18 +527,11 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
       if (supplied.length > 512 || !timingSafeEqual(digest(supplied), expectedToken)) throw new APIError(401, 'unauthorized', 'The research server requires a valid device token.');
       if (url.pathname === '/api/v1/health') return health();
       const force = /(?:^|,)\s*no-cache\s*(?:,|$)/i.test(request.headers.get('Cache-Control') ?? '');
-      const route = /^\/api\/v1\/research\/([123])\/([1-9][0-9]{0,11})\/([1-9][0-9]{0,11})$/.exec(url.pathname);
-      if (route) {
-        const [, cat, group, product] = route;
-        const body = await loadSet(Number(cat), Number(group), 'research', force);
-        if (!Object.hasOwn(body.products, product)) throw new APIError(404, 'product_not_covered', 'Research is not available for this product in the selected set.');
-        return json(200, { meta: body.meta, product: body.products[product] });
-      }
-      const opportunityRoute = /^\/api\/v1\/opportunities\/([123])\/([1-9][0-9]{0,11})\/([1-9][0-9]{0,11})$/.exec(url.pathname);
-      if (opportunityRoute) {
-        const [, category, group, product] = opportunityRoute;
-        const body = await loadSet(Number(category), Number(group), 'opportunities', force);
-        if (!Object.hasOwn(body.products, product)) throw new APIError(404, 'product_not_covered', 'Market insights are not available for this product in the selected set.');
+      const route = /^\/api\/v1\/(research|opportunities)\/([1-9][0-9]{0,11})\/([1-9][0-9]{0,11})\/([1-9][0-9]{0,11})$/.exec(url.pathname);
+      if (route && supportsCategory(route[1], route[2])) {
+        const [, kind, category, group, product] = route;
+        const body = await loadSet(Number(category), Number(group), kind, force);
+        if (!Object.hasOwn(body.products, product)) throw new APIError(404, 'product_not_covered', kind === 'research' ? 'Research is not available for this product in the selected set.' : 'Market insights are not available for this product in the selected set.');
         return json(200, { meta: body.meta, product: body.products[product] });
       }
       const psa = /^\/api\/v1\/psa\/cert\/([0-9]{6,12})$/.exec(url.pathname);

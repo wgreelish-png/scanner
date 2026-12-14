@@ -39,6 +39,7 @@ import XCTest
         XCTAssertEqual(response.meta.status, "in_testing")
         XCTAssertEqual(response.meta.generatedAt, "2026-10-21T12:00:00Z")
         XCTAssertEqual(grade.guideValue, Decimal(string: "100.25")); XCTAssertEqual(grade.marketValue, 95)
+        XCTAssertEqual(grade.preferredValuation, .market(95))
         XCTAssertEqual(grade.population, 0); XCTAssertEqual(grade.sales, 12); XCTAssertEqual(grade.confidence, 4)
         XCTAssertEqual(grade.dailyHistory?.stats?.month?.sales, 3)
         XCTAssertEqual(grade.dailyHistory?.stats?.month?.average, Decimal(string: "80.5"))
@@ -51,13 +52,83 @@ import XCTest
         let rows: [[String: Any]] = [
             ["grader": "PSA", "grade": "10", "guide_value": 0, "market_value": NSNull(), "pop": NSNull(), "sales": 0],
             ["grader": "PSA", "grade": "9", "guide_value": -1, "market_value": true, "pop": -2, "sales": "12", "confidence": 6],
-            ["grader": "PSA", "grade": "8", "guide_value": "NaN", "market_value": "1,000", "pop": true]
+            ["grader": "PSA", "grade": "8", "guide_value": "NaN", "market_value": "1,000", "pop": true],
+            ["grader": "PSA", "grade": "7", "guide_value": 17, "market_value": 0],
+            ["grader": "PSA", "grade": "6", "guide_value": 16, "market_value": -1]
         ]
         let grades = try details(fixture(grades: rows)).product.variants["EN:Holofoil"]!.grades
         XCTAssertEqual(grades[0].guideValue, 0); XCTAssertNil(grades[0].marketValue); XCTAssertNil(grades[0].population)
         XCTAssertEqual(grades[0].sales, 0); XCTAssertNil(grades[1].guideValue); XCTAssertNil(grades[1].marketValue)
         XCTAssertNil(grades[1].population); XCTAssertEqual(grades[1].sales, 12); XCTAssertNil(grades[1].confidence)
         XCTAssertNil(grades[2].guideValue); XCTAssertNil(grades[2].marketValue); XCTAssertNil(grades[2].population)
+        XCTAssertEqual(grades[0].preferredValuation, .guide(0))
+        XCTAssertNil(grades[1].preferredValuation)
+        XCTAssertNil(grades[2].preferredValuation)
+        XCTAssertEqual(grades[3].preferredValuation, .market(0))
+        XCTAssertEqual(grades[4].preferredValuation, .guide(16))
+    }
+
+    func testDecemberBlastoisePSA8KeepsGuideRangePopulationAndSyncDate() throws {
+        // The supplied grade sample did not include the group ID. Use an
+        // isolated fixture ID here and resolve real groups from the catalog.
+        let data = Data(#"""
+        {
+          "meta": {"category_id": 3, "group_id": 999999, "set_name": "Base Set 2"},
+          "product": {"product_id": 42464, "name": "Blastoise", "ext_number": "002/130", "variants": {"EN:Holofoil": {
+            "language": "EN", "finish": "Holofoil", "grades": [
+              {"grader": "PSA", "grade": "8", "guide_value": "227.98", "market_value": null,
+               "val_low": "196.14", "val_high": 264.98, "pop": 2654, "sales": 0, "confidence": 4,
+               "last_sold_at": null, "last_sale_price": null, "synced_on": "2026-12-10", "daily_history": null}
+            ]
+          }}}
+        }
+        """#.utf8)
+        let response = try ResearchProductDetails.decode(data, expectedCategoryID: 3, expectedGroupID: 999999, expectedProductID: 42464)
+        let grade = try XCTUnwrap(response.product.variants["EN:Holofoil"]?.grades.first)
+        let guide = try XCTUnwrap(Decimal(string: "227.98"))
+        let low = try XCTUnwrap(Decimal(string: "196.14"))
+        let high = try XCTUnwrap(Decimal(string: "264.98"))
+        XCTAssertEqual(grade.id, "PSA|8")
+        XCTAssertEqual(grade.preferredValuation, .guide(guide))
+        XCTAssertEqual(grade.valuationRange, low...high)
+        XCTAssertEqual(grade.population, 2654)
+        XCTAssertEqual(grade.sales, 0)
+        XCTAssertEqual(grade.confidence, 4)
+        XCTAssertNil(grade.latestRecordedSale)
+        XCTAssertEqual(grade.syncedOn, "2026-12-10")
+        XCTAssertNil(grade.dailyHistory)
+    }
+
+    func testMalformedOptionalResearchEvidenceKeepsPriceAndValidDailyPoints() throws {
+        let data = Data(#"""
+        {
+          "meta": {"category_id": 3, "group_id": 1430, "generated_at": {"unexpected": true}},
+          "product": {"product_id": 42, "name": "Fixture", "variants": {"EN:Holofoil": {
+            "language": "EN", "finish": "Holofoil", "updated_at": "invalid", "grades": [
+              {"grader": "PSA", "grade": "9", "market_value": 15, "val_low": 20, "val_high": 10,
+               "last_sale_price": -1, "last_sold_at": "2026-02-30", "synced_on": [],
+               "daily_history": {"updated_at": 47, "stats": {"month": [], "last_sale": "invalid"},
+                                 "series": [["2026-10-20", 2, 14]]}},
+              {"grader": "PSA", "grade": "10", "guide_value": 25, "daily_history": []}
+            ]
+          }}}
+        }
+        """#.utf8)
+        let response = try details(data)
+        let variant = try XCTUnwrap(response.product.variants["EN:Holofoil"])
+        XCTAssertNil(response.meta.generatedAt)
+        XCTAssertNil(variant.updatedAt)
+        let grade = variant.grades[0]
+        XCTAssertEqual(grade.preferredValuation, .market(15))
+        XCTAssertNil(grade.valuationRange)
+        XCTAssertNil(grade.lastSalePrice)
+        XCTAssertNil(grade.latestRecordedSale)
+        XCTAssertNil(grade.syncedOn)
+        XCTAssertNil(grade.dailyHistory?.updatedAt)
+        XCTAssertNil(grade.dailyHistory?.stats?.month)
+        XCTAssertEqual(grade.dailyHistory?.series.map(\.day), ["2026-10-20"])
+        XCTAssertEqual(variant.grades[1].preferredValuation, .guide(25))
+        XCTAssertNil(variant.grades[1].dailyHistory)
     }
 
     func testDailySeriesRetainsMissingDatesAndUnknownCountsWithoutZeroFilling() async throws {
@@ -192,6 +263,8 @@ import XCTest
     func testClientKeepsAuthCoverageTransportAndMalformedResponseFailuresDistinct() async throws {
         let rows: [(ResearchLoader.Reply, ResearchFailure)] = [
             (.init(status: 401), .authorizationRequired), (.init(status: 403), .accessDenied),
+            (.init(status: 502, data: Data(#"{"error":{"code":"research_access_denied"}}"#.utf8)), .accessDenied),
+            (.init(status: 502, data: Data(#"{"error":{"code":"research_unavailable"}}"#.utf8)), .serviceUnavailable(502)),
             (.init(status: 404), .notCovered), (.init(status: 503), .serviceUnavailable(503)),
             (.init(data: Data("{}".utf8)), .invalidResponse),
             (.init(data: try fixture(), url: URL(string: "https://other.example.com/")), .invalidResponse),

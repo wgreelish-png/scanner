@@ -6,13 +6,13 @@ enum ResearchFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .notConfigured: return "Configure Research Connection in Settings to look up research."
-        case .directNotConfigured: return "Enter your TCGTracking Research shipper ID and API key in Research Connection."
-        case .unsupportedCard: return "Beta research supports Pokémon, Magic and Yu-Gi-Oh! catalog cards. Public card pricing remains separate."
-        case .catalogUnavailable: return "The saved catalog cannot locate this card’s set. Refresh the card database, then retry research."
-        case .authorizationRequired: return "The research server requires a valid device access token. Check Research Connection in Settings."
-        case .directAuthorizationRequired: return "TCGTracking rejected the Research credentials. Check your shipper ID and API key in Research Connection."
-        case .accessDenied: return "Research access was denied. Check Research API access, credentials and the provider’s IP allowlist. Direct access uses this phone’s public network IP; server access uses the server’s outbound IP."
+        case .notConfigured: return "Open TCGTracking API Connection in Settings to configure Graded Research."
+        case .directNotConfigured: return "Enter your TCGTracking shipper ID and API key in TCGTracking API Connection."
+        case .unsupportedCard: return "Graded Research requires a supported catalog identity. Try finding this card in the catalog."
+        case .catalogUnavailable: return "The catalog could not locate this card’s set. Refresh the card database or check the card in catalog search, then retry."
+        case .authorizationRequired: return "The research server requires a valid device access token. Check TCGTracking API Connection in Settings."
+        case .directAuthorizationRequired: return "TCGTracking rejected the Research credentials. Check your shipper ID and API key in TCGTracking API Connection."
+        case .accessDenied: return "Check your Graded Research subscription, API credentials and TCGTracking IP allowlist. Direct uses this phone’s public IP. My Server uses the server’s outbound IP."
         case .notCovered: return "Research is not available for this catalog card or set."
         case .invalidResponse: return "The research server returned an unsupported response. Your saved card and price are unchanged."
         case .responseTooLarge: return "This research response is too large to display."
@@ -58,6 +58,16 @@ struct ResearchMetadata: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version", status, categoryID = "category_id", groupID = "group_id"
         case generatedAt = "generated_at", setName = "set_name", gameName = "game_name"
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decodeIfPresent(String.self, forKey: .schemaVersion)
+        status = try values.decodeIfPresent(String.self, forKey: .status)
+        categoryID = try values.decode(Int.self, forKey: .categoryID)
+        groupID = try values.decode(Int.self, forKey: .groupID)
+        generatedAt = values.researchReportedDate(.generatedAt)
+        setName = try values.decodeIfPresent(String.self, forKey: .setName)
+        gameName = try values.decodeIfPresent(String.self, forKey: .gameName)
     }
 }
 
@@ -107,6 +117,14 @@ struct ResearchVariant: Decodable, Equatable, Sendable {
     var grades: [ResearchGrade]
     enum CodingKeys: String, CodingKey { case language, finish, updatedAt = "updated_at", summary, grades }
     var key: String { language + ":" + finish }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        language = try values.decode(String.self, forKey: .language)
+        finish = try values.decode(String.self, forKey: .finish)
+        updatedAt = values.researchReportedDate(.updatedAt)
+        summary = try? values.decodeIfPresent(ResearchVariantSummary.self, forKey: .summary)
+        grades = try values.decode([ResearchGrade].self, forKey: .grades)
+    }
 }
 
 struct ResearchVariantSummary: Decodable, Equatable, Sendable {
@@ -125,6 +143,24 @@ struct ResearchVariantSummary: Decodable, Equatable, Sendable {
     }
 }
 
+enum ResearchGradeValuation: Equatable, Sendable {
+    case market(Decimal)
+    case guide(Decimal)
+
+    var amount: Decimal {
+        switch self {
+        case let .market(value), let .guide(value): return value
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .market: return "Research market value"
+        case .guide: return "Guide estimate"
+        }
+    }
+}
+
 struct ResearchGrade: Decodable, Equatable, Sendable, Identifiable {
     var grader: String
     var grade: String
@@ -132,14 +168,41 @@ struct ResearchGrade: Decodable, Equatable, Sendable, Identifiable {
     var sales: Int?
     var guideValue: Decimal?
     var marketValue: Decimal?
+    var valuationLow: Decimal?
+    var valuationHigh: Decimal?
     var confidence: Int?
+    var lastSalePrice: Decimal?
     var lastSoldAt: String?
     var syncedOn: String?
     var dailyHistory: ResearchDailyHistory?
     var id: String { grader + "|" + grade }
+
+    var preferredValuation: ResearchGradeValuation? {
+        if let marketValue, !marketValue.isNaN, marketValue >= 0 { return .market(marketValue) }
+        if let guideValue, !guideValue.isNaN, guideValue >= 0 { return .guide(guideValue) }
+        return nil
+    }
+
+    var valuationRange: ClosedRange<Decimal>? {
+        guard let valuationLow, let valuationHigh, valuationLow <= valuationHigh else { return nil }
+        return valuationLow...valuationHigh
+    }
+
+    var latestRecordedSale: ResearchLastSale? {
+        let latest = ResearchLastSale(price: lastSalePrice, date: lastSoldAt)
+        let historical = dailyHistory?.stats?.lastSale
+        guard latest.hasEvidence else { return historical?.hasEvidence == true ? historical : nil }
+        // A dated history row can supply a missing price when the provider reports the same sale date.
+        if latest.price == nil, let date = latest.date, historical?.date == date {
+            return ResearchLastSale(price: historical?.price, date: date)
+        }
+        return latest
+    }
+
     enum CodingKeys: String, CodingKey {
         case grader, grade, population = "pop", sales, guideValue = "guide_value", marketValue = "market_value"
-        case confidence, lastSoldAt = "last_sold_at", syncedOn = "synced_on", dailyHistory = "daily_history"
+        case valuationLow = "val_low", valuationHigh = "val_high", confidence, lastSalePrice = "last_sale_price"
+        case lastSoldAt = "last_sold_at", syncedOn = "synced_on", dailyHistory = "daily_history"
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -149,10 +212,12 @@ struct ResearchGrade: Decodable, Equatable, Sendable, Identifiable {
         }
         population = values.researchCount(.population); sales = values.researchCount(.sales)
         guideValue = values.researchDecimal(.guideValue); marketValue = values.researchDecimal(.marketValue)
+        valuationLow = values.researchDecimal(.valuationLow); valuationHigh = values.researchDecimal(.valuationHigh)
         confidence = values.researchConfidence(.confidence)
-        lastSoldAt = try values.decodeIfPresent(String.self, forKey: .lastSoldAt)
-        syncedOn = try values.decodeIfPresent(String.self, forKey: .syncedOn)
-        dailyHistory = try values.decodeIfPresent(ResearchDailyHistory.self, forKey: .dailyHistory)
+        lastSalePrice = values.researchDecimal(.lastSalePrice)
+        lastSoldAt = values.researchReportedDate(.lastSoldAt)
+        syncedOn = values.researchReportedDate(.syncedOn)
+        dailyHistory = try? values.decodeIfPresent(ResearchDailyHistory.self, forKey: .dailyHistory)
     }
 }
 
@@ -163,9 +228,9 @@ struct ResearchDailyHistory: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey { case updatedAt = "updated_at", stats, series }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt)
-        stats = try values.decodeIfPresent(ResearchHistoryStats.self, forKey: .stats)
-        let decoded = try values.decodeIfPresent([OptionalResearchPoint].self, forKey: .series) ?? []
+        updatedAt = values.researchReportedDate(.updatedAt)
+        stats = try? values.decodeIfPresent(ResearchHistoryStats.self, forKey: .stats)
+        let decoded = (try? values.decode([OptionalResearchPoint].self, forKey: .series)) ?? []
         series = decoded.compactMap(\.value).sorted { $0.day < $1.day }
     }
 }
@@ -186,20 +251,25 @@ struct ResearchHistoryStats: Decodable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         value = values.researchDecimal(.value); market = values.researchDecimal(.market); highAll = values.researchDecimal(.highAll)
         confidence = values.researchConfidence(.confidence)
-        lastSale = try values.decodeIfPresent(ResearchLastSale.self, forKey: .lastSale)
-        changes = try values.decodeIfPresent(ResearchValueChanges.self, forKey: .changes)
-        month = try values.decodeIfPresent(ResearchSalesPeriod.self, forKey: .month)
-        year = try values.decodeIfPresent(ResearchSalesPeriod.self, forKey: .year)
+        lastSale = try? values.decodeIfPresent(ResearchLastSale.self, forKey: .lastSale)
+        changes = try? values.decodeIfPresent(ResearchValueChanges.self, forKey: .changes)
+        month = try? values.decodeIfPresent(ResearchSalesPeriod.self, forKey: .month)
+        year = try? values.decodeIfPresent(ResearchSalesPeriod.self, forKey: .year)
     }
 }
 
 struct ResearchLastSale: Decodable, Equatable, Sendable {
     var price: Decimal?
     var date: String?
+    var hasEvidence: Bool { price != nil || date != nil }
     enum CodingKeys: String, CodingKey { case price, date }
+    init(price: Decimal?, date: String?) {
+        self.price = price
+        self.date = date
+    }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        price = values.researchDecimal(.price); date = try values.decodeIfPresent(String.self, forKey: .date)
+        price = values.researchDecimal(.price); date = values.researchReportedDate(.date)
     }
 }
 
@@ -243,7 +313,7 @@ struct ResearchDailyPoint: Decodable, Equatable, Sendable {
         sales = try values.decode(ResearchCount.self).value
         average = try values.decode(ResearchDecimal.self).value.flatMap { $0 >= 0 ? $0 : nil }
     }
-    private static func parseDay(_ day: String) -> Date? {
+    fileprivate static func parseDay(_ day: String) -> Date? {
         guard day.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil else { return nil }
         let fields = day.split(separator: "-").compactMap { Int($0) }
         guard fields.count == 3 else { return nil }
@@ -292,6 +362,15 @@ private extension KeyedDecodingContainer {
     func researchCount(_ key: Key) -> Int? { (try? decodeIfPresent(ResearchCount.self, forKey: key))?.value }
     func researchConfidence(_ key: Key) -> Int? {
         guard let value = researchCount(key), (1...5).contains(value) else { return nil }
+        return value
+    }
+    func researchReportedDate(_ key: Key) -> String? {
+        guard let raw = try? decode(String.self, forKey: key), raw.count <= 128 else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ResearchDailyPoint.parseDay(String(value.prefix(10))) != nil else { return nil }
+        let time = value.dropFirst(10)
+        let timestamp = #"^[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?$"#
+        guard time.isEmpty || time.range(of: timestamp, options: .regularExpression) != nil else { return nil }
         return value
     }
 }

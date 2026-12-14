@@ -31,7 +31,7 @@ function shard(group = 42, category = 3) {
             grades: [
               {
                 grader: 'PSA', grade: '10', grade_sort: 10, pop: null, sales: 0,
-                guide_value: 120, market_value: 110, confidence: 2,
+                guide_value: 120, market_value: 110, confidence: 2, val_low: 0, val_high: '135.50', last_sale_price: null,
                 last_sold_at: null, synced_on: '2026-10-27',
                 daily_history: {
                   updated_at: '2026-10-27T23:00:00Z',
@@ -48,7 +48,7 @@ function shard(group = 42, category = 3) {
           },
           'EN:Holofoil': {
             language: 'EN', finish: 'Holofoil',
-            grades: [{ grader: 'PSA', grade: '9', grade_sort: 9, pop: 0, sales: 2, guide_value: 9, market_value: null }],
+            grades: [{ grader: 'PSA', grade: '9', grade_sort: 9, pop: 0, sales: 2, guide_value: 9, market_value: null, last_sale_price: '8.25' }],
           },
         },
       },
@@ -171,9 +171,10 @@ test('rejects methods that could mutate data', async () => {
 
 test('validates category/set/product identity and JSON structure before caching', async () => {
   const wrongProduct = shard(); wrongProduct.products[101].product_id = 202;
+  const invalidRange = shard(); invalidRange.products[101].variants['EN:Normal'].grades[0].val_low = {};
   const wrongCategory = shard(42, 2);
   const wrongSet = shard(43);
-  for (const body of ['not JSON', {}, wrongCategory, wrongSet, wrongProduct]) {
+  for (const body of ['not JSON', {}, wrongCategory, wrongSet, wrongProduct, invalidRange]) {
     const upstream = loader([upstreamReply(body)]);
     const handle = createResearchHandler({ ...options, fetchImpl: upstream.fetchImpl });
     const response = await handle(request());

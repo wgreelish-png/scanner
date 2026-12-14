@@ -43,44 +43,77 @@ struct GradedResearchContent: View {
             }
         }
         if let grade = model.selectedGrade {
-            Section("Valuation") {
-                LabeledContent("Guide estimate", value: money(grade.guideValue)).accessibilityIdentifier("research.guideEstimate")
-                LabeledContent("Research market value", value: money(grade.marketValue)).accessibilityIdentifier("research.marketValue")
-                if grade.grader != "RAW" {
-                    LabeledContent("Population at this grade", value: count(grade.population)).accessibilityIdentifier("research.population")
-                }
-            }
-            Section("Past 30 days") {
-                LabeledContent("Recorded sales", value: count(grade.dailyHistory?.stats?.month?.sales)).accessibilityIdentifier("research.sales30d")
-                LabeledContent("Sold average", value: money(grade.dailyHistory?.stats?.month?.average)).accessibilityIdentifier("research.average30d")
-                DisclosureGroup("More research") {
-                    LabeledContent("Recorded low", value: money(grade.dailyHistory?.stats?.month?.low))
-                    LabeledContent("Recorded high", value: money(grade.dailyHistory?.stats?.month?.high))
-                    LabeledContent("Total historical sales", value: count(grade.sales))
-                    LabeledContent("Provider rating", value: grade.confidence.map { "\($0) of 5" } ?? "Unavailable")
-                    LabeledContent("Latest sale price", value: money(grade.dailyHistory?.stats?.lastSale?.price))
-                    if let date = grade.dailyHistory?.stats?.lastSale?.date ?? grade.lastSoldAt {
-                        LabeledContent("Latest recorded sale", value: date)
-                    }
-                }
-            }
+            valuationDetails(grade)
+            salesDetails(grade)
             if grade.dailyHistory?.series.isEmpty == false {
                 ResearchEvidenceView(grade: grade)
             } else {
                 Section("Daily history") {
-                    Text("No daily history was returned for this grade. Valuations, population and reported totals remain available above.")
+                    Text("No daily history was returned for this grade.")
                         .font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("research.noDailyHistory")
                 }
             }
         }
     }
+
+    private func valuationDetails(_ grade: ResearchGrade) -> some View {
+        Section("Valuation details") {
+            if case .market(_)? = grade.preferredValuation, let guideValue = grade.guideValue {
+                LabeledContent("Guide estimate", value: guideValue.money).accessibilityIdentifier("research.guideEstimate")
+            }
+            if let range = grade.valuationRange {
+                LabeledContent("Valuation range", value: range.lowerBound.money + "–" + range.upperBound.money)
+                    .accessibilityIdentifier("research.valuationRange")
+            }
+            if grade.grader != "RAW" {
+                LabeledContent("Population at this grade", value: count(grade.population)).accessibilityIdentifier("research.population")
+            }
+            LabeledContent("Provider confidence", value: grade.confidence.map { "\($0) of 5" } ?? "Unavailable")
+                .accessibilityIdentifier("research.confidence")
+            if let syncedOn = grade.syncedOn {
+                LabeledContent("Grade synced", value: syncedOn).accessibilityIdentifier("research.syncedOn")
+            }
+        }
+    }
+
+    @ViewBuilder private func salesDetails(_ grade: ResearchGrade) -> some View {
+        let latest = grade.latestRecordedSale
+        Section("Sales") {
+            if let price = latest?.price {
+                LabeledContent("Latest sale price", value: price.money).accessibilityIdentifier("research.latestSalePrice")
+            }
+            if let date = latest?.date {
+                LabeledContent("Latest recorded sale", value: date).accessibilityIdentifier("research.lastSoldAt")
+            }
+            LabeledContent("Reported grade sales", value: count(grade.sales)).accessibilityIdentifier("research.gradeSales")
+            if grade.sales == 0, latest != nil {
+                Text("The provider lists a latest sale alongside a grade sales count of zero.")
+                    .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("research.salesCountNote")
+            }
+        }
+
+        let recent = grade.dailyHistory?.stats?.month
+        Section("Past 30 days") {
+            LabeledContent("Recorded sales", value: count(recent?.sales)).accessibilityIdentifier("research.sales30d")
+            if let average = recent?.average {
+                LabeledContent("Sold average", value: average.money).accessibilityIdentifier("research.average30d")
+            }
+            if recent?.low != nil || recent?.high != nil {
+                DisclosureGroup("Sales price details") {
+                    if let low = recent?.low { LabeledContent("Recorded low", value: low.money) }
+                    if let high = recent?.high { LabeledContent("Recorded high", value: high.money) }
+                }
+            }
+        }
+    }
+
     private var selectedGrade: ResearchGradeChoice { .init(grader: model.selectedGrader, grade: model.selectedGradeLabel) }
     private var choices: [ResearchGradeChoice] {
         Array(Set(model.availableGrades.map { ResearchGradeChoice(grader: $0.grader, grade: $0.grade) })).sorted {
             $0.grader == $1.grader ? $0.grade.localizedStandardCompare($1.grade) == .orderedAscending : $0.grader < $1.grader
         }
     }
-    private func money(_ value: Decimal?) -> String { value?.money ?? "Unavailable" }
     private func count(_ value: Int?) -> String { value.map { $0.formatted() } ?? "Unavailable" }
 }
 

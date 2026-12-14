@@ -467,7 +467,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                          ["-only-testing:" + target for target in targets])
 
     def test_pick_lists_runs_the_website_client_pick_list_store_and_ui_suites(self):
-        self.assert_focused_inventory_targets("pick_lists", {
+        self.assert_focused_targets("pick_lists", {
             "native": ["CardShowScannerTests/CardShowInventoryClientTests", "CardShowScannerTests/ShowPickListTests",
                        "CardShowScannerTests/ShowPickListStoreTests", "CardShowScannerTests/ShowPickListTransferCSVTests"],
             "ui": ["CardShowScannerUITests/ShowPickListUITests"],
@@ -476,7 +476,7 @@ class UIRunnerFlowTests(unittest.TestCase):
     def test_inventory_browse_runs_only_page_grouping_source_and_selection_cases(self):
         ledger = "CardShowScannerTests/ShowInventoryReconciliationTests/"
         page = "CardShowScannerUITests/ShowTransactionsUITests/"
-        self.assert_focused_inventory_targets("inventory_browse", {
+        self.assert_focused_targets("inventory_browse", {
             "native": ["CardShowScannerTests/ShowInventorySortTests",
                        ledger + "testCombinedAvailableInventoryProjectsEachVisibleLotOnceAndMatchesScopedCostAndSourceTotals",
                        ledger + "testCombinedAvailableInventoryFollowsWebsiteAdoptionAndInvalidatesAfterClearAndSale"],
@@ -486,18 +486,28 @@ class UIRunnerFlowTests(unittest.TestCase):
                    page + "testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate"],
         })
 
-    def assert_focused_inventory_targets(self, scope_name, expected):
+    def test_graded_research_runs_native_and_research_ui_suites(self):
+        self.assert_focused_targets("graded_research", {
+            "native": ["CardShowScannerTests/" + suite for suite in (
+                "DirectResearchTests", "ResearchTests", "BetaAPICadenceTests", "CardResearchModelTests",
+                "ResearchConnectionTests", "ResearchEvidenceTests", "OpenAPISetResolverTests", "OpenAPIProductLookupTests")],
+            "research_ui": ["CardShowScannerUITests/ResearchUITests"],
+        })
+
+    def assert_focused_targets(self, scope_name, expected):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ios.yml").read_text()
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         self.assertIn(f"          - {scope_name}\n", workflow.split("      test_scope:\n", 1)[1])
-        branch = f'elif [ "$SCANNER_TEST_SCOPE" = {scope_name} ]; then'
         for name, targets in expected.items():
             with self.subTest(job=name):
-                scope = jobs[name].split(branch, 1)[1].split("elif [", 1)[0]
+                match = re.search(rf'(?:if|elif) \[ "\$SCANNER_TEST_SCOPE" = {scope_name} \]; then\n'
+                                  r'(.*?)(?=\n          (?:elif|else|fi)\b)', jobs[name], re.DOTALL)
+                self.assertIsNotNone(match)
+                scope = match.group(1)
                 self.assertEqual(re.findall(r"CardShowScanner(?:UI)?Tests/[\w/]+", scope), targets)
                 result, commands, _ = self.run_flow(target=targets[0], additional_targets=targets[1:])
                 self.assertEqual(result.returncode, 0, result.stderr)
-                action = "test-without-building" if name == "ui" else "test"
+                action = "test" if name == "native" else "test-without-building"
                 args = next(row["args"] for row in commands if row["tool"] == "xcodebuild" and row["args"][0] == action)
                 self.assertEqual([arg for arg in args if arg.startswith("-only-testing:")],
                                  ["-only-testing:" + target for target in targets])

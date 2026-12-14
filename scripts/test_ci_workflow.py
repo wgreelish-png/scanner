@@ -65,6 +65,14 @@ class CIWorkflowTests(unittest.TestCase):
                 self.assertIsNotNone(scope)
                 self.assertEqual(expression(scope.group(1), values), "text_assist")
 
+    def test_graded_research_dispatches_native_and_research_ui_independently(self):
+        for job in ("native", "research_ui"):
+            with self.subTest(job=job):
+                self.assertEqual(selected_jobs(job=job, test="graded_research"), {"tooling", job})
+                scope = re.search(r"(?m)^          SCANNER_TEST_SCOPE: \$\{\{ (.+) \}\}$", JOBS[job])
+                self.assertIsNotNone(scope)
+                self.assertEqual(expression(scope.group(1), context(job=job, test="graded_research")), "graded_research")
+
     def test_market_activity_forces_focused_native_and_chart_ui_only(self):
         self.assertIn("          - market_activity\n", WORKFLOW.split("      test_scope:\n", 1)[0])
         self.assertIn("CardShowScannerTests/CardImageQualityTests", JOBS["native"])

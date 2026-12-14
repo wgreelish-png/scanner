@@ -84,6 +84,13 @@ struct CardResearchView: View {
                                 model.selectLanguage($0)
                             })
                     }
+                    if model.section == .graded, !model.otherGradedChoices.isEmpty {
+                        Menu("Other priced grades") {
+                            ForEach(model.otherGradedChoices) { choice in
+                                Button(choice.label) { model.selectGradedChoice(choice) }
+                            }
+                        }.accessibilityIdentifier("cardResearch.otherGrades")
+                    }
                     if model.section == .market {
                         CardConditionPicker(selection: Binding(get: { model.card.identity.condition }, set: {
                             DiagnosticLog.shared.activity(.action, screen: .cardResearch, action: .changeCondition)
@@ -224,22 +231,24 @@ struct CardResearchView: View {
         if model.section == .market {
             MarketPriceSummary(model: model.market)
         } else {
-            let value = model.graded.selectedGrade?.guideValue ?? model.graded.selectedGrade?.marketValue
+            let valuation = model.graded.selectedGrade?.preferredValuation
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.graded.selectedGrade?.guideValue == nil && value != nil ? "Research market value" : "Guide estimate")
+                Text(valuation?.title ?? "Graded valuation")
                     .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("research.gradePriceSource")
                 if model.graded.loading { ProgressView("Checking price…") }
                 else {
-                    Text(value?.money ?? "Price unavailable")
-                        .font(value == nil ? .headline : .largeTitle.bold())
+                    Text(valuation?.amount.money ?? "Price unavailable")
+                        .font(valuation == nil ? .headline : .largeTitle.bold())
                         .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("research.gradePrice")
                 }
                 Text("USD per card · Experimental").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     private var compactStatus: String? {
-        if let date = model.graded.details?.meta.generatedAt { return "Experimental · Updated " + ResearchDateLabel.compact(date) }
+        if let date = model.graded.details?.meta.generatedAt { return "Experimental · Generated " + ResearchDateLabel.compact(date) }
         return "Graded Research · Experimental"
     }
 }
@@ -320,7 +329,7 @@ private struct CardResearchInfoSheet: View {
                 } else {
                     Section("Graded Research") {
                         Text("Research remains experimental. Estimates, sales and population apply only to the exact returned printing, language, grader and grade. A guide estimate is separate from a recorded sale.")
-                        Text("RAW research does not distinguish card condition. A provider rating is not a measured probability or an authenticity check.")
+                        Text("The provider reports Raw grades across conditions. Confidence is a provider rating on a scale of 1 to 5.")
                         if let date = model.graded.details?.meta.generatedAt { LabeledContent("Data generated", value: ResearchDateLabel.full(date)) }
                         if let date = model.graded.selectedVariant?.updatedAt { LabeledContent("Variant updated", value: ResearchDateLabel.full(date)) }
                         if let date = model.graded.selectedGrade?.syncedOn { LabeledContent("Grade synced", value: date) }

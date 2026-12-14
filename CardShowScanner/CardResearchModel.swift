@@ -23,10 +23,11 @@ enum CardResearchSection: String, CaseIterable, Identifiable {
          grader: String = "PSA", grade: String = "",
          publicPricing: any MarketPricing = StandardMarketPricing(),
          opportunities: any OpportunitiesProviding = ConfiguredOpportunitiesProvider(),
-         research: any ResearchProviding = ConfiguredResearchProvider()) {
+         research: any ResearchProviding = ConfiguredResearchProvider(),
+         now: @escaping () -> Date = Date.init) {
         self.card = card; section = initialSection
         market = MarketInsightsModel(card: card, publicPricing: publicPricing, opportunities: opportunities)
-        graded = ResearchModel(card: card, provider: research, grader: grader, grade: grade)
+        graded = ResearchModel(card: card, provider: research, grader: grader, grade: grade, now: now)
     }
 
     var printings: [String] {
@@ -37,25 +38,54 @@ enum CardResearchSection: String, CaseIterable, Identifiable {
         if section == .market {
             return market.publicDetails?.availableLanguages(for: card.identity.language) ?? []
         }
+        return pricedGradesByLanguage.compactMap { language, grades in
+            grades.contains {
+                $0.grader == graded.selectedGrader &&
+                (graded.selectedGradeLabel.isEmpty || $0.grade == graded.selectedGradeLabel)
+            } ? language : nil
+        }.sorted()
+    }
+
+    private var pricedGradesByLanguage: [String: [ResearchGrade]] {
         let variants = graded.variantKeys.compactMap { graded.details?.product.variants[$0] }
             .filter {
                 Self.normalized($0.finish) == Self.normalized(card.identity.printing) &&
                 $0.language.count == 2 && $0.language == $0.language.uppercased()
             }
-        let byLanguage = Dictionary(grouping: variants) { MarketDetails.languageName($0.language) ?? "" }
-        return byLanguage.compactMap { language, variants -> String? in
-            guard !language.isEmpty, variants.count == 1, let variant = variants.first else { return nil }
-            let grades = variant.grades.filter {
-                $0.grader == graded.selectedGrader &&
-                (graded.selectedGradeLabel.isEmpty || $0.grade == graded.selectedGradeLabel)
+        let groups = Dictionary(grouping: variants) { MarketDetails.languageName($0.language) ?? "" }
+        return groups.filter { !$0.key.isEmpty && $0.value.count == 1 }.mapValues { variants in
+            Dictionary(grouping: variants[0].grades, by: \.id).values.compactMap { matches in
+                guard matches.count == 1, let grade = matches.first, grade.preferredValuation != nil else { return nil }
+                return grade
             }
-            let byGrade = Dictionary(grouping: grades, by: \.id)
-            return byGrade.values.contains { matches in
-                matches.count == 1 && matches.contains {
-                    MarketDetails.hasPrice($0.guideValue) || MarketDetails.hasPrice($0.marketValue)
-                }
-            } ? language : nil
-        }.sorted()
+        }
+    }
+
+    struct GradedChoice: Identifiable, Hashable {
+        let language: String
+        let grader: String
+        let grade: String
+        var id: Self { self }
+        var label: String { "\(language) · \(grader) \(grade)" }
+    }
+
+    /// Escape the grade/language dependency when the selected grade has no
+    /// priced result in another language. The user chooses both fields together.
+    var otherGradedChoices: [GradedChoice] {
+        guard section == .graded, card.requiresPrintingSelection != true else { return [] }
+        let visibleLanguages = Set(languages)
+        let current = MarketDetails.languageName(card.identity.language)
+        var choices = [GradedChoice]()
+        for (language, grades) in pricedGradesByLanguage where language != current && !visibleLanguages.contains(language) {
+            choices += grades.map { GradedChoice(language: language, grader: $0.grader, grade: $0.grade) }
+        }
+        return choices.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+    }
+
+    func selectGradedChoice(_ choice: GradedChoice) {
+        guard otherGradedChoices.contains(choice) else { return }
+        graded.selectGrade(grader: choice.grader, grade: choice.grade)
+        selectLanguage(choice.language)
     }
 
     func start() {
@@ -79,11 +109,19 @@ enum CardResearchSection: String, CaseIterable, Identifiable {
     func selectPrinting(_ printing: String) {
         guard printings.contains(printing), printing != card.identity.printing || card.requiresPrintingSelection == true else { return }
         var draft = card; draft.printings = printings; draft.identity.printing = printing
-        draft.requiresPrintingSelection = false; changeCard(draft)
+        draft.requiresPrintingSelection = false; changeVariant(draft)
     }
     func selectLanguage(_ language: String) {
         guard languages.contains(language), language != card.identity.language else { return }
-        var draft = card; draft.identity.language = language; changeCard(draft)
+        var draft = card; draft.identity.language = language; changeVariant(draft)
+    }
+    private func changeVariant(_ card: CardCandidate) {
+        var draft = card
+        draft.identity.skuID = nil; draft.marketPrice = nil; draft.marketPriceMetadata = nil
+        guard section == .graded, graded.useLoadedProduct(for: draft) else { changeCard(draft); return }
+        self.card = draft
+        market.changeCard(draft, refresh: false)
+        marketAttempted = false
     }
     func changeCard(_ card: CardCandidate) {
         var draft = card
@@ -113,7 +151,7 @@ enum CardResearchSection: String, CaseIterable, Identifiable {
             guard !marketAttempted else { return }
             marketAttempted = true; market.refresh(forceRefresh: false)
         case .graded:
-            guard !gradedAttempted else { return }
+            guard !gradedAttempted else { graded.resume(); return }
             gradedAttempted = true; graded.refresh(forceRefresh: false)
         }
     }

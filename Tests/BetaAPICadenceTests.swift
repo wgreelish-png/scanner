@@ -27,6 +27,93 @@ import XCTest
         BetaAPICadence(now: { clock.now() }, wait: { seconds in try Task.checkCancellation(); clock.waitAndAdvance(seconds) })
     }
 
+    func testDecemberResearchCategoriesUseOnlyTheirExactGradedRoutes() async throws {
+        let categories = [1, 2, 3, 27, 66, 68, 71, 80, 85, 89]
+        var rows: [String: Any] = ["extra index data": NSNull(), "068": [:], "1000000000000": []]
+        for category in categories {
+            let set: [String: Any] = ["category_id": category, "group_id": 12345, "etag": "graded-\(category)"]
+            rows[String(category)] = ["category_id": category, "sets": ["12345": set, "extra": NSNull()] as [String: Any]] as [String: Any]
+        }
+        let index = try JSONSerialization.data(withJSONObject: ["categories": rows])
+        XCTAssertNoThrow(try BetaAPICadence.validateIndex(index, family: .research))
+        XCTAssertThrowsError(try BetaAPICadence.validateIndex(index, family: .opportunities))
+        let cadence = coordinator(BetaCadenceClock()), loader = BetaCadenceLoader([.init(data: index)])
+        for category in categories {
+            XCTAssertTrue(BetaAPIGameSupport.supportsResearch(category))
+            let info = try await cadence.setInfo(family: .research, category: category, group: 12345, credentials: credentials, loader: loader)
+            XCTAssertEqual(info.dataETag, "graded-\(category)")
+            _ = try await cadence.send(request("/v1/\(category)/sets/12345/research"), credentials: credentials, loader: loader)
+        }
+        XCTAssertFalse(BetaAPIGameSupport.supportsResearch(62))
+        for path in ["/v1/62/sets/12345/research", "/v1/68/sets/12345", "/v1/068/sets/12345/research",
+                     "/v1/68/sets/012345/research", "/v1/68/sets/12345/research/", "/v1/68/sets/%31/research",
+                     "/v1/68/sets/12345%2Fresearch", "/v1/68/sets/1000000000000/research"] {
+            do { _ = try await cadence.send(request(path), credentials: credentials, loader: loader); XCTFail(path) }
+            catch { XCTAssertEqual(error as? BetaAPICadenceFailure, .invalidRequest, path) }
+        }
+        let sent = await loader.requests
+        XCTAssertEqual(sent.map { $0.url?.path }, ["/v1/research/meta"] + categories.map { "/v1/\($0)/sets/12345/research" })
+    }
+
+    func testResearchIndexRejectsConflictingDeclaredIDsAndCannotPromoteAnAlias() async throws {
+        for body in [#"{"categories":{}}"#, #"{"categories":{"62":{"sets":{}}}}"#] {
+            XCTAssertThrowsError(try BetaAPICadence.validateIndex(Data(body.utf8), family: .research))
+        }
+        XCTAssertNoThrow(try BetaAPICadence.validateIndex(Data(#"{"categories":{"68":{"sets":{}}}}"#.utf8), family: .research))
+        let invalid = [#"{"category_id":3,"sets":{"12":{}}}"#,
+                       #"{"sets":{"12":{"category_id":3}}}"#,
+                       #"{"sets":{"12":{"group_id":13}}}"#,
+                       #"{"sets":{"12":{"group_id":"12"}}}"#,
+                       #"{"sets":{"1":{"group_id":true}}}"#,
+                       #"{"sets":{"012":{}}}"#]
+        for row in invalid {
+            let data = Data(("{\"categories\":{\"68\":" + row + "}}").utf8)
+            XCTAssertThrowsError(try BetaAPICadence.validateIndex(data, family: .research))
+        }
+        let mixed = Data(#"{"categories":{"068":{"sets":{"12":{}}},"3":{"sets":{"12":{}}}}}"#.utf8)
+        let cadence = coordinator(BetaCadenceClock()), loader = BetaCadenceLoader([.init(data: mixed)])
+        do {
+            _ = try await cadence.setInfo(family: .research, category: 68, group: 12, credentials: credentials, loader: loader)
+            XCTFail("Neither the noncanonical alias nor the other category's set can supply coverage")
+        } catch { XCTAssertEqual(error as? BetaAPICadenceFailure, .httpStatus(404)) }
+    }
+
+    func testResearchIndexChecksAtFifteenMinutesAndForgetsA404AcrossRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = BetaCadenceClock(), disk = BetaAPIDiskCache(directory: directory)
+        let cadence = BetaAPICadence(now: { clock.now() }, disk: disk)
+        let body = try index("set-data-tag", category: "68")
+        let loader = BetaCadenceLoader([.init(data: body, headers: ["ETag": "W/\"index-http-tag\""]),
+                                        .init(status: 304, headers: ["ETag": "\"index-http-tag\""]), .init(status: 404)])
+        let initial = try await cadence.setInfo(family: .research, category: 68, group: 1430, credentials: credentials, loader: loader)
+        clock.set(initial.checkedAt.addingTimeInterval(899))
+        let stillFresh = try await cadence.setInfo(family: .research, category: 68, group: 1430, credentials: credentials, loader: loader)
+        XCTAssertEqual(initial, stillFresh)
+        clock.set(initial.checkedAt.addingTimeInterval(900))
+        let checked = try await cadence.setInfo(family: .research, category: 68, group: 1430, credentials: credentials, loader: loader)
+        XCTAssertEqual(checked.dataETag, "set-data-tag")
+        XCTAssertEqual(checked.checkedAt, clock.now())
+        do {
+            _ = try await cadence.setInfo(family: .research, category: 68, group: 1430, forceRefresh: true, credentials: credentials, loader: loader)
+            XCTFail("A metadata 404 must retire the prior validated index")
+        } catch { XCTAssertEqual(error as? BetaAPICadenceFailure, .httpStatus(404)) }
+        let requests = await loader.requests
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "If-None-Match") }, [nil, "W/\"index-http-tag\"", "\"index-http-tag\""])
+        let key = BetaAPICadence.account(for: credentials) + ":research"
+        let removed = await disk.entry(for: key, kind: .index)
+        XCTAssertNil(removed)
+        let reopened = BetaAPICadence(now: { clock.now() }, disk: BetaAPIDiskCache(directory: directory))
+        let retried = BetaCadenceLoader([.init(status: 304)])
+        do {
+            _ = try await reopened.setInfo(family: .research, category: 68, group: 1430, credentials: credentials, loader: retried)
+            XCTFail("An unsolicited 304 cannot restore a deleted index")
+        } catch { XCTAssertEqual(error as? BetaAPICadenceFailure, .invalidResponse) }
+        let retry = await retried.requests
+        XCTAssertEqual(retry.count, 1)
+        XCTAssertNil(retry.first?.value(forHTTPHeaderField: "If-None-Match"))
+    }
+
     func testAccountNamespaceSeparatesCredentialsWithoutContainingThem() {
         let first = BetaAPICadence.account(for: credentials)
         XCTAssertEqual(first, BetaAPICadence.account(for: credentials))
@@ -34,6 +121,62 @@ import XCTest
         XCTAssertNotEqual(first, BetaAPICadence.account(for: .init(shipperID: "different-shipper", apiKey: credentials.apiKey)))
         XCTAssertEqual(first.count, 64)
         XCTAssertFalse(first.contains(credentials.apiKey)); XCTAssertFalse(first.contains(credentials.shipperID))
+    }
+
+    func testResearchGETRetriesTransportAndServerFailuresWithBackoffAndHTTPValidators() async throws {
+        let clock = BetaCadenceClock()
+        let cadence = BetaAPICadence(now: { clock.now() }, wait: { clock.waitAndAdvance($0) }, retryJitter: { 0.125 })
+        let loader = BetaCadenceLoader([.init(transportError: .timedOut),
+                                        .init(status: 502, headers: ["X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "3"]),
+                                        .init(status: 503, headers: ["Retry-After": "6"]), .init(status: 500), .init(status: 304)])
+        var selected = request("/v1/68/sets/42/research")
+        selected.setValue("\"shard-http\"", forHTTPHeaderField: "If-None-Match")
+        let result = try await cadence.send(selected, credentials: credentials, loader: loader)
+        XCTAssertEqual(result.1.statusCode, 304)
+        // After the second request the shared rate window outlasts its own backoff by 0.875 seconds.
+        XCTAssertEqual(clock.waits, [1.125, 2.125, 0.875, 6, 8.125])
+        let attempts = await loader.requests
+        XCTAssertEqual(attempts.count, 5)
+        XCTAssertTrue(attempts.allSatisfy { $0.url == selected.url && $0.value(forHTTPHeaderField: "If-None-Match") == "\"shard-http\"" })
+    }
+
+    func testResearchRetriesStopAtFiveAndLeaveAuthenticationRateLimitsAndOtherFamiliesAlone() async throws {
+        let clock = BetaCadenceClock()
+        let cadence = BetaAPICadence(now: { clock.now() }, wait: { clock.waitAndAdvance($0) }, retryJitter: { 0 })
+        let outages = BetaCadenceLoader(Array(repeating: .init(status: 502), count: 5))
+        let failed = try await cadence.send(request("/v1/research/meta"), credentials: credentials, loader: outages)
+        XCTAssertEqual(failed.1.statusCode, 502)
+        XCTAssertEqual(clock.waits, [1, 2, 4, 8])
+        let replies = await outages.requests
+        XCTAssertEqual(replies.count, 5)
+        for (path, method, status) in [("/v1/meta", "GET", 502), ("/v1/research/meta", "HEAD", 503),
+                                        ("/v1/research/meta", "GET", 401), ("/v1/research/meta", "GET", 403),
+                                        ("/v1/research/meta", "GET", 404), ("/v1/research/meta", "GET", 429)] {
+            let loader = BetaCadenceLoader([.init(status: status)])
+            let result = try await cadence.send(request(path, method: method), credentials: credentials, loader: loader)
+            XCTAssertEqual(result.1.statusCode, status)
+            let sent = await loader.requests
+            XCTAssertEqual(sent.count, 1)
+        }
+        XCTAssertEqual(clock.waits, [1, 2, 4, 8])
+    }
+
+    func testCancellingResearchDuringBackoffNeverStartsAnotherRequest() async throws {
+        let cadence = BetaAPICadence(wait: { _ in throw CancellationError() })
+        let loader = BetaCadenceLoader([.init(status: 500), .init()])
+        do {
+            _ = try await cadence.send(request("/v1/research/meta"), credentials: credentials, loader: loader)
+            XCTFail("Cancellation must stop Research retries")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        let sent = await loader.requests
+        XCTAssertEqual(sent.count, 1)
+        let cancelled = BetaCadenceLoader([.init(transportError: .cancelled)])
+        do {
+            _ = try await cadence.send(request("/v1/research/meta"), credentials: credentials, loader: cancelled)
+            XCTFail("The loader's cancellation must remain cancellation")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        let cancelledRequests = await cancelled.requests
+        XCTAssertEqual(cancelledRequests.count, 1)
     }
 
     func testShared120RequestBudgetCountsMetadataHeadAnd304AtTheExactBoundary() async throws {
@@ -651,7 +794,7 @@ private final class BetaCadenceClock: @unchecked Sendable {
 }
 
 private actor BetaCadenceLoader: ResearchHTTPDataLoading {
-    struct Reply: Sendable { var status = 200; var data = Data(); var headers: [String: String] = [:]; var url: URL? }
+    struct Reply: Sendable { var status = 200; var data = Data(); var headers: [String: String] = [:]; var url: URL?; var transportError: URLError.Code? }
     private var replies: [Reply]
     private let clock: BetaCadenceClock?
     private(set) var requests: [URLRequest] = []
@@ -660,6 +803,7 @@ private actor BetaCadenceLoader: ResearchHTTPDataLoading {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request); times.append(clock?.now() ?? Date())
         let reply = replies.isEmpty ? Reply() : replies.removeFirst()
+        if let code = reply.transportError { throw URLError(code) }
         return (reply.data, HTTPURLResponse(url: reply.url ?? request.url!, statusCode: reply.status, httpVersion: nil, headerFields: reply.headers)!)
     }
 }

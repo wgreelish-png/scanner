@@ -120,7 +120,8 @@ struct ConfiguredResearchProvider: ResearchProviding {
     func research(for card: CardCandidate, forceRefresh: Bool) async throws -> ResearchProductDetails {
         try Task.checkCancellation()
         guard let category = OpenAPIMarketPricing.categoryID(card.identity.game),
-              BetaAPIGameSupport.contains(category), OpenAPIMarketPricing.productID(card.identity.productID) != nil else {
+              BetaAPIGameSupport.supportsResearch(category),
+              let product = OpenAPIMarketPricing.productID(card.identity.productID).flatMap(Int.init), product > 0 else {
             throw ResearchFailure.unsupportedCard
         }
         let store = ResearchConnectionStore()
@@ -228,7 +229,7 @@ struct ResearchConnectionView: View {
                 Text("Market Details is read-only. Browsing activity preserves saved inventory prices and offers.")
             }
             Section("Graded Research (experimental)") {
-                Text("Research shows catalog-linked sales, population and valuation estimates. This API remains experimental. Coverage varies by product, printing, language and grade.")
+                Text("Graded Research shows catalog-linked sales, population and valuation estimates across 10 games. Coverage varies by product, printing, language, grader and grade.")
                 Text("Automatic PSA certificate lookup uses your saved server connection and its authorized certification adapter, even if research requests use Direct TCGTracking. Without that adapter, find the card and select its grade manually.")
                 Text("Research is separate from inventory market pricing and saved offers.")
             }
@@ -356,7 +357,7 @@ private enum ResearchConnectionProbe: Sendable {
             await BetaIPAllowlistSync.shared.prepareForDirectRequest()
             try Task.checkCancellation()
             try await DirectResearchClient(credentials: credentials).testConnection()
-            return "Connected directly to TCGTracking Graded Research from this network. Save Connection to use these settings. Card coverage is checked when you open research."
+            return "Connected directly to TCGTracking and verified the graded set index. Save Connection to use these settings. Open a card to check coverage for its exact grade."
         case .server(let connection):
             let health = try await Self.serverHealth(connection)
             return "Connected. Graded research: \(health.researchConfigured ? "configured" : "needs server credentials"). PSA lookup: \(health.psaConfigured ? "configured" : "not configured"). Raw market activity: \(health.marketActivityStatus). Save Connection to use these settings."

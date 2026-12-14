@@ -106,15 +106,17 @@ private enum EvidenceFixtureData {
             [utcDay(offset: -45), 3, "10.00"],
             [utcDay(offset: -120), 1, "8.00"]
         ]
+        let grades: [[String: Any]] = [
+            ["grader": "PSA", "grade": "9", "sales": 6, "pop": 100, "confidence": 3,
+             "guide_value": "12.50", "market_value": "12.00", "last_sold_at": utcDay(offset: -2),
+             "synced_on": utcDay(offset: 0), "daily_history": ["updated_at": timestamp, "series": rows]],
+            ["grader": "PSA", "grade": "8", "guide_value": "9.50", "synced_on": utcDay(offset: 0)]
+        ]
         let body: [String: Any] = [
             "meta": ["schema_version": "2.0-testing", "status": "in_testing", "category_id": 3,
                      "group_id": 1430, "set_name": "Synthetic test set", "generated_at": timestamp],
             "product": ["product_id": 42, "name": "Synthetic evidence fixture", "variants": [
-                "EN:Holofoil": ["language": "EN", "finish": "Holofoil", "updated_at": timestamp, "grades": [
-                    ["grader": "PSA", "grade": "9", "sales": 6, "pop": 100, "confidence": 3,
-                     "guide_value": "12.50", "market_value": "12.00", "last_sold_at": utcDay(offset: -2),
-                     "synced_on": utcDay(offset: 0), "daily_history": ["updated_at": timestamp, "series": rows]]
-                ]]
+                "EN:Holofoil": ["language": "EN", "finish": "Holofoil", "updated_at": timestamp, "grades": grades]
             ]]
         ]
         return try ResearchProductDetails.decode(JSONSerialization.data(withJSONObject: body),

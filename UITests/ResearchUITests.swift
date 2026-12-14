@@ -73,13 +73,50 @@ import XCTest
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
-    private func launch() -> XCUIApplication {
+    func testGradedResearchShowsMarketPriceFirstAndLabelsTheGuideSeparately() {
+        continueAfterFailure = false
+        let app = launch(cardResearchFixture: true)
+        defer { app.terminate() }
+        let modes = app.segmentedControls["cardResearch.section"]
+        XCTAssertTrue(modes.buttons["Market"].isSelected)
+        tapVisible(modes.buttons["Graded"], in: app)
+        let price = app.staticTexts["research.gradePrice"]
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "$12.00"), object: price)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
+        XCTAssertEqual(app.staticTexts["research.gradePriceSource"].label, "Research market value")
+        let grade = app.buttons["research.grade"]
+        XCTAssertTrue(UITestInteraction.reveal(grade, in: app))
+        XCTAssertTrue([grade.label, grade.value as? String ?? ""].contains { $0.contains("PSA 9") })
+        let guide = app.descendants(matching: .any).matching(identifier: "research.guideEstimate").firstMatch
+        XCTAssertTrue(UITestInteraction.reveal(guide, in: app))
+        let guideText = [guide.label, guide.value as? String ?? ""] + guide.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(guideText.contains { $0.localizedCaseInsensitiveContains("Guide estimate") } ||
+                      app.staticTexts["Guide estimate"].exists)
+        XCTAssertTrue(guideText.contains { $0.contains("$12.50") })
+
+        UITestInteraction.scrollToTop(in: app)
+        tapVisible(grade, in: app)
+        let psa8 = app.buttons["PSA 8"]
+        XCTAssertTrue(psa8.waitForExistence(timeout: 5))
+        psa8.tap()
+        UITestInteraction.scrollToTop(in: app)
+        XCTAssertEqual(price.label, "$9.50")
+        XCTAssertEqual(app.staticTexts["research.gradePriceSource"].label, "Guide estimate")
+        let noHistory = app.staticTexts["research.noDailyHistory"]
+        XCTAssertTrue(UITestInteraction.reveal(noHistory, in: app))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "research.historyChart").firstMatch.exists)
+    }
+
+    private func launch(cardResearchFixture: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
         }
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO", "-researchAccessMethod", "direct"]
-        app.launch(); XCTAssertTrue(app.tabBars.buttons["Scan"].waitForExistence(timeout: 10))
+        if cardResearchFixture { app.launchArguments.append("--uitest-card-research") }
+        app.launch()
+        let ready = cardResearchFixture ? app.navigationBars["Card Research"] : app.tabBars.buttons["Scan"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 10))
         return app
     }
 
