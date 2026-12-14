@@ -1,0 +1,517 @@
+{
+  "info": {
+    "name": "December Graded Research Coverage",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Check current Beta Research coverage for categories 1, 2, 3 and 68 plus an indexed historical Pokémon control and one optional language example. One run makes up to seven sequential, authenticated GETs to beta.tcgtracking.com. It does not follow redirects or URL fields in provider responses. Missing, zero and unsampled coverage are distinct.\n\nIn Postman Desktop, import this collection and the repository's empty postman/TCGTracking-Local.postman_environment.json, or select your existing TCGTracking Local environment. Set tcgt_shipper_id and tcgt_beta_key as local/current environment values only. Use a provider-allowlisted outbound IP. Open Run collection, select that environment, select all seven requests in order, run once, and enable Keep/Persist variable values. If the Runner offers saving responses, leave that off. Credentials belong only in the local environment. Share only the redacted collection variable graded_december_summary. The collection scripts do not log the requests.\n\nFor a specific regional Pokémon category or language example, set the collection variables graded_example_category_id and graded_example_set_id to positive IDs from the same Research index. Index summaries include example_populated_group_id for each populated category. Leave both blank to skip. The optional example prefers a returned non-English graded row if there is one. Language codes are emitted exactly as returned. The general samples consider only the chosen shards. A code's absence there does not establish service-wide absence.\n\nAfter the run, copy graded_december_summary from the collection's local variable values. status=complete means each slot has an outcome; inspect each status and control.exact_control. A remaining awaiting_response can indicate interrupted transport. For freshness, save the summary before a later run and compare the same category_id, group_id, product_id, variant_key, grader and full grade. Use the separate provider date fields; received_at measures your request time. A recent grade sync alone does not date a sale. This collection does not retry 401/403/429 or follow redirects."
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "protocolProfileBehavior": {
+    "followRedirects": false,
+    "disableCookies": true
+  },
+  "variable": [
+    {
+      "key": "graded_example_category_id",
+      "value": "",
+      "description": "Optional positive Research category ID for a language example."
+    },
+    {
+      "key": "graded_example_set_id",
+      "value": "",
+      "description": "Optional same-category indexed Research group ID."
+    },
+    {
+      "key": "graded_december_summary",
+      "value": "",
+      "description": "Local redacted result, replaced at the beginning of each index run."
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "(function () {",
+          "const indexName = '01 Index and sample plan';",
+          "const slots = {",
+          "    '02 Game 1': '1', '03 Game 2': '2', '04 Game 3': '3', '05 Game 68': '68',",
+          "    '06 Historical Pokemon control': 'control', '07 Optional language example': 'example'",
+          "};",
+          "const slot = slots[pm.info.requestName];",
+          "const isIndex = pm.info.requestName === indexName;",
+          "const field = 'graded_december_summary';",
+          "const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);",
+          "const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);",
+          "const id = value => /^[1-9][0-9]{0,11}$/.test(String(value));",
+          "const count = value => Number.isSafeInteger(value) && value >= 0;",
+          "const stamp = () => new Date().toISOString();",
+          "function readSummary() {",
+          "    try { const value = JSON.parse(pm.collectionVariables.get(field)); return record(value) && record(value.samples) ? value : null; }",
+          "    catch (_) { return null; }",
+          "}",
+          "function save(summary) { pm.collectionVariables.set(field, JSON.stringify(summary, null, 2)); }",
+          "function finish(summary) {",
+          "    const pending = ['awaiting_index', 'queued', 'awaiting_response'];",
+          "    if (summary.status === 'in_progress' && !Object.values(summary.samples).some(row => pending.includes(row.status))) {",
+          "        summary.status = 'complete';",
+          "        summary.completed_at = stamp();",
+          "    }",
+          "    save(summary);",
+          "}",
+          "function halt(summary, status) {",
+          "    if (summary) {",
+          "        summary.status = 'stopped';",
+          "        summary.stop_reason = status;",
+          "        Object.values(summary.samples).forEach(row => {",
+          "            if (['queued', 'awaiting_index'].includes(row.status)) row.status = 'not_requested_after_stop';",
+          "        });",
+          "        save(summary);",
+          "    }",
+          "    pm.execution.setNextRequest(null);",
+          "}",
+          "",
+          "for (const header of ['Authorization', 'Cookie', 'X-Shipper-Id', 'X-Api-Key']) pm.request.headers.remove(header);",
+          "let summary = readSummary();",
+          "if (isIndex) {",
+          "    summary = {status:'in_progress', started_at:stamp(), index:{status:'awaiting_response'}, categories:[], samples:{}};",
+          "    for (const name of Object.values(slots)) summary.samples[name] = {status:'awaiting_index'};",
+          "    save(summary);",
+          "}",
+          "function stop(reason) {",
+          "    if (summary) {",
+          "        if (isIndex) summary.index.status = reason;",
+          "        else if (slot && summary.samples[slot]) summary.samples[slot].status = reason;",
+          "    }",
+          "    halt(summary, reason);",
+          "    pm.execution.skipRequest();",
+          "    throw new Error('Diagnostic stopped: ' + reason);",
+          "}",
+          "if (!isIndex && (!slot || !summary)) return stop('run_index_first');",
+          "const base = 'https://beta.tcgtracking.com';",
+          "let expected = base + '/v1/research/meta';",
+          "if (!isIndex) {",
+          "    if (summary.status === 'stopped') { pm.execution.setNextRequest(null); pm.execution.skipRequest(); return; }",
+          "    const row = summary.samples[slot];",
+          "    if (!row) return stop('run_index_first');",
+          "    if (row.status !== 'queued') { pm.execution.skipRequest(); return; }",
+          "    // A Runner transport failure can bypass post-response scripts. Do not silently report a negative result.",
+          "    for (const prior of Object.values(summary.samples)) {",
+          "        if (prior.status === 'awaiting_response') prior.status = 'no_response_received';",
+          "    }",
+          "    const cat = row.category_id, group = row.group_id;",
+          "    if (!id(cat) || !id(group) || (id(slot) && Number(slot) !== cat) ||",
+          "        (slot === 'control' && (cat !== 3 || group !== 22872))) return stop('invalid_sample_plan');",
+          "    const previous = Object.entries(summary.samples).find(([key, old]) =>",
+          "        key !== slot && old.category_id === cat && old.group_id === group && old.attempted_at);",
+          "    if (previous) {",
+          "        summary.samples[slot] = Object.assign({}, previous[1], {reused_from:previous[0]});",
+          "        finish(summary);",
+          "        pm.execution.skipRequest();",
+          "        return;",
+          "    }",
+          "    pm.variables.set('graded_request_category', String(cat));",
+          "    pm.variables.set('graded_request_group', String(group));",
+          "    expected = base + '/v1/' + cat + '/sets/' + group + '/research';",
+          "}",
+          "if (pm.request.method !== 'GET' || pm.variables.replaceIn(pm.request.url.toString()) !== expected) return stop('unsafe_request');",
+          "const shipper = pm.environment.get('tcgt_shipper_id'), key = pm.environment.get('tcgt_beta_key');",
+          "const credential = value => typeof value === 'string' && /^[\\x21-\\x7e]{1,512}$/.test(value) && !/[{}]/.test(value);",
+          "if (!credential(shipper) || !credential(key)) return stop('missing_or_invalid_local_credentials');",
+          "if (!isIndex) {",
+          "    summary.samples[slot].status = 'awaiting_response';",
+          "    summary.samples[slot].attempted_at = stamp();",
+          "    save(summary);",
+          "}",
+          "pm.request.headers.upsert({key:'X-Shipper-Id', value:shipper});",
+          "pm.request.headers.upsert({key:'X-Api-Key', value:key});",
+          "}());"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "(function () {",
+          "const indexName = '01 Index and sample plan';",
+          "const slots = {",
+          "    '02 Game 1': '1', '03 Game 2': '2', '04 Game 3': '3', '05 Game 68': '68',",
+          "    '06 Historical Pokemon control': 'control', '07 Optional language example': 'example'",
+          "};",
+          "const slot = slots[pm.info.requestName];",
+          "const isIndex = pm.info.requestName === indexName;",
+          "const field = 'graded_december_summary';",
+          "const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);",
+          "const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);",
+          "const id = value => /^[1-9][0-9]{0,11}$/.test(String(value));",
+          "const count = value => Number.isSafeInteger(value) && value >= 0;",
+          "const stamp = () => new Date().toISOString();",
+          "function readSummary() {",
+          "    try { const value = JSON.parse(pm.collectionVariables.get(field)); return record(value) && record(value.samples) ? value : null; }",
+          "    catch (_) { return null; }",
+          "}",
+          "function save(summary) { pm.collectionVariables.set(field, JSON.stringify(summary, null, 2)); }",
+          "function finish(summary) {",
+          "    const pending = ['awaiting_index', 'queued', 'awaiting_response'];",
+          "    if (summary.status === 'in_progress' && !Object.values(summary.samples).some(row => pending.includes(row.status))) {",
+          "        summary.status = 'complete';",
+          "        summary.completed_at = stamp();",
+          "    }",
+          "    save(summary);",
+          "}",
+          "function halt(summary, status) {",
+          "    if (summary) {",
+          "        summary.status = 'stopped';",
+          "        summary.stop_reason = status;",
+          "        Object.values(summary.samples).forEach(row => {",
+          "            if (['queued', 'awaiting_index'].includes(row.status)) row.status = 'not_requested_after_stop';",
+          "        });",
+          "        save(summary);",
+          "    }",
+          "    pm.execution.setNextRequest(null);",
+          "}",
+          "",
+          "const summary = readSummary();",
+          "if (!summary || (!isIndex && !slot)) return;",
+          "const result = isIndex ? summary.index : summary.samples[slot];",
+          "const sensitiveText = [pm.environment.get('tcgt_shipper_id'),pm.environment.get('tcgt_beta_key')].filter(s => typeof s === 'string' && s.length >= 8);",
+          "const safe = (s, limit) => typeof s === 'string' && s.trim() !== '' && s.length <= limit &&",
+          "    !/[\\x00-\\x1F\\x7F]/.test(s);",
+          "function fail(reason) { throw new Error(reason); }",
+          "function publicText(value, limit) { return safe(value, limit) && !sensitiveText.some(secret => value.includes(secret)); }",
+          "function name(value) { return publicText(value, 240) ? value : null; }",
+          "function date(value) {",
+          "    if (value == null) return null;",
+          "    if (!safe(value, 50) || !/^\\d{4}-\\d\\d-\\d\\d(?:[T ]\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:Z|[+-]\\d\\d:?\\d\\d)?)?$/.test(value) ||",
+          "        !Number.isFinite(Date.parse(value))) fail('schema_error');",
+          "    return value;",
+          "}",
+          "function metric(value) {",
+          "    if (value == null) return null;",
+          "    if ((typeof value === 'number' && Number.isFinite(value)) ||",
+          "        (typeof value === 'string' && /^-?\\d{1,20}(?:\\.\\d{1,8})?$/.test(value) && safe(value,30))) return value;",
+          "    fail('schema_error');",
+          "}",
+          "function check(test, passes) {",
+          "    pm.test(test, function () { if (!passes) throw new Error(test); });",
+          "}",
+          "function indexResult(body) {",
+          "    if (!record(body) || !record(body.categories)) fail('schema_error');",
+          "    const groups = Object.create(null);",
+          "    for (const [category, game] of Object.entries(body.categories)) {",
+          "        if (!id(category)) fail('schema_error');",
+          "        const categoryID = Number(category);",
+          "        const out = {category_id:categoryID, game_name:name(game && game.game_name), status:'indexed'};",
+          "        summary.categories.push(out);",
+          "        const rowResult = {out, sets:Object.create(null)};",
+          "        groups[category] = rowResult;",
+          "        if (!record(game) || !record(game.sets)) { out.status = 'schema_error'; continue; }",
+          "        if (own(game, 'category_id') && game.category_id !== categoryID) { out.status = 'identity_mismatch'; continue; }",
+          "        const sets = Object.entries(game.sets);",
+          "        let products = 0, grades = 0, productFields = 0, gradeFields = 0, populated = 0;",
+          "        for (const [group, row] of sets) {",
+          "            if (!id(group) || !record(row)) { out.status = 'schema_error'; break; }",
+          "            if ((own(row, 'category_id') && row.category_id !== categoryID) ||",
+          "                (own(row, 'group_id') && row.group_id !== Number(group))) { out.status = 'identity_mismatch'; break; }",
+          "            if ((row.product_count != null && !count(row.product_count)) ||",
+          "                (row.grade_row_count != null && !count(row.grade_row_count))) { out.status = 'schema_error'; break; }",
+          "            if (row.product_count != null) { productFields++; products += row.product_count; }",
+          "            if (row.grade_row_count != null) { gradeFields++; grades += row.grade_row_count; }",
+          "            if (row.product_count > 0) populated++;",
+          "            rowResult.sets[group] = {category_id:categoryID, group_id:Number(group), set_name:name(row.set_name),",
+          "                indexed_product_count:row.product_count == null ? null : row.product_count,",
+          "                indexed_grade_row_count:row.grade_row_count == null ? null : row.grade_row_count};",
+          "        }",
+          "        if (out.status !== 'indexed') continue;",
+          "        if (!count(products) || !count(grades)) { out.status = 'schema_error'; continue; }",
+          "        Object.assign(out, {indexed_set_count:sets.length, sets_reporting_product_count:productFields,",
+          "            summed_set_product_count:productFields === sets.length ? products : null,",
+          "            indexed_populated_sets:populated, sets_reporting_grade_row_count:gradeFields,",
+          "            summed_set_grade_row_count:gradeFields === sets.length ? grades : null});",
+          "        const populatedSets = Object.values(rowResult.sets).filter(set => set.indexed_product_count > 0)",
+          "            .sort((a,b) => Number(b.indexed_grade_row_count > 0) - Number(a.indexed_grade_row_count > 0) || a.group_id - b.group_id);",
+          "        rowResult.first = populatedSets[0];",
+          "        out.example_populated_group_id = rowResult.first ? rowResult.first.group_id : null;",
+          "    }",
+          "    summary.categories.sort((a,b) => a.category_id - b.category_id);",
+          "    Object.assign(result,{status:'indexed', generated_at:date(body.generated_at), indexed_category_count:summary.categories.length});",
+          "    const queue = (key, set) => { summary.samples[key] = Object.assign({status:'queued'},set); };",
+          "    function choose(key, category, group) {",
+          "        const entry = groups[category];",
+          "        const output = summary.samples[key];",
+          "        output.category_id = Number(category);",
+          "        if (group) output.group_id = Number(group);",
+          "        if (!entry) { output.status = 'category_not_indexed'; return; }",
+          "        if (entry.out.status !== 'indexed') { output.status = entry.out.status; return; }",
+          "        if (group) {",
+          "            if (entry.sets[group]) queue(key,entry.sets[group]);",
+          "            else output.status = 'set_not_indexed';",
+          "        } else if (entry.first) queue(key,entry.first);",
+          "        else output.status = entry.out.sets_reporting_product_count === entry.out.indexed_set_count ?",
+          "            'no_populated_set_reported' : 'population_not_reported_for_all_sets';",
+          "    }",
+          "    for (const category of ['1','2','3','68']) choose(category,category,null);",
+          "    choose('control','3','22872');",
+          "    const optional = key => String(pm.collectionVariables.get(key) || '').trim();",
+          "    const cat = optional('graded_example_category_id'), group = optional('graded_example_set_id');",
+          "    if (!cat && !group) summary.samples.example.status = 'not_selected';",
+          "    else if (!id(cat) || !id(group)) summary.samples.example.status = 'invalid_example_pair';",
+          "    else choose('example',cat,group);",
+          "}",
+          "function shardResult(body) {",
+          "    if (!record(body) || !record(body.meta) || !record(body.products)) fail('schema_error');",
+          "    const meta = body.meta;",
+          "    if (meta.category_id !== result.category_id || meta.group_id !== result.group_id) fail('identity_mismatch');",
+          "    const generated = date(meta.generated_at);",
+          "    const languages = new Set(), gradedLanguages = new Set();",
+          "    let productCount = 0, variants = 0, duplicates = 0, observedRows = 0, representative = null;",
+          "    const controlShard = result.category_id === 3 && result.group_id === 22872;",
+          "    let exact = {status:'product_not_returned', sample:null};",
+          "    const byLanguage = new Map();",
+          "    function sample(product, key, variant, row) {",
+          "        const history = row.daily_history;",
+          "        if (history != null && !record(history)) fail('schema_error');",
+          "        if (history && history.stats != null && !record(history.stats)) fail('schema_error');",
+          "        const sale = history && history.stats && history.stats.last_sale;",
+          "        if (sale != null && !record(sale)) fail('schema_error');",
+          "        const dates = {}, dateKeys = [];",
+          "        for (const [key, object, property] of [",
+          "            ['meta.generated_at',meta,'generated_at'], ['variant.updated_at',variant,'updated_at'],",
+          "            ['grade.synced_on',row,'synced_on'], ['grade.last_sold_at',row,'last_sold_at'],",
+          "            ['daily_history.updated_at',history,'updated_at'], ['daily_history.stats.last_sale.date',sale,'date']",
+          "        ]) {",
+          "            dates[key] = object ? date(object[property]) : null;",
+          "            if (object && own(object,property)) dateKeys.push(key);",
+          "        }",
+          "        return {category_id:result.category_id, group_id:result.group_id, product_id:product.product_id,",
+          "            product_name:name(product.name), variant_key:key, language:variant.language, finish:variant.finish,",
+          "            grader:row.grader, grade:row.grade, pop:metric(row.pop), sales:metric(row.sales),",
+          "            guide_value:metric(row.guide_value), market_value:metric(row.market_value),",
+          "            dates, present_date_keys:dateKeys};",
+          "    }",
+          "    for (const [productKey, product] of Object.entries(body.products)) {",
+          "        if (!id(productKey) || !record(product) || !record(product.variants)) fail('schema_error');",
+          "        if (product.product_id !== Number(productKey)) fail('identity_mismatch');",
+          "        productCount++;",
+          "        const controlProduct = controlShard && product.product_id === 512035;",
+          "        if (controlProduct) exact.status = 'variant_not_returned';",
+          "        for (const key of Object.keys(product.variants).sort()) {",
+          "            const variant = product.variants[key];",
+          "            if (!record(variant) || !publicText(variant.language,24) || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(variant.language) ||",
+          "                !publicText(variant.finish,80) || !Array.isArray(variant.grades)) fail('schema_error');",
+          "            if (key !== variant.language + ':' + variant.finish) fail('identity_mismatch');",
+          "            variants++; languages.add(variant.language);",
+          "            const controlVariant = controlProduct && key === 'EN:Holofoil';",
+          "            if (controlVariant) exact.status = 'grade_not_returned';",
+          "            const rows = new Map();",
+          "            for (const row of variant.grades) {",
+          "                if (!record(row) || !publicText(row.grader,16) || !publicText(row.grade,24)) fail('schema_error');",
+          "                observedRows++;",
+          "                if (row.grader.toUpperCase() === 'RAW' || row.grade.toUpperCase() === 'RAW') continue;",
+          "                const tuple = JSON.stringify([row.grader,row.grade]);",
+          "                rows.set(tuple, rows.has(tuple) ? null : row);",
+          "            }",
+          "            for (const tuple of Array.from(rows.keys()).sort()) {",
+          "                const row = rows.get(tuple);",
+          "                const controlGrade = controlVariant && tuple === JSON.stringify(['PSA','9']);",
+          "                if (!row) { duplicates++; if (controlGrade) exact.status = 'ambiguous_grade'; continue; }",
+          "                gradedLanguages.add(variant.language);",
+          "                if (!byLanguage.has(variant.language) || controlGrade) {",
+          "                    const evaluated = sample(product,key,variant,row);",
+          "                    if (!byLanguage.has(variant.language)) byLanguage.set(variant.language,evaluated);",
+          "                    if (!representative) representative = evaluated;",
+          "                    if (controlGrade) exact = {status:'found',sample:evaluated};",
+          "                }",
+          "            }",
+          "        }",
+          "    }",
+          "    // Prefer an observed non-English example when available; the full distinct codes remain visible per shard.",
+          "    const other = Array.from(byLanguage.keys()).sort().find(code => code.toUpperCase() !== 'EN');",
+          "    const example = other ? byLanguage.get(other) : representative;",
+          "    Object.assign(result,{status:example ? 'found' : duplicates ? 'ambiguous_grade' : productCount ? 'no_graded_row' : 'no_products',",
+          "        meta_generated_at:generated, returned_product_count:productCount, returned_variant_count:variants,",
+          "        returned_grade_row_count:observedRows, ambiguous_grade_identities:duplicates, language_codes:Array.from(languages).sort(),",
+          "        graded_language_codes:Array.from(gradedLanguages).sort(),",
+          "        graded_samples_by_language:Array.from(byLanguage.values()).sort((a,b) => a.language.localeCompare(b.language)), sample:example});",
+          "    if (controlShard) result.exact_control = exact;",
+          "}",
+          "result.http_status = pm.response.code;",
+          "result.received_at = stamp();",
+          "if (pm.response.code !== 200) {",
+          "    result.status = 'http_error';",
+          "    check('HTTP 200 required for Research evidence', false);",
+          "    if (isIndex || [401,403,429].includes(pm.response.code) || (pm.response.code >= 300 && pm.response.code < 400)) {",
+          "        halt(summary,'http_' + pm.response.code);",
+          "    } else finish(summary);",
+          "    return;",
+          "}",
+          "try {",
+          "    let body;",
+          "    try { body = pm.response.json(); } catch (_) { fail('schema_error'); }",
+          "    if (isIndex) indexResult(body); else shardResult(body);",
+          "    check('Response uses expected Research identities', true);",
+          "    finish(summary);",
+          "} catch (error) {",
+          "    result.status = error && error.message === 'identity_mismatch' ? 'identity_mismatch' : 'schema_error';",
+          "    check('Response uses expected Research identities', false);",
+          "    if (isIndex) halt(summary,result.status); else finish(summary);",
+          "}",
+          "}());"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01 Index and sample plan",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/research/meta",
+        "description": "Read the Research index once. Count listed sets and sum their reported product and grade-row counts only when every set supplies that count. Pick at most one populated set in each target category, preferring a positive grade-row count then the lowest indexed ID. Missing counts stay unknown."
+      }
+    },
+    {
+      "name": "02 Game 1",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/1/sets/{{graded_request_group}}/research",
+        "description": "Read the single planned set for category 1. The sample matches the returned product, variant, grader and full grade text. No unlisted sets are requested."
+      }
+    },
+    {
+      "name": "03 Game 2",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/2/sets/{{graded_request_group}}/research",
+        "description": "Read the single planned set for category 2. The sample matches the returned product, variant, grader and full grade text. No unlisted sets are requested."
+      }
+    },
+    {
+      "name": "04 Game 3",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/3/sets/{{graded_request_group}}/research",
+        "description": "Read the single planned set for category 3. The sample matches the returned product, variant, grader and full grade text. No unlisted sets are requested."
+      }
+    },
+    {
+      "name": "05 Game 68",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/68/sets/{{graded_request_group}}/research",
+        "description": "Read the single planned set for category 68. The sample matches the returned product, variant, grader and full grade text. No unlisted sets are requested."
+      }
+    },
+    {
+      "name": "06 Historical Pokemon control",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/3/sets/22872/research",
+        "description": "If the index lists this historical Pokémon set, check exact product 512035, EN:Holofoil, PSA grade 9. Read samples.control.exact_control.status for this specific grade. A general shard match may concern a different card."
+      }
+    },
+    {
+      "name": "07 Optional language example",
+      "protocolProfileBehavior": {
+        "followRedirects": false,
+        "disableCookies": true
+      },
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": "https://beta.tcgtracking.com/v1/{{graded_request_category}}/sets/{{graded_request_group}}/research",
+        "description": "Set both optional collection IDs before running. Only a category and set linked by this index may be fetched. A repeated shard reuses its in-run result."
+      }
+    }
+  ]
+}
