@@ -381,6 +381,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                 "ManualCatalogFilterTests", "LocalScannerServerTests", "ScannerDiagnosticsTests",
                 "ScannerManualSearchLifecycleTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests")),
             "ui": (
+                "CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans",
                 "CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft",
                 "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",
                 "CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",

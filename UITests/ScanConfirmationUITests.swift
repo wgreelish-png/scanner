@@ -2,6 +2,76 @@ import XCTest
 
 /// Follows the normal testing menu; no camera, account or network result is required.
 @MainActor final class ScanConfirmationUITests: XCTestCase {
+    func testFinishOpensExactListFromNewAndResumedScans() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["--uitest-persistent-navigation", "-tcgTrackingConnectionIntroduced", "YES",
+                               "-autoDatabaseUpdates", "NO", "-defaultGame", "Pokémon",
+                               "-scannerDetailsCollapsed", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        let listsTab = app.tabBars.buttons["Lists"], scanTab = app.tabBars.buttons["Scan"]
+        let start = app.buttons["home.startNewScan"], finish = app.buttons["scanner.finishSession"]
+        let resumeList = app.buttons["list.continueScanning"]
+        func finishAndCheck(_ rowID: String) {
+            tapFixedControl(finish, in: app)
+            tapFixedControl(app.buttons["Finish & Keep List"], in: app)
+            XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["list.card." + rowID].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["list.quantity"].label, "1 cards")
+            XCTAssertTrue(app.segmentedControls["list.section"].buttons["Cards"].isSelected)
+            XCTAssertTrue(listsTab.isSelected)
+            XCTAssertFalse(app.buttons["scanner.pause"].exists)
+        }
+        func continueFromList() {
+            tapFixedControl(resumeList, in: app)
+            let confirm = app.buttons["list.confirmContinueScanning"]
+            tapFixedControl(confirm.waitForExistence(timeout: 2) ? confirm : app.sheets.buttons["Continue Scanning"].firstMatch, in: app)
+            XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        }
+
+        func startAndAdd(_ match: Int) -> String {
+            tapFixedControl(start, in: app)
+            tapFixedControl(app.buttons["scanner.pause"], in: app)
+            tapFixedControl(app.buttons["scanReview.add.mock:compare:\(match)"], in: app)
+            let prefix = "scanner.recentCard."
+            let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
+            XCTAssertTrue(recent.waitForExistence(timeout: 8))
+            let id = String(recent.identifier.dropFirst(prefix.count))
+            XCTAssertNotNil(UUID(uuidString: id))
+            return id
+        }
+        let rowID = startAndAdd(1)
+        finishAndCheck(rowID)
+
+        // Continuing from the list must reuse that screen when finished.
+        continueFromList()
+        finishAndCheck(rowID)
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Review & Offer"].buttons.element(boundBy: 0), in: app))
+        XCTAssertTrue(app.staticTexts["savedLists.count"].waitForExistence(timeout: 5))
+
+        // Start another active session and leave with Close, then resume it
+        // from the Scan tab. The first list must not be selected again.
+        tapFixedControl(scanTab, in: app)
+        let secondID = startAndAdd(2)
+        XCTAssertNotEqual(secondID, rowID)
+        tapFixedControl(app.buttons["scanner.close"], in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        let resumeScan = app.buttons["home.continueScan"]
+        XCTAssertTrue(UITestInteraction.reveal(resumeScan, in: app))
+        tapFixedControl(resumeScan, in: app)
+        finishAndCheck(secondID)
+        XCTAssertFalse(app.buttons["list.card." + rowID].exists)
+        tapFixedControl(scanTab, in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertFalse(resumeScan.exists)
+        XCTAssertFalse(app.buttons["scanner.pause"].exists)
+    }
+
     func testVisibleDropdownsEditBeforeConfirmationAndSavedListCanExport() async throws {
         continueAfterFailure = false
         let app = XCUIApplication()

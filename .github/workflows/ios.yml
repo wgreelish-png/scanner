@@ -461,6 +461,7 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ScannerDownloadPreviewUITests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans \
               CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft \
               CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \

@@ -279,6 +279,15 @@ private struct ScannerTopMatchesFixturePricing: MarketPricing {
 @MainActor struct PersistentNavigationFixtureScreen: View {
     @State private var fixture = PersistentNavigationFixtureStore()
 
+    // Keep the real tab stack, draft promotion and resume routes. Each tap on
+    // Resume supplies a single result without a camera or a network request.
+    static func scannerModel() -> ScannerViewModel {
+        let model = ScannerViewModel(provider: ScannerTopMatchesFixtureProvider(),
+                                     pricing: ScannerTopMatchesFixturePricing())
+        model.paused = true
+        return model
+    }
+
     var body: some View {
         HomeView().modelContainer(fixture.container)
     }

@@ -5,11 +5,13 @@ struct SessionReviewView: View {
     let session: ScanSession
     let list: CardList
     var onContinueScanning: (() -> Void)? = nil
+    var onFinishScanning: (() -> Void)? = nil
     var body: some View {
         if LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true {
             LeftoverCountCardsView(list: list)
         } else {
-            CardListView(list: list, session: session, onContinueScanning: onContinueScanning)
+            CardListView(list: list, session: session, onContinueScanning: onContinueScanning,
+                         onFinishScanning: onFinishScanning)
         }
     }
 }
@@ -184,6 +186,7 @@ struct SessionReviewHeader: View {
     let session: ScanSession
     let list: CardList
     let onContinue: () -> Void
+    let onFinish: () -> Void
     @Binding var myCardPriceText: String
     @Binding var transactionMode: TradeTransactionMode
     @Binding var restoredInputs: Bool
@@ -314,7 +317,7 @@ struct SessionReviewHeader: View {
             } label: { Label("Continue Scanning", systemImage: "viewfinder").frame(minHeight: 44) }
                 .buttonStyle(.bordered).disabled(openingScanner)
             }
-            if session.isActive { FinishSessionButton(session: session) }
+            if session.isActive { FinishSessionButton(session: session, onFinish: onFinish) }
             Text("These are offer estimates. Record Transaction selects the actual inventory cards and agreed values, then updates stock and cash together.")
                 .font(.caption).foregroundStyle(.secondary)
         }

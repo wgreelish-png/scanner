@@ -73,6 +73,8 @@ struct StockCountPricing: MarketPricing {
     let list: CardList
     let draft: ScanBatchDraft?
     let purpose: ScannerPurpose
+    @Environment(\.openFinishedScanList) private var openFinishedScanList
+    private let onReturnToList: (() -> Void)?
     private let onFinishRescan: (() throws -> Void)?
     private let onSaveAndClose: (() throws -> Void)?
     private let onBackgroundSave: (() throws -> Void)?
@@ -120,7 +122,8 @@ struct StockCountPricing: MarketPricing {
     }
 
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
-         purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil,
+         purpose: ScannerPurpose = .standard, onReturnToList: (() -> Void)? = nil,
+         onFinishRescan: (() throws -> Void)? = nil,
          rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
          onBackgroundSave: (() throws -> Void)? = nil,
          previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:],
@@ -133,6 +136,7 @@ struct StockCountPricing: MarketPricing {
         let continuingCount = savedCount?.countListIDs.contains(list.id) == true
         let purpose: ScannerPurpose = continuingCount ? .leftoverStock : purpose
         self.purpose = purpose
+        self.onReturnToList = onReturnToList
         self.leftoverStockWebsiteLocation = purpose == .leftoverStock
             ? (leftoverStockWebsiteLocation ?? (continuingCount ? savedCount?.baseline.location : nil)) : nil
         self.leftoverStockInventoryScope = purpose == .leftoverStock
@@ -148,10 +152,20 @@ struct StockCountPricing: MarketPricing {
         self.previousSourceQuantity = previousSourceRows.reduce(0) { $0 + $1.quantity }
         self.rescanTagCheck = purpose.updatesShowInventory ? rescanTagCheck : nil
         _game = State(initialValue: session.game ?? "Pokémon")
-        let scannerModel = model ?? (purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel())
+        let scannerModel = model ?? Self.makeModel(for: purpose)
         _model = State(initialValue: scannerModel)
         _mode = State(initialValue: scannerModel.liveProvider == nil ? "Mock" : "Live")
     }
+
+    private static func makeModel(for purpose: ScannerPurpose) -> ScannerViewModel {
+        #if DEBUG
+        if purpose == .standard, ProcessInfo.processInfo.arguments.contains("--uitest-persistent-navigation") {
+            return PersistentNavigationFixtureScreen.scannerModel()
+        }
+        #endif
+        return purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel()
+    }
+
     @State private var visible = false
     private var scannerPricing: any MarketPricing {
         if purpose == .leftoverStock { return StockCountPricing() }
@@ -354,7 +368,7 @@ struct StockCountPricing: MarketPricing {
                 SessionReviewView(session: session, list: list, onContinueScanning: {
                     model.paused = false
                     showingListReview = false
-                }).toolbar(.visible, for: .navigationBar)
+                }, onFinishScanning: finishScanning).toolbar(.visible, for: .navigationBar)
                     .toolbar(.visible, for: .tabBar)
             }
         }
@@ -383,6 +397,19 @@ struct StockCountPricing: MarketPricing {
         }
         .failureAlert(Binding(get: { model.selected == nil ? model.error : nil }, set: { model.error = $0 }))
     }
+    // Called only after Finish & Keep List has persisted the session.
+    private func finishScanning() {
+        DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
+        model.stop()
+        if purpose == .standard, let onReturnToList {
+            onReturnToList()
+        } else if purpose == .standard, let openFinishedScanList {
+            openFinishedScanList(draft?.list.id ?? list.id)
+        } else {
+            dismiss()
+        }
+    }
+
     private func closeScanner() {
         do {
             try onSaveAndClose?()
@@ -746,10 +773,9 @@ struct StockCountPricing: MarketPricing {
                         .frame(maxWidth: .infinity, minHeight: 44).accessibilityLabel("Close Scan")
                         .accessibilityIdentifier("scanner.finishSession")
                 } else if session.isActive {
-                    FinishSessionButton(session: session, title: purpose == .leftoverStock ? "Finish Count" : "Finish") {
-                        DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
-                        model.stop(); dismiss()
-                    }
+                    FinishSessionButton(session: draft?.session ?? session,
+                                        title: purpose == .leftoverStock ? "Finish Count" : "Finish",
+                                        onFinish: finishScanning)
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("scanner.finishSession")
                 }
