@@ -85,10 +85,10 @@
       "path": "/newscanplus/assets/js/app/quickscan.js",
       "feature": "capture",
       "url": "https://tcgtracking.com/newscanplus/assets/js/app/quickscan.js?v=1797363352",
-      "sha256": "cad52822eb1bbf6956b6391005d42e87402f300a90ec34cc5defdf95dfcf9b68",
-      "bytes": 23378,
+      "sha256": "e12bc4403e0b1e3f723e8f7dff5fc91aa18e29d15db6aaa9f5bef78ecddce0f8",
+      "bytes": 24058,
       "upstream_sha256": "0761e0fcdc8ce0bc41a98f8237c42e00f1876a559454fc9f6bb584b7488c638a",
-      "adaptation": "App adaptation: optional resolveCandidates=false retains on-device candidates; bounded scalar diagnostics. Optional retainAcceptedBorder retries a recent accepted inner-card pose for at most 650ms after motion, renders searching rather than stale green, rejects incompatible movement and requires a fresh accepted scan; default-disabled upstream behavior preserved. Retain the current review frame for optional show price-tag reading."
+      "adaptation": "App adaptation: optional resolveCandidates=false retains on-device candidates; bounded scalar diagnostics. Optional retainAcceptedBorder retries a recent accepted inner-card pose for at most 650ms after motion, renders searching rather than stale green, rejects incompatible movement and requires a fresh accepted scan; default-disabled upstream behavior preserved. Retain the current review frame for optional show price-tag reading. Includes a motion-checked tentative match callback with lazy same-frame crops for reviewing repeated close matches."
     },
     {
       "path": "/newscanplus/assets/js/app/rarity-label.js",

@@ -485,6 +485,7 @@ private struct ScannerDatabaseSettingsView: View {
     @State private var confirmClear = false
     @State private var copyNotice: String?
     @State private var issueNotice: String?
+    @State private var visualChoiceCounts: (first: Int, alternate: Int)?
 
     var body: some View {
         Form {
@@ -529,6 +530,18 @@ private struct ScannerDatabaseSettingsView: View {
             } footer: {
                 Text("Keeps about 512 KB of recent local events, including screen changes, important actions, selection/queue counts, scanner timings, save errors, device heat and memory warnings. Older events rotate out. Mark Recent Issue flags the last recorded app activity. Copy or export soon afterward to keep that context. Active health summaries include app memory/CPU, battery and responsiveness, plus available iOS crash/hang counts. Exports include daily scan, sticker and transaction counts for recorded periods in the last seven calendar days, plus current inventory totals when recording is on. Clear Log clears the diagnostic history for those counts. Card contents, prices, search text, credentials, images and call stacks are excluded. This does not record your screen. Copy puts the diagnostic file on the clipboard. Export opens file sharing.")
             }
+            Section {
+                if let visualChoiceCounts {
+                    LabeledContent("First match saved", value: String(visualChoiceCounts.first))
+                    LabeledContent("Alternate match saved", value: String(visualChoiceCounts.alternate))
+                } else {
+                    Text("Choice counts unavailable.").foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Recent visual scan choices")
+            } footer: {
+                Text("Counts confirmed matches in the retained diagnostic log. A recorded Undo removes that confirmation.")
+            }
             printerTransferTuning
             Section {
                 Button("Clear Diagnostic Log", role: .destructive) {
@@ -544,13 +557,25 @@ private struct ScannerDatabaseSettingsView: View {
         }
         .confirmationDialog("Clear saved diagnostic events?", isPresented: $confirmClear) {
             Button("Clear Log", role: .destructive) {
-                do { try DiagnosticLog.shared.clear(); copyNotice = nil; issueNotice = nil }
+                do {
+                    try DiagnosticLog.shared.clear()
+                    copyNotice = nil
+                    issueNotice = nil
+                    refreshVisualChoiceCounts()
+                }
                 catch { self.error = error.localizedDescription }
             }
         }
         .failureAlert($error)
-        .onAppear { DiagnosticLog.shared.activity(.screen, screen: .diagnostics) }
+        .onAppear {
+            DiagnosticLog.shared.activity(.screen, screen: .diagnostics)
+            refreshVisualChoiceCounts()
+        }
         .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .diagnostics) }
+    }
+
+    private func refreshVisualChoiceCounts() {
+        visualChoiceCounts = try? DiagnosticLog.shared.recentVisualChoiceCounts()
     }
 
     private var printerTransferTuning: some View {

@@ -109,6 +109,8 @@
   let resetRecognition = () => {};
   let releaseReview = () => {};
   let resumeAfterManualSearchPrompt = () => {};
+  let comparePossibleMatches = () => false;
+  let comparisonSequence = 0;
   let suspendForManualSearch = () => false;
   let resumeAfterManualSearch = () => false;
   let refreshDatabase = () => {};
@@ -128,14 +130,18 @@
     globalThis.CardShowNativeCache = typeof config.cacheToken === 'string' && config.cacheToken.length >= 32 ? { token: config.cacheToken } : null;
     let pending = null;
     let heldRef = null, removalRef = null, removalAbsentSince = null;
+    let ambiguousRefs = null;
     let steadyCardBorder = config.steadyCardBorder === true;
     let manualAttempt = null, manualPromptPending = false;
+    let comparison = null, comparisonTimer = null;
+    const comparisonLifetime = 15000;
     let manualSearchSuspended = config.manualSearchSuspended === true;
     let captureMode = config.captureMode === 'photo' ? 'photo' : 'live';
     let priceTagCaptureEnabled = config.priceTagCaptureEnabled === true;
     setPriceTagCapture = (enabled, expectedNonce) => {
       if (!running || expectedNonce !== config.nonce || typeof enabled !== 'boolean') return false;
       priceTagCaptureEnabled = enabled;
+      if (!enabled && comparison) delete comparison.result.priceTagImageBase64;
       return true;
     };
     let photoRestState = ['ready', 'noMatch', 'failed'].includes(config.photoReviewState) ? config.photoReviewState : 'failed';
@@ -206,28 +212,64 @@
     const refine = (view, result, photo = null) => {
       const handlers = window.webkit?.messageHandlers;
       const collector = handlers?.cardShowCollector, artwork = handlers?.cardShowReference;
-      if ((!collector && !artwork) || result.candidates.length < 2 || (!photo && !view.thumb)) return null;
+      const started = clock(), mode = captureMode, recording = deliveryDiagnosticsEnabled;
+      // Only emit bounded, enumerated fields. In particular, plugin errors,
+      // image data, text reads and product references never cross this channel.
+      const report = (decision, index) => {
+        if (recording && deliveryDiagnosticsEnabled) diagnostic('recognition_review', {
+          captureMode: mode, decision, elapsedMS: Math.max(0, Math.round(clock() - started)),
+          ...(index > 0 ? { candidateIndex: index } : {})
+        });
+      };
+      if (!collector && !artwork) { report('unavailable'); return null; }
+      if (result.candidates.length < 2) { report('single'); return null; }
+      if (!photo && !view.thumb) { report('missing_input'); return null; }
       const candidates = result.candidates.map(row => {
         const match = view.cands?.find(c => c.tuple?.[0] === row.ref);
         const tuple = match?.tuple || (view.ref?.[0] === row.ref ? view.ref : view.siblings?.find(t => t[0] === row.ref));
         return { ...match, tuple, ref: row.ref, confidence: row.confidence,
           printingState: row.requiresPrintingSelection ? 'ambiguous' : match?.printingState };
       }).filter(c => c.tuple);
-      if (candidates.length < 2 || candidates[0].ref !== result.candidates[0].ref) return null;
-      const owner = { mode: captureMode, abort: new AbortController() };
+      if (candidates.length < 2 || candidates[0].ref !== result.candidates[0].ref) {
+        report('missing_input'); return null;
+      }
+      const owner = { mode, abort: new AbortController() };
       refinement = owner;
       const signal = owner.abort.signal;
       const request = (handler, fields) => signal.aborted ? null : handler.postMessage({ nonce: config.nonce, ...fields });
+      let timedOut = false, failed = false;
+      const reported = new Set();
+      const onDiagnostic = ({ plugin, decision, elapsedMS, candidateIndex }) => {
+        if (owner !== refinement || !recording || !deliveryDiagnosticsEnabled || reported.has(plugin) ||
+            !['collector', 'variants'].includes(plugin) ||
+            !['unsupported', 'unavailable', 'unchanged', 'suggested', 'conflict', 'timeout', 'cancelled', 'error', 'missing_input'].includes(decision) ||
+            !Number.isInteger(elapsedMS) || elapsedMS < 0 || elapsedMS > 60000) return;
+        const fields = { plugin, decision, elapsedMS, captureMode: mode };
+        // The plugin sees only rows with usable metadata. Report its vote in
+        // the original unfiltered order, before the UI moves a candidate.
+        if ((decision === 'suggested' || decision === 'conflict') && Number.isInteger(candidateIndex) &&
+            candidateIndex > 0 && candidateIndex < candidates.length) {
+          fields.candidateIndex = result.candidates.findIndex(c => c.ref === candidates[candidateIndex].ref);
+        }
+        if (decision === 'suggested' && !(fields.candidateIndex > 0)) return;
+        reported.add(plugin);
+        diagnostic('recognition_plugin', fields);
+      };
       const input = {
         mode: owner.mode, pack, candidates, accepted: result.accepted, signal, photo, thumb: view.thumb,
+        onDiagnostic: recording ? onDiagnostic : undefined, didTimeout: () => timedOut,
         getArtwork: artwork && (ref => request(artwork, { ref })),
         readCollector: collector && (jpeg => request(collector, { jpeg }))
       };
       const expired = new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
-      const timer = setTimeout(() => owner.abort.abort(), 1200);
-      const check = import('/features/review.js').then(module => module.recommend(input)).catch(() => null);
+      const timer = setTimeout(() => { timedOut = true; owner.abort.abort(); }, 1200);
+      const check = import('/features/review.js').then(module => signal.aborted ? null : module.recommend(input)).catch(() => {
+        failed = true; return null;
+      });
       return Promise.race([check, expired]).then(ref => {
-        if (owner !== refinement || !eligible() || captureMode !== owner.mode) return false;
+        if (owner !== refinement || !eligible() || captureMode !== owner.mode) {
+          report('cancelled'); return false;
+        }
         const index = result.candidates.findIndex(c => c.ref === ref);
         // Carry the selected tuple's own score, SKU and finish into confirmation.
         // A tiebreaker must never promote a weak match to automatic acceptance.
@@ -238,6 +280,9 @@
           result.confidence = lead.confidence;
           result.accepted = false;
           if (!photo) suggestedRef = lead.ref;
+          report('promoted', index);
+        } else {
+          report(timedOut ? 'timeout' : failed ? 'error' : index > 0 ? 'below_threshold' : 'unchanged');
         }
         return true;
       }).finally(() => {
@@ -273,7 +318,12 @@
       textCapture = null;
     };
 
+    const clearComparison = () => {
+      clearTimeout(comparisonTimer); comparisonTimer = null;
+      comparison = null;
+    };
     const stopRecognition = () => {
+      clearComparison();
       if (refinement?.mode === 'live') cancelRefinement();
       loopGeneration++; stopLoop?.(); stopLoop = null;
     };
@@ -381,7 +431,7 @@
     };
     // Follow a continuously observed card, not camera-open time. Brief tracking
     // gaps retain the attempt; a longer absence begins another physical attempt.
-    const clearManualAttempt = () => { manualAttempt = null; manualPromptPending = false; };
+    const clearManualAttempt = () => { clearComparison(); manualAttempt = null; manualPromptPending = false; };
     setSteadyCardBorder = enabled => {
       if (!running || typeof enabled !== 'boolean' || held || manualPromptPending || enabled === steadyCardBorder) return;
       steadyCardBorder = enabled;
@@ -394,6 +444,7 @@
     const endRemovalWait = (rearm = false) => {
       if (!awaitingRemoval) return;
       awaitingRemoval = false; removalRef = null; removalAbsentSince = null;
+      ambiguousRefs = null;
       if (rearm) {
         // The upstream loop can still hold the saved art for 2.5 seconds and
         // emit only same:true for the next copy/reprint. A verified absence is
@@ -402,6 +453,34 @@
         if (recognitionEligible() && stream && beginLoop) { stopLoop = beginLoop(); updateCameraWorkload(); }
       }
       post({ kind: 'hide' });
+    };
+    const canOfferManualSearch = attempt => attempt && manualAttempt === attempt && !attempt.offered &&
+      eligible() && captureMode === 'live' && stream && !held && !awaitingRemoval && !manualPromptPending && clock() - attempt.last <= 1000;
+    const offerManualSearch = (attempt, match = null) => {
+      if (!canOfferManualSearch(attempt)) return;
+      attempt.offered = true; manualPromptPending = true; pending = null;
+      stopRecognition(); updateCameraWorkload();
+      if (match) {
+        const id = ++comparisonSequence;
+        comparison = { ...match, id, until: clock() + comparisonLifetime };
+        comparisonTimer = setTimeout(() => {
+          if (comparison?.id !== id) return;
+          clearComparison();
+          post({ kind: 'comparisonExpired', comparisonID: id });
+        }, comparisonLifetime);
+        post({ kind: 'manualSearchSuggested', comparisonID: id });
+      } else post({ kind: 'manualSearchSuggested' });
+    };
+    comparePossibleMatches = (expectedNonce, id) => {
+      if (expectedNonce !== config.nonce || !Number.isSafeInteger(id) || id <= 0 || comparison?.id !== id ||
+          !manualPromptPending || !eligible() || !stream || captureMode !== 'live' || held || awaitingRemoval || pending) return false;
+      if (clock() >= comparison.until) { clearComparison(); return false; }
+      const { refs, result } = comparison;
+      clearComparison(); manualPromptPending = false;
+      held = true; heldRef = result.candidates[0].ref; ambiguousRefs = refs; suggestedRef = null;
+      heldScan = latestScan ? { at: latestScan.at, fields: { ...latestScan.fields } } : null;
+      updateCameraWorkload();
+      return { ...result, nonce: config.nonce, comparisonID: id };
     };
     const observeCard = () => {
       if (!eligible() || !stream || held || awaitingRemoval) return;
@@ -416,10 +495,7 @@
       Promise.resolve().then(() => {
         if (manualAttempt !== attempt) return;
         attempt.queued = false;
-        if (!eligible() || !stream || held || awaitingRemoval || manualPromptPending || clock() - attempt.last > 1000) return;
-        attempt.offered = true; manualPromptPending = true; pending = null;
-        stopRecognition(); updateCameraWorkload();
-        post({ kind: 'manualSearchSuggested' });
+        offerManualSearch(attempt);
       });
     };
     const issueFields = () => {
@@ -616,7 +692,7 @@
       loopGeneration++;
       const promptPending = preserveReview && manualPromptPending;
       clearManualAttempt(); manualPromptPending = promptPending; removalAbsentSince = null;
-      if (!preserveReview) { heldRef = removalRef = null; heldScan = null; }
+      if (!preserveReview) { heldRef = removalRef = ambiguousRefs = null; heldScan = null; }
       stopRecognition(); stream?.getTracks().forEach(t => t.stop()); stream = null;
       provisionalCamera?.getTracks().forEach(t => t.stop()); provisionalCamera = null;
       // A hung browser operation on a stopped track cannot block its replacement.
@@ -646,7 +722,7 @@
       if (!running || (expectedNonce !== undefined && expectedNonce !== config.nonce)) return false;
       cancelTextCapture();
       manualSearchSuspended = true; resumeRequested = false; loopGeneration++;
-      clearManualAttempt(); pending = null; held = false; heldRef = removalRef = removalAbsentSince = null;
+      clearManualAttempt(); pending = null; held = false; heldRef = removalRef = removalAbsentSince = ambiguousRefs = null;
       heldScan = latestScan = null; awaitingRemoval = false;
       stopRecognition(); backend?.reset?.(); overlay?.clear(); updateCameraWorkload();
       if (captureMode === 'photo') {
@@ -710,7 +786,7 @@
       const owner = { id: operationID, source, photo: photoGeneration }; textCapture = owner;
       if (source === 'photo') textPhotoGeneration = photoGeneration;
       else {
-        clearManualAttempt(); awaitingRemoval = false; removalRef = removalAbsentSince = null;
+        clearManualAttempt(); awaitingRemoval = false; removalRef = removalAbsentSince = ambiguousRefs = null;
         held = true; heldRef = null; pending = null;
         stopRecognition(); updateCameraWorkload();
       }
@@ -854,7 +930,7 @@
       cancelPhoto(); clearStill(); stopRecognition(); backend?.reset?.();
       captureMode = mode; photoFramingRequested = mode === 'photo';
       if (mode === 'live') { cancelDeviceLookup?.(); cancelPreviewWait?.(); }
-      held = false; heldRef = removalRef = null; awaitingRemoval = false; pending = null; clearManualAttempt(); post({ kind: 'hide' });
+      held = false; heldRef = removalRef = ambiguousRefs = null; awaitingRemoval = false; pending = null; clearManualAttempt(); post({ kind: 'hide' });
       // Retire a pending generic Live acquisition before Photo selects its lens.
       if (mode === 'photo' && (preferredPhotoLabel || lastRearDevice)) {
         if (starting) stopCamera();
@@ -1048,6 +1124,37 @@
         beginLoop = () => {
           const generation = ++loopGeneration;
           const current = () => recognitionEligible() && generation === loopGeneration;
+          let tentative = null;
+          const isRemovedRef = ref => ref === removalRef || ambiguousRefs?.includes(ref) === true;
+          const publishReview = (settledCard, reviewFrame, nearTie = null) => {
+            if (awaitingRemoval) endRemovalWait();
+            held = true;
+            heldRef = settledCard.ref;
+            ambiguousRefs = nearTie;
+            suggestedRef = null;
+            heldScan = latestScan ? { at: latestScan.at, fields: { ...latestScan.fields } } : null;
+            if (priceTagCaptureEnabled) {
+              const jpeg = priceTagImage(reviewFrame);
+              if (jpeg) settledCard.result.priceTagImageBase64 = jpeg;
+            }
+            stopRecognition(); updateCameraWorkload();
+            const fields = { elapsedMS: clock() - settledCard.since, frames: settledCard.observations };
+            if (nearTie) diagnostic('ambiguous_review', fields);
+            diagnostic('recognition_settled', fields);
+            diagnostic('recognition_snapshot', issueFields());
+            pending = null;
+            if (settledCard.thumb) settledCard.result.capturedImageBase64 = settledCard.thumb.slice('data:image/jpeg;base64,'.length);
+            const reviewing = refine({ ...settledCard.view, thumb: settledCard.thumb }, settledCard.result);
+            if (!reviewing) post(settledCard.result);
+            else {
+              const token = loopGeneration;
+              reviewing.then(deliver => {
+                if (!deliver || !held || !eligible() || token !== loopGeneration) return;
+                if (!priceTagCaptureEnabled) delete settledCard.result.priceTagImageBase64;
+                post(settledCard.result);
+              });
+            }
+          };
           const liveOverlay = {
             setSource: (...args) => { if (current()) scanOverlay.setSource(...args); },
             clear: () => { if (current()) scanOverlay.clear(); },
@@ -1057,15 +1164,66 @@
           ...(resourceMode === 'reduced' ? { frame: reducedFrame } : {}),
           // Retain camera pixels only once registration is close to settling.
           // The JPEG is made only for the frame that actually opens review.
-          shouldRetainFrame: () => priceTagCaptureEnabled && (pending?.observations ?? 0) >= 2,
+          shouldRetainFrame: () => priceTagCaptureEnabled &&
+            ((pending?.observations ?? 0) >= 2 || (tentative?.observations ?? 0) >= (tentative?.weak ? 4 : 2)),
+          onTentative: (raw, capture) => {
+            if (!current()) return;
+            if (capture?.reset) tentative = null;
+            const [first, second] = raw?.top || [];
+            // Use the engine's closest two real catalog refs and distances. Display ordering
+            // can prefer a particular printing, and the runner-up's calibrated score can be low.
+            const refs = [pack.refs[first?.i]?.[0], pack.refs[second?.i]?.[0]];
+            if (!capture || !Number.isFinite(first?.d) || first.d < 0 || !Number.isFinite(second?.d) ||
+                second.d < first.d || raw.hint === 'tilt' || !refs.every(ref => referencePattern.test(ref)) || refs[0] === refs[1]) {
+              tentative = null;
+              return;
+            }
+            const score = confidence(raw.confidence);
+            const gap = second.d - first.d;
+            const weak = score < 50 || first.d > 11.5;
+            if (weak ? config.compareWeakMatches !== true || score < 10 || first.d > 15 || gap > 0.5 ||
+                       pending?.observations > 0 || !canOfferManualSearch(manualAttempt)
+                     : gap > 1.5 || (awaitingRemoval && refs.some(isRemovedRef))) {
+              tentative = null;
+              return;
+            }
+            const now = clock();
+            if (!tentative || tentative.weak !== weak || now < tentative.last || now - tentative.last > 1000 ||
+                !refs.every(ref => tentative.refs.includes(ref))) {
+              tentative = { refs, weak, since: now, last: now, observations: 0 };
+            }
+            tentative.last = now;
+            tentative.observations++;
+            if (tentative.observations < (weak ? 5 : 3) || now - tentative.since < (weak ? 2000 : 850)) return;
+            const view = capture.makeView();
+            const result = normalizeView(view);
+            const ref = result.candidates?.[0]?.ref;
+            if (result.same || result.accepted || !refs.includes(ref)) return;
+            const pair = result.candidates.filter(row => refs.includes(row.ref));
+            if (pair.length !== 2) return;
+            const jpeg = capture.makeThumb();
+            const thumb = typeof jpeg === 'string' && jpeg.startsWith('data:image/jpeg;base64,') && jpeg.length <= 1_000_000
+              ? jpeg : undefined;
+            if (weak) {
+              result.candidates = pair;
+              if (thumb) result.capturedImageBase64 = thumb.slice('data:image/jpeg;base64,'.length);
+              if (priceTagCaptureEnabled) {
+                const tag = priceTagImage(capture.reviewFrame);
+                if (tag) result.priceTagImageBase64 = tag;
+              }
+              offerManualSearch(manualAttempt, { refs, result });
+              return;
+            }
+            publishReview({ ref, result, view, thumb, since: tentative.since, observations: tentative.observations }, capture.reviewFrame, refs);
+          },
           onShow: (view, reviewFrame) => {
             if (!current() || held || manualPromptPending) return;
             const update = normalizeView(view);
             if (!update.same && !update.candidates?.length) return;
             if (awaitingRemoval) {
               if (update.confidence < 50 ||
-                  (!update.same && update.candidates[0].ref === removalRef)) { pending = null; return; }
-              if (!removalRef || (update.same && (!pending || pending.ref === removalRef))) return;
+                  (!update.same && isRemovedRef(update.candidates[0].ref))) { pending = null; return; }
+              if (!removalRef || (update.same && (!pending || isRemovedRef(pending.ref)))) return;
             }
             const now = clock();
             if (!update.same) {
@@ -1093,35 +1251,11 @@
             // Another card can replace the saved one without an empty frame.
             // Use the normal accepted/guess settling gates for this different
             // full reference; saving must not disable tentative-card review.
-            if (awaitingRemoval) endRemovalWait();
-            held = true;
-            heldRef = pending.ref;
-            suggestedRef = null;
-            heldScan = latestScan ? { at: latestScan.at, fields: { ...latestScan.fields } } : null;
-            if (priceTagCaptureEnabled) {
-              const jpeg = priceTagImage(reviewFrame);
-              if (jpeg) pending.result.priceTagImageBase64 = jpeg;
-            }
-            stopRecognition(); updateCameraWorkload();
-            diagnostic('recognition_settled', { elapsedMS: now - pending.since, frames: pending.observations });
-            diagnostic('recognition_snapshot', issueFields());
-            const settledCard = pending;
-            pending = null;
-            if (settledCard.thumb) settledCard.result.capturedImageBase64 = settledCard.thumb.slice('data:image/jpeg;base64,'.length);
-            const reviewing = refine({ ...settledCard.view, thumb: settledCard.thumb }, settledCard.result);
-            if (!reviewing) post(settledCard.result);
-            else {
-              const token = loopGeneration;
-              reviewing.then(deliver => {
-                if (!deliver || !held || !eligible() || token !== loopGeneration) return;
-                if (!priceTagCaptureEnabled) delete settledCard.result.priceTagImageBase64;
-                post(settledCard.result);
-              });
-            }
+            publishReview(pending, reviewFrame);
           }, onHide: () => {
             if (!current()) return;
             if (!held) {
-              pending = null;
+              pending = null; tentative = null;
               // Motion or an expired guess can hide the upstream panel without
               // removing the physical card. Only observed absence or another
               // settled accepted card releases the post-save wait.
@@ -1159,7 +1293,7 @@
         resetRecognition = () => {
           cancelTextCapture();
           if (captureMode === 'photo') { held = false; pending = null; emitPhotoState(photoRestState); return; }
-          clearManualAttempt(); pending = null; held = false; heldRef = removalRef = removalAbsentSince = null; heldScan = null; latestScan = null; awaitingRemoval = false; stopRecognition(); backend?.reset?.();
+          clearManualAttempt(); pending = null; held = false; heldRef = removalRef = removalAbsentSince = ambiguousRefs = null; heldScan = null; latestScan = null; awaitingRemoval = false; stopRecognition(); backend?.reset?.();
           if (recognitionEligible() && stream) stopLoop = beginLoop();
           updateCameraWorkload();
         };
@@ -1229,5 +1363,5 @@
     if (captureMode === 'photo') emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
     if (config.autoStart) await button.onclick();
   }
-  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
+  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
 })();

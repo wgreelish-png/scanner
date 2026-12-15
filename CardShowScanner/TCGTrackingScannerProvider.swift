@@ -18,6 +18,10 @@ struct TCGBridgeEnvelope: Decodable {
     var stage: String?
     var errorKind: String?
     var backend: String?
+    var plugin: String?
+    var decision: String?
+    var candidateIndex: Int?
+    var comparisonID: Int?
     var elapsedMS: Double?
     var scanMS: Double?
     var captureMS: Double?
@@ -144,6 +148,19 @@ struct ScannerDiagnosticRecord {
     var sampleEvery: TimeInterval
 
     static func validated(_ message: TCGBridgeEnvelope) -> Self? {
+        if message.kind == "diagnostic", let event = message.event,
+           ["recognition_plugin", "recognition_review", "ambiguous_review"].contains(event) {
+            guard let elapsed = message.elapsedMS, elapsed.isFinite, (0...60_000).contains(elapsed) else { return nil }
+            var fields = ["elapsed_ms": String(Int(elapsed.rounded()))]
+            fields["plugin"] = message.plugin
+            fields["decision"] = message.decision
+            fields["capture_mode"] = message.captureMode
+            if let index = message.candidateIndex { fields["candidate_index"] = String(index) }
+            if let frames = message.frames { fields["frames"] = String(frames) }
+            let name = "web." + event
+            guard let safe = DiagnosticReviewFields.validated(name, fields) else { return nil }
+            return Self(event: name, fields: safe, sampleEvery: 0)
+        }
         let allowed: Set<String> = ["bridge_ready", "bridge_stopped", "startup_started", "modules_ready", "index_ready", "pack_ready", "pack_cache_warning",
             "backend_ready", "camera_requested", "camera_acquired", "video_playing", "scanner_ready", "startup_failed",
             "scan_stats", "border_retry", "recognition_snapshot", "scan_issue", "recognition_settled", "camera_interrupted", "camera_backgrounded", "camera_workload", "camera_delivery", "javascript_error", "javascript_rejection"]
@@ -280,6 +297,35 @@ struct TCGBridgeCandidate: Decodable {
 enum BridgeFailure: LocalizedError {
     case invalidPayload
     var errorDescription: String? { "The scanner returned an invalid or unsupported result. Retry scanning." }
+}
+
+/// Only the pending prompt may fetch this specific pair from its original
+/// scanner document. Ordinary scan messages cannot opt into this path.
+struct ScannerComparisonOffer: Equatable {
+    let nonce: String
+    let id: Int
+
+    init?(_ prompt: TCGBridgeEnvelope) {
+        guard prompt.kind == "manualSearchSuggested", let id = prompt.comparisonID,
+              (1...Int(Int32.max)).contains(id) else { return nil }
+        self.nonce = prompt.nonce
+        self.id = id
+    }
+
+    func review(_ data: Data, game: String, priceTags: Bool) throws -> ScanResult {
+        guard data.count <= 1_200_000 else { throw BridgeFailure.invalidPayload }
+        let reply = try JSONDecoder().decode(TCGBridgeEnvelope.self, from: data)
+        guard reply.nonce == nonce, reply.comparisonID == id, reply.kind == "scan",
+              reply.same == false, reply.accepted == false, reply.candidates?.count == 2 else {
+            throw BridgeFailure.invalidPayload
+        }
+        var normalizer = TCGBridgeNormalizer()
+        guard var result = try normalizer.receive(reply, game: game, priceTagCaptureEnabled: priceTags) else {
+            throw BridgeFailure.invalidPayload
+        }
+        result.requestedComparison = true
+        return result
+    }
 }
 
 struct TCGBridgeNormalizer {
@@ -467,7 +513,17 @@ enum ScannerResourceMode: String, Equatable {
     let webView: WKWebView
     @Published private(set) var status = "Preparing TCGTracking…"
     @Published private(set) var downloadPreviewState: ScannerDownloadGateState = .idle
-    @Published private(set) var manualSearchSuggested = false
+    @Published private(set) var manualSearchSuggested = false {
+        didSet {
+            if !manualSearchSuggested {
+                comparisonOffer = nil
+                comparisonDeadline?.cancel()
+                comparisonDeadline = nil
+            }
+        }
+    }
+    private(set) var comparisonOffer: ScannerComparisonOffer?
+    private var comparisonDeadline: Task<Void, Never>?
     @Published private(set) var captureMode = ScannerCaptureMode.live
     @Published private(set) var photoState = PhotoScanState.off
     @Published private(set) var textRecognitionEnabled = false
@@ -565,6 +621,7 @@ enum ScannerResourceMode: String, Equatable {
         webView.scrollView.isScrollEnabled = false
     }
     deinit {
+        comparisonDeadline?.cancel()
         textTask?.cancel(); textDeadline?.cancel()
         let requests = Array(referenceRequests.values)
         for request in requests { request.task.cancel() }
@@ -676,6 +733,7 @@ enum ScannerResourceMode: String, Equatable {
                     guard mode != self.resourceMode || foreground != self.resourceForeground else { return }
                     self.resourceMode = mode; self.resourceForeground = foreground
                     if mode == .cooling || !foreground {
+                        if self.comparisonOffer != nil { self.resetRecognition() }
                         self.invalidateTextRecognition()
                         self.invalidatePhotoCommand()
                         self.cancelReferenceRequests()
@@ -1127,6 +1185,50 @@ enum ScannerResourceMode: String, Equatable {
         invalidatePhotoCommand()
         if captureMode == .photo { updatePhotoState(.failed) }
     }
+    func comparePossibleMatches(_ offer: ScannerComparisonOffer) {
+        guard comparisonOffer == offer, manualSearchSuggested, comparisonDeadline == nil else { return }
+        guard allowsRecognitionReply(nonce: offer.nonce), captureMode == .live,
+              !textRecognitionBusy, !recognitionReviewHeld else {
+            resumeAfterManualSearchPrompt()
+            return
+        }
+        comparisonDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.comparisonOffer == offer else { return }
+            self.resetRecognition()
+            DiagnosticLog.shared.record("scanner.comparison_timeout")
+        }
+        webView.callAsyncJavaScript("return window.CardShowBridge?.comparePossibleMatches(expectedNonce, comparisonID);",
+            arguments: ["expectedNonce": offer.nonce, "comparisonID": offer.id], in: nil, in: .page) { [weak self] reply in
+                guard let self, self.comparisonOffer == offer, self.comparisonDeadline != nil else { return }
+                guard self.allowsRecognitionReply(nonce: offer.nonce), self.captureMode == .live,
+                      !self.textRecognitionBusy, !self.recognitionReviewHeld else {
+                    self.resetRecognition()
+                    return
+                }
+                do {
+                    guard let body = try reply.get() as? [String: Any] else {
+                        self.expireComparison()
+                        return
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: body)
+                    let result = try offer.review(data, game: self.game, priceTags: self.priceTagCaptureEnabled)
+                    self.manualSearchSuggested = false
+                    self.recognitionReviewHeld = true
+                    self.normalizer = TCGBridgeNormalizer()
+                    DiagnosticLog.shared.record("scanner.comparison_opened")
+                    self.continuation.yield(result)
+                } catch {
+                    self.resetRecognition()
+                    DiagnosticLog.shared.record("scanner.comparison_failed")
+                }
+        }
+    }
+    private func expireComparison() {
+        guard comparisonOffer != nil else { return }
+        resumeAfterManualSearchPrompt()
+        status = "Comparison expired. Hold the card steady to try again."
+    }
     func resumeAfterManualSearchPrompt() {
         guard active, manualSearchSuggested else { return }
         manualSearchSuggested = false
@@ -1285,6 +1387,7 @@ enum ScannerResourceMode: String, Equatable {
         var config: [String: Any] = [
             "nonce": nonce, "game": gameKey, "autoStart": true, "cacheToken": LocalScannerServer.shared.cacheToken,
             "steadyCardBorder": UserDefaults.standard.object(forKey: "steadyCardBorder") as? Bool ?? true,
+            "compareWeakMatches": true,
             "manualSearchSuspended": manualSearchSuspended, "resourceMode": resourceMode.rawValue, "foreground": resourceForeground,
             "captureMode": captureMode.rawValue, "priceTagCaptureEnabled": installedPriceTagCapture,
             "diagnosticsEnabled": installedDeliveryDiagnostics, "photoReviewState": photoReviewConfiguration
@@ -1453,11 +1556,18 @@ enum ScannerResourceMode: String, Equatable {
             // The one-shot text operation owns the snapshot/review boundary.
             if (textRecognitionBusy || recognitionReviewHeld) && ["scan", "hide", "manualSearchSuggested"].contains(envelope.kind) { return }
             if envelope.kind == "manualSearchSuggested" {
-                guard !manualSearchSuggested else { return }
+                guard captureMode == .live, !manualSearchSuggested else { return }
+                comparisonOffer = ScannerComparisonOffer(envelope)
                 manualSearchSuggested = true
-                DiagnosticLog.shared.record("scanner.manual_search_suggested")
+                guard resourceForeground else { resumeAfterManualSearchPrompt(); return }
+                DiagnosticLog.shared.record(comparisonOffer == nil ? "scanner.manual_search_suggested" : "scanner.comparison_offered")
                 return
             }
+            if envelope.kind == "comparisonExpired", let id = envelope.comparisonID, comparisonOffer?.id == id {
+                expireComparison()
+                return
+            }
+            if envelope.comparisonID != nil { return }
             if envelope.kind == "status" {
                 if textRecognitionBusy { return }
                 let cameraStatus = AVCaptureDevice.authorizationStatus(for: .video)

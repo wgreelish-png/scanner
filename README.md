@@ -24,9 +24,15 @@ Tap **Select** to choose copies for a **Transaction**, **Price Tags**, or **Dele
 
 Open the gear in **Show → Inventory** for **Inventory Settings**. There you can filter by game or source, import from TCGTracking or a saved list, scan, add cards manually, resume an unfinished scan, and export. From All Inventory, choose the location for an import, export or clear. To recount, open **Scan Lists and Rescan → Clear and Rescan**.
 
+In **Inventory Settings → From TCGTracking**, choose **Merge** or **Replace** and tap **Preview Import**. Check the location, website quantity, local totals and copies to add or remove. Merge can remove previously imported copies when website stock drops. Cancel leaves your inventory unchanged. Confirm to apply the reviewed download. If local stock or the saved source changed in the meantime, preview it again.
+
 A saved scan list can contain cards for multiple locations. Choose **Scan location** to set the destination for upcoming cards. The list’s **Add to Inventory** action respects the destinations saved on its rows. In an individual inventory, use **Inventory Settings → Move Cards** to transfer a specific quantity to another location, or filter by source to print tags for one list. **Export for TCGTracking** uses the website name for the selected inventory. **Additions Only** compares quantities against that same website location.
 
 ## Scan and confirm
+
+In Build 139, Live Scan can bring up closely matched cards earlier when it sees the same two repeatedly. For weaker pairs, choose **Compare Matches**, **Search Manually**, or **Keep Scanning**. Opening a comparison never saves a card. Check the set and number before tapping a match.
+
+**Settings → Diagnostics → Recent visual scan choices** shows how often you saved the first displayed match or an alternate in Live or Photo Scan. The counts cover the retained diagnostic files. A recorded Undo reverses a choice. Manual search, text recognition, failed saves and extra copies are excluded.
 
 Build 113 streamlines manual confirmation into the existing search sheet, adds
 optional set/collector-number filters, verifies the local scanner before loading

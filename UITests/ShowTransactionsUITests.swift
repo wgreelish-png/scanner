@@ -558,6 +558,12 @@ import XCTest
         assertContains("Show_West_Trade box (#9002)", element: location)
 
         tap(app.buttons["cardShowInventory.refresh"], app: app)
+        XCTAssertTrue(app.navigationBars["Review Inventory Import"].waitForExistence(timeout: 5))
+        assertRevealedContains("Show_West_Trade box (#9002)", identifier: "cardShowInventory.preview.destination", app: app)
+        assertRevealedContains("6", identifier: "cardShowInventory.preview.website", app: app)
+        assertRevealedContains("6", identifier: "cardShowInventory.preview.before", app: app)
+        assertRevealedContains("9", identifier: "cardShowInventory.preview.after", app: app)
+        tap(app.buttons["cardShowInventory.preview.apply"], app: app)
         assertRevealedContains("Updated", identifier: "cardShowInventory.updated", app: app)
         assertRevealedContains("9", identifier: "cardShowInventory.workingQuantity", app: app)
 

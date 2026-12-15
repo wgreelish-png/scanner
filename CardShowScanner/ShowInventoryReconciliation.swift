@@ -508,3 +508,56 @@ extension ShowBudgetBook {
         return false
     }
 }
+
+extension ShowBudgetBook {
+    /// Evaluates a fresh download using the same lots and rules as the durable journal.
+    func previewInventoryReconciliation(_ seeds: [ShowInventorySeed], sourceLocationID: Int,
+                                        mode: ShowInventoryImportMode, scope: ShowInventoryLocation?) throws -> ShowInventoryReconciliationSummary {
+        try validateInventorySource(sourceLocationID, scope: scope)
+        let rows = seeds.sorted { $0.sourceInventoryID < $1.sourceInventoryID }
+        let (_, plan) = try makeInventoryReconciliation(rows, sourceLocationID: sourceLocationID,
+            snapshotID: Data(UUID().uuidString.utf8), mode: mode, location: .legacyDefault, scope: scope, now: Date())
+        return plan.summary
+    }
+
+    func validateInventorySource(_ sourceLocationID: Int, scope: ShowInventoryLocation?) throws {
+        let existingSource: Int?
+        if let scope { existingSource = inventorySourceLocationID(in: scope) }
+        else { existingSource = inventorySourceLocationID }
+        guard sourceLocationID > 0, existingSource.map({ $0 == sourceLocationID }) ?? true,
+              scope.flatMap(\.websiteID).map({ $0 == sourceLocationID }) ?? true,
+              scope.map({ bin in boundInventoryLocation(forWebsiteID: sourceLocationID).map { $0 == bin } ?? true }) ?? true else {
+            throw ShowTransactionFailure.inventoryLocationConflict
+        }
+    }
+
+    func makeInventoryReconciliation(_ rows: [ShowInventorySeed], sourceLocationID: Int, snapshotID: Data,
+                                     mode: ShowInventoryImportMode, location: ShowInventoryLocation, scope: ShowInventoryLocation?, now: Date) throws
+        -> (ShowInventoryReconciliation, ShowInventoryReconciliationMath.Plan) {
+        guard scope != nil || firstScopedWebsiteReconciliation == nil else { throw ShowTransactionFailure.inventoryLocationConflict }
+        // Validate the complete source before making a plan or changing state.
+        try ShowInventoryReconciliationMath.validate(rows)
+        guard !snapshotID.isEmpty, snapshotID.count <= 4_096 else { throw ShowTransactionFailure.invalidInventory }
+        guard inventoryReconciliations.count < ShowBudgetBook.maximumInventoryReconciliations else {
+            throw ShowBudgetFailure.capacityExceeded
+        }
+        let previousSourceRows: [ShowInventorySeed]
+        if let scope { previousSourceRows = websiteSourceRows(in: scope) ?? [] }
+        else { previousSourceRows = try inventoryReconciliations.last?.sourceRows ?? initialWebsiteSourceRows() }
+        let legacyLocalOverlap = scope == nil ? legacyLocalOverlapForNextImport() : [:]
+        let scopedOperations = scope.map { bin in Set(inventoryReconciliations.lazy.filter { $0.scope == bin }.map(\.id)) } ?? []
+        let planScope = scope.map { ShowInventoryReconciliationMath.Scope(location: $0, sourceOperations: scopedOperations) }
+        let count = try ShowInventoryReconciliationMath.newLotCount(seeds: rows, inventory: inventory,
+            mode: mode, previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, scope: planScope)
+        guard count <= ShowBudgetBook.maximumInventoryItems - inventory.count else { throw ShowBudgetFailure.capacityExceeded }
+        let timestamp = max(now, costMutations.map(\.recordedAt).max() ?? .distantPast)
+        var event = ShowInventoryReconciliation(id: UUID(), sourceLocationID: sourceLocationID,
+            snapshotID: snapshotID, recordedAt: timestamp, sourceRows: rows,
+            createdInventoryIDs: (0..<count).map { _ in UUID() }, mode: mode)
+        event.scope = scope
+        event.location = scope ?? location
+        let plan = try ShowInventoryReconciliationMath.plan(event, inventory: inventory,
+            previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, scopedOperations: scopedOperations)
+        return (event, plan)
+    }
+}

@@ -160,7 +160,6 @@ enum ShowInventorySourceEntry {
     private let onChooseWebsiteSource: (() -> Void)?
     private let onWebsiteImportCompleted: () -> Void
     @State private var importMode: ShowInventoryImportMode = .merge
-    @State private var confirmingReplace = false
 
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
@@ -411,15 +410,6 @@ enum ShowInventorySourceEntry {
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Your local working stock, transactions and budget are kept. Website inventory is unchanged.") }
-        .confirmationDialog("Replace local inventory?", isPresented: $confirmingReplace, titleVisibility: .visible) {
-            Button("Replace \(locationName)", role: .destructive) { beginRefresh(mode: .replace) }
-                .accessibilityIdentifier("cardShowInventory.confirmReplace")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            if let websiteDestinationText {
-                Text("Match \(websiteDestinationText) and remove local copies absent from that website location.")
-            }
-        }
         .alert("Clear and rescan \(locationName)?", isPresented: $confirmingRescan) {
             Button("Cancel", role: .cancel) {}
             Button("Start Rescan") { openScan(mode: .replace) }
@@ -435,6 +425,13 @@ enum ShowInventorySourceEntry {
             Button("Keep Scanning Later", role: .cancel) {}
         } message: { Text("This deletes the unfinished count. Cards already in show inventory are kept.") }
         .failureAlert($actionError)
+        .sheet(item: Binding(get: { model.preview }, set: { value in
+            if value == nil { model.discardPreview() }
+        })) { preview in
+            WebsiteInventoryImportPreview(preview: preview, onCancel: model.discardPreview, onApply: {
+                model.applyPreview(id: preview.id, context: context)
+            })
+        }
         .sheet(item: $viewedList, onDismiss: sourceListClosed) { selection in
             scanListDetail(selection)
         }
@@ -472,6 +469,8 @@ enum ShowInventorySourceEntry {
         }
         .onDisappear { visible = false; model.setActive(false) }
         .onChange(of: scenePhase) { _, _ in activateSource() }
+        .onChange(of: importMode) { _, _ in model.discardPreview() }
+        .onChange(of: model.destination?.id) { _, _ in model.cancel() }
         .onChange(of: model.lastImportedListID) { _, id in
             if id != nil { onWebsiteImportCompleted() }
         }
@@ -480,11 +479,22 @@ enum ShowInventorySourceEntry {
     private var importActions: some View {
         VStack(spacing: 8) {
             if entry.showsWebsite && model.destination != nil {
-                Button(action: requestRefresh) {
-                    Label(importMode == .merge ? "Import Inventory" : "Replace Inventory", systemImage: "arrow.down.circle")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent).tint(importMode == .merge ? Color.indigo : Color.red)
-                    .disabled(model.isRefreshing).accessibilityIdentifier("cardShowInventory.refresh")
+                if model.isRefreshing {
+                    HStack {
+                        ProgressView("Preparing inventory preview…")
+                            .accessibilityIdentifier("cardShowInventory.loading")
+                        Spacer()
+                        Button("Cancel", role: .cancel, action: model.cancel)
+                            .frame(minHeight: 44).accessibilityIdentifier("cardShowInventory.cancelDownload")
+                    }
+                } else {
+                    Button(action: requestRefresh) {
+                        Label("Preview Import", systemImage: "arrow.down.circle")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("cardShowInventory.refresh")
+                }
             }
             if entry.showsScans {
                 Button {
@@ -497,9 +507,6 @@ enum ShowInventorySourceEntry {
                 .buttonStyle(.bordered)
                 .disabled(!canRescan)
                 .accessibilityIdentifier(hasPendingScan ? "cardShowInventory.continueScan" : "showInventory.clearAndRescan")
-            }
-            if model.isRefreshing {
-                ProgressView("Downloading complete inventory…").accessibilityIdentifier("cardShowInventory.loading")
             }
             if entry.showsWebsite, let link = savedList?.cardShowInventory,
                link.pendingWorkingSync == true && !model.requiresFreshInventoryRefresh {
@@ -700,12 +707,8 @@ enum ShowInventorySourceEntry {
 
     private func requestRefresh() {
         guard !model.isRefreshing else { return }
-        if importMode == .replace { confirmingReplace = true }
-        else { beginRefresh(mode: .merge) }
-    }
-
-    private func beginRefresh(mode: ShowInventoryImportMode) {
-        copyMessage = nil; model.refresh(context: context, mode: mode)
+        copyMessage = nil
+        model.refresh(context: context, mode: importMode)
     }
 
     private func duplicate(_ list: CardList) {
@@ -722,6 +725,54 @@ private struct ShowInventoryScanPresentation {
     let draft: ShowInventoryScanDraft
     let previousSourceRows: [ShowIncomingCard]
     let previousSourcePrices: [UUID: StickerPrice]
+}
+
+@MainActor private struct WebsiteInventoryImportPreview: View {
+    let preview: CardShowInventoryRefreshPreview
+    let onCancel: () -> Void
+    let onApply: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Destination", value: "\(preview.location.name) (#\(preview.location.id))")
+                        .accessibilityIdentifier("cardShowInventory.preview.destination")
+                    LabeledContent("Import mode", value: preview.mode.title)
+                        .accessibilityIdentifier("cardShowInventory.preview.mode")
+                    LabeledContent("Website copies", value: preview.websiteQuantity.formatted())
+                        .accessibilityIdentifier("cardShowInventory.preview.website")
+                }
+                Section("Local card copies") {
+                    LabeledContent("Before import", value: preview.beforeQuantity.formatted())
+                        .accessibilityIdentifier("cardShowInventory.preview.before")
+                    LabeledContent("Copies to add", value: preview.addedQuantity.formatted())
+                        .accessibilityIdentifier("cardShowInventory.preview.added")
+                    LabeledContent("Copies to remove", value: preview.removedQuantity.formatted())
+                        .accessibilityIdentifier("cardShowInventory.preview.removed")
+                    LabeledContent("After import", value: preview.afterQuantity.formatted())
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("cardShowInventory.preview.after")
+                }
+            }
+            .navigationTitle("Review Inventory Import").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel).accessibilityIdentifier("cardShowInventory.preview.cancel")
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button(action: onApply) {
+                    Text(preview.mode == .replace ? "Replace Inventory" : "Merge into Inventory")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(preview.removedQuantity > 0 ? Color.red : Color.accentColor)
+                .accessibilityIdentifier("cardShowInventory.preview.apply")
+                .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+            }
+        }
+    }
 }
 
 @MainActor private struct ShowInventoryScanScreen: View {
@@ -790,7 +841,7 @@ private struct ShowInventoryScanPresentation {
 @MainActor private final class CardShowInventoryFixtureFile { var data: Data? }
 
 @MainActor private final class CardShowInventoryFixtureProvider: CardShowInventoryProviding {
-    private var counts: [Int: Int] = [:]
+    private var fetchCount = 0
 
     func fetch(expectedLocationID: Int?) async throws -> CardShowInventorySnapshot {
         throw CardShowInventoryFailure.locationNotFound
@@ -798,12 +849,14 @@ private struct ShowInventoryScanPresentation {
     func fetch(locationID: Int) async throws -> CardShowInventorySnapshot {
         try Task.checkCancellation()
         guard locationID == 9001 else { throw CardShowInventoryFailure.locationChanged }
-        counts[locationID, default: 0] += 1
+        let quantities = [2, 3, 1]
+        let quantity = quantities[min(fetchCount, quantities.count - 1)]
+        fetchCount += 1
         let card = CardCandidate(identity: CardIdentity(game: "Pokémon", productID: "p:42", skuID: "100", printing: "Holofoil"),
             name: "Synthetic show inventory", set: "Synthetic test set", number: "42", marketPrice: 10,
             confidence: 100, printings: ["Holofoil"])
         return CardShowInventorySnapshot(location: .init(id: locationID, name: "Trade Case"),
-            rows: [.init(inventoryID: 7001, card: card, quantity: counts[locationID] == 1 ? 2 : 3)], fetchedAt: .now)
+            rows: [.init(inventoryID: 7001, card: card, quantity: quantity)], fetchedAt: .now)
     }
     func cancel() {}
 }

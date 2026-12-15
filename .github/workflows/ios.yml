@@ -227,7 +227,10 @@ jobs:
               CardShowScannerTests/ScannerUndoTests \
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
-              CardShowScannerTests/ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen \
+              CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/CardShowInventoryModelTests \
+              CardShowScannerTests/CardShowInventoryServiceTests \
+              CardShowScannerTests/ScannerPageRecoveryTests \
               CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/CardEditorPricingTests \
               CardShowScannerTests/ManualCatalogFilterTests \
@@ -467,6 +470,9 @@ jobs:
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \
               CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave \
               CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack \
+              CardShowScannerUITests/CardShowInventoryUITests/testReplaceRequiresConfirmationAndCancelDoesNotImport \
+              CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
+              CardShowScannerUITests/ShowTransactionsUITests/testWebsiteSourceFolderSwitchImportsIntoPairedInventoryAndReturnsToIt \
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
             bash scripts/run_ios_tests.sh \

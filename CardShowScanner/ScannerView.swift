@@ -106,6 +106,7 @@ struct StockCountPricing: MarketPricing {
     @State private var returningFromConnection = false
     @State private var showingListReview = false
     @State private var showingManualSearchPrompt = false
+    @State private var comparisonOffer: ScannerComparisonOffer?
     @State private var showingManualSearch = false
     @State private var manualSearchReviewCondition: String?
     @State private var manualSearchReviewLocation: ShowInventoryLocation?
@@ -187,7 +188,11 @@ struct StockCountPricing: MarketPricing {
                     .ignoresSafeArea(.container).ignoresSafeArea(.keyboard)
                     .accessibilityIdentifier("scanner.cameraSurface")
                     .onReceive(live.$manualSearchSuggested) { suggested in
-                        guard suggested else { return }
+                        guard suggested else {
+                            showingManualSearchPrompt = false
+                            comparisonOffer = nil
+                            return
+                        }
                         // Published sends before its stored value changes. Check
                         // current screen/provider state after that update commits.
                         Task { @MainActor in
@@ -205,6 +210,7 @@ struct StockCountPricing: MarketPricing {
                                 DiagnosticLog.shared.record("scanner.manual_search_prompt_suppressed", ["reason": "cooldown"], sampleEvery: 15)
                                 return
                             }
+                            comparisonOffer = live.comparisonOffer
                             showingManualSearchPrompt = true
                         }
                     }
@@ -220,7 +226,13 @@ struct StockCountPricing: MarketPricing {
                 Spacer(minLength: 0)
                 cameraFooter
                     .padding(.horizontal, 12).padding(.bottom, 8)
-                    .alert("Search for this card manually?", isPresented: $showingManualSearchPrompt) {
+                    .alert(comparisonOffer == nil ? "Search for this card manually?" : "Compare possible matches?",
+                           isPresented: $showingManualSearchPrompt) {
+                        if let comparisonOffer {
+                            Button("Compare Matches") {
+                                model.liveProvider?.comparePossibleMatches(comparisonOffer)
+                            }
+                        }
                         Button("Search Manually") { openManualSearch() }
                         Button("Keep Scanning", role: .cancel) {
                             DiagnosticLog.shared.activity(.action, screen: .scanner, action: .continueFlow, state: activityState)
@@ -229,7 +241,9 @@ struct StockCountPricing: MarketPricing {
                             DiagnosticLog.shared.record("scanner.manual_search_declined")
                         }
                     } message: {
-                        Text("No stable match after four seconds. Search the saved catalog to add this card to the same list, or keep scanning.")
+                        Text(comparisonOffer == nil
+                             ? "No stable match after four seconds. Search the saved catalog to add this card to the same list, or keep scanning."
+                             : "The same two cards keep coming up. Check them side by side, search the catalog, or keep scanning.")
                     }
             }
         }
@@ -822,6 +836,12 @@ struct StockCountPricing: MarketPricing {
                         let matches = Array((model.result?.candidates ?? []).prefix(5))
                         let showsTopMatches = model.result?.source == .visual
                         if showsTopMatches {
+                            if model.result?.requestedComparison == true {
+                                Label("Both matches are uncertain. Check the set and card number before adding.",
+                                      systemImage: "questionmark.circle")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("scanReview.uncertainPair")
+                            }
                             matchGrid(Array(matches.prefix(2)), showsRank: true)
                         }
                         if model.result?.source == .text {

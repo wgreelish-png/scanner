@@ -169,7 +169,7 @@ async function readArtwork(pool, getArtwork, signal) {
 }
 
 /** Use only the recognized choices and trusted public product artwork supplied by the caller. */
-export async function refineVariants({ pack, candidates, thumb, mode, getArtwork, signal }) {
+export async function refineVariants({ pack, candidates, thumb, mode, getArtwork, signal, reportDecision }) {
     const game = pack?.game;
     if (!thumb || typeof getArtwork !== 'function' || signal?.aborted || (mode !== 'live' && mode !== 'photo')) return candidates;
 
@@ -177,14 +177,23 @@ export async function refineVariants({ pack, candidates, thumb, mode, getArtwork
         const pool = matchedPool(candidates, game);
         if (pool.length < 2) return candidates;
         const rgba = await pixels(thumb, signal);
-        if (!rgba || signal?.aborted) return candidates;
+        if (signal?.aborted) return candidates;
+        if (!rgba) {
+            reportDecision?.('missing_input');
+            return candidates;
+        }
         const references = await readArtwork(pool, getArtwork, signal);
-        if (!references || signal?.aborted || references.some(([, image]) => !image)) return candidates;
+        if (!references || signal?.aborted) return candidates;
+        if (references.some(([, image]) => !image)) {
+            reportDecision?.('unavailable');
+            return candidates;
+        }
         const winner = artworkDecision(game, pool, rgba, new Map(references));
         const target = pool.find(candidate => candidate.ref === winner);
         if (signal?.aborted || !target || target === candidates[0]) return candidates;
         return [target, ...candidates.filter(candidate => candidate !== target)];
     } catch {
+        if (!signal?.aborted) reportDecision?.('error');
         return candidates;
     }
 }

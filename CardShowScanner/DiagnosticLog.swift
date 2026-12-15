@@ -132,6 +132,68 @@ enum DiagnosticScanFields {
     }
 }
 
+/// Keep review decisions separate from card content. Use the same schema for
+/// WebKit messages, native log writes and counting choices from retained files.
+enum DiagnosticReviewFields {
+    static let events: Set<String> = ["web.recognition_plugin", "web.recognition_review", "web.ambiguous_review",
+        "recognition.choice", "recognition.choice_undone", "inventory_import.previewed", "inventory_import.confirmed"]
+
+    static func validated(_ event: String, _ fields: [String: String]) -> [String: String]? {
+        func number(_ key: String, _ range: ClosedRange<Int>) -> Int? {
+            guard let text = fields[key], let value = Int(text), range.contains(value),
+                  text == String(value) else { return nil }
+            return value
+        }
+        func selected(_ names: Set<String>) -> [String: String] {
+            fields.filter { names.contains($0.key) }
+        }
+        if let mode = fields["capture_mode"], !["live", "photo"].contains(mode) { return nil }
+        switch event {
+        case "web.recognition_plugin", "web.recognition_review":
+            guard fields["capture_mode"] != nil, let decision = fields["decision"],
+                  number("elapsed_ms", 0...60_000) != nil else { return nil }
+            let isPlugin = event == "web.recognition_plugin"
+            if isPlugin {
+                guard let plugin = fields["plugin"], ["collector", "variants"].contains(plugin),
+                      ["unsupported", "unavailable", "unchanged", "suggested", "conflict", "timeout",
+                       "cancelled", "error", "missing_input"].contains(decision) else { return nil }
+            } else {
+                guard ["promoted", "unchanged", "single", "missing_input", "unavailable", "below_threshold",
+                       "timeout", "cancelled", "error"].contains(decision) else { return nil }
+            }
+            var safe = selected(["capture_mode", "decision", "elapsed_ms"])
+            if isPlugin { safe["plugin"] = fields["plugin"] }
+            if decision == "promoted" || decision == "suggested" || (decision == "conflict" && fields["candidate_index"] != nil) {
+                guard number("candidate_index", 1...4) != nil else { return nil }
+                safe["candidate_index"] = fields["candidate_index"]
+            }
+            return safe
+        case "web.ambiguous_review":
+            guard number("frames", 1...1_000_000) != nil, number("elapsed_ms", 0...60_000) != nil else { return nil }
+            return selected(["frames", "elapsed_ms"])
+        case "recognition.choice", "recognition.choice_undone":
+            // Both identifiers are random, local to this scan and save.
+            guard let choice = fields["choice_id"], UUID(uuidString: choice) != nil,
+                  let episode = fields["episode"], UUID(uuidString: episode) != nil else { return nil }
+            if event == "recognition.choice_undone" { return selected(["choice_id", "episode"]) }
+            guard fields["source"] == "visual", let accepted = fields["accepted"], ["true", "false"].contains(accepted),
+                  let count = number("candidates", 1...5), number("candidate_index", 0...(count - 1)) != nil,
+                  number("first_confidence", 0...100) != nil, number("selected_confidence", 0...100) != nil else { return nil }
+            return selected(["choice_id", "episode", "source", "capture_mode", "accepted", "candidates",
+                             "candidate_index", "first_confidence", "selected_confidence"])
+        case "inventory_import.previewed", "inventory_import.confirmed":
+            guard let mode = fields["import_mode"], ["merge", "replace"].contains(mode),
+                  let before = number("before_quantity", 0...1_000_000_000),
+                  let after = number("after_quantity", 0...1_000_000_000),
+                  let added = number("added_quantity", 0...1_000_000_000),
+                  let removed = number("removed_quantity", 0...before), before - removed + added == after else { return nil }
+            return selected(["import_mode", "before_quantity", "after_quantity", "added_quantity", "removed_quantity"])
+        default:
+            return nil
+        }
+    }
+}
+
 /// Aggregate camera delivery facts are accepted only on their own event. Track
 /// settings remain separate from RVFC frame counters, and unsupported sampling
 /// must never grow a made-up zero or requested FPS measurement.
@@ -647,13 +709,19 @@ private struct DiagnosticShowDay {
         if sampleEvery > 0, let last = lastSamples[event], now.timeIntervalSince(last) < sampleEvery { return }
         if sampleEvery > 0 { lastSamples[event] = now }
         // Unknown fields and free-form values are dropped at the storage boundary.
-        var safe = fields.filter { key, value in
-            (keys.contains(key) || DiagnosticHealthFields.keys.contains(key)) &&
-                (!event.hasPrefix("health.") || DiagnosticHealthFields.keys.contains(key)) && value.count <= 80 &&
-                value.range(of: #"^[A-Za-z0-9_.-]{1,80}$"#, options: .regularExpression) != nil &&
-                DiagnosticScanFields.accepts(key, value) && DiagnosticPrinterFields.accepts(key, value, event: event) &&
-                DiagnosticHealthFields.accepts(key, value) && DiagnosticActivityFields.accepts(key, value, event: event) &&
-                DiagnosticCameraDeliveryFields.accepts(key, value, event: event)
+        var safe: [String: String]
+        if DiagnosticReviewFields.events.contains(event) {
+            guard let reviewed = DiagnosticReviewFields.validated(event, fields) else { return }
+            safe = reviewed
+        } else {
+            safe = fields.filter { key, value in
+                (keys.contains(key) || DiagnosticHealthFields.keys.contains(key)) &&
+                    (!event.hasPrefix("health.") || DiagnosticHealthFields.keys.contains(key)) && value.count <= 80 &&
+                    value.range(of: #"^[A-Za-z0-9_.-]{1,80}$"#, options: .regularExpression) != nil &&
+                    DiagnosticScanFields.accepts(key, value) && DiagnosticPrinterFields.accepts(key, value, event: event) &&
+                    DiagnosticHealthFields.accepts(key, value) && DiagnosticActivityFields.accepts(key, value, event: event) &&
+                    DiagnosticCameraDeliveryFields.accepts(key, value, event: event)
+            }
         }
         if event == "web.camera_delivery" { safe = DiagnosticCameraDeliveryFields.validated(safe) }
         if event.hasPrefix("activity.") {
@@ -692,6 +760,28 @@ private struct DiagnosticShowDay {
         let ns = error as NSError
         let domains: Set<String> = [NSCocoaErrorDomain, NSURLErrorDomain, "WKErrorDomain", "CardShowScanner.BridgeFailure"]
         record(event, ["domain": domains.contains(ns.domain) ? ns.domain : "other", "code": String(ns.code)])
+    }
+    /// Read only the two bounded diagnostic files on demand. No separate
+    /// tracking database survives Clear or the log's normal rotation.
+    func recentVisualChoiceCounts() throws -> (first: Int, alternate: Int) {
+        var choices: [UUID: Bool] = [:]
+        let marker = Data("recognition.choice".utf8)
+        for url in [previous, current] where FileManager.default.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            let lines: [Data.SubSequence] = data.split(separator: 10)
+            for line in lines where line.range(of: marker) != nil {
+                guard let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                      let event = row["event"] as? String,
+                      event == "recognition.choice" || event == "recognition.choice_undone",
+                      let fields = row["fields"] as? [String: String],
+                      let safe = DiagnosticReviewFields.validated(event, fields),
+                      let id = safe["choice_id"].flatMap(UUID.init(uuidString:)) else { continue }
+                if event == "recognition.choice_undone" { choices.removeValue(forKey: id) }
+                else { choices[id] = safe["candidate_index"] == "0" }
+            }
+        }
+        let first = choices.values.filter { $0 }.count
+        return (first, choices.count - first)
     }
     func clear() throws {
         for url in [current, previous] where FileManager.default.fileExists(atPath: url.path) {

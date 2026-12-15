@@ -22,20 +22,25 @@ export function supportsCollector(pack, candidates, accepted) {
         && shouldTieBreak(options);
 }
 
-// Different corners may give conflicting reads. Never pick the first in a tie.
-export function collectorChoice(game, candidates, lines) {
-    if (!Array.isArray(lines) || !layoutFor(game)) return null;
+function collectorVotes(game, candidates, lines) {
+    const decisions = new Set();
+    if (!Array.isArray(lines) || !layoutFor(game)) return decisions;
     const options = optionsFor(candidates);
-    if (!shouldTieBreak(options)) return null;
+    if (!shouldTieBreak(options)) return decisions;
     const text = lines.filter(s => typeof s === 'string' && s.length <= 100).slice(0, 32);
     const joined = text.join('\n');
-    const decisions = new Set();
     for (const line of [...text, joined]) {
         const number = parseNumber(line, game);
         if (!number && game !== 'tcgp:2') continue;
         const hit = decideTieBreakFromOcr({ number, text: joined }, game, options);
         if (hit.decided_ref) decisions.add(hit.decided_ref);
     }
+    return decisions;
+}
+
+// Different corners may give conflicting reads. Never pick the first in a tie.
+export function collectorChoice(game, candidates, lines) {
+    const decisions = collectorVotes(game, candidates, lines);
     return decisions.size === 1 ? [...decisions][0] : null;
 }
 
@@ -76,14 +81,27 @@ async function cropSheet(thumb, layout, signal) {
     }
 }
 
-export async function refineCollector({ pack, candidates, thumb, signal, readCollector }) {
+export async function refineCollector({ pack, candidates, thumb, signal, readCollector, reportDecision }) {
     const layout = layoutFor(pack.game);
     if (!layout?.ocr || !layout.region || signal.aborted || !shouldTieBreak(optionsFor(candidates))) return candidates;
     const jpeg = await cropSheet(thumb, layout, signal);
-    if (!jpeg || signal.aborted) return candidates;
+    if (signal.aborted) return candidates;
+    if (!jpeg) {
+        reportDecision?.('missing_input');
+        return candidates;
+    }
     const lines = await readCollector(jpeg);
     if (signal.aborted) return candidates;
-    const ref = collectorChoice(pack.game, candidates, lines);
+    if (!Array.isArray(lines)) {
+        reportDecision?.('unavailable');
+        return candidates;
+    }
+    const decisions = collectorVotes(pack.game, candidates, lines);
+    if (decisions.size > 1) {
+        reportDecision?.('conflict');
+        return candidates;
+    }
+    const [ref] = decisions;
     const winner = candidates.find(c => c.ref === ref);
     return winner && winner !== candidates[0] ? [winner, ...candidates.filter(c => c !== winner)] : candidates;
 }

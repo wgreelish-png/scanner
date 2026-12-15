@@ -177,8 +177,13 @@ extension ShowInventoryLocation {
                 return try ShowInventoryBridge.synchronizeImportedList(list, context: context, store: store)
             })
         model.setActive(true); model.refresh(context: context, mode: .replace)
-        for _ in 0..<500 { if !model.isRefreshing { break }; await Task.yield() }
+        for _ in 0..<200 {
+            if !model.isRefreshing { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertFalse(model.isRefreshing)
+        XCTAssertTrue(attempts.isEmpty)
+        model.applyPreview(id: try XCTUnwrap(model.preview).id, context: context)
         let pending = try XCTUnwrap(CardShowInventoryService.importedList(context: context))
         XCTAssertEqual(pending.cardShowInventory?.workingImportMode, .replace)
         XCTAssertEqual(pending.cardShowInventory?.pendingWorkingSync, true)

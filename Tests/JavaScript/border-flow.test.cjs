@@ -16,7 +16,7 @@ function result({ quad = inner, accepted = true, index = 0, solid = true, w = 32
 }
 
 async function flow({ enabled = true, sameArt = false, document, quadJpeg = () => '',
-  scanFrame, shouldRetainFrame } = {}) {
+  scanFrame, shouldRetainFrame, onTentative } = {}) {
   let clock = 0, motion = 'stable', scheduled, nextScan = result(), lastPaint = null;
   let nextOutline = { quad: clone(holder), w: 320, h: 448 };
   const scans = [], draws = [], shows = [], clears = [], reviewFrames = [];
@@ -47,7 +47,7 @@ async function flow({ enabled = true, sameArt = false, document, quadJpeg = () =
   }
   const module = await load(path.join(runtime, 'app/quickscan.js')); await module.evaluate();
   const options = {
-    video, pack, retainAcceptedBorder: enabled, resolveCandidates: false, shouldRetainFrame,
+    video, pack, retainAcceptedBorder: enabled, resolveCandidates: false, shouldRetainFrame, onTentative,
     overlay: { setSource() {}, clear() { clears.push(clock); lastPaint = null; }, draw(value) { lastPaint = clone(value); draws.push(lastPaint); } },
     backend: { kind: 'worker', quadEveryMs: 80, reset() {},
       async scan(source, options) {
@@ -68,6 +68,45 @@ async function flow({ enabled = true, sameArt = false, document, quadJpeg = () =
     get draw() { return lastPaint; }
   };
 }
+
+test('the clean tentative hook sees flipping leads before onShow and crops only its own selected still', async () => {
+  const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };
+  const seen = [], thumbs = [];
+  let blockScan = false, unblock;
+  const h = await flow({
+    document: { createElement: () => frozen },
+    async scanFrame(_source, _options, match) {
+      if (blockScan) await new Promise(resolve => { unblock = resolve; });
+      return match;
+    },
+    quadJpeg(source) { thumbs.push(source.card); return 'data:image/jpeg;base64,Y2FyZA=='; },
+    onTentative(raw, capture) {
+      if (!raw) { seen.push(null); return; }
+      seen.push([raw.best.i, capture.reset]);
+      assert.equal(capture.makeView().ref[0], `p:${raw.best.i + 1}`);
+      if (seen.length === 2) capture.makeThumb();
+    },
+  });
+  try {
+    h.scan = result({ accepted: false, index: 0 });
+    h.video.card = 'first still';
+    await h.step(0);
+    h.scan = result({ accepted: false, index: 1 });
+    h.video.card = 'second still';
+    await h.step(120);
+    assert.deepEqual(seen, [[0, true], [1, false]]);
+    assert.deepEqual(h.shows, [], 'normal onShow requires consecutive matches for one lead');
+    assert.deepEqual(thumbs, ['second still']);
+
+    blockScan = true;
+    await h.step(240);
+    await h.step(245, 'moving');
+    unblock();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.deepEqual(seen, [[0, true], [1, false], null], 'movement rejects the in-flight frame');
+    assert.deepEqual(thumbs, ['second still']);
+  } finally { h.stop(); }
+});
 
 test('the JPEG follows the recognized still and retries on a partial update without replacing tag evidence', async () => {
   const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };

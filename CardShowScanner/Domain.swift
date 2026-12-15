@@ -53,6 +53,8 @@ struct ScanResult: Identifiable {
     var priceTagImageData: Data? = nil
     // Text search suggestions are reviewed explicitly, never visual matches.
     var source: ScannerRecognitionSource = .visual
+    // A weak pair can be reviewed only in response to the user's Compare tap.
+    var requestedComparison = false
 }
 
 /// Tracks recognition episodes, independently of inventory identity and quantity.
@@ -71,7 +73,7 @@ struct RecognitionGate {
     }
     mutating func markAdded() { consumed = true }
     mutating func consumeAutomatic(_ result: ScanResult) -> Bool {
-        guard !consumed, result.source == .visual, result.visible, !result.same, result.accepted,
+        guard !consumed, result.source == .visual, !result.requestedComparison, result.visible, !result.same, result.accepted,
               let first = result.candidates.first, first.confidence >= 90, first.requiresPrintingSelection != true else { return false }
         consumed = true
         return true

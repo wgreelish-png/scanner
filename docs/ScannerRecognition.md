@@ -4,6 +4,19 @@ Build 137 integrates the December 15 Quick Scan capture. Of the 54 files used by
 
 The scanner runs bundled JavaScript from the app's local server. Quick Scan Watch helps a developer review future updates. Changing recognition code still requires building the app. Game pack downloads continue to use the app's separate database updater. The hosted Scan API and website UI are outside this integration.
 
+## Build 139 review behavior
+
+The upstream capture remains pinned to December 15. The local adaptation of `quickscan.js` passes tentative results to the app bridge after motion checks. The bridge tracks the same two distinct catalog references in either order. A missing or unstable outline, tilt warning, movement, a different pair or a gap over one second restarts the count. The bridge requests a crop only when opening a review or offering a comparison.
+
+| Live Scan outcome | Minimum observations and time | Evidence |
+| --- | --- | --- |
+| Open review early | 3 across 850 ms | Lead confidence at least 50, best distance at most 11.5, distance gap at most 1.5 |
+| Offer **Compare Matches** | 5 across 2 seconds | Weaker pair with confidence at least 10, best distance at most 15 and gap at most 0.5, with no other match settling |
+
+The weaker pair stays in the current camera session for up to 15 seconds. Compare retrieves it once. Only an explicit selection can save a candidate. Other unresolved cards retain the four-second manual search prompt. Verify both paths with physical cards, including removal, another identical copy, backgrounding and a rescan with tag reading enabled.
+
+With diagnostics enabled, `web.recognition_plugin` records each collector or artwork check's decision and elapsed milliseconds. `web.recognition_review` records the overall result. Candidate indexes there are zero-based positions before any promotion. `recognition.choice` records the position the user saved in the displayed order. `recognition.choice_undone` reverses that choice by its local random ID. These counts describe selections. They cannot establish whether a card was identified correctly. No product references, card names, OCR text or images are included in these events.
+
 ## Where to change a feature
 
 All paths below are relative to [ScannerRuntime](../CardShowScanner/Resources/ScannerRuntime/). The [manifest](../CardShowScanner/Resources/ScannerRuntime/manifest.json) assigns each vendor file to a feature.

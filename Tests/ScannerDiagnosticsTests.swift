@@ -1033,6 +1033,117 @@ import SwiftUI
         return try JSONDecoder().decode(TCGBridgeEnvelope.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
+    func testComparisonRequiresTheOfferedPairAndCanNeverAutoAdd() throws {
+        XCTAssertNil(ScannerComparisonOffer(try envelope(["kind": "manualSearchSuggested"])))
+        XCTAssertNil(ScannerComparisonOffer(try envelope(["kind": "scan", "comparisonID": 7])))
+        let offer = try XCTUnwrap(ScannerComparisonOffer(envelope(["kind": "manualSearchSuggested", "comparisonID": 7])))
+        func row(_ id: Int, _ score: Int) -> [String: Any] {
+            ["ref": "p:\(id)", "name": "Card", "set": "Set", "number": "1", "printing": "Normal",
+             "confidence": score, "printings": [], "requiresPrintingSelection": false]
+        }
+        func result(_ changes: [String: Any] = [:], tags: Bool = false) throws -> ScanResult {
+            var reply: [String: Any] = ["kind": "scan", "nonce": "test", "comparisonID": 7, "confidence": 23,
+                "accepted": false, "same": false, "candidates": [row(123, 23), row(124, 22)],
+                "priceTagImageBase64": Data([0xff, 0xd8, 0xff]).base64EncodedString()]
+            reply.merge(changes) { _, new in new }
+            return try offer.review(JSONSerialization.data(withJSONObject: reply), game: "tcgp:3", priceTags: tags)
+        }
+        var review = try result()
+        XCTAssertTrue(review.requestedComparison)
+        XCTAssertFalse(review.accepted)
+        XCTAssertEqual(review.candidates.map(\.confidence), [23, 22])
+        XCTAssertNil(review.priceTagImageData)
+        XCTAssertNotNil(try result(tags: true).priceTagImageData)
+        var gate = RecognitionGate()
+        review.accepted = true
+        review.candidates[0].confidence = 100
+        gate.receive(review)
+        XCTAssertFalse(gate.consumeAutomatic(review))
+        XCTAssertThrowsError(try result(["nonce": "previous-page"]))
+        XCTAssertThrowsError(try result(["comparisonID": 6]))
+        XCTAssertThrowsError(try result(["same": true]))
+        XCTAssertThrowsError(try result(["accepted": true]))
+        XCTAssertThrowsError(try result(["candidates": [row(123, 23)]]))
+        XCTAssertThrowsError(try result(["candidates": [row(123, 23), row(123, 22)]]))
+    }
+
+    func testReviewAndImportDiagnosticsAreValidatedAtBothBoundaries() throws {
+        var wire = try envelope(["event": "recognition_plugin", "plugin": "collector", "captureMode": "live",
+            "decision": "suggested", "candidateIndex": 1, "elapsedMS": 43.2, "message": "PRIVATE_TEXT"])
+        let vote = try XCTUnwrap(ScannerDiagnosticRecord.validated(wire))
+        XCTAssertEqual(vote.event, "web.recognition_plugin")
+        XCTAssertEqual(vote.fields, ["plugin": "collector", "capture_mode": "live", "decision": "suggested",
+                                     "candidate_index": "1", "elapsed_ms": "43"])
+        wire.candidateIndex = 5
+        XCTAssertNil(ScannerDiagnosticRecord.validated(wire))
+        wire.candidateIndex = 1
+        wire.plugin = "PRIVATE_PLUGIN"
+        XCTAssertNil(ScannerDiagnosticRecord.validated(wire))
+        wire.plugin = "variants"
+        wire.decision = "PRIVATE_DECISION"
+        XCTAssertNil(ScannerDiagnosticRecord.validated(wire))
+        wire.event = "recognition_review"
+        wire.decision = "promoted"
+        let review = try XCTUnwrap(ScannerDiagnosticRecord.validated(wire))
+        XCTAssertNil(review.fields["plugin"])
+        wire.elapsedMS = -1
+        XCTAssertNil(ScannerDiagnosticRecord.validated(wire))
+        let ambiguous = try envelope(["event": "ambiguous_review", "frames": 3, "elapsedMS": 900])
+        XCTAssertEqual(ScannerDiagnosticRecord.validated(ambiguous)?.fields, ["frames": "3", "elapsed_ms": "900"])
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "ReviewLog." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = DiagnosticLog(directory: directory, defaults: defaults)
+        log.record(vote.event, vote.fields.merging(["message": "PRIVATE_TEXT"]) { _, new in new })
+        log.record(vote.event, vote.fields.merging(["decision": "PRIVATE_TEXT"]) { _, new in new })
+        var quantities = ["import_mode": "merge", "before_quantity": "9", "after_quantity": "9",
+                          "added_quantity": "2", "removed_quantity": "2", "name": "PRIVATE_LOCATION"]
+        log.record("inventory_import.previewed", quantities)
+        quantities["removed_quantity"] = "1"
+        log.record("inventory_import.confirmed", quantities)
+        let file = try log.export()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertFalse(text.contains("PRIVATE"))
+        let names = try diagnosticRows(text).compactMap { $0["event"] as? String }
+        XCTAssertEqual(names.filter { $0 == vote.event }.count, 1)
+        XCTAssertTrue(names.contains("inventory_import.previewed"))
+        XCTAssertFalse(names.contains("inventory_import.confirmed"))
+    }
+
+    func testRecentChoicesSpanRotatedLogsAndHonorUndoClearAndOptOut() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "VisualChoices." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = DiagnosticLog(directory: directory, maximumBytes: 1024, defaults: defaults)
+        let first = UUID().uuidString, episode = UUID().uuidString
+        func save(_ id: String, index: Int) {
+            log.record("recognition.choice", ["choice_id": id, "episode": episode, "source": "visual",
+                "accepted": "false", "candidates": "2", "candidate_index": String(index),
+                "first_confidence": "72", "selected_confidence": "68"])
+        }
+        save(first, index: 0)
+        let second = UUID().uuidString
+        save(second, index: 1)
+        save(second, index: 1)
+        save(UUID().uuidString, index: 2)
+        XCTAssertEqual(try log.recentVisualChoiceCounts().first, 1)
+        XCTAssertEqual(try log.recentVisualChoiceCounts().alternate, 1)
+        log.record("recognition.choice_undone", ["choice_id": first, "episode": episode])
+        XCTAssertEqual(try log.recentVisualChoiceCounts().first, 0)
+        XCTAssertEqual(try log.recentVisualChoiceCounts().alternate, 1)
+        try log.clear()
+        defaults.set(false, forKey: "diagnosticsEnabled")
+        save(first, index: 0)
+        let counts = try log.recentVisualChoiceCounts()
+        XCTAssertEqual(counts.first + counts.alternate, 0)
+    }
+
     func testCameraWorkloadKeepsRequestedRateSeparateFromConfirmedCaptureRate() throws {
         var wire = try envelope(["event": "camera_workload", "resourceMode": "reduced", "captureState": "live",
             "targetFPS": 10, "processingActive": true, "constraintState": "pending"])

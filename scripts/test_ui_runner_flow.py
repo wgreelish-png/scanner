@@ -376,7 +376,8 @@ class UIRunnerFlowTests(unittest.TestCase):
         expected = {
             "native": tuple("CardShowScannerTests/" + name for name in (
                 "ScannerQuickActionTests", "ScannerUndoTests", "OwnedListInventoryTests", "ShowTransactionListServiceTests",
-                "ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen",
+                "ShowInventoryReconciliationTests", "CardShowInventoryModelTests", "CardShowInventoryServiceTests",
+                "ScannerPageRecoveryTests",
                 "ManualCardSearchTests", "CardEditorPricingTests",
                 "ManualCatalogFilterTests", "LocalScannerServerTests", "ScannerDiagnosticsTests",
                 "ScannerManualSearchLifecycleTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests")),
@@ -387,6 +388,9 @@ class UIRunnerFlowTests(unittest.TestCase):
                 "CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",
                 "CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave",
                 "CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack",
+                "CardShowScannerUITests/CardShowInventoryUITests/testReplaceRequiresConfirmationAndCancelDoesNotImport",
+                "CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock",
+                "CardShowScannerUITests/ShowTransactionsUITests/testWebsiteSourceFolderSwitchImportsIntoPairedInventoryAndReturnsToIt",
                 "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",
             )
         }

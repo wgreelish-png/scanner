@@ -112,11 +112,15 @@ test('identical reference art, offline artwork, and non-product candidates retai
   const { refineVariants } = await variantModule;
   const { plain, stamped, plainPixels, artwork, getArtwork } = fixture(t, { sameImages: true });
   const candidates = [plain, stamped];
+  const decisions = [];
   const inputs = { pack: { game: 'tcgp:3' }, candidates, mode: 'photo',
-    thumb: { width: WIDTH, height: HEIGHT, data: plainPixels } };
+    thumb: { width: WIDTH, height: HEIGHT, data: plainPixels }, reportDecision: decision => decisions.push(decision) };
   assert.strictEqual(await refineVariants({ ...inputs, getArtwork }), candidates);
   assert.strictEqual(await refineVariants({ ...inputs,
     getArtwork: async ref => ref === PLAIN ? artwork.get(PLAIN) : 'https://example.test/card.jpg' }), candidates);
+  assert.strictEqual(await refineVariants({ ...inputs, thumb: { width: 1, height: 1 }, getArtwork }), candidates);
+  assert.strictEqual(await refineVariants({ ...inputs, getArtwork: async () => { throw new Error('offline'); } }), candidates);
+  assert.deepEqual(decisions, ['unavailable', 'missing_input', 'error']);
   const custom = [plain, candidate('t:10002', 'Eevee (Pokémon Center Exclusive)')];
   const customRequests = [];
   assert.strictEqual(await refineVariants({ ...inputs, candidates: custom,

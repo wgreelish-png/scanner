@@ -3,7 +3,7 @@
  * motion gate on its 160 px thumbnail, smooths and draws the outline and decides what the info panel shows;
  * detection, hashing and matching run in the backend (scan-backends.js: worker, or main-thread fallback).
  *
- * startQuickScan({video, overlay, backend, pack, onShow, onHide, onHint, onStats, retainAcceptedBorder=false,
+ * startQuickScan({video, overlay, backend, pack, onShow, onHide, onHint, onStats, onTentative, retainAcceptedBorder=false,
  *                 reader?, frame?, now?}) -> stop()
  *   onShow(view)  view: {same, ref, siblings, confidence, match_pct, d, accepted, gap, frames, thumb, matches}
  *                 confidence: calibrated P(correct) 0..99 (show this); match_pct/d: raw bh1 distance (diagnostics)
@@ -165,7 +165,7 @@ export function buildQuickView(pack, r, frames, same, thumb) {
 }
 
 export function startQuickScan({
-    video, overlay, backend, pack, onShow, onHide, onHint, onStats, fetchDetails = null, resolveCandidates = true,
+    video, overlay, backend, pack, onShow, onHide, onHint, onStats, onTentative, fetchDetails = null, resolveCandidates = true,
     retainAcceptedBorder = false, shouldRetainFrame, hidePrice = false, getFrameSource = null,
     reader = createFrameReader(), frame = defaultFrame, now = () => performance.now(),
 }) {
@@ -302,13 +302,15 @@ export function startQuickScan({
         if (!running) return;
         const t = now();
         if (!s) {
+            onTentative?.(null);
             nextScanAt = t + NO_CARD_MS;
             return;
         }
         onStats?.({ kind: backend.kind, tickMs, scanMs: s.ms.total, captureMs: s.ms.capture || 0, frames: s.frames, stage: s.stage || '', tracked: !!s.tracked, ms: s.ms,
             diagnostics: s.diagnostics, frameQuality: () => frameQuality(small) });
-        if (dirty) return;
+        if (dirty) { onTentative?.(null); return; }
         if (!s.result || s.solid === false || !s.quad) {
+            onTentative?.(null);
             clearAcceptedPose();
             scanView = null;
             pending = null;
@@ -325,6 +327,18 @@ export function startQuickScan({
         scanView = { quad: s.quad, w: s.w, h: s.h, accepted: r.accepted, hint: r.hint, i: r.best.i, at: t };
         tracker.update(s.quad, t, s.w, s.h);
         nextScanAt = t + (r.accepted ? ACCEPTED_REPEAT_MS : 0);
+        // App review can follow a near tie before the panel's consecutive-lead gate.
+        // Build a view and crop only for a settling frame, while its source is still owned here.
+        const thumbSource = scanSrc === rawSrc ? s.frameSource : scanSrc;
+        const reviewFrame = s.frameSource ? { source: s.frameSource, quad: s.quad, w: s.w, h: s.h } : undefined;
+        if (onTentative) {
+            if (r.accepted || s.solid !== true) onTentative(null);
+            else onTentative(r, { reset, reviewFrame,
+                makeView: () => buildQuickView(pack, r, s.frames, false, ''),
+                makeThumb: () => thumbSource ? quadJpeg(thumbSource, s.quad, s.w, s.h) : '',
+            });
+            if (!running) return;
+        }
         const held = shown && sameArt(shown.i, r.best.i) ? shown : null;
         // Keep sampling until this card has a sharp accepted JPEG. The first accepted frame often cannot
         // encode or inherited a blurry guess thumb; a later still can, and that crop is what gets stored.
@@ -334,9 +348,7 @@ export function startQuickScan({
             || (held && !held.thumb && !held.pendingView?.thumb);
         // If WebKit could not freeze the preview, use only a frame retained by
         // the backend. The live source may show a different card by now.
-        const thumbSource = scanSrc === rawSrc ? s.frameSource : scanSrc;
         const thumb = wantThumb && thumbSource ? quadJpeg(thumbSource, s.quad, s.w, s.h) : '';
-        const reviewFrame = s.frameSource ? { source: s.frameSource, quad: s.quad, w: s.w, h: s.h } : undefined;
         decide(r, s.frames, t, thumb, reviewFrame);
     }
 
