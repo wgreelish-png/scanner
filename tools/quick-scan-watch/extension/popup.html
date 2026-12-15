@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Quick Scan Watch</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="scope.js"></script>
+  <script defer src="zip.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="icon48.png" width="34" height="34" alt="">
+    <div><h1>Quick Scan Watch</h1><div class="overline">December 15 checkpoint</div></div>
+    <a href="https://tcgtracking.com/newscanplus/quick" target="_blank" rel="noreferrer">Open site</a>
+  </header>
+  <main>
+    <div id="status" role="status">Checking this tab…</div>
+    <nav aria-label="Filter module history">
+      <button data-view="pending" aria-pressed="true">Review <b id="count">0</b></button>
+      <button data-view="all" aria-pressed="false">All tracked <b id="total">0</b></button>
+    </nav>
+    <div id="list" tabindex="0" aria-label="Modules across visits"></div>
+    <div id="hint"></div>
+    <div class="actions">
+      <button id="save" disabled>Save review ZIP</button>
+      <button id="ack" disabled>Mark reviewed</button>
+    </div>
+    <div id="result" role="status"></div>
+    <footer>Review follows the December 15 checkpoint. All tracked also shows the CardShowScanner iOS pins.</footer>
+  </main>
+</body>
+</html>

@@ -68,6 +68,10 @@ Build 22 originally added [market evidence summaries and native charts](docs/Evi
 
 Build 28 combines Market and Graded Research in [one card page](docs/CombinedCardResearch.md). Printing and language stay shared, Market adds condition choices, and Graded adds grader/grade choices. A compact update label and information sheet replace the large evidence block. Chart enhancements remain deferred.
 
+## Quick Scan Watch for Chrome and Edge
+
+[Install Quick Scan Watch](tools/quick-scan-watch/) to flag new or changed JavaScript during visits to TCGTracking Quick Scan. The desktop extension keeps comparisons local and runs separately from the iPhone app.
+
 ## Build and tests
 
 Build 104 fixes completed custom-label queue cleanup and pins search in saved
