@@ -346,7 +346,8 @@ class UIRunnerFlowTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         targets = tuple("CardShowScannerTests/" + name for name in (
             "ScannerTextRecognitionTests", "ScannerTextProviderPreferenceTests", "ScannerTextRecognitionStateTests",
-            "ScannerTextRecognitionFlowTests", "PhotoScanStateTests",
+            "ScannerTextRecognitionFlowTests", "CardImageQualityTests", "ScannerDatabaseCacheTests",
+            "ScannerDatabaseUpdaterTests", "PhotoScanStateTests",
             "PhotoScanProviderPreferenceTests", "ManualCatalogFilterTests", "ScannerManualSearchLifecycleTests",
             "ScannerDiagnosticsTests"))
         for name, block in jobs.items():

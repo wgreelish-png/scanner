@@ -50,7 +50,7 @@
  *   8. loadOcr() downloads ~4.6 MB det + ~4.3 MB rec + ~11 MB WASM once per worker. First call is cold.
  */
 import { cv } from '../cv.js';
-import { recognizeCorner } from './engine.js';
+import { recognizeCorner, recognizeCornersBatch } from './engine.js';
 import {
     OCR_W, OCR_H, layoutFor, cropPixels, canonNumber, numbersMatch, fractionsIn,
 } from './layouts.js';
@@ -73,11 +73,22 @@ function hHasDistinctCode(ocrNum, hit) {
 
 export function shouldTieBreak(cands) {
     const seen = new Set();
+    const runeSets = new Set();
+    const lorSets = new Set();
     for (const c of cands || []) {
         const n = canonNumber(c.number || '');
         if (!n) continue;
         seen.add(n);
         if (seen.size >= 2) return true;
+        const abbr = String(c.set_abbr || '').toUpperCase();
+        if (/^R0[1-6]$/.test(n) && abbr) {
+            runeSets.add(abbr);
+            if (runeSets.size >= 2) return true;
+        }
+        if (/^\d+\/204$/.test(n) && /^\d+$/.test(abbr)) {
+            lorSets.add(abbr);
+            if (lorSets.size >= 2) return true;
+        }
     }
     return false;
 }
@@ -103,6 +114,9 @@ export function warpOcrCard(frame, quad) {
 }
 
 function cardPixels(card) {
+    if (card && typeof card.warpRoi === 'function' && card.width && card.height) {
+        return card;
+    }
     if (card && card.data && card.width && card.height) {
         const ch = card.channels || ((card.data.length / (card.width * card.height)) | 0);
         const data = card.data instanceof Uint8Array ? card.data : new Uint8Array(card.data);
@@ -115,17 +129,29 @@ function cardPixels(card) {
     throw new Error('tieBreak card needs pixels or a cv.Mat');
 }
 
-function resizeTo(img, tw, th) {
+function resizeTo(img, tw, th, interp) {
     if (img.width === tw && img.height === th) return img;
-    if (!cv) throw new Error('OpenCV is not ready');
     const ch = img.channels || ((img.data.length / (img.width * img.height)) | 0);
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.resizeImage) {
+        const down = tw <= img.width && th <= img.height;
+        let mode = down ? 1 : 0; // 1=INTER_AREA, 0=INTER_LINEAR
+        if (interp != null && cv) {
+            if (interp === cv.INTER_AREA) mode = 1;
+            else if (interp === cv.INTER_CUBIC) mode = 2;
+            else mode = 0;
+        }
+        const data = ncv.resizeImage(img.data, img.width, img.height, ch, tw, th, mode);
+        if (data) return { data, width: tw, height: th, channels: ch };
+    }
+    if (!cv) throw new Error('OpenCV is not ready');
     const type = ch === 4 ? cv.CV_8UC4 : ch === 1 ? cv.CV_8UC1 : cv.CV_8UC3;
     const src = new cv.Mat(img.height, img.width, type);
     const dst = new cv.Mat();
     try {
         src.data.set(img.data);
         const down = tw <= img.width && th <= img.height;
-        cv.resize(src, dst, new cv.Size(tw, th), 0, 0, down ? cv.INTER_AREA : cv.INTER_LINEAR);
+        cv.resize(src, dst, new cv.Size(tw, th), 0, 0, interp != null ? interp : (down ? cv.INTER_AREA : cv.INTER_LINEAR));
         return { data: new Uint8Array(dst.data), width: dst.cols, height: dst.rows, channels: ch };
     } finally {
         src.delete();
@@ -235,92 +261,267 @@ function nccRank(query, layout, cands, refCards, refCorners) {
 }
 
 /** Candidate set codes printed in the OCR text as whole tokens ("FDC · EN"). Empty when none is readable. */
-export function setCodesIn(text, cands) {
-    const tokens = new Set(String(text || '').toUpperCase().split(/[^A-Z0-9]+/).filter((t) => t.length >= 2));
+export function setCodesIn(text, cands, { gluedLang = true } = {}) {
+    const raw = String(text || '').toUpperCase();
+    const tokens = new Set(raw.split(/[^A-Z0-9]+/).filter((t) => t.length >= 2));
+    for (const m of raw.matchAll(/(?:EN|DE|FR|IT)\s*[·•*.,:;-]?\s*([0-9]{1,2}|Q[1-9]|D23|D100|DLPC)(?![A-Z0-9])/g)) {
+        tokens.add(m[1]);
+    }
+    if (gluedLang) {
+        // PP-OCR glues a 3-letter Pokemon set code onto the language: "MEPEN", "TEFEN", "DRIEN".
+        // "DRiN" is the same line with the E dropped.
+        for (const t of [...tokens]) {
+            if (t.length >= 5 && t.endsWith('EN')) tokens.add(t.slice(0, -2));
+            else if (t.length >= 4 && t.length <= 6 && t.endsWith('N')) tokens.add(t.slice(0, -1));
+        }
+    }
     const out = new Set();
     for (const c of cands || []) {
         const abbr = String(c.set_abbr || '').toUpperCase();
-        if (abbr.length >= 2 && !/^\d+$/.test(abbr) && tokens.has(abbr)) out.add(abbr);
+        if (abbr.length >= 1 && tokens.has(abbr)) out.add(abbr);
     }
     return out;
 }
 
-export async function tieBreak({ card, game, cands = [], refCards = null, refCorners = null } = {}) {
+export async function tieBreak({ card, game, cands = [], refCards = null, refCorners = null, prePrimary = null, preAltSpawn = null } = {}) {
     const layout = layoutFor(game);
     const pixels = cardPixels(card);
     const distinct = shouldTieBreak(cands);
+    const numberHits = (num) => !!(num && cands.some((c) => numbersMatch(c.number, num)));
     let ocr = { text: '', number: '', conf: 0, ms: 0, nDet: 0, skipped: !layout || !layout.ocr };
     if (layout && layout.ocr) {
-        ocr = await recognizeCorner(cropPixels(pixels, layout.region), game);
-        if (Array.isArray(layout.altRegions) && (!ocr.number || layout.kind === 'yugioh')) {
-            for (const altReg of layout.altRegions) {
-                if (ocr.number && layout.kind !== 'yugioh') break;
-                const altOcr = await recognizeCorner(cropPixels(pixels, altReg), game);
-                ocr.ms = (ocr.ms || 0) + (altOcr.ms || 0);
-                ocr.nDet = (ocr.nDet || 0) + (altOcr.nDet || 0);
-                if (altOcr.text) ocr.text = ocr.text ? `${ocr.text}\n${altOcr.text}` : altOcr.text;
-                if (altOcr.number && !ocr.number) {
-                    ocr.number = altOcr.number;
-                    ocr.conf = altOcr.conf || ocr.conf;
+        const spawnOcr = typeof globalThis !== 'undefined' && typeof globalThis.nspSpawnOcr === 'function'
+            ? globalThis.nspSpawnOcr
+            : null;
+        const parRec = typeof globalThis !== 'undefined' && typeof globalThis.nspParallelRecognize === 'function'
+            ? globalThis.nspParallelRecognize
+            : null;
+        const alts = Array.isArray(layout.altRegions) ? layout.altRegions : [];
+        let ownSpawn = null;
+        let preProms = null;
+        let batchRes = null;
+        const ncvBatch = typeof globalThis !== 'undefined' && globalThis.nspNativeCv?.prepDetBatch ? globalThis.nspNativeCv : null;
+        // For YGO, try primary alone first (~2.8ms with static t=4 det + ASCII rec) so clean modern
+        // cards finish in 1 call; fall through to 4-crop static t=4 waves only when primary misses.
+        if (!prePrimary && !preAltSpawn && layout.kind === 'yugioh' && alts.length >= 1 && !ncvBatch && spawnOcr) {
+            const firstAltCount = Math.min(3, alts.length);
+            const waveCrops = [cropPixels(pixels, layout.region)];
+            for (let i = 0; i < firstAltCount; i++) waveCrops.push(cropPixels(pixels, alts[i]));
+            ownSpawn = spawnOcr(waveCrops, game);
+            if (ownSpawn) preProms = ownSpawn.promises;
+        }
+
+        const applyAltOcr = (altOcr) => {
+            if (!altOcr) return false;
+            ocr.ms = (ocr.ms || 0) + (altOcr.ms || 0);
+            ocr.nDet = (ocr.nDet || 0) + (altOcr.nDet || 0);
+            if (altOcr.text) ocr.text = ocr.text ? `${ocr.text}\n${altOcr.text}` : altOcr.text;
+            if (altOcr.number && !ocr.number) {
+                ocr.number = altOcr.number;
+                ocr.conf = altOcr.conf || ocr.conf;
+            } else if (layout.kind !== 'yugioh' && altOcr.number && ocr.number && !numberHits(ocr.number) && numberHits(altOcr.number)) {
+                ocr.number = altOcr.number;
+                ocr.conf = altOcr.conf || ocr.conf;
+            }
+            if (layout.kind === 'yugioh' && distinct && ocr.text) {
+                const ygoEarly = matchYugiohCandidatesByOcr(cands, ocr.text.split('\n'));
+                if (ygoEarly && ygoEarly.conf >= 0.78) return true;
+            }
+            return false;
+        };
+
+        try {
+            ocr = prePrimary
+                ? { ...prePrimary }
+                : (batchRes ? { ...batchRes[0] } : (preProms ? await preProms[0] : await recognizeCorner(cropPixels(pixels, layout.region), game)));
+            // Check primary Yu-Gi-Oh! set-code read before scanning altRegions so a clean primary hit skips 8+ extra crops.
+            const ygoPrimaryHit = layout.kind === 'yugioh' && distinct && ocr.text
+                ? matchYugiohCandidatesByOcr(cands, ocr.text.split('\n'))
+                : null;
+            const ygoPrimaryDone = Boolean(ygoPrimaryHit && ygoPrimaryHit.conf >= 0.78);
+            const needAlts = !ygoPrimaryDone && alts.length > 0 && (!ocr.number || !numberHits(ocr.number) || layout.kind === 'yugioh');
+            if (!needAlts && ownSpawn) ownSpawn.cancel();
+
+            // Pre-Sun & Moon prints the fraction at the bottom right. A bottom-left read that
+            // matches no candidate must not block that corner, and a 2× pass is below.
+            if (needAlts) {
+                let doneAlt = false;
+                let altStart = 0;
+                if (batchRes && batchRes.length > 1) {
+                    const preAltLen = Math.min(batchRes.length - 1, alts.length);
+                    for (let ai = 0; ai < preAltLen; ai++) {
+                        if (ocr.number && numberHits(ocr.number) && layout.kind !== 'yugioh') { doneAlt = true; break; }
+                        if (applyAltOcr(batchRes[ai + 1])) { doneAlt = true; break; }
+                    }
+                    altStart = preAltLen;
+                } else {
+                    const altProms = preAltSpawn?.promises?.length
+                        ? preAltSpawn.promises
+                        : (preProms && preProms.length > 1 ? preProms.slice(1) : null);
+                    if (altProms) {
+                        const preAltLen = Math.min(altProms.length, alts.length);
+                        for (let ai = 0; ai < preAltLen; ai++) {
+                            if (ocr.number && numberHits(ocr.number) && layout.kind !== 'yugioh') { doneAlt = true; break; }
+                            const altOcr = await altProms[ai];
+                            if (applyAltOcr(altOcr)) { doneAlt = true; break; }
+                        }
+                        altStart = preAltLen;
+                        if (doneAlt && ownSpawn) ownSpawn.cancel();
+                    }
                 }
-                if (layout.kind === 'yugioh' && distinct && ocr.text) {
-                    const ygoEarly = matchYugiohCandidatesByOcr(cands, ocr.text.split('\n'));
-                    if (ygoEarly && ygoEarly.conf >= 0.78) break;
+                if (!doneAlt && altStart < alts.length) {
+                    const remAlts = alts.slice(altStart);
+                    if (ncvBatch && layout.kind === 'yugioh' && remAlts.length >= 2) {
+                        const waveSize = 4;
+                        for (let base = 0; base < remAlts.length && !doneAlt; base += waveSize) {
+                            const chunk = remAlts.slice(base, base + waveSize);
+                            const crops = chunk.map((r) => cropPixels(pixels, r));
+                            const results = crops.length >= 2 ? await recognizeCornersBatch(crops, game) : [await recognizeCorner(crops[0], game)];
+                            for (let ai = 0; ai < results.length; ai++) {
+                                if (applyAltOcr(results[ai])) { doneAlt = true; break; }
+                            }
+                        }
+                    } else if (spawnOcr && remAlts.length >= 2) {
+                        const waveSize = layout.kind === 'yugioh' ? 4 : remAlts.length;
+                        for (let base = 0; base < remAlts.length && !doneAlt; base += waveSize) {
+                            const chunk = remAlts.slice(base, base + waveSize);
+                            const crops = chunk.map((r) => cropPixels(pixels, r));
+                            const sp = crops.length >= 2 ? spawnOcr(crops, game) : null;
+                            if (sp) {
+                                try {
+                                    for (let ai = 0; ai < sp.promises.length; ai++) {
+                                        if (ocr.number && numberHits(ocr.number) && layout.kind !== 'yugioh') { doneAlt = true; break; }
+                                        const altOcr = await sp.promises[ai];
+                                        if (applyAltOcr(altOcr)) { doneAlt = true; break; }
+                                    }
+                                } finally {
+                                    sp.cancel();
+                                }
+                            } else {
+                                if (applyAltOcr(await recognizeCorner(crops[0], game))) doneAlt = true;
+                            }
+                        }
+                    } else if (parRec && remAlts.length >= 2) {
+                        const waveSize = layout.kind === 'yugioh' ? 3 : remAlts.length;
+                        for (let base = 0; base < remAlts.length && !doneAlt; base += waveSize) {
+                            const chunk = remAlts.slice(base, base + waveSize);
+                            const crops = chunk.map((r) => cropPixels(pixels, r));
+                            const results = crops.length >= 2 ? await parRec(crops, game) : [await recognizeCorner(crops[0], game)];
+                            for (let ai = 0; ai < results.length; ai++) {
+                                if (ocr.number && numberHits(ocr.number) && layout.kind !== 'yugioh') { doneAlt = true; break; }
+                                if (applyAltOcr(results[ai])) { doneAlt = true; break; }
+                            }
+                        }
+                    } else {
+                        for (const altReg of remAlts) {
+                            if (ocr.number && numberHits(ocr.number) && layout.kind !== 'yugioh') break;
+                            if (applyAltOcr(await recognizeCorner(cropPixels(pixels, altReg), game))) break;
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (ownSpawn) ownSpawn.cancel();
+        }
+        // Scarlet & Violet prints two tight rows in this crop (set code, then 159/162). At 1x the
+        // detector merges them or drops the bottom line. A 2x cubic upscale separates the rows, and a
+        // slightly wider crop recovers a number that sits above the default window.
+        const applyUpOcr = (upOcr) => {
+            if (!upOcr) return;
+            ocr.ms = (ocr.ms || 0) + (upOcr.ms || 0);
+            ocr.nDet = (ocr.nDet || 0) + (upOcr.nDet || 0);
+            if (upOcr.text) ocr.text = ocr.text ? `${ocr.text}\n${upOcr.text}` : upOcr.text;
+            if (upOcr.number && (numberHits(upOcr.number) || !ocr.number)) {
+                ocr.number = upOcr.number;
+                ocr.conf = upOcr.conf || ocr.conf;
+            }
+        };
+        const adoptUpscale = async (region) => {
+            const crop = cropPixels(pixels, region);
+            const up = resizeTo(crop, crop.width * 2, crop.height * 2, cv.INTER_CUBIC);
+            applyUpOcr(await recognizeCorner(up, game));
+        };
+        if (distinct && layout.kind === 'fraction' && (!ocr.number || !numberHits(ocr.number))) {
+            const upRegions = [layout.region];
+            if (layout.key === 'pokemon' && Array.isArray(layout.altRegions)) {
+                for (const altReg of layout.altRegions) upRegions.push(altReg);
+            }
+            upRegions.push([0.02, 0.89, 0.36, 0.105]);
+            if (layout.key === 'pokemon') upRegions.push([0.58, 0.885, 0.40, 0.11]);
+            if (spawnOcr && upRegions.length >= 2) {
+                const upCrops = upRegions.map((reg) => {
+                    const crop = cropPixels(pixels, reg);
+                    return resizeTo(crop, crop.width * 2, crop.height * 2, cv.INTER_CUBIC);
+                });
+                const sp = spawnOcr(upCrops, game);
+                if (sp) {
+                    try {
+                        for (let ui = 0; ui < sp.promises.length; ui++) {
+                            if (ui > 0 && ocr.number && numberHits(ocr.number)) break;
+                            applyUpOcr(await sp.promises[ui]);
+                        }
+                    } finally {
+                        sp.cancel();
+                    }
+                }
+            } else if (parRec && upRegions.length >= 2) {
+                const upCrops = upRegions.map((reg) => {
+                    const crop = cropPixels(pixels, reg);
+                    return resizeTo(crop, crop.width * 2, crop.height * 2, cv.INTER_CUBIC);
+                });
+                const upResults = await parRec(upCrops, game);
+                for (let ui = 0; ui < upResults.length; ui++) {
+                    // Always apply index 0 (layout.region), then stop once a candidate-matching number is found.
+                    if (ui > 0 && ocr.number && numberHits(ocr.number)) break;
+                    applyUpOcr(upResults[ui]);
+                }
+            } else {
+                await adoptUpscale(layout.region);
+                if (layout.key === 'pokemon' && Array.isArray(layout.altRegions)) {
+                    for (const altReg of layout.altRegions) {
+                        if (ocr.number && numberHits(ocr.number)) break;
+                        await adoptUpscale(altReg);
+                    }
+                }
+                if (!ocr.number || !numberHits(ocr.number)) await adoptUpscale([0.02, 0.89, 0.36, 0.105]);
+                if (layout.key === 'pokemon' && (!ocr.number || !numberHits(ocr.number))) {
+                    await adoptUpscale([0.58, 0.885, 0.40, 0.11]);
                 }
             }
         }
     }
     // Small sets ("6/12" McDonald's, trainer kits) fail bestFraction's size prior; a fraction that is exactly
     // one candidate number's full fraction is still a read.
-    if (distinct && !ocr.number && layout?.kind === 'fraction' && ocr.text) {
+    if (distinct && (!ocr.number || !numberHits(ocr.number)) && layout?.kind === 'fraction' && ocr.text) {
         const want = new Set(cands.map((c) => canonNumber(c.number || '')).filter((n) => n.includes('/')));
         const hits = fractionsIn(ocr.text).filter((f) => want.has(f));
         if (hits.length === 1) ocr.number = hits[0];
     }
-    const boosts = {};
-    let decided = null;
-    let via = null;
-    if (distinct && layout?.kind === 'yugioh' && ocr.text) {
-        const ygoMatch = matchYugiohCandidatesByOcr(cands, ocr.text.split('\n'));
-        if (ygoMatch) {
-            ocr.number = ygoMatch.number;
-            ocr.conf = Math.max(ocr.conf || 0, ygoMatch.conf);
-            for (const ref of ygoMatch.hits) boosts[ref] = OCR_DELTA;
-            if (ygoMatch.decidedRef) {
-                decided = ygoMatch.decidedRef;
-                via = 'ocr';
-            }
+    // Promo corners print a bare 3-digit number ("MEP EN / 095") with no slash, so bestFraction abstains.
+    if (distinct && !ocr.number && layout?.kind === 'fraction' && ocr.text) {
+        const textNums = new Set();
+        for (const tok of String(ocr.text).toUpperCase().split(/[^A-Z0-9]+/)) {
+            const m = tok.match(/^(0*\d{2,4})[A-Z]?$/);
+            if (m) textNums.add(canonNumber(m[1]));
         }
+        const matched = [];
+        const seenNum = new Set();
+        for (const c of cands) {
+            const raw = String(c.number || '').trim();
+            if (!raw || /\//.test(raw) || !/^\d{2,4}$/.test(raw)) continue;
+            const cn = canonNumber(raw);
+            if (!textNums.has(cn) || seenNum.has(cn)) continue;
+            seenNum.add(cn);
+            matched.push(cn);
+        }
+        if (matched.length === 1) ocr.number = matched[0];
     }
-    if (distinct && !decided && ocr.number && ! Object.keys(boosts).length) {
-        let hits = cands.filter((c) => numbersMatch(c.number, ocr.number));
-        if (hits.length > 1 && ocr.number.includes('/')) {
-            const exactFrac = hits.filter((c) => c.number && c.number.includes('/') && canonNumber(c.number) === canonNumber(ocr.number));
-            if (exactFrac.length) hits = exactFrac;
-        }
-        // The List reprints print the original card's set code and number, so the code cannot rule them out.
-        const codes = hits.some((c) => LIST_ABBR_RE.test(String(c.set_abbr || ''))) ? new Set() : setCodesIn(ocr.text, cands);
-        const codeOf = (c) => {
-            const a = String(c.set_abbr || '').toUpperCase();
-            if (game !== 'tcgp:1') return a;
-            return a === 'PRE' ? '' : (/^PP./.test(a) && codes.has(a.slice(2)) ? a.slice(2) : a);
-        };
-        if (codes.size) hits = hits.filter((c) => { const a = codeOf(c); return !a || codes.has(a); });
-        // A bare collector number ("20") without a readable set code cannot decide between two different
-        // card names that happen to share that number across sets ("Phantom Flock" #16 vs "Indoctrination Attendant" #16).
-        if (!codes.size) {
-            const hitNames = new Set(hits.map((h) => h.name_id).filter((id) => id != null && id >= 0));
-            if (hitNames.size > 1) hits = [];
-            else if (hitNames.size === 1 && cands[0]?.name_id != null && !hitNames.has(cands[0].name_id)) {
-                const fullCode = hHasDistinctCode(ocr.number, hits[0]);
-                if (!fullCode) hits = [];
-            }
-        }
-        if (hits.length) {
-            for (const h of hits) boosts[h.ref] = OCR_DELTA;
-            if (hits.length === 1) { decided = hits[0].ref; via = 'ocr'; }
-        }
-    }
+    const dec = decideTieBreakFromOcr(ocr, game, cands);
+    ocr.number = dec.number;
+    ocr.conf = dec.conf;
+    const boosts = dec.boosts;
+    let decided = dec.decided_ref;
+    let via = dec.via;
     let ncc = null;
     if (distinct && !decided && layout && layout.region && ((refCards && refCards.length) || (refCorners && refCorners.length))) {
         ncc = nccRank(pixels, layout, cands, refCards, refCorners);
@@ -346,6 +547,72 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
         ncc,
         skipped: !!ocr.skipped,
     };
+}
+
+export function decideTieBreakFromOcr(ocr, game, cands) {
+    const layout = layoutFor(game);
+    const distinct = shouldTieBreak(cands);
+    const num = ocr?.number || '';
+    const text = ocr?.text || '';
+    const boosts = {};
+    let decided = null;
+    let via = null;
+    if (distinct && layout?.kind === 'yugioh' && text) {
+        const ygoMatch = matchYugiohCandidatesByOcr(cands, text.split('\n'));
+        if (ygoMatch) {
+            for (const ref of ygoMatch.hits) boosts[ref] = OCR_DELTA;
+            if (ygoMatch.decidedRef) {
+                decided = ygoMatch.decidedRef;
+                via = 'ocr';
+            }
+            return { number: ygoMatch.number, conf: Math.max(ocr.conf || 0, ygoMatch.conf), boosts, decided_ref: decided, via, text };
+        }
+    }
+    if (distinct && !decided && num && !Object.keys(boosts).length) {
+        const ocrDen = num.includes('/') ? canonNumber(num).split('/')[1] : '';
+        const leadDen = cands[0]?.number && String(cands[0].number).includes('/') ? canonNumber(cands[0].number).split('/')[1] : '';
+        const sameDenomLead = !!(ocrDen && leadDen && ocrDen === leadDen);
+        let hits = cands.filter((c) => {
+            if (!numbersMatch(c.number, num)) return false;
+            if (sameDenomLead && !String(c.number || '').includes('/')) return false;
+            return true;
+        });
+        if (hits.length > 1 && num.includes('/')) {
+            const exactFrac = hits.filter((c) => c.number && c.number.includes('/') && canonNumber(c.number) === canonNumber(num));
+            if (exactFrac.length) hits = exactFrac;
+        }
+        // The List reprints print the original card's set code and number, so the code cannot rule them out.
+        // One Piece reprints (PRB-01/02, ST-*) print the original card's collector number ("OP07-107"), whose prefix is not the reprint's set code.
+        const codes = game === 'tcgp:68' ? new Set() : setCodesIn(text, cands, { gluedLang: layout?.key === 'pokemon' });
+        const baseCodeOf = (c) => {
+            const a = String(c.set_abbr || '').toUpperCase();
+            if (game !== 'tcgp:1') return a;
+            return /^PP./.test(a) && codes.has(a.slice(2)) ? a.slice(2) : a;
+        };
+        const codeOf = (c) => {
+            const a = baseCodeOf(c);
+            return (game === 'tcgp:1' && (a === 'PRE' || LIST_ABBR_RE.test(a))) ? '' : a;
+        };
+        if (codes.size) {
+            const hasExplicitSetHit = hits.some((c) => codes.has(baseCodeOf(c)));
+            hits = hasExplicitSetHit ? hits.filter((c) => { const a = codeOf(c); return !a || codes.has(a); }) : [];
+        }
+        // A bare collector number ("20") without a readable set code cannot decide between two different
+        // card names that happen to share that number across sets ("Phantom Flock" #16 vs "Indoctrination Attendant" #16).
+        if (!codes.size) {
+            const hitNames = new Set(hits.map((h) => h.name_id).filter((id) => id != null && id >= 0));
+            if (hitNames.size > 1) hits = [];
+            else if (hitNames.size === 1 && cands[0]?.name_id != null && !hitNames.has(cands[0].name_id)) {
+                const fullCode = hHasDistinctCode(num, hits[0]);
+                if (!fullCode) hits = [];
+            }
+        }
+        if (hits.length) {
+            for (const h of hits) boosts[h.ref] = OCR_DELTA;
+            if (hits.length === 1) { decided = hits[0].ref; via = 'ocr'; }
+        }
+    }
+    return { number: num, conf: ocr?.conf || 0, boosts, decided_ref: decided, via, text };
 }
 
 export async function loadRefCard(url) {

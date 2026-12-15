@@ -213,6 +213,9 @@ jobs:
               CardShowScannerTests/ScannerTextProviderPreferenceTests \
               CardShowScannerTests/ScannerTextRecognitionStateTests \
               CardShowScannerTests/ScannerTextRecognitionFlowTests \
+              CardShowScannerTests/CardImageQualityTests \
+              CardShowScannerTests/ScannerDatabaseCacheTests \
+              CardShowScannerTests/ScannerDatabaseUpdaterTests \
               CardShowScannerTests/PhotoScanStateTests \
               CardShowScannerTests/PhotoScanProviderPreferenceTests \
               CardShowScannerTests/ManualCatalogFilterTests \

@@ -1,6 +1,6 @@
 # Quick Scan Watch
 
-[Download Quick Scan Watch 1.1.0](Quick-Scan-Watch.zip) · [Browse the source](extension/)
+[Download Quick Scan Watch 1.2.0](Quick-Scan-Watch.zip) · [Browse the source](extension/)
 
 Quick Scan Watch checks for new and changed public JavaScript while you use [TCGTracking Quick Scan](https://tcgtracking.com/newscanplus/quick) in desktop Chrome or Edge. It runs independently of CardShowScanner. It never installs scanner updates.
 
@@ -13,18 +13,26 @@ Quick Scan Watch checks for new and changed public JavaScript while you use [TCG
 
 If you already use version 1.0, save any review ZIP you want to keep. Replace the files in the existing extension folder and click **Reload** on its extensions page. Version 1.1 starts a separate history for the December 15 checkpoint.
 
+To update an existing installation, replace the files in its original folder, click **Reload** on the extension card, and reload the Quick Scan tab. This preserves saved observations.
+
 ## Check a scan
 
 Use Quick Scan as usual. Some scripts load only when you use a particular game or start the camera. A number on the extension icon counts pending reviews. A question mark indicates incomplete checks.
 
 - **Review** compares the first check against the December 15, 2026 snapshot of 96 public script paths. Later visits compare against the last verified copy. A matching hash clears a version-only alert. **First seen** flags an unfamiliar path even when the filename is new.
-- **All tracked** also compares against the original upstream hashes of the 47 files in CardShowScanner Builds 132 and 136. It accounts for seven files customized in the iPhone app.
+- **All tracked** also compares against the original upstream hashes of 54 scripts in CardShowScanner Build 137. Seven have iPhone-specific changes, so the comparison uses their original vendor hashes. It can recheck previously observed hashes against the new pins offline. The exported report includes the iOS feature for each pinned script.
 - **Save review ZIP** saves the report and verified scripts from the open tab. Review the contents before sharing. After the tab closes, only the report is available.
 - **Mark reviewed** clears the displayed alerts. Future changes to the same paths can still trigger a review.
 
 The extension checks eligible URLs already requested by the page using a separate request without credentials. It stores hashes and metadata locally and keeps source text in tab memory until you export or close the tab. It does not upload data or access the camera. An unseen path may belong to a feature you haven't used, or a worker the browser doesn't expose. See the [included guide](extension/README.txt) for scope and size limits.
 
 ## Verify the download
+
+To refresh the iOS comparison after updating the app’s scanner manifest, run the command below with the build that incorporated those pins. It writes public pin metadata to `extension/baseline.js`. The alert checkpoint and saved observations keep their own histories.
+
+```sh
+node tools/quick-scan-watch/sync-baseline.cjs 137
+```
 
 Run these offline checks from the repository root with Node.js 22 or later and Python 3.
 

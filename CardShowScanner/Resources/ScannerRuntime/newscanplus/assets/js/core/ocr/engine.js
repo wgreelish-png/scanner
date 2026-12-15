@@ -16,7 +16,7 @@
  *   number is canonNumber (layouts.js). conf is the mean CTC peak of the line that produced it.
  *   skipped when the game has no OCR layout (generic, yugioh).
  */
-import { cv } from '../cv.js';
+import { cv, cvReady, pickSrc } from '../cv.js';
 import { cropPixels, layoutFor, parseNumber, numberExact } from './layouts.js';
 import { staticUrl } from '../static.js';
 
@@ -39,17 +39,67 @@ let nodeOrtDir = null;
 
 async function importOrt() {
     if (isNode()) {
+        const { createRequire } = await import('node:module');
+        const { existsSync } = await import('node:fs');
+        const path = await import('node:path');
+        const { pathToFileURL } = await import('node:url');
+        const dirs = [
+            process.env.NSP_NODE_MODULES,
+            '/opt/nsp/node_modules',
+            '/home/master/newscanplus-lab/node_modules',
+        ].filter(Boolean);
+
+        // Prefer native onnxruntime-node when installed (C++ / AVX-512 CPU execution provider).
+        for (const dir of dirs) {
+            const pkgPath = path.join(dir, 'onnxruntime-node', 'package.json');
+            if (!existsSync(pkgPath)) continue;
+            try {
+                const ort = createRequire(pkgPath)('.');
+                if (ort?.InferenceSession) return { ort, isNative: true };
+            } catch {
+                // fall through to other dirs or onnxruntime-web
+            }
+        }
+        try {
+            const ort = createRequire(import.meta.url)('onnxruntime-node');
+            if (ort?.InferenceSession) return { ort, isNative: true };
+        } catch {
+            // onnxruntime-node not installed; fall back to onnxruntime-web
+        }
+
         // The browser WASM bundle starts threaded workers from a blob: URL, which Node cannot import.
         // The node entry of the same package uses worker_threads and reads the wasm file from disk.
-        const { createRequire } = await import('node:module');
-        const { pathToFileURL } = await import('node:url');
-        const require = createRequire('/home/master/newscanplus-lab/node_modules/jpeg-js/package.json');
-        const dir = new URL('./', pathToFileURL(require.resolve('onnxruntime-web')));
+        let resolved = null;
+        let lastErr = null;
+        for (const dir of dirs) {
+            const pkgPath = path.join(dir, 'onnxruntime-web', 'package.json');
+            if (!existsSync(pkgPath)) continue;
+            try {
+                resolved = createRequire(pkgPath).resolve('.');
+                break;
+            } catch (err) {
+                lastErr = err;
+            }
+        }
+        if (!resolved) {
+            try {
+                resolved = createRequire(import.meta.url).resolve('onnxruntime-web');
+            } catch (err) {
+                lastErr = err;
+            }
+        }
+        if (!resolved) {
+            throw new Error(`Failed to resolve onnxruntime-web: ${lastErr?.message || lastErr}`);
+        }
+        const dir = new URL('./', pathToFileURL(resolved));
         nodeOrtDir = dir;
-        return import(new URL('ort.node.min.mjs', dir).href);
+        return { ort: await import(new URL('ort.node.min.mjs', dir).href), isNative: false };
     }
     // Absolute: in the desktop worker this module runs from a blob: URL, which cannot resolve '/newscanplus/...'.
-    return import(new URL(staticUrl(PUBLIC + 'ort/ort.wasm.min.js'), self.location.origin).href);
+    return {
+        ort: await import(new URL(staticUrl(PUBLIC + 'ort/ort.wasm.min.js'), self.location.origin).href),
+        isNative: false,
+    };
 }
 
 function wasmPaths() {
@@ -67,10 +117,12 @@ function wasmPaths() {
     };
 }
 
-async function modelBytes(rel) {
+async function modelBytes(rel, envOverride = '') {
     if (isNode()) {
         const { readFile } = await import('node:fs/promises');
         const { fileURLToPath } = await import('node:url');
+        const ov = envOverride && typeof process !== 'undefined' ? process.env?.[envOverride] : '';
+        if (ov) return new Uint8Array(await readFile(ov));
         return new Uint8Array(await readFile(fileURLToPath(vendorFile(rel))));
     }
     const res = await fetch(new URL(staticUrl(PUBLIC + rel), self.location.origin).href);
@@ -112,21 +164,85 @@ export async function loadOcr(opts = {}) {
     }
     if (!loading) {
         loading = (async () => {
-            const ort = await importOrt();
-            ort.env.logLevel = 'error';
-            ort.env.wasm.numThreads = threads;
-            ort.env.wasm.wasmPaths = wasmPaths();
-            const detBytes = await modelBytes(DET_NAME);
-            const recBytes = await modelBytes(REC_NAME);
-            const opts = { executionProviders: ['wasm'] };
-            const det = await ort.InferenceSession.create(detBytes, opts);
-            const rec = await ort.InferenceSession.create(recBytes, opts);
+            const ov = typeof globalThis !== 'undefined' ? globalThis.nspOvOcr : null;
+            if (ov && typeof process !== 'undefined' && process.versions?.node) {
+                const { existsSync } = await import('node:fs');
+                const envThreads = process.env?.NSP_OCR_THREADS ? Number(process.env.NSP_OCR_THREADS) : 0;
+                const wanted = opts.threads != null
+                    ? Number(opts.threads)
+                    : (Number.isFinite(envThreads) && envThreads > 0 ? envThreads : 2);
+                const activeThreads = Math.max(1, Math.round(wanted || 2));
+                const detCand = process.env?.NSP_OV_DET_MODEL
+                    || (existsSync('/opt/nsp/models/ppocr_det.fp32.onnx') ? '/opt/nsp/models/ppocr_det.fp32.onnx' : '')
+                    || process.env?.NSP_OCR_DET_MODEL
+                    || vendorFile(DET_NAME).pathname;
+                const recCand = process.env?.NSP_OV_REC_MODEL
+                    || (existsSync('/opt/nsp/models/ppocr_rec_tiny_ascii.onnx') ? '/opt/nsp/models/ppocr_rec_tiny_ascii.onnx' : '')
+                    || process.env?.NSP_OCR_REC_MODEL
+                    || vendorFile(REC_NAME).pathname;
+                if (existsSync(detCand) && existsSync(recCand)) {
+                    const { readFile } = await import('node:fs/promises');
+                    const [recBuf, ovRes] = await Promise.all([
+                        readFile(recCand),
+                        ov.create(detCand, recCand, activeThreads),
+                    ]);
+                    const recBytes = new Uint8Array(recBuf.buffer, recBuf.byteOffset, recBuf.byteLength);
+                    const charset = charsetFromOnnx(recBytes);
+                    runtime = {
+                        ort: ovRes.ort,
+                        det: ovRes.det,
+                        rec: ovRes.rec,
+                        charset,
+                        threads: ovRes.threads,
+                        info: {
+                            threads: ovRes.threads,
+                            backend: ovRes.backend,
+                            charsetLength: charset.length,
+                            detBytes: 0,
+                            recBytes: recBytes.byteLength,
+                        },
+                    };
+                    return runtime.info;
+                }
+            }
+            const detPromise = modelBytes(DET_NAME, 'NSP_OCR_DET_MODEL');
+            const recPromise = modelBytes(REC_NAME, 'NSP_OCR_REC_MODEL');
+            const { ort, isNative } = await importOrt();
+            if (ort.env) ort.env.logLevel = 'error';
+            let sessionOpts;
+            let activeThreads;
+            if (isNative) {
+                const envThreads = typeof process !== 'undefined' && process.env?.NSP_OCR_THREADS
+                    ? Number(process.env.NSP_OCR_THREADS)
+                    : 0;
+                const wanted = opts.threads != null
+                    ? Number(opts.threads)
+                    : (Number.isFinite(envThreads) && envThreads > 0 ? envThreads : 1);
+                activeThreads = Math.max(1, Math.round(wanted || 1));
+                sessionOpts = {
+                    executionProviders: ['cpu'],
+                    intraOpNumThreads: activeThreads,
+                    interOpNumThreads: 1,
+                    graphOptimizationLevel: 'all',
+                };
+            } else {
+                ort.env.wasm.numThreads = threads;
+                ort.env.wasm.wasmPaths = wasmPaths();
+                activeThreads = ort.env.wasm.numThreads;
+                sessionOpts = { executionProviders: ['wasm'] };
+            }
+            const [detBytes, recBytes] = await Promise.all([detPromise, recPromise]);
+            const [det, rec] = await Promise.all([
+                ort.InferenceSession.create(detBytes, sessionOpts),
+                ort.InferenceSession.create(recBytes, sessionOpts),
+            ]);
             const charset = charsetFromOnnx(recBytes);
             runtime = {
                 ort, det, rec, charset,
-                threads: ort.env.wasm.numThreads,
+                threads: activeThreads,
                 info: {
-                    threads: ort.env.wasm.numThreads,
+                    threads: activeThreads,
+                    backend: isNative ? 'onnxruntime-node' : 'onnxruntime-web',
                     charsetLength: charset.length,
                     detBytes: detBytes.byteLength,
                     recBytes: recBytes.byteLength,
@@ -162,9 +278,11 @@ function drop(mats) {
 }
 
 function detSize(w, h) {
-    const limit = 96;
+    const minLimit = 96;
+    const maxSide = 384;
     let ratio = 1;
-    if (Math.min(h, w) < limit) ratio = (h < w ? limit / h : limit / w);
+    if (Math.min(h, w) < minLimit) ratio = (h < w ? minLimit / h : minLimit / w);
+    if (Math.max(w, h) * ratio > maxSide) ratio = maxSide / Math.max(w, h);
     let rw = Math.round((w * ratio) / 32) * 32;
     let rh = Math.round((h * ratio) / 32) * 32;
     if (rw < 32) rw = 32;
@@ -277,6 +395,22 @@ function rot90(bgr, w, h) {
 
 function detectLines(bgr, w, h) {
     const { rw, rh } = detSize(w, h);
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.prepDetTensor) {
+        const input = ncv.prepDetTensor(bgr, w, h, rw, rh);
+        if (input) return { input, rw, rh, owned: [], src: null, bgr, w, h };
+    }
+    if (ncv?.resizeImage) {
+        const px = ncv.resizeImage(bgr, w, h, 3, rw, rh, 0);
+        const plane = rw * rh;
+        const input = new Float32Array(3 * plane);
+        for (let i = 0; i < plane; i++) {
+            input[i] = (px[i * 3] / 255 - 0.5) / 0.5;
+            input[plane + i] = (px[i * 3 + 1] / 255 - 0.5) / 0.5;
+            input[2 * plane + i] = (px[i * 3 + 2] / 255 - 0.5) / 0.5;
+        }
+        return { input, rw, rh, owned: [], src: null, bgr, w, h };
+    }
     const owned = [];
     const src = new cv.Mat(h, w, cv.CV_8UC3);
     owned.push(src);
@@ -296,6 +430,10 @@ function detectLines(bgr, w, h) {
 }
 
 async function boxesFromMap(map, mw, mh, srcW, srcH) {
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.ocrBoxesFromMap) {
+        return ncv.ocrBoxesFromMap(map, mw, mh, srcW, srcH);
+    }
     const bin = new cv.Mat(mh, mw, cv.CV_8UC1);
     const dil = new cv.Mat();
     const kernel = new cv.Mat(2, 2, cv.CV_8UC1);
@@ -304,7 +442,9 @@ async function boxesFromMap(map, mw, mh, srcW, srcH) {
     const scratch = [];
     try {
         kernel.data.set([1, 1, 1, 1]);
-        for (let i = 0; i < mw * mh; i++) bin.data[i] = map[i] > 0.3 ? 255 : 0;
+        const binData = bin.data;
+        const nPx = mw * mh;
+        for (let i = 0; i < nPx; i++) binData[i] = map[i] > 0.3 ? 255 : 0;
         cv.dilate(bin, dil, kernel);
         cv.findContours(dil, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
         const found = [];
@@ -342,9 +482,17 @@ async function boxesFromMap(map, mw, mh, srcW, srcH) {
     }
 }
 
-function warpBox(src, box) {
+function warpBox(prepOrSrc, box) {
     const cw = Math.max(2, Math.round(Math.max(dist(box[0], box[1]), dist(box[2], box[3]))));
     const ch = Math.max(2, Math.round(Math.max(dist(box[0], box[3]), dist(box[1], box[2]))));
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.warpPerspective && prepOrSrc && prepOrSrc.bgr) {
+        const qf = new Float64Array([box[0][0], box[0][1], box[1][0], box[1][1], box[2][0], box[2][1], box[3][0], box[3][1]]);
+        const data = ncv.warpPerspective(prepOrSrc.bgr, prepOrSrc.w, prepOrSrc.h, 3, qf, cw, ch, 3, 1, 0, 0, 0, 0, 2);
+        if (ch * 1.0 / cw >= 1.5) return rot90(data, cw, ch);
+        return { data, width: cw, height: ch };
+    }
+    const src = prepOrSrc?.src || prepOrSrc;
     const sp = cv.matFromArray(4, 1, cv.CV_32FC2, box.flat());
     const dp = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, cw, 0, cw, ch, 0, ch]);
     const M = cv.getPerspectiveTransform(sp, dp);
@@ -377,6 +525,11 @@ function prepLine(line) {
     }
     let rw = Math.max(8, Math.ceil(48 * (width / Math.max(1, height))));
     if (rw > 1280) rw = 1280;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.resizeImage) {
+        const out = ncv.resizeImage(data, width, height, 3, rw, 48, 0);
+        if (out) return { data: out, width: rw, height: 48 };
+    }
     const src = new cv.Mat(height, width, cv.CV_8UC3);
     const dst = new cv.Mat();
     try {
@@ -390,6 +543,22 @@ function prepLine(line) {
 
 function ctcDecode(logits, T, C, charset) {
     const chars = C >= charset.length + 2 ? charset.concat([' ']) : charset;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.ctcArgmax) {
+        const { idx, prob } = ncv.ctcArgmax(logits, T, C);
+        let prev = -1, text = '', conf = 0, n = 0;
+        for (let t = 0; t < T; t++) {
+            const best = idx[t];
+            if (best !== 0 && best !== prev) {
+                const ch = chars[best - 1];
+                if (ch && ch !== 'blank') text += ch;
+                conf += prob[t];
+                n++;
+            }
+            prev = best;
+        }
+        return { text, conf: n ? conf / n : 0 };
+    }
     // PP-OCRv6 tiny already returns probabilities. Softmax of those is almost uniform.
     let peekSum = 0, peekMax = -Infinity;
     for (let c = 0; c < C; c++) {
@@ -429,22 +598,46 @@ function ctcDecode(logits, T, C, charset) {
     return { text, conf: n ? conf / n : 0 };
 }
 
-async function recognizeLines(lines) {
+function ctcDecodeArgmax(idxArr, probArr, offset, T, chars) {
+    let prev = -1, text = '', conf = 0, n = 0;
+    for (let t = 0; t < T; t++) {
+        const best = Number(idxArr[offset + t]);
+        if (best !== 0 && best !== prev) {
+            const ch = chars[best - 1];
+            if (ch && ch !== 'blank') text += ch;
+            conf += probArr[offset + t];
+            n++;
+        }
+        prev = best;
+    }
+    return { text, conf: n ? conf / n : 0 };
+}
+
+async function recognizeLinesOnce(lines) {
     if (!lines.length) return [];
-    const prepped = lines.map(prepLine).filter((l) => l.width >= 2 && l.height >= 2);
-    if (!prepped.length) return [];
-    let maxW = 0;
-    for (const l of prepped) if (l.width > maxW) maxW = l.width;
-    if (maxW % 8) maxW += 8 - (maxW % 8);
-    const n = prepped.length;
-    const batch = new Float32Array(n * 3 * 48 * maxW);
-    for (let i = 0; i < n; i++) {
-        const { data, width } = prepped[i];
-        for (let y = 0; y < 48; y++) {
-            for (let x = 0; x < width; x++) {
-                const p = (y * width + x) * 3;
-                for (let c = 0; c < 3; c++) {
-                    batch[((i * 3 + c) * 48 + y) * maxW + x] = (data[p + c] / 255 - 0.5) / 0.5;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    let n = 0, maxW = 0, batch = null;
+    if (ncv?.prepRecBatch) {
+        const pb = ncv.prepRecBatch(lines);
+        n = pb.n;
+        maxW = pb.maxW;
+        batch = pb.batch;
+        if (!n) return [];
+    } else {
+        const prepped = lines.map(prepLine).filter((l) => l.width >= 2 && l.height >= 2);
+        if (!prepped.length) return [];
+        for (const l of prepped) if (l.width > maxW) maxW = l.width;
+        if (maxW % 8) maxW += 8 - (maxW % 8);
+        n = prepped.length;
+        batch = new Float32Array(n * 3 * 48 * maxW);
+        for (let i = 0; i < n; i++) {
+            const { data, width } = prepped[i];
+            for (let y = 0; y < 48; y++) {
+                for (let x = 0; x < width; x++) {
+                    const p = (y * width + x) * 3;
+                    for (let c = 0; c < 3; c++) {
+                        batch[((i * 3 + c) * 48 + y) * maxW + x] = (data[p + c] / 255 - 0.5) / 0.5;
+                    }
                 }
             }
         }
@@ -452,6 +645,17 @@ async function recognizeLines(lines) {
     const { ort, rec, charset } = runtime;
     const tensor = new ort.Tensor('float32', batch, [n, 3, 48, maxW]);
     const out = await rec.run({ [rec.inputNames[0]]: tensor });
+    if (rec.outputNames.length >= 2 && out.idx && out.prob) {
+        const idxT = out.idx;
+        const probT = out.prob;
+        const T = idxT.dims[idxT.dims.length - 1];
+        const chars = (out._C != null && out._C < charset.length + 2) ? charset : charset.concat([' ']);
+        const linesOut = [];
+        for (let i = 0; i < n; i++) {
+            linesOut.push(ctcDecodeArgmax(idxT.data, probT.data, i * T, T, chars));
+        }
+        return linesOut;
+    }
     const pred = out[rec.outputNames[0]];
     const dims = pred.dims;
     const logits = pred.data;
@@ -472,15 +676,69 @@ async function recognizeLines(lines) {
     return linesOut;
 }
 
+async function recognizeLines(lines) {
+    return recognizeLinesOnce(lines);
+}
+
+/** FNV-1a of the crop pixels. Same pick + same pixels replay without Paddle. */
+function ocrCacheKey(image, game) {
+    const data = image?.data;
+    const w = image?.width | 0;
+    const h = image?.height | 0;
+    if (!data || !w || !h || data.length < w * h) return '';
+    let hash = 2166136261;
+    for (let i = 0; i < data.length; i++) {
+        hash ^= data[i];
+        hash = Math.imul(hash, 16777619);
+    }
+    const pick = globalThis.nspOcrPickId || '';
+    return `${pick}|${game}|${w}x${h}|${(hash >>> 0).toString(16)}`;
+}
+
+function ocrCacheHit(key) {
+    const cache = globalThis.nspOcrCache;
+    if (!key || !cache || typeof cache !== 'object') return null;
+    const hit = cache[key];
+    if (!hit || typeof hit !== 'object') return null;
+    return { text: hit.text || '', number: hit.number || '', conf: Number(hit.conf) || 0, ms: 0, nDet: hit.nDet || 0, skipped: !!hit.skipped, cached: true };
+}
+
+function ocrCacheStore(key, result) {
+    const cache = globalThis.nspOcrCache;
+    if (!key || !cache || typeof cache !== 'object' || !result) return;
+    cache[key] = {
+        text: result.text || '',
+        number: result.number || '',
+        conf: Number(result.conf) || 0,
+        nDet: result.nDet || 0,
+        skipped: !!result.skipped,
+    };
+    if (typeof globalThis.nspOcrCacheNote === 'function') globalThis.nspOcrCacheNote();
+}
+
 export async function recognizeCorner(image, game) {
     const layout = layoutFor(game);
     if (!layout || !layout.ocr) return { text: '', number: '', conf: 0, ms: 0, nDet: 0, skipped: true };
+    const hasCache = Boolean(globalThis.nspOcrCache && typeof globalThis.nspOcrCache === 'object');
+    const cacheKey = hasCache ? ocrCacheKey(image, game) : '';
+    const cached = cacheKey ? ocrCacheHit(cacheKey) : null;
+    if (cached) return cached;
     await loadOcr();
+    if (!cv && typeof document !== 'undefined') await cvReady(pickSrc());
     if (!cv) throw new Error('OpenCV is not ready (setCv before recognizeCorner)');
     const t0 = performance.now();
     const w = image.width, h = image.height;
-    const bgr = toBGR(image);
-    const prep = detectLines(bgr, w, h);
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    let bgr, prep;
+    if (ncv?.prepDetTensor) {
+        const { rw, rh } = detSize(w, h);
+        const pd = ncv.prepDetTensor(image.data, w, h, channelsOf(image), rw, rh);
+        bgr = pd.bgr;
+        prep = { input: pd.input, rw, rh, owned: [], src: null, bgr, w, h };
+    } else {
+        bgr = toBGR(image);
+        prep = detectLines(bgr, w, h);
+    }
     let crops = [];
     let nDet = 0;
     try {
@@ -493,7 +751,7 @@ export async function recognizeCorner(image, game) {
         const boxes = await boxesFromMap(pred.data, mw, mh, w, h);
         nDet = boxes.length;
         for (const b of boxes) {
-            const crop = warpBox(prep.src, b.box);
+            const crop = warpBox(prep, b.box);
             if (crop && crop.width >= 2 && crop.height >= 2) crops.push(crop);
         }
     } finally {
@@ -502,14 +760,108 @@ export async function recognizeCorner(image, game) {
     if (!crops.length) crops = [{ data: bgr, width: w, height: h }];
     const recs = await recognizeLines(crops);
     const text = recs.map((r) => r.text).filter((t) => t && t.trim()).join('\n');
-    const number = parseNumber(text, layout);
+    const number = parseNumber(text, typeof game === 'string' ? game : layout);
     let conf = 0;
     if (number) {
         const hit = recs.filter((r) => numberExact(r.text, number));
         const used = hit.length ? hit : recs;
         conf = used.reduce((s, r) => s + r.conf, 0) / used.length;
     }
-    return { text, number, conf, ms: performance.now() - t0, nDet, skipped: false };
+    const result = { text, number, conf, ms: performance.now() - t0, nDet, skipped: false };
+    if (cacheKey) ocrCacheStore(cacheKey, result);
+    return result;
+}
+
+export async function recognizeCornersBatch(images, game) {
+    if (!Array.isArray(images) || !images.length) return [];
+    if (images.length === 1) return [await recognizeCorner(images[0], game)];
+    const layout = layoutFor(game);
+    if (!layout || !layout.ocr) {
+        return images.map(() => ({ text: '', number: '', conf: 0, ms: 0, nDet: 0, skipped: true }));
+    }
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (!ncv?.prepDetBatch) {
+        const out = [];
+        for (const img of images) out.push(await recognizeCorner(img, game));
+        return out;
+    }
+    const hasCache = Boolean(globalThis.nspOcrCache && typeof globalThis.nspOcrCache === 'object');
+    const results = new Array(images.length);
+    const cacheKeys = new Array(images.length);
+    const pending = [];
+    for (let i = 0; i < images.length; i++) {
+        const key = hasCache ? ocrCacheKey(images[i], game) : '';
+        cacheKeys[i] = key;
+        const hit = key ? ocrCacheHit(key) : null;
+        if (hit) results[i] = hit;
+        else pending.push(i);
+    }
+    if (!pending.length) return results;
+    await loadOcr();
+    if (!cv && typeof document !== 'undefined') await cvReady(pickSrc());
+    if (!cv) throw new Error('OpenCV is not ready (setCv before recognizeCornersBatch)');
+
+    const t0 = performance.now();
+    const groups = new Map();
+    for (const idx of pending) {
+        const img = images[idx];
+        const { rw, rh } = detSize(img.width, img.height);
+        const gk = `${rw}x${rh}`;
+        let g = groups.get(gk);
+        if (!g) { g = { rw, rh, idxs: [] }; groups.set(gk, g); }
+        g.idxs.push(idx);
+    }
+
+    const { ort, det } = runtime;
+    const allLines = [];
+    const itemMeta = [];
+    for (const g of groups.values()) {
+        const B = g.idxs.length;
+        const gImgs = g.idxs.map((idx) => images[idx]);
+        const pd = ncv.prepDetBatch(gImgs, g.rw, g.rh);
+        const tensor = new ort.Tensor('float32', pd.input, [B, 3, g.rh, g.rw]);
+        const out = await det.run({ [det.inputNames[0]]: tensor });
+        const pred = out[det.outputNames[0]];
+        const mh = pred.dims[pred.dims.length - 2];
+        const mw = pred.dims[pred.dims.length - 1];
+        const mapPlane = mh * mw;
+        for (let b = 0; b < B; b++) {
+            const idx = g.idxs[b];
+            const img = images[idx];
+            const bgr = pd.bgrs[b];
+            const slice = pred.data.subarray(b * mapPlane, (b + 1) * mapPlane);
+            const boxes = await boxesFromMap(slice, mw, mh, img.width, img.height);
+            const prepObj = { bgr, w: img.width, h: img.height };
+            const start = allLines.length;
+            for (const bx of boxes) {
+                const crop = warpBox(prepObj, bx.box);
+                if (crop && crop.width >= 2 && crop.height >= 2) allLines.push(crop);
+            }
+            if (allLines.length === start) {
+                allLines.push({ data: bgr, width: img.width, height: img.height });
+            }
+            itemMeta.push({ idx, start, count: allLines.length - start, nDet: boxes.length });
+        }
+    }
+
+    const allRecs = await recognizeLines(allLines);
+    const totalMs = performance.now() - t0;
+    const perMs = totalMs / Math.max(1, itemMeta.length);
+    for (const m of itemMeta) {
+        const recs = allRecs.slice(m.start, m.start + m.count);
+        const text = recs.map((r) => r.text).filter((t) => t && t.trim()).join('\n');
+        const number = parseNumber(text, typeof game === 'string' ? game : layout);
+        let conf = 0;
+        if (number) {
+            const hit = recs.filter((r) => numberExact(r.text, number));
+            const used = hit.length ? hit : recs;
+            conf = used.reduce((s, r) => s + r.conf, 0) / used.length;
+        }
+        const res = { text, number, conf, ms: perMs, nDet: m.nDet, skipped: false };
+        if (cacheKeys[m.idx]) ocrCacheStore(cacheKeys[m.idx], res);
+        results[m.idx] = res;
+    }
+    return results;
 }
 
 export async function recognizeCard(card, game) {

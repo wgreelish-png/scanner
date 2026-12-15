@@ -15,9 +15,13 @@
  *     Every raw quad is edge-fitted; the refined quad (else the raw one) must pass geom.gateQuad or it is
  *     dropped (rejected counts those). Ranked by edge support x geometry; when the top quad has a solid nested
  *     partner (outer edge vs inner frame) it is moved to second place so both reach the hash vote.
- *     expand: the top quad, when solid, is also grown by EXPAND (black border width of an inner-frame fit) and
- *     re-fitted with a tight search; that extrapolated outer edge goes second. It needs no edge support of its
- *     own (a black border on a dark table has none) and never makes a frame "present" by itself.
+ *     white border: when the top quad stops on the black rule inside a white border, it is replaced by the
+ *     quad grown to the outer edge of that ring (includeWhiteBorder). The blind EXPAND is then skipped, so a
+ *     Revised / Unlimited / Fourth card is hashed with its white border. A black border has no such ring.
+ *     expand: the top quad, when solid and not already grown to a white border, is also grown by EXPAND
+ *     (black border width of an inner-frame fit) and re-fitted with a tight search; that extrapolated outer
+ *     edge goes second. It needs no edge support of its own (a black border on a dark table has none) and
+ *     never makes a frame "present" by itself.
  *     quads/support: ranked clockwise quads with support >= CAND_MIN plus the extrapolated one (all hashed).
  *     cands: card-order (TL,TR,BR,BL) quads, <= maxCands (+2 when the extrapolated quad is in), two orientation
  *       hypotheses per quad, 180 deg apart (portrait 0/180, landscape both 90s); the hash vote picks.
@@ -34,8 +38,8 @@
  * All Mats are freed before return; the frame is not modified.
  */
 import { cv, features } from './cv.js';
-import { clockwise, cornerDrift, gateQuad, lineIntersect, orientVariants, plausible, quadScore, scaleQuad } from './geom.js';
-import { edgeSupport, grayImage, interiorContrast, refineEdgefit } from './edgefit.js';
+import { clockwise, cornerDrift, gateQuad, lineIntersect, orientVariants, plausible, polyArea, quadScore, scaleQuad } from './geom.js';
+import { edgeSupport, grayImage, hasThickDarkBorder, includeWhiteBorder, interiorContrast, refineEdgefit } from './edgefit.js';
 import { linesToQuads, lsdSegments } from './lines.js';
 
 export const SOLID = 0.5;
@@ -109,7 +113,7 @@ function contourToQuad(c) {
   }
 }
 
-function contourCandidates(binary, W, H, k, mode) {
+function contourCandidates(binary, W, H, k, mode, { minArea = 0.04, maxInspect = 30, plausibleMin = 0.05 } = {}) {
   const contours = new cv.MatVector();
   const hier = new cv.Mat();
   try {
@@ -122,12 +126,12 @@ function contourCandidates(binary, W, H, k, mode) {
     }
     items.sort((x, y) => y.a - x.a);
     const out = [];
-    for (const it of items.slice(0, 30)) {
-      if (it.a < 0.04 * W * H) break;
+    for (const it of items.slice(0, maxInspect)) {
+      if (it.a < minArea * W * H) break;
       const c = contours.get(it.i);
       try {
         const { q, hullArea } = contourToQuad(c);
-        if (plausible(q, W, H)) {
+        if (plausible(q, W, H, { amin: plausibleMin })) {
           const sol = it.a / Math.max(hullArea, 1);
           out.push([quadScore(q, W, H) * (0.5 + 0.5 * sol), q]);
         }
@@ -147,18 +151,18 @@ function dedupe(qs, thr = 0.02) {
   return out;
 }
 
-function lsdQuads(gray, s) {
-  const segs = lsdSegments(gray, gray.cols, gray.rows);
-  return segs && segs.length ? linesToQuads(segs, gray.cols, gray.rows, { topk: 6 }).map((q) => scaleQuad(q, 1 / s)) : [];
+function lsdQuads(gray, s, opts = {}) {
+  const segs = lsdSegments(gray, gray.cols, gray.rows, opts.minLenFrac ? { minLenFrac: opts.minLenFrac } : undefined);
+  return segs && segs.length ? linesToQuads(segs, gray.cols, gray.rows, { topk: 6, ...opts }).map((q) => scaleQuad(q, 1 / s)) : [];
 }
 
 // LSD candidates alone (frame coords) from a full-size CV_8UC1; [] without LSD in the build.
-export function lsdCandidates(grayFull, det = 480) {
+export function lsdCandidates(grayFull, det = 480, opts = {}) {
   if (!features.hasLSD) return [];
   const gray = new cv.Mat();
   try {
     const s = resizeLong(grayFull, gray, det);
-    return lsdQuads(gray, s);
+    return lsdQuads(gray, s, opts);
   } finally {
     gray.delete();
   }
@@ -167,7 +171,7 @@ export function lsdCandidates(grayFull, det = 480) {
 // grayFull: optional CV_8UC1 of the frame (reused from detectCandidates). The gray copy is area-resized
 // (lab parity); the colour copy only feeds the blurred saturation edges, so it uses the much cheaper
 // INTER_LINEAR (INTER_AREA on RGBA at 0.375x costs ~20 ms in the vendored WASM build).
-export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true } = {}) {
+export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true, multi = false } = {}) {
   const S = new Scope();
   try {
     let gf = grayFull;
@@ -180,12 +184,19 @@ export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true } 
     else cv.resize(frame, small, new cv.Size(W, H), 0, 0, cv.INTER_LINEAR);
     const k3 = S.add(cv.Mat.ones(3, 3, cv.CV_8U));
     const k5 = S.add(cv.Mat.ones(5, 5, cv.CV_8U));
+    const cOpts = multi ? { minArea: 0.018, maxInspect: 90, plausibleMin: 0.02 } : undefined;
     let cands = [];
 
     const e = edges(S, gray);
+    if (multi) {
+      // Unclosed Canny contours preserve narrow 6-14px gaps between adjacent/tilted cards on multi-card pages.
+      const eLight = S.mat();
+      e.copyTo(eLight);
+      cands = cands.concat(contourCandidates(eLight, W, H, 18, cv.RETR_LIST, cOpts));
+    }
     cv.dilate(e, e, k3);
     cv.morphologyEx(e, e, cv.MORPH_CLOSE, k5);
-    cands = cands.concat(contourCandidates(e, W, H, 6, cv.RETR_LIST));
+    cands = cands.concat(contourCandidates(e, W, H, multi ? 12 : 6, cv.RETR_LIST, cOpts));
 
     const rgb = S.mat(), hsv = S.mat(), sat = S.mat();
     if (small.channels() === 4) cv.cvtColor(small, rgb, cv.COLOR_RGBA2RGB); else small.copyTo(rgb);
@@ -197,8 +208,13 @@ export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true } 
     sp.delete();
     cv.GaussianBlur(sat, sat, new cv.Size(5, 5), 0);
     cv.Canny(sat, sat, 20, 80);
+    if (multi) {
+      const sLight = S.mat();
+      sat.copyTo(sLight);
+      cands = cands.concat(contourCandidates(sLight, W, H, 10, cv.RETR_LIST, cOpts));
+    }
     cv.dilate(sat, sat, k3);
-    cands = cands.concat(contourCandidates(sat, W, H, 3, cv.RETR_LIST));
+    cands = cands.concat(contourCandidates(sat, W, H, multi ? 8 : 3, cv.RETR_LIST, cOpts));
 
     const b = S.mat(), otsu = S.mat(), inv = S.mat();
     cv.GaussianBlur(gray, b, new cv.Size(5, 5), 0);
@@ -206,11 +222,14 @@ export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true } 
     cv.bitwise_not(otsu, inv);
     for (const th of [otsu, inv]) {
       cv.morphologyEx(th, th, cv.MORPH_OPEN, k3);
-      cands = cands.concat(contourCandidates(th, W, H, 2, cv.RETR_EXTERNAL));
+      cands = cands.concat(contourCandidates(th, W, H, multi ? 10 : 2, multi ? cv.RETR_LIST : cv.RETR_EXTERNAL, cOpts));
     }
 
     cands = cands.map((q) => scaleQuad(q, 1 / s));
-    if (lsd && features.hasLSD) cands = cands.concat(lsdQuads(gray, s));
+    if (lsd && features.hasLSD) {
+      const lsdOpts = multi ? { maxLines: 36, topk: 14, minArea: 0.02, minSep: 0.08, minLenFrac: 0.035 } : undefined;
+      cands = cands.concat(lsdQuads(gray, s, lsdOpts));
+    }
     return dedupe(cands);
   } finally {
     S.free();
@@ -241,15 +260,47 @@ function nestedPair(outer, inner) {
   return d > 0.015 && d < 0.12 && inner.every((p) => inside(outer, p));
 }
 
-export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true, expand = true, lsd = true } = {}) {
+// outer recessed scanning tray / holder vs the actual card sitting inside a bright uniform tray margin
+export function isTrayPair(g, outer, inner) {
+  if (!g?.data || !outer || !inner) return false;
+  const d = cornerDrift(outer, inner);
+  if (!(d >= 0.08 && d < 0.28 && inner.every((p) => inside(outer, p)))) return false;
+  const ratio = polyArea(inner) / Math.max(1, polyArea(outer));
+  if (!(ratio >= 0.35 && ratio <= 0.78)) return false;
+  const { data, w, h } = g;
+  const sample = (x, y) => data[Math.max(0, Math.min(h - 1, Math.round(y))) * w + Math.max(0, Math.min(w - 1, Math.round(x)))];
+  let sum = 0, bright = 0, n = 0;
+  for (let side = 0; side < 4; side++) {
+    const oA = outer[side], oB = outer[(side + 1) % 4];
+    const iA = inner[side], iB = inner[(side + 1) % 4];
+    for (let k = 1; k <= 7; k++) {
+      const s = k / 8;
+      const ox = oA[0] + (oB[0] - oA[0]) * s, oy = oA[1] + (oB[1] - oA[1]) * s;
+      const ix = iA[0] + (iB[0] - iA[0]) * s, iy = iA[1] + (iB[1] - iA[1]) * s;
+      for (const f of [0.25, 0.5, 0.75]) {
+        const v = sample(ox + (ix - ox) * f, oy + (iy - oy) * f);
+        sum += v;
+        if (v >= 135) bright++;
+        n++;
+      }
+    }
+  }
+  return n > 0 && sum / n >= 135 && bright / n >= 0.65;
+}
+
+export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true, expand = true, lsd = true, multi = false, grayMat = null } = {}) {
   const t0 = now();
-  const gm = new cv.Mat();
+  const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+  const useNativeRaw = Boolean(ncv?.detectRaw && !(lsd === true && features.hasLSD));
+  const ownGm = !useNativeRaw && !grayMat;
+  const gm = useNativeRaw ? null : (grayMat || new cv.Mat());
   const W = frame.cols, H = frame.rows;
   const items = [];
-  let rejected = 0, nraw = 0, lsdMs = 0, refineMs = 0, lsdRan = false;
+  const gateOpts = multi ? { areaMin: 0.02 } : undefined;
+  let rejected = 0, nraw = 0, lsdMs = 0, refineMs = 0, lsdRan = false, centeredRan = false;
   let g;
   const add = (q) => {
-    if (!q || !gateQuad(q, W, H).ok) return false;
+    if (!q || !gateQuad(q, W, H, gateOpts).ok) return false;
     if (items.some((it) => cornerDrift(q, it.q) <= 0.02)) return true;
     const support = edgeSupport(g, q);
     items.push({ q, support, score: support * Math.sqrt(0.6 + (0.4 * quadScore(q, W, H)) / 0.9) });
@@ -258,21 +309,38 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
   const addAll = (qs) => {
     const a = now();
     nraw += qs.length;
-    for (const q of qs) {
-      const r = refine ? refineEdgefit(g, q) : null;
-      if (!add(r && clockwise(r)) && !add(q)) rejected++;
+    if (refine && qs.length >= 2 && ncv?.refineEdgefitBatch && g?.data) {
+      const qBuf = new Float64Array(qs.length * 8);
+      for (let i = 0; i < qs.length; i++) {
+        const q = qs[i];
+        const o = i * 8;
+        qBuf[o] = q[0][0]; qBuf[o + 1] = q[0][1];
+        qBuf[o + 2] = q[1][0]; qBuf[o + 3] = q[1][1];
+        qBuf[o + 4] = q[2][0]; qBuf[o + 5] = q[2][1];
+        qBuf[o + 6] = q[3][0]; qBuf[o + 7] = q[3][1];
+      }
+      const res = ncv.refineEdgefitBatch(g.data, g.w, g.h, qBuf, qs.length);
+      const ok = res.ok, out = res.out;
+      for (let i = 0; i < qs.length; i++) {
+        let r = null;
+        if (ok[i]) {
+          const o = i * 8;
+          r = [[out[o], out[o + 1]], [out[o + 2], out[o + 3]], [out[o + 4], out[o + 5]], [out[o + 6], out[o + 7]]];
+        }
+        if (!add(r && clockwise(r)) && !add(qs[i])) rejected++;
+      }
+    } else {
+      for (const q of qs) {
+        const r = refine ? refineEdgefit(g, q) : null;
+        if (!add(r && clockwise(r)) && !add(q)) rejected++;
+      }
     }
     refineMs += now() - a;
   };
-  try {
-    toGray(frame, gm);
-    g = grayImage(gm);
-    addAll(rawCandidates(frame, det, gm, { lsd: lsd === true }));
-    lsdRan = lsd === true && features.hasLSD;
-    // Fallback for square/wide single-card photos where heavy foil glare (e.g. Surge Foil) breaks internal
-    // Canny/Otsu contours or causes LSD to latch onto the title bar instead of the outer top border:
-    // probe centered card-aspect seeds with strict edgefit and accept only solid quads.
-    if (refine && lsd === true && (!items.some((it) => it.support >= SOLID) || Math.min(W, H) / Math.max(W, H) > 0.75)) {
+  const addCenteredSeeds = () => {
+    if (centeredRan || !refine) return;
+    centeredRan = true;
+    if (!items.some((it) => it.support >= SOLID) || Math.min(W, H) / Math.max(W, H) > 0.75) {
       const a = now();
       for (const my of [0.025, 0.06]) {
         const y0 = Math.round(my * H), y1 = Math.round((1 - my) * H) - 1;
@@ -294,24 +362,142 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
       }
       refineMs += now() - a;
     }
+  };
+  try {
+    if (useNativeRaw) {
+      const srcCh = typeof frame.channels === 'function' ? frame.channels() : (frame.channels || 4);
+      const existingGray = (grayMat && grayMat.data && grayMat.w === W && grayMat.h === H) ? grayMat.data : null;
+      const nat = existingGray
+        ? ncv.detectRaw(frame.data, W, H, srcCh, det, multi ? 1 : 0, existingGray)
+        : ncv.detectRaw(frame.data, W, H, srcCh, det, multi ? 1 : 0);
+      g = existingGray ? grayMat : { data: nat.grayFull, w: W, h: H };
+      const s = nat.scale;
+      const dW = nat.W, dH = nat.H;
+      const pMin = nat.plausibleMin;
+      let cands = [];
+      for (const pass of nat.passes) {
+        const out = [];
+        const qf = pass.quads, af = pass.areas, hf = pass.hullAreas;
+        const nq = af.length;
+        for (let i = 0; i < nq; i++) {
+          const o = i * 8;
+          const q = [[qf[o], qf[o + 1]], [qf[o + 2], qf[o + 3]], [qf[o + 4], qf[o + 5]], [qf[o + 6], qf[o + 7]]];
+          if (plausible(q, dW, dH, { amin: pMin })) {
+            const sol = af[i] / Math.max(hf[i], 1);
+            out.push([quadScore(q, dW, dH) * (0.5 + 0.5 * sol), q]);
+          }
+        }
+        out.sort((x, y) => y[0] - x[0]);
+        const lim = Math.min(out.length, pass.k);
+        for (let i = 0; i < lim; i++) cands.push(scaleQuad(out[i][1], 1 / s));
+      }
+      addAll(dedupe(cands));
+      lsdRan = false;
+    } else {
+      if (ownGm) toGray(frame, gm);
+      g = grayImage(gm);
+      addAll(rawCandidates(frame, det, gm, { lsd: lsd === true, multi }));
+      lsdRan = lsd === true && features.hasLSD;
+    }
+    // Fallback for square/wide single-card photos where heavy foil glare (e.g. Surge Foil) breaks internal
+    // Canny/Otsu contours or causes LSD to latch onto the title bar instead of the outer top border:
+    // probe centered card-aspect seeds with strict edgefit and accept only solid quads.
+    // Pure-JS edgefit (<1 ms), independent of OpenCV LSD, so keep it active for both lsd:true and lsd:'auto'.
+    if (lsd === true || lsd === 'auto') addCenteredSeeds();
+    // When the highest-scoring quad is a wide bright tray/chute, probe a ~16% inset seed so contour-only passes
+    // still lock onto the card inside the tray when its silver/yellow border has lower Canny contrast than the tray.
+    if (refine && items.length) {
+      const topByScore = items.reduce((best, it) => (!best || it.score > best.score ? it : best), null);
+      if (topByScore && polyArea(topByScore.q) > 0.25 * W * H
+        && !items.some((it) => it !== topByScore && it.support >= SOLID && isTrayPair(g, topByScore.q, it.q))) {
+        const a = now();
+        const seed = expandQuad(topByScore.q, -0.16);
+        if (seed) {
+          nraw++;
+          const r = refineEdgefit(g, seed, { search: 0.06, strict: true });
+          const q = r && clockwise(r);
+          if (q && gateQuad(q, W, H).ok && edgeSupport(g, q) >= SOLID && interiorContrast(g, q) >= CONTRAST_MIN && isTrayPair(g, topByScore.q, q)) {
+            add(q);
+          } else {
+            rejected++;
+          }
+        }
+        refineMs += now() - a;
+      }
+    }
   } finally {
-    gm.delete();
+    if (ownGm) gm.delete();
   }
 
   function finish(t1) {
     const its = items.slice().sort((a, b) => b.score - a.score);
-    if (its.length > 2) {
+    let trayPromoted = false;
+    if (its.length > 1) {
+      const tk = its.findIndex((it, i) => i > 0 && it.support >= SOLID && interiorContrast(g, it.q) >= CONTRAST_MIN
+        && isTrayPair(g, its[0].q, it.q));
+      if (tk > 0) {
+        its.unshift(its.splice(tk, 1)[0]);
+        trayPromoted = true;
+      }
+    }
+    if (its.length > 2 && !trayPromoted) {
       const k = its.findIndex((it, i) => i > 0 && it.support >= SOLID
         && (nestedPair(it.q, its[0].q) || nestedPair(its[0].q, it.q)));
       if (k > 1) its.splice(1, 0, its.splice(k, 1)[0]);
     }
     const voted = its.filter((it) => it.support >= CAND_MIN);
     const present = its.some((it) => it.support >= SOLID && interiorContrast(g, it.q) >= CONTRAST_MIN);
-    if (expand && present && voted[0].support >= SOLID) {
+    let keptWhite = false;
+    if (voted[0] && voted[0].support >= SOLID && !trayPromoted) {
+      const grown = includeWhiteBorder(g, voted[0].q);
+      let q = grown && clockwise(grown);
+      const fitted = q && refineEdgefit(g, q, { search: 0.012, strict: true });
+      if (fitted && cornerDrift(fitted, q) < 0.02) q = clockwise(fitted);
+      if (q && gateQuad(q, W, H, { border: 4, areaMax: 1.08 }).ok && cornerDrift(q, voted[0].q) > 0.012) {
+        if (!hasThickDarkBorder(g, voted[0].q)) {
+          voted.unshift({ ...voted[0], q, support: Math.max(voted[0].support, edgeSupport(g, q)) });
+        } else {
+          const dup = voted.findIndex((v) => cornerDrift(q, v.q) <= 0.01);
+          if (dup < 0) voted.splice(1, 0, { q, support: edgeSupport(g, q), derived: true });
+          else if (dup > 1) voted.splice(1, 0, voted.splice(dup, 1)[0]);
+        }
+        keptWhite = true;
+      }
+    }
+    if (expand && multi && present) {
+      // Multi-card pages (e.g. black-bordered MTG cards on a dark binder/playmat) often lock onto
+      // the inner frame of multiple cards, while voted[0] may be the outer binder page itself.
+      // Expand every solid card-sized quad so dark borders are recovered across the whole page.
+      const baseVoted = voted.slice();
+      for (const v of baseVoted) {
+        if (v.support < SOLID) continue;
+        const areaFrac = polyArea(v.q) / (W * H);
+        if (areaFrac > 0.35 || areaFrac < 0.02) continue;
+        const grown = includeWhiteBorder(g, v.q);
+        let wq = grown && clockwise(grown);
+        const wfit = wq && refineEdgefit(g, wq, { search: 0.012, strict: true });
+        if (wfit && cornerDrift(wfit, wq) < 0.02) wq = clockwise(wfit);
+        if (wq && gateQuad(wq, W, H, { areaMin: 0.02, border: 4, areaMax: 1.08 }).ok && cornerDrift(wq, v.q) > 0.012) {
+          if (voted.every((x) => cornerDrift(wq, x.q) > 0.012)) {
+            voted.push({ q: wq, support: Math.max(v.support, edgeSupport(g, wq)), derived: true });
+          }
+          continue;
+        }
+        const e = expandQuad(v.q, EXPAND);
+        const r = e && (refineEdgefit(g, e, { search: 0.012, strict: true }) || e);
+        const q = r && clockwise(r);
+        if (q && gateQuad(q, W, H, { areaMin: 0.02, border: 4, areaMax: 1.08 }).ok
+          && voted.every((x) => cornerDrift(q, x.q) > 0.012)) {
+          voted.push({ q, support: edgeSupport(g, q), derived: true });
+        }
+      }
+    } else if (expand && !keptWhite && !trayPromoted && present && voted[0].support >= SOLID) {
+      // The grown outer edge of an inner-frame fit has no edge support of its own and may sit
+      // slightly past the crop. The relaxed gate is only for this derived quad.
       const e = expandQuad(voted[0].q, EXPAND);
       const r = e && (refineEdgefit(g, e, { search: 0.012, strict: true }) || e);
       const q = r && clockwise(r);
-      if (q && gateQuad(q, W, H).ok && its.every((it) => cornerDrift(q, it.q) > 0.01)) {
+      if (q && gateQuad(q, W, H, { border: 4, areaMax: 1.08 }).ok && its.every((it) => cornerDrift(q, it.q) > 0.01)) {
         voted.splice(1, 0, { q, support: edgeSupport(g, q), derived: true });
       }
     }
@@ -337,17 +523,20 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
   // the same detection plus the LSD source (contours and their refits are reused)
   function withLSD() {
     const a = now();
-    const gl = new cv.Mat();
+    const useShared = !ownGm && grayMat && typeof grayMat.isDeleted === 'function' && !grayMat.isDeleted();
+    const gl = useShared ? grayMat : new cv.Mat();
     let extra;
     try {
-      toGray(frame, gl);
-      extra = lsdCandidates(gl, det);
+      if (!useShared) toGray(frame, gl);
+      const lsdOpts = multi ? { maxLines: 36, topk: 14, minArea: 0.02, minSep: 0.08, minLenFrac: 0.035 } : undefined;
+      extra = lsdCandidates(gl, det, lsdOpts);
     } finally {
-      gl.delete();
+      if (!useShared) gl.delete();
     }
     lsdMs = now() - a;
     lsdRan = true;
     addAll(extra);
+    addCenteredSeeds();
     const t1 = now();
     const out = finish(t1);
     out.ms = { cand: lsdMs, refine: now() - a - lsdMs, lsd: lsdMs, total: now() - a };
@@ -414,13 +603,19 @@ export function fastQuad(frame, { det = 320, k = 3, solid = SOLID } = {}) {
     const k5 = S.add(cv.Mat.ones(5, 5, cv.CV_8U));
     const g = grayImage(gray);
     const pickSolid = (qs) => {
-      let best = null;
+      const valid = [];
       for (const q of qs) {
         if (!gateQuad(q, W, H).ok) continue;
         const sup = edgeSupport(g, q, { n: 32 });
-        if (sup >= solid && (!best || sup > best.sup + 0.05) && interiorContrast(g, q) >= CONTRAST_MIN) best = { q, sup };
+        if (sup >= solid && interiorContrast(g, q) >= CONTRAST_MIN) valid.push({ q, sup });
       }
-      return best;
+      if (!valid.length) return null;
+      let best = valid[0];
+      for (const v of valid.slice(1)) {
+        if (v.sup > best.sup + 0.05) best = v;
+      }
+      const inner = valid.find((v) => v !== best && isTrayPair(g, best.q, v.q));
+      return inner || best;
     };
     const e = edges(S, gray);
     cv.dilate(e, e, k3);

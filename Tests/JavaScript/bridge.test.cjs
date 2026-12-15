@@ -11,7 +11,7 @@ function deferred() {
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
   cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices,
-  scanPhoto, createPhotoBitmap, videoSize, packRefs,
+  scanPhoto, createPhotoBitmap, videoSize, packRefs, recommend,
   videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
@@ -60,7 +60,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     'app/quickscan.js': { startQuickScan(options) { scannerStarts++; activeLoops++; scannerOptions = options; let active = true; return () => { if (active) { active = false; activeLoops--; stopped++; } }; } },
     'app/shared.js': { useScope(scope) { assert.equal(scope, 'price'); }, catalogDetail() {} }
   };
-  const sandbox = { URL, console, document,
+  const sandbox = { URL, console, document, AbortController,
     async createImageBitmap(canvas) {
       if (createPhotoBitmap) await createPhotoBitmap(canvas);
       const bitmap = { width: canvas.width, height: canvas.height, closed: false, close() { this.closed = true; } };
@@ -88,10 +88,17 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     }, ...(cameraDevices ? { enumerateDevices: async () => cameraDevices(cameraTracks) } : {}) } },
     window: { addEventListener(name, fn) { windowEvents.set(name, fn); }, removeEventListener(name) { windowEvents.delete(name); }, webkit: { messageHandlers: { scanResult: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } } }
   };
+  if (recommend) {
+    const handlers = sandbox.window.webkit.messageHandlers;
+    handlers.cardShowReference = { postMessage: async body => body };
+    handlers.cardShowCollector = { postMessage: async body => body };
+  }
   const context = vm.createContext(sandbox);
   const script = new vm.Script(source, { importModuleDynamically: async specifier => {
-    const prefix = '/newscanplus/assets/js/'; assert.ok(specifier.startsWith(prefix));
-    const exports = modules[specifier.slice(prefix.length)]; assert.ok(exports, specifier);
+    const prefix = '/newscanplus/assets/js/';
+    const exports = specifier === '/features/review.js' && recommend ? { recommend }
+      : specifier.startsWith(prefix) && modules[specifier.slice(prefix.length)];
+    assert.ok(exports, specifier);
     const mod = new vm.SyntheticModule(Object.keys(exports), function () { for (const [k, v] of Object.entries(exports)) this.setExport(k, v); }, { context });
     await mod.link(() => {}); await mod.evaluate(); return mod;
   } });
@@ -2225,4 +2232,92 @@ test('re-enabling delivery diagnostics while photo capture is off never opens th
   h.bridge.stop();
   assert.equal(deliveryEvents(h).at(-1).cameraOnMS, 1000);
   assert.equal(deliveryEvents(h).at(-1).deliveredFPS, 30);
+});
+
+const reviewTick = () => new Promise(resolve => setImmediate(resolve));
+const reviewView = () => ({
+  ref: tuple(), accepted: true, confidence: 96, thumb: 'data:image/jpeg;base64,YQ==',
+  cands: [{ tuple: tuple(124, [{ id: 15, label: 'Holofoil', nm: 29, primary: true }]), confidence: 84 }]
+});
+
+test('live review plugins use the refreshed crop and keep the correct product, confidence, and removal guard', async t => {
+  const calls = [];
+  const h = harness({ recommend: async input => {
+    calls.push([input.mode, input.thumb, await input.getArtwork('p:124'), await input.readCollector('crop')]);
+    return 'p:124';
+  }});
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce: 'check', game: 'tcgp:3', autoStart: true });
+  h.scannerOptions.onShow(reviewView());
+  h.advance(400);
+  h.scannerOptions.onShow({ same: true, accepted: true, confidence: 98, thumb: 'data:image/jpeg;base64,Yg==' });
+  h.advance(400);
+  h.scannerOptions.onShow({ same: true, accepted: true, confidence: 97 });
+  await reviewTick();
+  assert.deepEqual(clean(calls), [['live', 'data:image/jpeg;base64,Yg==', {nonce:'check',ref:'p:124'}, {nonce:'check',jpeg:'crop'}]]);
+  const scan = h.messages.find(m => m.kind === 'scan');
+  assert.deepEqual(scan.candidates.map(c => c.ref), ['p:124','p:123']);
+  assert.equal(scan.candidates[0].skuID, '15');
+  assert.equal(scan.candidates[0].marketPrice, 29);
+  assert.equal(scan.confidence, 84);
+  assert.equal(scan.accepted, false);
+  assert.equal(scan.candidates[0].requiresPrintingSelection, true);
+  assert.equal(scan.capturedImageBase64, 'Yg==');
+  h.bridge.releaseReview('p:124');
+  settle(h, reviewView());
+  await reviewTick();
+  assert.equal(calls.length, 1, 'the original hash still identifies this physical card');
+  removeObservedCard(h);
+  settle(h, reviewView());
+  await reviewTick();
+  assert.equal(calls.length, 2);
+});
+
+test('a stalled optional plugin falls back to the original settled live result exactly once', async t => {
+  const late = deferred();
+  const h = harness({ recommend: () => late.promise });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce:'n', game:'tcgp:3', autoStart:true });
+  settle(h, reviewView());
+  await reviewTick();
+  h.flushTimers();
+  await reviewTick();
+  late.resolve('p:124');
+  await reviewTick();
+  const scans = h.messages.filter(m => m.kind === 'scan');
+  assert.deepEqual(scans.map(m=>m.candidates[0].ref), ['p:123']);
+  assert.equal(scans[0].accepted, true);
+});
+
+test('manual search cancels a pending live suggestion and suppresses stale results', async t => {
+  let signal;
+  const late = deferred();
+  const h = harness({ recommend: input => { signal = input.signal; return late.promise; } });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce:'n', game:'tcgp:3', autoStart:true });
+  settle(h, reviewView());
+  await reviewTick();
+  assert.ok(h.bridge.suspendForManualSearch('n'));
+  assert.ok(signal.aborted);
+  late.resolve('p:124');
+  await reviewTick();
+  assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+  await h.bridge.resumeAfterManualSearch('n');
+  assert.equal(h.activeLoops, 1);
+});
+
+test('photo review uses the captured still and can only promote an existing candidate', async t => {
+  for (const suggestion of ['p:124', 'p:999']) {
+    let input;
+    const h = harness({ recommend: context => { input = context; return suggestion; } });
+    t.after(() => h.bridge.stop());
+    await h.bridge.install({ nonce:'n', game:'tcgp:3', autoStart:true, captureMode:'photo' });
+    assert.ok(await h.bridge.capturePhoto('n'));
+    const scan = h.messages.find(m => m.kind === 'scan');
+    assert.equal(input.mode, 'photo');
+    assert.ok(input.photo.source.width > 0);
+    assert.equal(scan.candidates[0].ref, suggestion === 'p:124' ? suggestion : 'p:123');
+    assert.equal(scan.candidates.length, 5);
+    assert.equal(scan.accepted, suggestion !== 'p:124');
+  }
 });

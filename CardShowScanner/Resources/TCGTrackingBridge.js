@@ -193,6 +193,59 @@
     const coolingMessage = 'Cooling down… Scanning resumes when your iPhone is ready.';
     const eligible = () => running && foreground && !manualSearchSuspended && !cooling() && !document.hidden;
     const recognitionEligible = () => eligible() && captureMode === 'live' && !held && !manualPromptPending;
+    // Optional, local post-processing. The base matcher remains usable if a
+    // plugin fails, is unsupported by this build, or times out. No plugin runs
+    // inside the live frame loop. Keep the original identity for removal checks.
+    let refinement = null, suggestedRef = null;
+    const cancelRefinement = () => {
+      if (!refinement) return;
+      if (refinement.mode === 'live') held = false;
+      refinement.abort.abort();
+      refinement = null;
+    };
+    const refine = (view, result, photo = null) => {
+      const handlers = window.webkit?.messageHandlers;
+      const collector = handlers?.cardShowCollector, artwork = handlers?.cardShowReference;
+      if ((!collector && !artwork) || result.candidates.length < 2 || (!photo && !view.thumb)) return null;
+      const candidates = result.candidates.map(row => {
+        const match = view.cands?.find(c => c.tuple?.[0] === row.ref);
+        const tuple = match?.tuple || (view.ref?.[0] === row.ref ? view.ref : view.siblings?.find(t => t[0] === row.ref));
+        return { ...match, tuple, ref: row.ref, confidence: row.confidence,
+          printingState: row.requiresPrintingSelection ? 'ambiguous' : match?.printingState };
+      }).filter(c => c.tuple);
+      if (candidates.length < 2 || candidates[0].ref !== result.candidates[0].ref) return null;
+      const owner = { mode: captureMode, abort: new AbortController() };
+      refinement = owner;
+      const signal = owner.abort.signal;
+      const request = (handler, fields) => signal.aborted ? null : handler.postMessage({ nonce: config.nonce, ...fields });
+      const input = {
+        mode: owner.mode, pack, candidates, accepted: result.accepted, signal, photo, thumb: view.thumb,
+        getArtwork: artwork && (ref => request(artwork, { ref })),
+        readCollector: collector && (jpeg => request(collector, { jpeg }))
+      };
+      const expired = new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }));
+      const timer = setTimeout(() => owner.abort.abort(), 1200);
+      const check = import('/features/review.js').then(module => module.recommend(input)).catch(() => null);
+      return Promise.race([check, expired]).then(ref => {
+        if (owner !== refinement || !eligible() || captureMode !== owner.mode) return false;
+        const index = result.candidates.findIndex(c => c.ref === ref);
+        // Carry the selected tuple's own score, SKU and finish into confirmation.
+        // A tiebreaker must never promote a weak match to automatic acceptance.
+        if (!signal.aborted && index > 0 && result.candidates[index].confidence >= 50) {
+          const [lead] = result.candidates.splice(index, 1);
+          lead.requiresPrintingSelection = true;
+          result.candidates.unshift(lead);
+          result.confidence = lead.confidence;
+          result.accepted = false;
+          if (!photo) suggestedRef = lead.ref;
+        }
+        return true;
+      }).finally(() => {
+        clearTimeout(timer);
+        owner.abort.abort();
+        if (refinement === owner) refinement = null;
+      });
+    };
     const emitPhotoState = state => {
       if (!running || (captureMode !== 'photo' && state !== 'off')) return;
       photoState = state;
@@ -200,6 +253,7 @@
       post({ kind: 'photoState', photoState: state });
     };
     const cancelPhoto = () => {
+      if (refinement?.mode === 'photo') cancelRefinement();
       cancelTextCapture();
       photoGeneration++;
       // The worker can be stopped; a main-thread synchronous OpenCV pass cannot
@@ -219,7 +273,10 @@
       textCapture = null;
     };
 
-    const stopRecognition = () => { loopGeneration++; stopLoop?.(); stopLoop = null; };
+    const stopRecognition = () => {
+      if (refinement?.mode === 'live') cancelRefinement();
+      loopGeneration++; stopLoop?.(); stopLoop = null;
+    };
     // One active track operation and one latest pending request. Camera promises
     // cannot be cancelled; stream/owner fences prevent a retired completion from
     // changing a replacement stream or announcing a stale setting as applied.
@@ -730,6 +787,9 @@
         if (!update?.candidates?.length || update.confidence < 50) {
           emitPhotoState('noMatch'); report('No clear match. Take another photo or search manually.'); return true;
         }
+        const reviewing = refine({ ref: winner.tuple, cands }, update,
+          { source: still, quad: detected.quad, w: result.w, h: result.h });
+        if (reviewing && (!(await reviewing) || !photoCurrent(token, sourcePack))) return false;
         // A finite still-image pass is its own observation. Do not synthesize
         // repeated live frames or raise acceptance/confidence from a single image.
         held = true; heldRef = update.candidates[0].ref;
@@ -1014,11 +1074,12 @@
                 pending = { ref, since: now, observations: 0, last: now, result: update };
               }
               pending.result = update;
-              if (typeof view.thumb === 'string' && view.thumb.startsWith('data:image/jpeg;base64,') && view.thumb.length <= 1_000_000) {
-                pending.result.capturedImageBase64 = view.thumb.slice('data:image/jpeg;base64,'.length);
-              }
+              pending.view = view;
             }
             if (!pending) return;
+            if (typeof view.thumb === 'string' && view.thumb.startsWith('data:image/jpeg;base64,') && view.thumb.length <= 1_000_000) {
+              pending.thumb = view.thumb;
+            }
             if (now - pending.last > 1200) { pending.since = now; pending.observations = 0; }
             pending.last = now;
             if (update.confidence < 50) { pending.observations = 0; pending.since = now; return; }
@@ -1035,6 +1096,7 @@
             if (awaitingRemoval) endRemovalWait();
             held = true;
             heldRef = pending.ref;
+            suggestedRef = null;
             heldScan = latestScan ? { at: latestScan.at, fields: { ...latestScan.fields } } : null;
             if (priceTagCaptureEnabled) {
               const jpeg = priceTagImage(reviewFrame);
@@ -1043,8 +1105,19 @@
             stopRecognition(); updateCameraWorkload();
             diagnostic('recognition_settled', { elapsedMS: now - pending.since, frames: pending.observations });
             diagnostic('recognition_snapshot', issueFields());
-            post(pending.result);
+            const settledCard = pending;
             pending = null;
+            if (settledCard.thumb) settledCard.result.capturedImageBase64 = settledCard.thumb.slice('data:image/jpeg;base64,'.length);
+            const reviewing = refine({ ...settledCard.view, thumb: settledCard.thumb }, settledCard.result);
+            if (!reviewing) post(settledCard.result);
+            else {
+              const token = loopGeneration;
+              reviewing.then(deliver => {
+                if (!deliver || !held || !eligible() || token !== loopGeneration) return;
+                if (!priceTagCaptureEnabled) delete settledCard.result.priceTagImageBase64;
+                post(settledCard.result);
+              });
+            }
           }, onHide: () => {
             if (!current()) return;
             if (!held) {
@@ -1098,7 +1171,10 @@
           }
           if (awaitingRemoval) return;
           clearManualAttempt(); pending = null;
-          removalRef = typeof ref === 'string' && referencePattern.test(ref) ? ref : heldRef;
+          // A corrected printing can have a different ref from the unchanged
+          // physical card's first hash result. Suppress that initial match too.
+          removalRef = ref !== suggestedRef && typeof ref === 'string' && referencePattern.test(ref) ? ref : heldRef;
+          suggestedRef = null;
           heldRef = null; removalAbsentSince = null;
           held = false; heldScan = null; awaitingRemoval = true;
           // Re-arm full payloads after the frozen review without reopening the

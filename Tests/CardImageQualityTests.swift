@@ -153,6 +153,51 @@ final class CardImageQualityTests: XCTestCase {
         XCTAssertNil(supplied.preview)
     }
 
+    func testReferenceArtworkDerivesOnlyCanonicalProductURLs() throws {
+        XCTAssertEqual(ScannerReferenceArtwork.url(for: "p:610757"),
+                       try url("https://cdn.tcgtracking.com/product/610757_400w.jpg"))
+        for invalid in ["610757", "t:610757", "ts:610757", "u:610757", "p:0", "p:0610757", "p:1234567890123",
+                        "p:610757\n", "p:610757_2", "p:610757?query", "p:%36", "p:６１０７５７",
+                        "https://cdn.tcgtracking.com/product/610757_400w.jpg"] {
+            XCTAssertNil(ScannerReferenceArtwork.url(for: invalid), invalid)
+        }
+    }
+
+    @MainActor func testReferenceArtworkRequiresDecodedBoundedJPEGOrPNG() async throws {
+        let jpeg = sampleArtwork()
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 12)).pngData {
+            $0.fill(CGRect(x: 0, y: 0, width: 8, height: 12))
+        }
+        XCTAssertEqual(ScannerReferenceArtwork.dataURL(jpeg, mimeType: "image/jpeg"),
+                       "data:image/jpeg;base64," + jpeg.base64EncodedString())
+        XCTAssertEqual(ScannerReferenceArtwork.dataURL(png, mimeType: "image/png"),
+                       "data:image/png;base64," + png.base64EncodedString())
+        XCTAssertNil(ScannerReferenceArtwork.dataURL(jpeg, mimeType: "image/png"))
+        XCTAssertNil(ScannerReferenceArtwork.dataURL(png, mimeType: "image/svg+xml"))
+        XCTAssertNil(ScannerReferenceArtwork.dataURL(Data(jpeg.prefix(10)), mimeType: "image/jpeg"))
+        XCTAssertNil(ScannerReferenceArtwork.dataURL(Data(repeating: 0, count: ScannerReferenceArtwork.maximumBytes + 1),
+                                                     mimeType: "image/jpeg"))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let large = UIGraphicsImageRenderer(size: CGSize(width: 1025, height: 2), format: format).pngData {
+            $0.fill(CGRect(x: 0, y: 0, width: 1025, height: 2))
+        }
+        XCTAssertNil(ScannerReferenceArtwork.dataURL(large, mimeType: "image/png"))
+    }
+
+    @MainActor func testCanceledRecognitionReplyCompletesOnlyOnce() async {
+        var replies: [Any?] = []
+        let reply = ScannerRecognitionReply { value, error in
+            XCTAssertNil(error)
+            replies.append(value)
+        }
+        reply.finish()
+        reply.finish(["late collector result"])
+        XCTAssertEqual(replies.count, 1)
+        XCTAssertTrue((replies.first ?? nil) is NSNull)
+    }
+
     @MainActor func testMatchArtStartsAtRecognitionSharesPendingRequestsAndKeepsThePreviewOffline() async throws {
         let first = match("p:517045"), second = match("p:517046")
         let firstURL = try url("https://cdn.tcgtracking.com/product/517045_200w.jpg")

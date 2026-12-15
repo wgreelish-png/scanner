@@ -11,6 +11,9 @@
  *       fraction of perimeter samples whose inside/outside step (taps averaged along the side, dominant polarity)
  *       beats min(step, max(floor, rel * local mean)): 12 levels on bright scenes, down to 5 on dark ones
  *       (black border on a dark table). 0 when any side is under 15%. rel=0, taps=1 = the original fixed >12 test.
+ *   includeWhiteBorder(gray, q) -> q | null
+ *       When q sits on the black rule inside a white border, returns q grown to the outer edge of that
+ *       ring. Null if the border is already inside q, or the outside is not a short white band.
  *   interiorContrast(gray, q) -> gray std over a 10x14 grid inside the quad (12% margin); empty sleeves and
  *       bare table patches are flat, cards are not
  * gray: {data, w, h}. Uses cv.fitLine (DIST_HUBER) to match the lab/OpenCV fit exactly.
@@ -52,6 +55,16 @@ function linspace(a, b, n) {
 }
 
 function fitLineHuber(pts) {
+  const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+  if (ncv?.fitLineHuber) {
+    const f32 = new Float32Array(pts.length * 2);
+    for (let i = 0; i < pts.length; i++) {
+      f32[i * 2] = pts[i][0];
+      f32[i * 2 + 1] = pts[i][1];
+    }
+    const f = ncv.fitLineHuber(f32);
+    return [[f[2], f[3]], [f[0], f[1]]];
+  }
   const m = cv.matFromArray(pts.length, 1, cv.CV_32FC2, pts.flat());
   const line = new cv.Mat();
   try {
@@ -165,6 +178,13 @@ function fitSide(g, q, m, c, rad, nSamples, cornerExcl, peakRel) {
 
 export function refineEdgefit(g, q0, { search = 0.02, passes = 2, nSamples = 48, cornerExcl = 0.1, peakRel = 0.5, strict = false } = {}) {
   if (!q0) return null;
+  const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+  if (ncv?.refineEdgefit && g?.data && g.w && g.h) {
+    const qf = new Float64Array([q0[0][0], q0[0][1], q0[1][0], q0[1][1], q0[2][0], q0[2][1], q0[3][0], q0[3][1]]);
+    const r = ncv.refineEdgefit(g.data, g.w, g.h, qf, search, passes, nSamples, cornerExcl, peakRel, strict ? 1 : 0);
+    if (!r) return null;
+    return [[r[0], r[1]], [r[2], r[3]], [r[4], r[5]], [r[6], r[7]]];
+  }
   let q = q0.map((p) => [p[0], p[1]]);
   const c = [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
   let rad = (search * (Math.hypot(q[2][0] - q[0][0], q[2][1] - q[0][1]) + Math.hypot(q[3][0] - q[1][0], q[3][1] - q[1][1]))) / 2;
@@ -182,6 +202,11 @@ export function refineEdgefit(g, q0, { search = 0.02, passes = 2, nSamples = 48,
 }
 
 export function edgeSupport(g, q, { n = 64, excl = 0.1, step = 12, rel = 0.1, floor = 5, taps = 3 } = {}) {
+  const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+  if (ncv?.edgeSupport && g?.data && g.w && g.h) {
+    const qf = new Float64Array([q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1]]);
+    return ncv.edgeSupport(g.data, g.w, g.h, qf, n, excl, step, rel, floor, taps);
+  }
   const c = [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
   const sup = [];
   const tr = (taps - 1) / 2;
@@ -210,6 +235,126 @@ export function edgeSupport(g, q, { n = 64, excl = 0.1, step = 12, rel = 0.1, fl
   }
   const mean = sup.reduce((s, v) => s + v, 0) / 4;
   return Math.min(...sup) > 0.15 ? mean : 0;
+}
+
+/**
+ * True when >= 3 sides of q have a uniform dark card border just inside the quad edge
+ * (e.g. a black-bordered card whose quad already sits on the outer card edge rather than
+ * on the thin black rule inside a white border).
+ */
+export function hasThickDarkBorder(g, q) {
+  if (!g?.data || !q || q.length !== 4) return false;
+  const c = [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
+  let minL = Infinity;
+  const frames = [0, 1, 2, 3].map((m) => {
+    const f = sideFrame(q, m, c);
+    minL = Math.min(minL, f.L);
+    return f;
+  });
+  if (!(minL > 40)) return false;
+  const d0 = 0.008 * minL;
+  const d1 = 0.025 * minL;
+  const steps = 4;
+  let darkSides = 0;
+  for (let m = 0; m < 4; m++) {
+    const { a, d, n, L } = frames[m];
+    const vals = [];
+    for (const t of [0.28, 0.5, 0.72]) {
+      const bx = a[0] + t * L * d[0], by = a[1] + t * L * d[1];
+      for (let k = 0; k <= steps; k++) {
+        const dist = d0 + ((d1 - d0) * k) / steps;
+        vals.push(sample(g, bx - n[0] * dist, by - n[1] * dist));
+      }
+    }
+    let lo = Infinity, hi = -Infinity;
+    for (const v of vals) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    if (median(vals) < 65 && hi - lo < 28) darkSides++;
+  }
+  return darkSides >= 3;
+}
+
+/**
+ * Quad that stops on the black rule just inside a white border, grown to the outer edge of that
+ * white ring. Null when the quad already includes the border, the outside is not a short white
+ * band (black border, white table, background), or fewer than three sides agree.
+ * The ring is the white of a Revised / Unlimited / Fourth card: about 2–6.5% of the short side,
+ * bright, then a drop into the background. A black border has no such band.
+ */
+export function includeWhiteBorder(g, q) {
+  if (!g?.data || !q || q.length !== 4) return null;
+  const c = [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
+  let minL = Infinity;
+  const frames = [0, 1, 2, 3].map((m) => {
+    const f = sideFrame(q, m, c);
+    minL = Math.min(minL, f.L);
+    return f;
+  });
+  if (!(minL > 40)) return null;
+  const minBand = 0.02 * minL;
+  const maxBand = 0.068 * minL;
+  const sides = [];
+  for (let m = 0; m < 4; m++) {
+    const { a, d, n, L } = frames[m];
+    const widths = [];
+    for (const t of [0.28, 0.5, 0.72]) {
+      const w = whiteBand(g, a[0] + t * L * d[0], a[1] + t * L * d[1], n, minBand, maxBand);
+      if (w > 0) widths.push(w);
+    }
+    if (widths.length < 2) continue;
+    widths.sort((x, y) => x - y);
+    sides.push({ m, n, w: widths[1] });
+  }
+  if (sides.length < 3) return null;
+  const ws = sides.map((s) => s.w).sort((a, b) => a - b);
+  const lo = ws[0];
+  const hi = ws[ws.length - 1];
+  if (hi > lo * 1.65) return null;
+  const shift = [[0, 0], [0, 0], [0, 0], [0, 0]];
+  for (const { m, n, w } of sides) {
+    const j = (m + 1) % 4;
+    shift[m][0] += n[0] * w; shift[m][1] += n[1] * w;
+    shift[j][0] += n[0] * w; shift[j][1] += n[1] * w;
+  }
+  return clockwise(q.map((p, i) => [p[0] + shift[i][0], p[1] + shift[i][1]]));
+}
+
+// Width of a white border just outside (x, y), along outward normal n. 0 when this edge is not
+// the inner rule of a white-border card.
+function whiteBand(g, x, y, n, minBand, maxBand) {
+  let minRule = Infinity;
+  for (let t = -3; t <= 4; t++) {
+    const v = sample(g, x + n[0] * t, y + n[1] * t);
+    if (v < minRule) minRule = v;
+  }
+  const in8 = sample(g, x - n[0] * 8, y - n[1] * 8);
+  if (in8 >= 170 && minRule >= 115) return 0;
+  let start = -1;
+  for (let t = 0; t <= 8; t++) {
+    const v = sample(g, x + n[0] * t, y + n[1] * t);
+    if (v >= 180 || (v >= 160 && minRule <= 100 && v - minRule >= 45)) { start = t; break; }
+  }
+  if (start < 0) return 0;
+  const limit = Math.ceil(maxBand) + start + 4;
+  let end = start;
+  let sum = 0;
+  let cnt = 0;
+  for (let t = start; t <= limit; t++) {
+    const L = sample(g, x + n[0] * t, y + n[1] * t);
+    if (cnt >= 3 && L < sum / cnt - 26) { end = t; break; }
+    sum += L;
+    cnt++;
+    end = t + 1;
+  }
+  const width = end - start;
+  if (width < minBand || width > maxBand || cnt < 3) return 0;
+  const ringMean = sum / cnt;
+  const after = sample(g, x + n[0] * (end + 1), y + n[1] * (end + 1));
+  const dropAfter = ringMean >= 210 ? 16 : 20;
+  if (after > ringMean - dropAfter) return 0;
+  return end - 1;
 }
 
 export function interiorContrast(g, q, { nu = 10, nv = 14, margin = 0.12 } = {}) {

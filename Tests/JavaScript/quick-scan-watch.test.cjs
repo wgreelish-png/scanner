@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -43,6 +44,25 @@ test("December 15 checkpoint retains all verified fingerprints and route aliases
   assert.equal(aliases, 102);
 });
 
+test("the generated iOS comparison exactly mirrors the released scanner manifest", () => {
+  const {ScanScope, ScanBaseline} = load();
+  const runtime = JSON.parse(fs.readFileSync(path.join(__dirname, "../../CardShowScanner/Resources/ScannerRuntime/manifest.json")));
+  assert.match(ScanBaseline.builds, /^[1-9]\d*$/);
+  assert.equal(ScanBaseline.date, runtime.retrieved);
+  assert.equal(Object.keys(ScanBaseline.pins).length, runtime.files.length);
+  for (const file of runtime.files) {
+    const {name, version} = ScanScope.asset(file.url);
+    const pin = ScanBaseline.pins[name];
+    assert.deepEqual(Object.keys(pin).sort(), ["adapted","feature","hash","version"]);
+    assert.equal(file.path, "/newscanplus/assets/" + name);
+    assert.equal(pin.version, version);
+    assert.equal(pin.hash, file.upstream_sha256 ?? file.sha256);
+    assert.equal(pin.feature, file.feature);
+    assert.equal(pin.adapted, Object.hasOwn(file, "adaptation") || Object.hasOwn(file, "upstream_sha256"));
+  }
+  execFileSync(process.execPath, [path.join(root, "../sync-baseline.cjs"), ScanBaseline.builds, "--check"]);
+});
+
 test("all 96 checkpoint matches produce zero alerts and retain independent iOS results", () => {
   const {ScanCheckpoint, ScanBaseline, ScanCompare} = load();
   const rows = {};
@@ -61,11 +81,15 @@ test("all 96 checkpoint matches produce zero alerts and retain independent iOS r
   assert.equal(audit.checkpointFileCount,96);
   assert.equal(audit.modules.length,96);
   assert.equal(audit.unseen.length,0);
-  assert.equal(audit.unseenIOSPins.length,0);
-  assert.equal(audit.modules.filter(row=>row.versusPin==="Different").length,36);
-  assert.equal(audit.modules.filter(row=>row.versusPin==="Outside pin").length,49);
+  assert.equal(audit.builds, ScanBaseline.builds);
+  const pinned = Object.keys(ScanBaseline.pins);
+  const unseenPins = pinned.filter(name=>!ScanCheckpoint.files[name]).sort();
+  assert.deepEqual(Array.from(audit.unseenIOSPins), unseenPins);
+  assert.equal(audit.modules.filter(row=>row.versusPin==="Outside pin").length, 96 - (pinned.length - unseenPins.length));
   for (const row of audit.modules) {
     const pin = ScanBaseline.pins[row.name];
+    assert.equal(row.versusPin, pin ? (pin.hash === row.hash ? "Same" : "Different") : "Outside pin");
+    assert.equal(row.iosFeature,pin?.feature ?? null);
     assert.equal(row.upstreamSHA256,pin?.hash ?? null);
     assert.equal(row.appEdited,pin?.adapted ?? false);
     assert.equal(row.checkpointSHA256,ScanCheckpoint.files[row.name].hash);
@@ -76,11 +100,13 @@ test("same-v changes alert against checkpoint, then against the most recently ve
   const {ScanCheckpoint, ScanBaseline, ScanCompare} = load();
   const name = "js/core/frame.js", entry = ScanCheckpoint.files[name], resource = url(name,entry.versions[0]);
   const rows = {};
-  const ios = ScanBaseline.pins[name].hash;
+  // A future iOS baseline can move independently of the fixed December alert checkpoint.
+  const ios = hashA;
+  ScanBaseline.pins[name].hash = ios;
   ScanCompare.update(rows, retrieved(resource,ios), observed);
   assert.equal(rows[name].pending,"Changed");
   assert.equal(rows[name].versusCheckpoint,"Different");
-  assert.equal(rows[name].versusPin,"Same");
+  assert.equal(ScanCompare.audit(rows).modules[0].versusPin,"Same");
   assert.equal(rows[name].priorHash,entry.hash);
   const old = ScanCompare.audit(rows).modules[0];
   ScanCompare.acknowledge(rows,[old]);
@@ -116,7 +142,7 @@ test("an unknown version awaits verification, even on a previously web-only modu
 });
 
 test("paths absent from checkpoint alert, preserve saved acknowledgement, and report confirmed bytes", () => {
-  const {ScanCompare} = load();
+  const {ScanCompare, ScanBaseline} = load();
   const name = "js/app/future-feature.js", resource = url(name,"25"), rows = {};
   ScanCompare.update(rows,{url:resource,state:"listed"},observed);
   assert.equal(rows[name].pending,"First seen");
@@ -127,7 +153,7 @@ test("paths absent from checkpoint alert, preserve saved acknowledgement, and re
   assert.equal(rows[name].versusCheckpoint,"Outside checkpoint");
   const audit = ScanCompare.audit(rows);
   assert.equal(audit.unseen.length,96);
-  assert.equal(audit.unseenIOSPins.length,47);
+  assert.equal(audit.unseenIOSPins.length,Object.keys(ScanBaseline.pins).length);
   assert.equal(audit.modules[0].checkpointSHA256,null);
   assert.equal(audit.modules[0].upstreamSHA256,null);
 });
@@ -177,7 +203,7 @@ test("background uses a checkpoint history without mutating prior-version storag
   assert.equal(audit.modules[0].name,name);
 });
 
-test("popup shows an iOS mismatch in All tracked without reopening a checkpoint review alert", async () => {
+test("upgrade corrects a saved iOS mismatch in All tracked without reopening a reviewed alert", async () => {
   class Element {
     children = [];
     listeners = {};
@@ -197,8 +223,15 @@ test("popup shows an iOS mismatch in All tracked without reopening a checkpoint 
   const context = load(vm.createContext({URL, document:{getElementById:element,querySelectorAll:()=>[review,all],createElement:()=>new Element()},
     setInterval() {}, chrome:{tabs:{query:async()=>[]},runtime:{sendMessage:async()=>audit}}}));
   const name = "js/core/frame.js", sampled = context.ScanCheckpoint.files[name], rows = {};
+  context.ScanBaseline.pins[name].hash = sampled.hash; // The new build has adopted these verified bytes.
   context.ScanCompare.update(rows,retrieved(url(name,sampled.versions[0]),sampled.hash),observed);
+  rows[name].versusPin = "Different"; // Stored by version 1.1 against the previous iOS build.
+  rows[name].ackURL = rows[name].url;
+  const before = JSON.stringify(rows);
   const audit = context.ScanCompare.audit(rows);
+  assert.equal(audit.modules[0].versusPin, "Same");
+  assert.equal(audit.modules[0].appEdited, true);
+  assert.equal(JSON.stringify(rows), before);
   vm.runInContext(fs.readFileSync(path.join(root,"popup.js"),"utf8"), context, {filename:"popup.js"});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(element("count").textContent,"0");
@@ -206,7 +239,7 @@ test("popup shows an iOS mismatch in All tracked without reopening a checkpoint 
   all.listeners.click();
   const row = element("list").children[0];
   assert.equal(row.children[1].textContent,"Matches checkpoint");
-  assert.ok(row.children[0].children.some(child=>child.textContent === "Differs from iOS pin"));
+  assert.ok(row.children[0].children.some(child=>child.textContent === "Matches iOS pin"));
 });
 
 test("ZIP export stores UTF-8 names and bytes and rejects unsafe or duplicate paths", async () => {

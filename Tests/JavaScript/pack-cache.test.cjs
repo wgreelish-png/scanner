@@ -10,11 +10,13 @@ const manifestPath = 'pokemon/manifest-1.json';
 
 // Keep the store across VM contexts, representing a persistent database across page reloads.
 function indexedDBStore({ writesFail = false } = {}) {
-  const values = new Map();
+  const values = new Map(), writes = [];
   const db = {
     createObjectStore() {},
-    transaction() {
+    transaction(_store, mode) {
       const tx = {};
+      const written = [];
+      if (mode === 'readwrite') writes.push(written);
       const request = action => {
         const req = {};
         queueMicrotask(() => {
@@ -28,7 +30,8 @@ function indexedDBStore({ writesFail = false } = {}) {
         get: key => request(() => values.has(key) ? structuredClone(values.get(key)) : undefined),
         getAllKeys: () => request(() => [...values.keys()]),
         put: (value, key) => request(() => {
-          if (writesFail) throw new Error('Storage full');
+          written.push(key);
+          if (typeof writesFail === 'function' ? writesFail(key) : writesFail) throw new Error('Storage full');
           values.set(key, structuredClone(value));
         }),
         delete: key => request(() => values.delete(key))
@@ -36,7 +39,7 @@ function indexedDBStore({ writesFail = false } = {}) {
       return tx;
     }
   };
-  return { values, open() {
+  return { values, writes, open() {
     const req = {};
     queueMicrotask(() => { req.result = db; req.onupgradeneeded?.(); req.onsuccess?.(); });
     return req;
@@ -58,7 +61,7 @@ function fixture(version = 1) {
     [BASE + `pokemon/meta-${version}.json.gz`, meta]
   ]);
 }
-async function page(store, files, { offline = false, native = null, nativeWritesFail = false, nativeReadsFail = false, nativeWritesDrop = false, beforeNativeRead, beforeNativeWrite, gameKey = game } = {}) {
+async function page(store, files, { offline = false, native = null, nativeWritesFail = false, nativeReadsFail = false, nativeWritesDrop = false, beforeNativeRead, beforeNativeWrite, gameKey = game, staticBase, websiteOrigin, failOnce = new Set() } = {}) {
   const calls = [], localCalls = [], progress = [];
   const token = '01234567-89ab-cdef-0123-456789abcdef';
   const context = vm.createContext({
@@ -66,7 +69,7 @@ async function page(store, files, { offline = false, native = null, nativeWrites
     Blob, Response, DecompressionStream, indexedDB: store,
     navigator: { storage: { persisted: async () => false, persist: async () => false } },
     setTimeout, clearTimeout, AbortController,
-    ...(native ? { location: { origin: 'http://127.0.0.1:18764' }, CardShowNativeCache: { token } } : {}),
+    ...(native ? { location: { origin: 'http://127.0.0.1:18764' }, CardShowNativeCache: { token } } : { location: { origin: websiteOrigin } }),
     async fetch(url, options = {}) {
       if (String(url).startsWith('/scanner-cache/')) {
         const call = { url, method: options.method || 'GET', prune: options.headers['X-Scanner-Prune'], previousManifest: options.headers['X-Scanner-Previous-Manifest'] };
@@ -95,14 +98,15 @@ async function page(store, files, { offline = false, native = null, nativeWrites
       }
       calls.push(url);
       if (offline) throw new TypeError('Offline');
-      const file = files.get(url);
+      if (failOnce.delete(url)) return new Response('', { status: 503 });
+      const file = files.get(staticBase && url.startsWith(staticBase) ? BASE + url.slice(staticBase.length) : url);
       if (!file) return new Response('', { status: 404 });
       return new Response(file instanceof ArrayBuffer ? file.slice(0) : JSON.stringify(file));
     }
   });
   const module = new vm.SourceTextModule(source, { context });
   await module.link(async () => {
-    const dependency = new vm.SyntheticModule(['staticUrl'], function () { this.setExport('staticUrl', value => value); }, { context });
+    const dependency = new vm.SyntheticModule(['staticUrl'], function () { this.setExport('staticUrl', value => staticBase ?? value); }, { context });
     return dependency;
   });
   await module.evaluate();
@@ -144,6 +148,57 @@ test('a complete saved v2 pack reopens in a new page with zero network requests'
   assert.equal(reopened.progress.at(-1).downloaded, 0);
   assert.equal(reopened.progress.at(-1).cachedHashShards, 1);
   assert.equal(reopened.progress.at(-1).cachedMetaShards, 1);
+});
+
+test('a previously cached V2 pack gains December groups and flags without rewriting shard bytes', async () => {
+  const files = fixture(), store = indexedDBStore(), gameKey = 'tcgp:68';
+  const metadata = files.get(BASE + 'pokemon/meta-1.json.gz');
+  metadata.refs[0][1] = 'Monkey.D.Luffy - OP01-001 (Luffy Deck)';
+  const original = files.get(BASE + 'pokemon/hash-1.bin');
+  new DataView(original).setInt32(192, 99, true); // Printing group computed by an older pack builder.
+  store.values.set('cur:' + gameKey, manifestPath);
+  store.values.set('M:' + manifestPath, files.get(BASE + manifestPath));
+  store.values.set('h:pokemon/hash-1', original);
+  store.values.set('m:pokemon/meta-1', metadata);
+  const migrated = await page(store, files, { gameKey, offline: true, native: new Map() });
+  const result = await migrated.load({ cacheFirst: true });
+  assert.equal(result.format, 2);
+  assert.equal(result.pg[0], 1659083027); // CRC31 of the normalized 'monkey.d.luffy'.
+  assert.equal(result.flags[0], 1, 'One Piece deck border alternative');
+  assert.equal(result.cl[0], -1, 'the art cluster has separate storage');
+  assert.equal(new DataView(original).getInt32(192, true), 99);
+  assert.deepEqual(migrated.calls, []);
+});
+
+test('only the website switches shard retries from its CDN to its own pack route', async () => {
+  const cdn = 'https://nsp-static.tcgtracking.com/packs/', shard = 'pokemon/hash-1.bin';
+  for (const native of [null, new Map()]) {
+    const scanner = await page(indexedDBStore(), fixture(), { native, staticBase: cdn,
+      websiteOrigin: 'https://tcgtracking.com', failOnce: new Set([cdn + shard]) });
+    assert.equal((await scanner.load()).n, 1);
+    assert.deepEqual(scanner.calls.filter(url => url.endsWith(shard)), [cdn + shard, (native ? cdn : BASE) + shard]);
+  }
+});
+
+test('a failed web shard batch stays scannable, preserves the old complete marker, and recovers from memory', async () => {
+  let unavailable = false;
+  const store = indexedDBStore({ writesFail: key => unavailable && /^[hm]:/.test(key) });
+  await (await page(store, fixture())).load();
+  const scanner = await page(store, fixture(2));
+  unavailable = true;
+  assert.equal((await scanner.load()).n, 1);
+  assert.equal(scanner.progress.at(-1).cache, 'failed');
+  assert.equal(store.values.get('cur:' + game), manifestPath);
+  assert.ok(store.writes.some(batch => batch.length === 2 && batch.includes('h:pokemon/hash-2') && batch.includes('m:pokemon/meta-2')));
+  unavailable = false;
+  scanner.calls.length = 0;
+  await scanner.load();
+  assert.deepEqual(scanner.calls, [BASE + 'index.json']);
+  assert.equal(scanner.progress.at(-1).cache, 'ok');
+  assert.equal(store.values.get('cur:' + game), 'pokemon/manifest-2.json');
+  const offline = await page(store, fixture(2), { offline: true });
+  assert.equal((await offline.load({ cacheFirst: true })).n, 1);
+  assert.deepEqual(offline.calls, []);
 });
 
 test('an explicit update checks the index while reusing unchanged shards', async () => {
@@ -214,6 +269,44 @@ test('legacy v1 packs also reopen without network or changing their saved schema
   assert.equal(nativeOnly.calls.length, 0);
   assert.equal((await nativeOnly.prepare()).status, 'skipped', 'automatic V2 maintenance must preserve legacy formats');
   assert.equal(nativeOnly.calls.length, 0, 'a legacy database does not trigger an automatic migration download');
+});
+
+test('cached legacy Magic tuples produce printing groups and all applicable catalog flags', async () => {
+  const store = indexedDBStore(), gameKey = 'tcgp:1';
+  const bin = new ArrayBuffer(184), header = new DataView(bin);
+  new Uint8Array(bin, 0, 4).set(Buffer.from('NSPK'));
+  header.setUint32(4, 1, true); header.setUint32(8, 1, true); header.setInt32(180, -1, true);
+  const refs = [['p:42', 'Sol Ring [Foil]', '42', 'SLD', 'Art Series: Example']];
+  store.values.set('index', { games: { [gameKey]: { ver: 7 } } });
+  store.values.set(gameKey + '@7', { bin, refs });
+  const scanner = await page(store, new Map(), { gameKey, offline: true });
+  const pack = await scanner.load({ cacheFirst: true });
+  assert.equal(pack.pg[0], 711769945); // CRC31 of 'sol ring'.
+  assert.equal(pack.flags[0], 2 | 4 | 8);
+  assert.equal(pack.cl[0], -1);
+  assert.deepEqual(scanner.calls, []);
+});
+
+test('legacy replacements preserve earlier bytes when a download is invalid or a write fails', async () => {
+  const bin = new ArrayBuffer(184), header = new DataView(bin);
+  new Uint8Array(bin, 0, 4).set(Buffer.from('NSPK'));
+  header.setUint32(4, 1, true); header.setUint32(8, 1, true);
+  const refs = [['p:42', 'Test card', '42', 'SET', 'Test set']];
+  for (const failure of ['invalid', 'storage']) {
+    const store = indexedDBStore({ writesFail: key => failure === 'storage' && key === game + '@8' });
+    store.values.set(game + '@7', { bin, refs });
+    const scanner = await page(store, new Map([
+      [BASE + 'index.json', { games: { [game]: { ver: 8, bin: 'legacy.bin', meta: 'legacy.json', bin_bytes: 184, meta_bytes: 100 } } }],
+      [BASE + 'legacy.bin', bin], [BASE + 'legacy.json', { refs: failure === 'invalid' ? [] : refs }]
+    ]));
+    if (failure === 'invalid') await assert.rejects(scanner.load(), /meta mismatch/);
+    else {
+      assert.equal((await scanner.load()).n, 1);
+      assert.equal(scanner.progress.at(-1).cache, 'failed');
+    }
+    assert.deepEqual(store.values.get(game + '@7'), { bin, refs });
+    assert.equal(store.values.has(game + '@8'), false);
+  }
 });
 
 function unavailableIndexedDB() {

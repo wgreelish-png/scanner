@@ -78,7 +78,7 @@ function coverage(ln, a, b) {
   return tot / (hi - lo);
 }
 
-export function linesToQuads(segs, W, H, { maxLines = 16, topk = 6 } = {}) {
+export function linesToQuads(segs, W, H, { maxLines = 16, topk = 6, minArea = 0.04, minSep = 0.15 } = {}) {
   const lines = clusterSegments(segs, Math.hypot(W, H)).slice(0, maxLines);
   const n = lines.length;
   if (n < 4) return [];
@@ -88,7 +88,7 @@ export function linesToQuads(segs, W, H, { maxLines = 16, topk = 6 } = {}) {
       if (Math.abs(dot(lines[i].d, lines[j].d)) < COS25) continue;
       const nrm = [-lines[i].d[1], lines[i].d[0]];
       const sep = Math.abs(dot([lines[j].p[0] - lines[i].p[0], lines[j].p[1] - lines[i].p[1]], nrm));
-      if (sep < 0.15 * Math.min(W, H)) continue;
+      if (sep < minSep * Math.min(W, H)) continue;
       pairs.push([i, j]);
     }
   }
@@ -103,7 +103,7 @@ export function linesToQuads(segs, W, H, { maxLines = 16, topk = 6 } = {}) {
       const q = [0, 1, 2, 3].map((m) => lineIntersect([L[m].p, L[m].d], [L[(m + 1) % 4].p, L[(m + 1) % 4].d]));
       if (q.some((p) => p === null)) continue;
       if (q.some((p) => p[0] < -0.08 * W || p[0] > 1.08 * W || p[1] < -0.08 * H || p[1] > 1.08 * H)) continue;
-      if (!plausible(q, W, H, { amin: 0.04 })) continue;
+      if (!plausible(q, W, H, { amin: minArea })) continue;
       const cov = [0, 1, 2, 3].map((m) => {
         const ln = L[m], pa = q[(m + 3) % 4], pb = q[m];
         return coverage(ln, dot([pa[0] - ln.p[0], pa[1] - ln.p[1]], ln.d), dot([pb[0] - ln.p[0], pb[1] - ln.p[1]], ln.d));
@@ -120,7 +120,7 @@ export function linesToQuads(segs, W, H, { maxLines = 16, topk = 6 } = {}) {
 
 // A detector reused across detect() calls grows the WASM heap ~256 B per call (LSD_REFINE_STD keeps internal
 // buffers); a fresh one per call is free to construct and leaks nothing.
-export function lsdSegments(gray8, W, H) {
+export function lsdSegments(gray8, W, H, { minLenFrac = 0.05 } = {}) {
   if (typeof cv.createLineSegmentDetector !== 'function') return null;
   const lsd = cv.createLineSegmentDetector(cv.LSD_REFINE_STD ?? 1);
   const blur = new cv.Mat();
@@ -129,7 +129,7 @@ export function lsdSegments(gray8, W, H) {
     cv.GaussianBlur(gray8, blur, new cv.Size(3, 3), 0);
     lsd.detect(blur, out);
     const f = out.data32F;
-    const minLen = 0.05 * Math.min(W, H);
+    const minLen = minLenFrac * Math.min(W, H);
     const segs = [];
     for (let i = 0; i + 3 < f.length; i += 4) {
       if (Math.hypot(f[i + 2] - f[i], f[i + 3] - f[i + 1]) > minLen) segs.push([f[i], f[i + 1], f[i + 2], f[i + 3]]);

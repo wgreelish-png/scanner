@@ -15,23 +15,24 @@ function result({ quad = inner, accepted = true, index = 0, solid = true, w = 32
     ms: { total: 1 }, result: solid ? { accepted, confidence: 96, gap: 5, best: { i: index, d: 1, siblings: [], confidence: 96 } } : null };
 }
 
-async function flow({ enabled = true, sameArt = false } = {}) {
+async function flow({ enabled = true, sameArt = false, document, quadJpeg = () => '',
+  scanFrame, shouldRetainFrame } = {}) {
   let clock = 0, motion = 'stable', scheduled, nextScan = result(), lastPaint = null;
   let nextOutline = { quad: clone(holder), w: 320, h: 448 };
-  const scans = [], draws = [], shows = [], clears = [];
+  const scans = [], draws = [], shows = [], clears = [], reviewFrames = [];
   const video = { videoWidth: 1280, videoHeight: 1792 };
-  const context = vm.createContext({ console, performance: { now: () => clock } });
+  const context = vm.createContext({ console, document, performance: { now: () => clock } });
   const pack = { cl: new Int32Array(sameArt ? [7, 7] : [-1, -1]), refs: [0, 1].map(i => [`p:${i + 1}`, `Card ${i}`, '1/2', 'T', 'Test', '', '', [{ primary: true, nm: 1 }]]) };
   const stubs = {
     '/core/motion.js': { createMotionGate: () => ({ update: () => ({ state: motion }) }), thumbFromImageData: image => image },
     '/core/overlay.js': { STATES: { SEARCHING: 'searching', MATCHED: 'matched', LOW: 'low', RETRY: 'retry' } },
     '/app/video-frames.js': { createFrameReader: () => { throw new Error('The test must supply its frame reader'); } },
-    '/core/setrank.js': { rankTies: (_pack, indices) => indices },
+    '/core/setrank.js': { rankTies: (_pack, indices) => indices, setPenalty: () => 0 },
     '/app/desk-results.js': {
       candidatesFrom: (p, r) => [{ ref: p.refs[r.best.i][0], tuple: p.refs[r.best.i], confidence: 96 }],
-      resolveScanCands: async () => {}, applyResolvedToView() {}
+      resolveScanCands: () => { throw new Error('The native scan opted out of upstream reranking'); }, applyResolvedToView() {}
     },
-    '/app/desk-images.js': { quadJpeg: () => '' }
+    '/app/desk-images.js': { quadJpeg }
   };
   const modules = new Map();
   async function load(file) {
@@ -46,24 +47,123 @@ async function flow({ enabled = true, sameArt = false } = {}) {
   }
   const module = await load(path.join(runtime, 'app/quickscan.js')); await module.evaluate();
   const options = {
-    video, pack, retainAcceptedBorder: enabled, resolveCandidates: false,
+    video, pack, retainAcceptedBorder: enabled, resolveCandidates: false, shouldRetainFrame,
     overlay: { setSource() {}, clear() { clears.push(clock); lastPaint = null; }, draw(value) { lastPaint = clone(value); draws.push(lastPaint); } },
     backend: { kind: 'worker', quadEveryMs: 80, reset() {},
-      async scan(_video, options) { scans.push(clone(options)); return clone(nextScan); },
+      async scan(source, options) {
+        scans.push(clone(options));
+        return scanFrame ? scanFrame(source, options, clone(nextScan)) : clone(nextScan);
+      },
       async quad() { return clone(nextOutline); }
     },
     reader: { read: () => ({ data: new Uint8ClampedArray(16), width: 2, height: 2 }) },
     frame(_video, callback) { scheduled = callback; return () => {}; }, now: () => clock,
-    onShow: value => shows.push(clone(value))
+    onShow(value, reviewFrame) { shows.push(clone(value)); reviewFrames.push(reviewFrame); }
   };
   let stop = module.namespace.startQuickScan(options);
-  return { scans, draws, shows, clears, video, stop: () => stop(),
+  return { scans, draws, shows, clears, reviewFrames, video, stop: () => stop(),
     restart() { stop(); stop = module.namespace.startQuickScan(options); },
     set scan(value) { nextScan = value; }, set outline(value) { nextOutline = value; },
     async step(t, state = motion) { clock = t; motion = state; scheduled(); for (let i = 0; i < 5; i++) await Promise.resolve(); },
     get draw() { return lastPaint; }
   };
 }
+
+test('the JPEG follows the recognized still and retries on a partial update without replacing tag evidence', async () => {
+  const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };
+  const cropped = [];
+  let requestTagFrame = false;
+  const h = await flow({
+    document: { createElement: () => frozen },
+    shouldRetainFrame: () => requestTagFrame,
+    async scanFrame(source, options, match) {
+      assert.equal(source, frozen);
+      const card = source.card;
+      await Promise.resolve();
+      h.video.card = 'next card passing the lens';
+      if (options.retainFrame) match.frameSource = { card };
+      return match;
+    },
+    quadJpeg(source, quad, w, height) {
+      assert.deepEqual(clone(quad), inner);
+      assert.deepEqual([w, height], [320, 448]);
+      cropped.push(source.card);
+      return cropped.length === 1 ? '' : 'data:image/jpeg;base64,Y2FyZA==';
+    }
+  });
+  try {
+    Object.assign(h.video, { videoWidth: 3840, videoHeight: 2160, card: 'first scan' });
+    await h.step(0);
+    assert.equal(h.shows[0].thumb, '');
+    assert.equal(h.reviewFrames[0], undefined);
+    assert.deepEqual([frozen.width, frozen.height], [2048, 1152]);
+    h.video.card = 'settled scan';
+    requestTagFrame = true;
+    await h.step(400);
+    assert.equal(h.shows.at(-1).same, true);
+    assert.equal(h.shows.at(-1).thumb, 'data:image/jpeg;base64,Y2FyZA==');
+    assert.equal(h.reviewFrames.at(-1).source.card, 'settled scan');
+    await h.step(800);
+    assert.deepEqual(cropped, ['first scan', 'settled scan']);
+    assert.equal(h.shows.at(-1).thumb, undefined, 'a good accepted thumbnail is not re-encoded each scan');
+  } finally { h.stop(); }
+  assert.deepEqual([frozen.width, frozen.height, frozen.readyState], [0, 0, 0]);
+});
+
+test('an unavailable snapshot never crops a later live frame for the recognized card', async () => {
+  const h = await flow({
+    document: { createElement: () => ({ getContext: () => null }) },
+    quadJpeg() { assert.fail('live camera pixels no longer belong to this recognition'); }
+  });
+  try {
+    await h.step(0);
+    assert.equal(h.shows[0].ref[0], 'p:1');
+    assert.equal(h.shows[0].thumb, '');
+  } finally { h.stop(); }
+});
+
+test('an accepted scan replaces its tentative thumbnail and the next distinct card uses its own image', async () => {
+  const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };
+  const h = await flow({
+    document: { createElement: () => frozen },
+    quadJpeg: source => source.card
+  });
+  try {
+    h.scan = result({ accepted: false });
+    h.video.card = 'provisional image';
+    await h.step(0);
+    await h.step(120);
+    assert.equal(h.shows.at(-1).thumb, 'provisional image');
+    h.scan = result({ accepted: true });
+    h.video.card = 'accepted image';
+    await h.step(240);
+    assert.equal(h.shows.at(-1).thumb, 'accepted image');
+    h.scan = result({ index: 1 });
+    h.video.card = 'second card image';
+    await h.step(660);
+    assert.equal(h.shows.at(-1).ref[0], 'p:2');
+    assert.equal(h.shows.at(-1).thumb, 'second card image');
+  } finally { h.stop(); }
+});
+
+test('neither preview reader touches pixels while the camera has only metadata or zero intrinsic dimensions', async () => {
+  const { createGrabber } = await import(path.join(runtime, 'core/frame.js'));
+  const { createFrameReader } = await import(path.join(runtime, 'app/video-frames.js'));
+  const video = { videoWidth: 640, videoHeight: 480, width: 640, height: 480, readyState: 1 };
+  const grabber = createGrabber(video);
+  const reader = createFrameReader();
+  try {
+    function assertNoFrame() {
+      assert.equal(reader.read(video, 320, true), null);
+      assert.equal(grabber.grab(true), null);
+      assert.equal(grabber.grabSmall(), null);
+    }
+    assertNoFrame();
+    video.readyState = 4;
+    video.videoWidth = 0;
+    assertNoFrame();
+  } finally { grabber.dispose(); }
+});
 
 for (const [label, nextIndex] of [['duplicate', 0], ['same-art reprint', 1]]) {
   test(`rearming after absence restores a full payload for a ${label} before the old art hold expires`, async () => {
@@ -214,6 +314,7 @@ async function backendHarness({ worker = false, bitmap = false } = {}) {
     './shared.js': { versioned: value => value, importMap: () => ({}) },
     './video-frames.js': { createFrameReader: () => ({ read: () => frame }) },
     '../core/cv.js': { pickSrc: () => 'test-cv', cvReady: async () => {} },
+    '../core/pack.js': { buildPackFlags: (_game, refs) => new Uint8Array(refs.length) },
     '../core/frame.js': { createGrabber: () => ({ grab: () => ({ mat: {} }), release() {}, dispose() {} }) },
     './scan-engine.js': { createScanEngine: () => engine }
   };
@@ -294,7 +395,8 @@ async function engineHarness() {
       quads: [quad], support: [0.9], cands: [{ quad, base: 0, support: 0.9 }], ms: { lsd: 0 } };
   }
   function card(mat, quad) {
-    return { query: { accepted: quad[0][0] === 92 ? config.trackAccepted : config.fullAccepted, index: config.cardIndex }, delete() {} };
+    return { query: { lo: new Uint32Array(1), hi: new Uint8Array(1),
+      accepted: quad[0][0] === 92 ? config.trackAccepted : config.fullAccepted, index: config.cardIndex }, delete() {} };
   }
   const stubs = {
     '../core/cv.js': { cv: {} },
@@ -304,9 +406,9 @@ async function engineHarness() {
       fastQuad: () => null
     },
     '../core/warp.js': { warpCard: card, warpCardPair: (mat, quad) => [card(mat, quad), card(mat, quad)] },
-    '../core/hash.js': { bh1: image => image.query },
+    '../core/hash.js': { bh1Query: image => image.query },
     '../core/quality.js': { glareScore: () => 0 },
-    '../core/localmatch.js': { GAP_MIN: 1.5, queryFromHex: query => query,
+    '../core/localmatch.js': { GAP_MIN: 1.5,
       matchFrames(_pack, frames) {
         calls.matches.push(clone(frames));
         const frame = frames.length - 1, query = frames[frame][0];

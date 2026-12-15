@@ -1,0 +1,142 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const variantModule = import(pathToFileURL(path.resolve(__dirname,
+  '../../CardShowScanner/Resources/ScannerRuntime/features/variants.js')));
+const WIDTH = 200;
+const HEIGHT = 280;
+const PLAIN = 'p:10001';
+const STAMPED = 'p:10002';
+
+function eeveeArtwork(stamped) {
+  const rgba = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
+  for (let y = 0; y < HEIGHT; y++) {
+    for (let x = 0; x < WIDTH; x++) {
+      const i = (y * WIDTH + x) * 4;
+      const texture = 100 + 25 * Math.sin(x * 0.27) + 25 * Math.cos(y * 0.33) + 10 * Math.sin((x + y) * 0.56);
+      const emblem = stamped && x >= 140 && x < 173 && y >= 140 && y < 163 && ((x >>> 2) + (y >>> 2)) % 2 === 0;
+      rgba[i] = emblem ? 248 : texture + 16;
+      rgba[i + 1] = emblem ? 238 : texture;
+      rgba[i + 2] = emblem ? 220 : texture + 25;
+      rgba[i + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
+function jpegURL(marker) {
+  // Valid SOF header for the module's size checks. The test supplies synthetic
+  // decoded pixels in place of the browser's JPEG decoder and canvas.
+  const jpeg = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0, 3, marker,
+    0xff, 0xc0, 0, 17, 8, 1, 24, 0, 200, 3, 1, 17, 0, 2, 17, 0, 3, 17, 0, 0xff, 0xd9,
+  ]);
+  return 'data:image/jpeg;base64,' + jpeg.toString('base64');
+}
+
+function browser(t, images) {
+  const image = globalThis.Image;
+  const document = globalThis.document;
+  t.after(() => { globalThis.Image = image; globalThis.document = document; });
+  globalThis.Image = class {
+    set src(url) {
+      if (!url) return;
+      this.data = images.get(url);
+      this.naturalWidth = WIDTH;
+      this.naturalHeight = HEIGHT;
+      queueMicrotask(() => this.data ? this.onload?.() : this.onerror?.());
+    }
+  };
+  globalThis.document = {
+    createElement(name) {
+      assert.equal(name, 'canvas');
+      let data;
+      return { getContext() {
+        return {
+          drawImage(source) { data = source.data; },
+          getImageData() { return { data: new Uint8ClampedArray(data) }; },
+        };
+      } };
+    },
+  };
+}
+
+function candidate(ref, name, number = '173', d = 4) {
+  return Object.freeze({
+    ref, d, confidence: 84, printingState: 'ambiguous',
+    tuple: Object.freeze([ref, name, number, 'SVP', 'SV: Scarlet & Violet Promo Cards', 'Promo', null,
+      Object.freeze([{ label: 'Holofoil', id: ref.slice(2), nm: 4.25, primary: true }])]),
+  });
+}
+
+function fixture(t, { sameImages = false } = {}) {
+  const plain = candidate(PLAIN, 'Eevee - 173');
+  const stamped = candidate(STAMPED, 'Eevee - 173 (Pokémon Center Exclusive)', '173', 4.3);
+  const other = candidate('p:10003', 'Eevee - 182', '182');
+  const plainPixels = eeveeArtwork(false);
+  const stampedPixels = sameImages ? plainPixels : eeveeArtwork(true);
+  const artwork = new Map([[PLAIN, jpegURL(1)], [STAMPED, jpegURL(2)]]);
+  browser(t, new Map([[artwork.get(PLAIN), plainPixels], [artwork.get(STAMPED), stampedPixels]]));
+  const requested = [];
+  const getArtwork = async ref => { requested.push(ref); return artwork.get(ref) ?? null; };
+  return { plain, stamped, other, plainPixels, stampedPixels, artwork, requested, getArtwork };
+}
+
+test('same-set Pokémon Center stamp promotes the Eevee reference while preserving both printed choices', async t => {
+  const { refineVariants, supportsVariants } = await variantModule;
+  const { plain, stamped, other, artwork, getArtwork, requested } = fixture(t);
+  const original = Object.freeze([plain, other, stamped]);
+  const pack = { game: 'tcgp:3' };
+  assert.equal(supportsVariants({ game: 'tcgt:6' }, original), false);
+  assert.equal(supportsVariants(pack, [plain, other]), false);
+  assert.equal(supportsVariants(pack, original), true);
+  const result = await refineVariants({ pack, candidates: original,
+    thumb: artwork.get(STAMPED), getArtwork, mode: 'photo' });
+  assert.deepEqual(requested, [PLAIN, STAMPED]);
+  assert.deepEqual(result, [stamped, plain, other]);
+  assert.strictEqual(result[0], stamped);
+  assert.strictEqual(result[1], plain);
+});
+
+test('plain Eevee pixels demote the stamped lead using the same vendor stamp rule', async t => {
+  const { refineVariants } = await variantModule;
+  const { plain, stamped, plainPixels, getArtwork } = fixture(t);
+  const result = await refineVariants({ pack: { game: 'tcgp:3' }, candidates: [stamped, plain], getArtwork,
+    thumb: { width: WIDTH, height: HEIGHT, data: plainPixels }, mode: 'live' });
+  assert.deepEqual(result, [plain, stamped]);
+});
+
+test('identical reference art, offline artwork, and non-product candidates retain the original order', async t => {
+  const { refineVariants } = await variantModule;
+  const { plain, stamped, plainPixels, artwork, getArtwork } = fixture(t, { sameImages: true });
+  const candidates = [plain, stamped];
+  const inputs = { pack: { game: 'tcgp:3' }, candidates, mode: 'photo',
+    thumb: { width: WIDTH, height: HEIGHT, data: plainPixels } };
+  assert.strictEqual(await refineVariants({ ...inputs, getArtwork }), candidates);
+  assert.strictEqual(await refineVariants({ ...inputs,
+    getArtwork: async ref => ref === PLAIN ? artwork.get(PLAIN) : 'https://example.test/card.jpg' }), candidates);
+  const custom = [plain, candidate('t:10002', 'Eevee (Pokémon Center Exclusive)')];
+  const customRequests = [];
+  assert.strictEqual(await refineVariants({ ...inputs, candidates: custom,
+    getArtwork: async ref => { customRequests.push(ref); return artwork.get(ref); } }), custom);
+  assert.deepEqual(customRequests, []);
+});
+
+test('cancellation during artwork lookup returns the original order before a pending request settles', async t => {
+  const { refineVariants } = await variantModule;
+  const { plain, stamped, stampedPixels, artwork } = fixture(t);
+  const candidates = [plain, stamped];
+  const controller = new AbortController();
+  let started, release;
+  const lookupStarted = new Promise(resolve => { started = resolve; });
+  const waiting = new Promise(resolve => { release = resolve; });
+  const result = refineVariants({ pack: { game: 'tcgp:3' }, candidates, signal: controller.signal, mode: 'photo',
+    thumb: { width: WIDTH, height: HEIGHT, data: stampedPixels },
+    async getArtwork(ref) { started(); await waiting; return artwork.get(ref); } });
+  await lookupStarted;
+  controller.abort();
+  try { assert.strictEqual(await result, candidates); }
+  finally { release(); }
+});

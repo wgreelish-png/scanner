@@ -6,7 +6,7 @@ globalThis.ScanCompare = (() => {
   function update(rows, data, now) {
     const a = ScanScope.asset(data?.url);
     if (!a || !allowed.has(data.state)) return;
-    const pin = pins[a.name], baseline = checkpoint[a.name];
+    const baseline = checkpoint[a.name];
     const old = rows[a.name];
     if (!old && Object.keys(rows).length >= 512) return;
     const fresh = data.state === "retrieved";
@@ -40,7 +40,6 @@ globalThis.ScanCompare = (() => {
       row.verifiedVersion = a.version;
       row.verifiedAt = now;
       row.versusCheckpoint = !baseline ? "Outside checkpoint" : data.hash === baseline.hash ? "Same" : "Different";
-      row.versusPin = !pin ? "Outside pin" : data.hash === pin.hash ? "Same" : "Different";
     } else {
       const knownVersion = baseline?.versions.includes(a.version) || row.verifiedVersion === a.version;
       if (row.pending === "Version only" && knownVersion) row.pending = null;
@@ -65,10 +64,14 @@ globalThis.ScanCompare = (() => {
       checkpointDate,
       checkpointFileCount:Object.keys(checkpoint).length,
       upstreamDate:ScanBaseline.date,
-      modules:Object.values(rows).map(r=>({...r,checkpointSHA256:checkpoint[r.name]?.hash || null,
-        checkpointVersions:checkpoint[r.name]?.versions || [],upstreamSHA256:pins[r.name]?.hash || null,
-        upstreamVersion:pins[r.name]?.version || null,
-        appEdited:pins[r.name]?.adapted || false})).sort((a,b)=>a.name.localeCompare(b.name)),
+      modules:Object.values(rows).map(r=>{
+        const pin = pins[r.name];
+        // A previously verified hash can be compared with a newer app build offline.
+        const versusPin = !pin ? "Outside pin" : !r.hash ? null : r.hash === pin.hash ? "Same" : "Different";
+        return {...r, versusPin, checkpointSHA256:checkpoint[r.name]?.hash || null,
+          checkpointVersions:checkpoint[r.name]?.versions || [], upstreamSHA256:pin?.hash || null,
+          upstreamVersion:pin?.version || null, appEdited:pin?.adapted || false, iosFeature:pin?.feature || null};
+      }).sort((a,b)=>a.name.localeCompare(b.name)),
       unseen:Object.keys(checkpoint).filter(k=>!rows[k]).sort(),
       unseenIOSPins:Object.keys(pins).filter(k=>!rows[k]).sort()
     };

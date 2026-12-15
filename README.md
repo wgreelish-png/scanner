@@ -72,6 +72,8 @@ Build 28 combines Market and Graded Research in [one card page](docs/CombinedCar
 
 [Install Quick Scan Watch](tools/quick-scan-watch/) to flag new or changed JavaScript during visits to TCGTracking Quick Scan. The desktop extension keeps comparisons local and runs separately from the iPhone app.
 
+Build 137 separates collector-number review and per-game artwork checks from the camera loop. The [scanner update guide](docs/ScannerRecognition.md) explains how to compare an authorized capture, update one feature and verify Live and Photo scanning.
+
 ## Build and tests
 
 Build 104 fixes completed custom-label queue cleanup and pins search in saved

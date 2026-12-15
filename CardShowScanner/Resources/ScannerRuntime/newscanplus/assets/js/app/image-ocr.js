@@ -21,8 +21,8 @@
  */
 import { cv, cvReady, pickSrc } from '../core/cv.js';
 import { tieBreak, applyBoosts, shouldTieBreak, warpOcrCard, OCR_W, OCR_H, OCR_DELTA } from '../core/ocr/tiebreak.js';
-import { numbersMatch, canonNumber, normNumber, parseNumber, cropPixels } from '../core/ocr/layouts.js';
-import { recognizeCorner } from '../core/ocr/engine.js';
+import { numbersMatch, canonNumber, normNumber, parseNumber, cropPixels, layoutFor } from '../core/ocr/layouts.js';
+import { recognizeCorner, recognizeCornersBatch } from '../core/ocr/engine.js';
 import { setPenalty } from '../core/setrank.js';
 import { refDistance, queryFromHex, matchFrames } from '../core/localmatch.js';
 import { IMAGE_GATES } from '../core/image-rules.js';
@@ -30,19 +30,139 @@ import { warpCard } from '../core/warp.js';
 import { bh1 } from '../core/hash.js';
 
 function baseName(name) {
-    return String(name || '')
-        .replace(/\s+-\s+\d+\/\d+\b/g, '')
+    let s = String(name || '');
+    if (/\bdouble-sided token\b/i.test(s) && s.includes(' // ')) s = `${s.split(' // ')[0]} token`;
+    return s
+        .replace(/\bred-eyes b\.\s*dragon\b/gi, 'Red-Eyes Black Dragon')
+        .replace(/\s+-\s*(?:(?:OP|EB|ST|PRB)\d{1,3}-\d{1,3}|P-\d{1,3})\b/gi, '')
+        .replace(/\s+-\s+(?:[A-Z0-9]{2,6}-[A-Z0-9]{2,8}|(?:LGS|FAB|HER|ENG|WIN|JDG)\d{2,4}|[A-Z]{2,4}\s+\d{1,4})\b/gi, '')
+        .replace(/\s+-\s+\d+\/[A-Za-z0-9-]+\b/gi, '')
         .replace(/\s*\[[^\]]*\]/g, '')
         .replace(/\s*\([^)]*\)/g, '')
-        .replace(/\s+-\s+(?:\d+\/\d+|"[^"]*")$/, '')
+        .replace(/\s+-\s+(?:\d+\/\d+|\d{1,4}|[A-Za-z]+(?:\s+[A-Za-z]+)?\s+Deck|(?:Armarouge|Pikachu|Darkrai|Cinderace|Eevee|Charizard|Mewtwo)\s+\d{1,3}|"[^"]*")$/i, '')
+        .replace(/^token:\s*(.+)$/i, '$1 token')
+        .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase();
 }
 
-export async function refineWithOcr(out, image, meta, pack = null) {
+// A one-off bottom trim (4–6% of a card-filling photo) hashes a little tighter and cuts off the
+// collector line. Give OCR those rows back; the hash quad stays as the scan stored it.
+function ocrQuad(quad, width, height) {
+    if (!quad || quad.length !== 4 || !(width > 1) || !(height > 1)) return quad;
+    const ys = quad.map((p) => p[1]);
+    const xs = quad.map((p) => p[0]);
+    const top = Math.min(...ys);
+    const bot = Math.max(...ys);
+    const left = Math.min(...xs);
+    const right = Math.max(...xs);
+    const gap = (height - 1) - bot;
+    if (gap < height * 0.02 || gap > height * 0.08) return quad;
+    if (top > height * 0.04) return quad;
+    if (left > width * 0.04 || right < width * 0.96) return quad;
+    return quad.map(([x, y]) => [x, y >= bot - 2 ? height - 1 : y]);
+}
+
+function isFlatBlankImage(image) {
+    const data = image?.data;
+    const w = image?.width | 0;
+    const h = image?.height | 0;
+    if (!data || w < 16 || h < 16) return false;
+    const sx = Math.max(1, (w / 16) | 0);
+    const sy = Math.max(1, (h / 16) | 0);
+    let minY = 255, maxY = 0;
+    for (let y = (h * 0.08) | 0; y < (h * 0.92) | 0; y += sy) {
+        const row = y * w;
+        for (let x = (w * 0.08) | 0; x < (w * 0.92) | 0; x += sx) {
+            const o = (row + x) * 4;
+            const lum = (data[o] * 77 + data[o + 1] * 150 + data[o + 2] * 29) >> 8;
+            if (lum < minY) minY = lum;
+            if (lum > maxY) maxY = lum;
+            if (maxY - minY >= 10) return false;
+        }
+    }
+    return (maxY - minY) < 10;
+}
+
+function filterOcrJobs(cards, meta, pack, validAllow) {
+    return (cards || [])
+        .map((card) => ({ card, cands: candidatesOf(card.result, meta, validAllow) }))
+        .filter((j) => {
+            if (!j.card.quad || !shouldTieBreak(j.cands)) return false;
+            const r = j.card.result;
+            // When the hash accepted with no same-art siblings and no other same-name printing in the
+            // hash top-K, applyBoosts can never move best.i; skip OCR unless a distinct-number same-name
+            // printing in the pack is actually within the 3.5-bit maxGap window where OCR can decide.
+            if (r?.accepted && !(r.best?.siblings?.length)) {
+                const bestI = r.best?.i ?? r.top?.[0]?.i;
+                const nameId = bestI != null && meta.names ? meta.names[bestI] : -1;
+                const sameNameCands = nameId >= 0 ? j.cands.filter((c) => c.name_id === nameId) : [];
+                if (!shouldTieBreak(sameNameCands)) return false;
+                if (pack?.lo && r.query?.lo && bestI != null) {
+                    const bestD = Number(r.best?.d ?? r.top?.[0]?.d ?? NaN);
+                    const bestNum = meta.numbers?.[bestI] || '';
+                    if (Number.isFinite(bestD)) {
+                        const refIdx = getMetaLookup(meta)?.refIdx;
+                        let anyCloseDistinct = false;
+                        for (const c of sameNameCands) {
+                            const idx = refIdx ? refIdx.get(c.ref) : meta.refs.indexOf(c.ref);
+                            if (idx == null || idx < 0 || idx === bestI) continue;
+                            if (bestNum && c.number && numbersMatch(bestNum, c.number)) continue;
+                            const dJ = refDistance(pack, r.query, idx);
+                            if (Number.isFinite(dJ) && dJ - bestD <= 3.5) {
+                                anyCloseDistinct = true;
+                                break;
+                            }
+                        }
+                        if (!anyCloseDistinct) return false;
+                    }
+                }
+            }
+            return true;
+        });
+}
+
+// Cross-card batched primary corner OCR for multi-card grids: warps ONLY each card's primary corner
+// ROI and runs ONE batched static-shape det+rec inference on the coordinator (e.g. 6x3x96x352 = ~16ms
+// total vs ~61ms across 6 contending t=1 lane workers). Attaches card._prePrimaryOcr for refineWithOcr.
+export async function batchPrePrimaryOcr(cards, image, meta, pack = null, allow = null) {
+    if (!Array.isArray(cards) || cards.length < 2 || !meta?.refs?.length || !image?.data) return 0;
+    const layout = layoutFor(meta.game);
+    if (!layout?.ocr || !layout.region) return 0;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (!ncv?.warpPerspective || !ncv?.prepDetBatch) return 0;
+    const validAllow = allow && meta.refs && allow.length >= meta.refs.length ? allow : null;
+    const jobs = filterOcrJobs(cards, meta, pack, validAllow);
+    if (jobs.length < 2) return 0;
+    const srcCh = image.channels || ((image.data.length / (image.width * image.height)) | 0) || 4;
+    const crops = jobs.map(({ card }) => {
+        const q = card.full ? ocrQuad(card.quad, image.width, image.height) : card.quad;
+        const qf = new Float64Array([q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1]]);
+        const lazy = {
+            width: OCR_W,
+            height: OCR_H,
+            channels: 3,
+            warpRoi(x0, y0, rw, rh) {
+                return ncv.warpPerspective(image.data, image.width, image.height, srcCh, qf, OCR_W, OCR_H, 3, 0, x0, y0, rw, rh);
+            },
+        };
+        return cropPixels(lazy, layout.region);
+    });
+    const results = await recognizeCornersBatch(crops, meta.game);
+    for (let i = 0; i < jobs.length; i++) {
+        if (results[i]) jobs[i].card._prePrimaryOcr = results[i];
+    }
+    return jobs.length;
+}
+
+export async function refineWithOcr(out, image, meta, pack = null, allow = null) {
     if (!out || !meta?.refs?.length || !image?.data) return out;
+    const validAllow = allow && meta.refs && allow.length >= meta.refs.length ? allow : null;
     let rescuedEmpty = false;
-    if (!out.cards?.length && pack?.lo && image.width > 1 && image.height > 1) {
+    if (!out.cards?.length && out.fallbackCard) {
+        rescuedEmpty = true;
+        out.cards = [out.fallbackCard];
+    } else if (!out.cards?.length && pack?.lo && image.width > 1 && image.height > 1 && !isFlatBlankImage(image)) {
         const aspect = Math.min(image.width, image.height) / Math.max(image.width, image.height);
         const [lo, hi] = IMAGE_GATES.fullAspect;
         if (aspect >= lo && aspect <= hi) {
@@ -52,7 +172,7 @@ export async function refineWithOcr(out, image, meta, pack = null) {
                 const w0 = warpCard(m0, fullQ);
                 let q0 = null;
                 try { q0 = queryFromHex(bh1(w0)); } finally { w0.delete(); }
-                const res0 = matchFrames(pack, [[q0]], {});
+                const res0 = matchFrames(pack, [[q0]], { allow: validAllow });
                 if (res0?.best) {
                     rescuedEmpty = true;
                     out.cards = [{
@@ -74,50 +194,248 @@ export async function refineWithOcr(out, image, meta, pack = null) {
         }
     }
     if (!out.cards?.length) return out;
-    const jobs = out.cards
-        .map((card) => ({ card, cands: candidatesOf(card.result, meta) }))
-        .filter((j) => j.card.quad && shouldTieBreak(j.cands));
+    const jobs = filterOcrJobs(out.cards, meta, pack, validAllow);
     if (!jobs.length) {
         if (rescuedEmpty) out.cards = [];
         return out;
     }
 
-    const mat = cv.matFromImageData(image);
-    try {
-        for (const { card, cands } of jobs) {
-            let warp = null;
-            try {
-                warp = warpOcrCard(mat, card.quad);
-                let tb = await tieBreak({ card: warp, game: meta.game, cands });
-                // Additive only, MTG still-image scans where the corner OCR read nothing at all:
-                // the pre-M15 copyright-line number (legacy strip) may still decide, under the
-                // same improvement-only gate as phone ingest (gatedOcrTarget). Existing reads,
-                // decided or not, are never re-litigated here.
-                if (!tb.number && meta.game === 'tcgp:1') {
-                    const legacy = await legacyStripTarget(card.result, warp, meta);
-                    if (legacy) tb = legacy;
+    const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+    const prepLegacy4x = (warp, region) => {
+        const pixels = warpToPixels(warp);
+        const strip = cropPixels(pixels, region);
+        const tw = strip.width * 4, th = strip.height * 4;
+        const ncvLoc = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+        if (ncvLoc?.resizeImage) {
+            const upData = ncvLoc.resizeImage(strip.data, strip.width, strip.height, strip.channels, tw, th, 0);
+            if (upData) return { data: upData, width: tw, height: th, channels: strip.channels };
+        }
+        return null;
+    };
+    const runOne = async ({ card, cands }, warp) => {
+        let mtgWave = null;
+        try {
+            const bestI = card.result.best?.i ?? card.result.top?.[0]?.i;
+            const nameId = bestI != null && meta.names ? meta.names[bestI] : -1;
+            const lk = nameId >= 0 ? getMetaLookup(meta) : null;
+            const sameNameCnt = nameId >= 0 ? (lk?.nameCounts?.get(nameId) || 0) : 0;
+            const spawnOcr = typeof globalThis !== 'undefined' && typeof globalThis.nspSpawnOcr === 'function'
+                ? globalThis.nspSpawnOcr
+                : null;
+
+            // Smart Wave-2 speculation for MTG (tcgp:1): run primary FIRST on Coordinator (det t=4 + rec t=1 = ~3.7ms)
+            // so cards where primary hits (90% of modern MTG) launch ZERO orphan OpenVINO inferences!
+            // Only when primary fails to match a candidate do we fan out [alt, legacy 4x, retro 4x] in ONE parallel wave!
+            let prePrimary = card._prePrimaryOcr || null;
+            if (card._prePrimaryOcr) delete card._prePrimaryOcr;
+            let preAltSpawn = null;
+            let preLegacy = null;
+            let preRetro = null;
+            if (spawnOcr && meta.game === 'tcgp:1' && sameNameCnt >= 2 && bestI != null) {
+                const mtgLay = layoutFor('tcgp:1');
+                const pixels = warpToPixels(warp);
+                if (!prePrimary) prePrimary = await recognizeCorner(cropPixels(pixels, mtgLay.region), meta.game);
+                const primaryHits = Boolean(prePrimary?.number && cands.some((c) => c.number && numbersMatch(c.number, prePrimary.number)));
+                if (!primaryHits) {
+                    const dByI = new Map((card.result.top || []).map((t) => [t.i, t.d]));
+                    const leadD = card.result.best?.d ?? dByI.get(bestI);
+                    const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: leadD }];
+                    let hasViableAlt = false;
+                    let hasViableRetroAlt = false;
+                    const nameList = lk?.byName.get(nameId) || [];
+                    for (const i of nameList) {
+                        if (i === bestI || (validAllow && !validAllow[i])) continue;
+                        const d = dByI.get(i);
+                        pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d });
+                        if (Number.isFinite(d) && Number.isFinite(leadD) && d - leadD <= PHONE_OCR_MAX_DD && meta.numbers[i]) {
+                            hasViableAlt = true;
+                            if (meta.retro && meta.retro[i]) hasViableRetroAlt = true;
+                        }
+                    }
+                    const wantLeg = hasViableAlt && shouldTieBreak(pool);
+                    const wantRet = Boolean(hasViableRetroAlt && meta.retro && lk?.retroNames?.has(nameId) && shouldTieBreak(pool));
+                    const alts = Array.isArray(mtgLay.altRegions) ? mtgLay.altRegions : [];
+                    const waveCrops = [];
+                    for (const r of alts) waveCrops.push(cropPixels(pixels, r));
+                    const legIdx = wantLeg ? waveCrops.length : -1;
+                    if (wantLeg) {
+                        const cLeg = prepLegacy4x(warp, LEGACY_REGION);
+                        if (cLeg) waveCrops.push(cLeg);
+                    }
+                    const retIdx = wantRet ? waveCrops.length : -1;
+                    if (wantRet) {
+                        const cRet = prepLegacy4x(warp, RETRO_FRACTION_REGION);
+                        if (cRet) waveCrops.push(cRet);
+                    }
+                    if (waveCrops.length >= 2) {
+                        mtgWave = spawnOcr(waveCrops, meta.game);
+                        if (mtgWave) {
+                            preAltSpawn = { promises: mtgWave.promises.slice(0, alts.length) };
+                            if (legIdx >= 0 && legIdx < mtgWave.promises.length) preLegacy = mtgWave.promises[legIdx];
+                            if (retIdx >= 0 && retIdx < mtgWave.promises.length) preRetro = mtgWave.promises[retIdx];
+                        }
+                    }
                 }
-                // Retro-frame collector numbers sit mid copyright line ("20/38"), outside the
-                // bottom-left corner and the pre-M15 right-hand strip. Only a real fraction
-                // may decide, and only onto a retro / old-border printing.
-                if (!tb.number && meta.game === 'tcgp:1' && meta.retro) {
-                    const retro = await retroFractionStripTarget(card.result, warp, meta);
-                    if (retro) tb = retro;
+            }
+
+            let tb = await tieBreak({ card: warp, game: meta.game, cands, prePrimary, preAltSpawn });
+            // Additive only, MTG still-image scans where the corner OCR read nothing at all:
+            // the pre-M15 copyright-line number (legacy strip) may still decide, under the
+            // same improvement-only gate as phone ingest (gatedOcrTarget). Existing reads,
+            // decided or not, are never re-litigated here.
+            const tbMatchesAny = Boolean(tb.number && cands.some((c) => c.number && numbersMatch(c.number, tb.number)));
+            let legacyChecked = false;
+            if ((!tb.number || (!tb.decided_ref && !tbMatchesAny)) && meta.game === 'tcgp:1' && sameNameCnt >= 2) {
+                const legacy = await legacyStripTarget(card.result, warp, meta, validAllow, () => { legacyChecked = true; }, preLegacy);
+                if (legacy) tb = legacy;
+            }
+            // Retro-frame collector numbers sit mid copyright line ("20/38"), outside the
+            // bottom-left corner and the pre-M15 right-hand strip. Only a real fraction
+            // may decide, and only onto a retro / old-border printing.
+            if (!tb.number && meta.game === 'tcgp:1' && meta.retro && sameNameCnt >= 2 && lk?.retroNames?.has(nameId)) {
+                const retro = await retroFractionStripTarget(card.result, warp, meta, validAllow, preRetro);
+                if (retro) tb = retro;
+            }
+            if (mtgWave) mtgWave.cancel();
+            if (!tb.decided_ref && !card.result.accepted) {
+                const cross = await crossCardOcrTarget(card.result, warp, tb, meta, pack, validAllow);
+                if (cross) tb = cross;
+            }
+            if (tb.decided_ref && pack?.lo && card.result.query?.lo && bestI != null) {
+                const refIdx = getMetaLookup(meta)?.refIdx;
+                const j = refIdx ? (refIdx.get(tb.decided_ref) ?? -1) : meta.refs.indexOf(tb.decided_ref);
+                if (j >= 0 && j !== bestI) {
+                    const cl = pack.cl;
+                    const sameCluster = cl && cl[bestI] >= 0 && cl[j] === cl[bestI];
+                    if (!sameCluster) {
+                        const bestD = Number(card.result.best?.d ?? card.result.top?.[0]?.d ?? NaN);
+                        const dJ = refDistance(pack, card.result.query, j);
+                        const maxGap = card.result.accepted ? 3.5 : 4.5;
+                        if (Number.isFinite(bestD) && Number.isFinite(dJ) && dJ - bestD > maxGap) {
+                            if (tb.boosts) delete tb.boosts[tb.decided_ref];
+                            tb = { ...tb, decided_ref: null, via: null };
+                        }
+                    }
                 }
-                if (!tb.decided_ref && !card.result.accepted) {
-                    const cross = await crossCardOcrTarget(card.result, warp, tb, meta, pack);
-                    if (cross) tb = cross;
+            }
+            card.result = applyBoosts(card.result, tb, (i) => meta.refs[i]);
+            card.result.ocr = {
+                number: tb.number,
+                decided_ref: tb.decided_ref,
+                via: tb.via,
+                ms: Math.round(tb.ms),
+                ...(tb.legacy ? { legacy: 1 } : {}),
+                ...(legacyChecked ? { legacyChecked: 1 } : {}),
+                ...(tb.text ? { text: tb.text } : {}),
+                ...(Number.isFinite(tb.conf) ? { conf: tb.conf } : {}),
+            };
+        } catch (err) {
+            card.ocrError = String((err && err.message) || err);
+        } finally {
+            if (mtgWave) mtgWave.cancel();
+        }
+    };
+
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.warpPerspective) {
+        // Zero-WASM lazy inverse-homography ROI warp: warps ONLY the exact corner ROI requested by cropPixels.
+        const makeLazyCard = (quad) => {
+            const qf = new Float64Array([quad[0][0], quad[0][1], quad[1][0], quad[1][1], quad[2][0], quad[2][1], quad[3][0], quad[3][1]]);
+            const srcCh = image.channels || ((image.data.length / (image.width * image.height)) | 0) || 4;
+            let fullCache = null;
+            return {
+                width: OCR_W,
+                height: OCR_H,
+                channels: 3,
+                warpRoi(x0, y0, rw, rh) {
+                    return ncv.warpPerspective(image.data, image.width, image.height, srcCh, qf, OCR_W, OCR_H, 3, 0, x0, y0, rw, rh);
+                },
+                get data() {
+                    if (!fullCache) {
+                        fullCache = ncv.warpPerspective(image.data, image.width, image.height, srcCh, qf, OCR_W, OCR_H, 3, 0, 0, 0, 0, 0);
+                    }
+                    return fullCache;
+                },
+            };
+        };
+        if (isNode && jobs.length > 1) {
+            const prepared = jobs.map((job) => ({
+                job,
+                pixels: makeLazyCard(job.card.full ? ocrQuad(job.card.quad, image.width, image.height) : job.card.quad),
+            }));
+            const envConc = Number(process.env?.NSP_OCR_CONCURRENCY || 3);
+            const conc = Math.max(1, Math.min(prepared.length, Number.isFinite(envConc) && envConc >= 1 ? Math.floor(envConc) : 3));
+            let nextIdx = 0;
+            const worker = async () => {
+                while (nextIdx < prepared.length) {
+                    const idx = nextIdx++;
+                    const { job, pixels } = prepared[idx];
+                    await runOne(job, pixels);
                 }
-                card.result = applyBoosts(card.result, tb, (i) => meta.refs[i]);
-                card.result.ocr = { number: tb.number, decided_ref: tb.decided_ref, via: tb.via, ms: Math.round(tb.ms), ...(tb.legacy ? { legacy: 1 } : {}) };
-            } catch (err) {
-                card.ocrError = String((err && err.message) || err);
-            } finally {
-                warp?.delete();
+            };
+            await Promise.all(Array.from({ length: conc }, () => worker()));
+        } else {
+            for (const job of jobs) {
+                try {
+                    const lazyCard = makeLazyCard(job.card.full ? ocrQuad(job.card.quad, image.width, image.height) : job.card.quad);
+                    await runOne(job, lazyCard);
+                } catch (err) {
+                    job.card.ocrError = String((err && err.message) || err);
+                }
             }
         }
-    } finally {
-        mat.delete();
+    } else {
+        const mat = cv.matFromImageData(image);
+        if (isNode && jobs.length > 1) {
+            // Warp all cards synchronously from the shared cv.Mat, copy out plain RGB buffers,
+            // and free WASM mats before running onnxruntime-node inference concurrently across cards.
+            const prepared = [];
+            try {
+                for (const job of jobs) {
+                    let warp = null;
+                    try {
+                        warp = warpOcrCard(mat, job.card.full ? ocrQuad(job.card.quad, image.width, image.height) : job.card.quad);
+                        prepared.push({
+                            job,
+                            pixels: { data: new Uint8Array(warp.data), width: warp.cols, height: warp.rows, channels: warp.channels() },
+                        });
+                    } catch (err) {
+                        job.card.ocrError = String((err && err.message) || err);
+                    } finally {
+                        warp?.delete();
+                    }
+                }
+            } finally {
+                mat.delete();
+            }
+            const envConc = Number(process.env?.NSP_OCR_CONCURRENCY || 3);
+            const conc = Math.max(1, Math.min(prepared.length, Number.isFinite(envConc) && envConc >= 1 ? Math.floor(envConc) : 3));
+            let nextIdx = 0;
+            const worker = async () => {
+                while (nextIdx < prepared.length) {
+                    const idx = nextIdx++;
+                    const { job, pixels } = prepared[idx];
+                    await runOne(job, pixels);
+                }
+            };
+            await Promise.all(Array.from({ length: conc }, () => worker()));
+        } else {
+            try {
+                for (const job of jobs) {
+                    let warp = null;
+                    try {
+                        warp = warpOcrCard(mat, job.card.full ? ocrQuad(job.card.quad, image.width, image.height) : job.card.quad);
+                        await runOne(job, warp);
+                    } catch (err) {
+                        job.card.ocrError = String((err && err.message) || err);
+                    } finally {
+                        warp?.delete();
+                    }
+                }
+            } finally {
+                mat.delete();
+            }
+        }
     }
     if (rescuedEmpty && !out.cards[0]?.result?.ocr?.decided_ref) {
         out.cards = [];
@@ -125,7 +443,7 @@ export async function refineWithOcr(out, image, meta, pack = null) {
     return out;
 }
 
-const LEGACY_REGION = [0.50, 0.94, 0.48, 0.055];
+const LEGACY_REGION = [0.45, 0.94, 0.36, 0.055];
 // Brothers' War-style retro frames print "20/38" in the middle of the copyright line.
 const RETRO_FRACTION_REGION = [0.15, 0.88, 0.70, 0.08];
 // Tight 2-line MTG collector strip (bottom-left only, excluding rules text above).
@@ -141,14 +459,45 @@ function getMetaLookup(meta) {
     if (!meta?.refs?.length) return null;
     let lk = metaLookupCache.get(meta);
     if (lk) return lk;
+    const refIdx = new Map();
+    const byName = new Map();
+    const byFracCanon = new Map();
     const setAbbrs = new Set();
     const bySetNum = new Map();
+    const nameCounts = new Map();
+    const retroNames = new Set();
     const n = meta.refs.length;
     for (let i = 0; i < n; i++) {
+        const ref = meta.refs[i];
+        if (ref != null && !refIdx.has(ref)) refIdx.set(ref, i);
+        if (meta.names) {
+            const nid = meta.names[i];
+            if (nid >= 0) {
+                let nl = byName.get(nid);
+                if (!nl) {
+                    nl = [];
+                    byName.set(nid, nl);
+                }
+                nl.push(i);
+                nameCounts.set(nid, nl.length);
+                if (meta.retro && meta.retro[i]) retroNames.add(nid);
+            }
+        }
         const a = String(meta.abbr?.[i] || '').toUpperCase();
         if (a.length >= 2) setAbbrs.add(a);
         const rawNum = String(meta.numbers?.[i] || '');
         if (!rawNum) continue;
+        if (rawNum.includes('/')) {
+            const fc = canonNumber(rawNum);
+            if (fc) {
+                let fl = byFracCanon.get(fc);
+                if (!fl) {
+                    fl = [];
+                    byFracCanon.set(fc, fl);
+                }
+                fl.push(i);
+            }
+        }
         const numPart = rawNum.includes('/') ? rawNum.split('/')[0] : rawNum;
         const cn = String(parseInt(numPart, 10));
         if (!/^\d+$/.test(cn)) continue;
@@ -160,7 +509,7 @@ function getMetaLookup(meta) {
         }
         list.push(i);
     }
-    lk = { setAbbrs, bySetNum };
+    lk = { refIdx, byName, byFracCanon, setAbbrs, bySetNum, nameCounts, retroNames };
     metaLookupCache.set(meta, lk);
     return lk;
 }
@@ -169,7 +518,7 @@ function getMetaLookup(meta) {
  * Unambiguous pack-wide OCR lookup for One Piece and Pokemon when the hash match is
  * unaccepted and weak (d >= 10). Never overrides an accepted hash or a strong hash.
  */
-export function unambiguousPackTarget(meta, number, leadI, { accepted = false, d = NaN, text = '', pack = null, query = null } = {}) {
+export function unambiguousPackTarget(meta, number, leadI, { accepted = false, d = NaN, text = '', pack = null, query = null, allow = null } = {}) {
     if (accepted || leadI == null || !number || !meta?.numbers) return -1;
     if (!(Number.isFinite(d) && d >= CROSS_CARD_MIN_D)) return -1;
     const frac = number.includes('/');
@@ -186,13 +535,32 @@ export function unambiguousPackTarget(meta, number, leadI, { accepted = false, d
         ? (String(n || '').includes('/') && canonNumber(n) === key)
         : numbersMatch(n || '', number);
     if (same(meta.numbers[leadI])) return -1;
+    // Left-edge clip of the hash winner's own 3-digit numerator ("123/204" -> "23/204")
+    if (lorcana && frac && String(meta.numbers[leadI] || '').includes('/')) {
+        const [ln, ld] = canonNumber(meta.numbers[leadI]).split('/');
+        const [rn, rd] = key.split('/');
+        if (ln && ld && rn && rd && ld === rd && ln.length >= 3 && rn.length === ln.length - 1 && ln.endsWith(rn)) {
+            return -1;
+        }
+    }
 
+    // Global matches first. An allow mask applied before the name check made an out-of-set
+    // printing look like the only card with that collector number (Expedition vs SV: 151).
     let ids = [];
-    for (let i = 0; i < meta.numbers.length; i++) if (same(meta.numbers[i])) ids.push(i);
+    if (frac) {
+        const fl = getMetaLookup(meta)?.byFracCanon.get(key);
+        if (fl) ids = fl.slice();
+    } else {
+        for (let i = 0; i < meta.numbers.length; i++) {
+            if (same(meta.numbers[i])) ids.push(i);
+        }
+    }
     if (!ids.length) return -1;
 
-    // Lorcana & Riftbound print the set code in the collector line ("39/204 · EN · 6" or "RAD · 065/167 · EN")
-    if ((lorcana || riftbound) && text && meta.abbr) {
+    // Lorcana, Riftbound, and Pokemon print a set code the collector line can disambiguate
+    // ("39/204 · EN · 6", "RAD · 065/167 · EN", "CRI 083/086").
+    let lorcanaSetMatched = false;
+    if ((lorcana || riftbound || pokemon) && text && meta.abbr) {
         const raw = String(text).toUpperCase();
         const setTokens = new Set();
         if (lorcana) {
@@ -206,18 +574,48 @@ export function unambiguousPackTarget(meta, number, leadI, { accepted = false, d
         }
         if (setTokens.size) {
             const bySet = ids.filter((i) => setTokens.has(String(meta.abbr[i] || '').toUpperCase()));
-            if (bySet.length) ids = bySet;
-        }
-        if (pack?.lo && query?.lo) {
-            ids = ids.filter((i) => {
-                const di = refDistance(pack, query, i);
-                return di <= d + MTG_CROSS_MAX_DD && di <= MTG_CROSS_MAX_D;
-            });
+            if (bySet.length) {
+                ids = bySet;
+                if (lorcana) lorcanaSetMatched = true;
+            }
         }
     }
 
+    if (pack?.lo && query?.lo) {
+        const distOf = (i) => refDistance(pack, query, i);
+        // Rotated landscape Lorcana Location cards scanned portrait sit at higher cross-orientation
+        // hash distance (~17.0); when explicit "EN · <set>" actually matched a set token and narrowed
+        // to one unique card, allow the wider cross-orientation cap.
+        const lorcanaExplicitSetUnique = lorcanaSetMatched
+            && new Set(ids.map((i) => meta.names[i])).size === 1;
+        const maxDd = lorcanaExplicitSetUnique ? 4.5 : MTG_CROSS_MAX_DD;
+        const maxD = lorcanaExplicitSetUnique ? 18.0 : MTG_CROSS_MAX_D;
+        ids = ids.filter((i) => {
+            const di = distOf(i);
+            return di <= d + maxDd && di <= maxD;
+        });
+        const namesLeft = new Set(ids.map((i) => meta.names[i]));
+        if (namesLeft.size > 1) {
+            const scored = ids.map((i) => ({ i, di: distOf(i) })).sort((a, b) => a.di - b.di);
+            const best = scored[0];
+            const close = scored.filter((s) => s.di <= d + 1.0 && s.di <= 14.0);
+            const closeNames = new Set(close.map((s) => meta.names[s.i]));
+            if (
+                best
+                && closeNames.size === 1
+                && close.some((s) => s.i === best.i)
+                && scored.every((s) => s.i === best.i || s.di - best.di >= 1.5)
+            ) {
+                ids = ids.filter((i) => meta.names[i] === meta.names[best.i]);
+            }
+        }
+    }
+
+    if (!ids.length) return -1;
     const names = new Set(ids.map((i) => meta.names[i]));
     if (names.size !== 1 || names.has(meta.names[leadI])) return -1;
+    if (allow) ids = ids.filter((i) => allow[i]);
+    if (!ids.length) return -1;
     const pen = meta.pen;
     ids.sort((a, b) => ((pen ? pen[a] - pen[b] : 0) || (a - b)));
     return ids[0];
@@ -230,7 +628,7 @@ export function unambiguousPackTarget(meta, number, leadI, { accepted = false, d
  * zero-padded rarity number, and the target's pack hash distance must sit within 2.5 bits of
  * the lead (and <= 16.5).
  */
-export function mtgSetNumberTarget(text, result, meta, pack = null) {
+export function mtgSetNumberTarget(text, result, meta, pack = null, allow = null) {
     if (!text || !result || result.accepted || meta?.game !== 'tcgp:1') return null;
     const bestI = result.best?.i ?? result.top?.[0]?.i;
     const bestD = Number(result.best?.d ?? result.top?.[0]?.d ?? NaN);
@@ -273,6 +671,7 @@ export function mtgSetNumberTarget(text, result, meta, pack = null) {
     const q = result.query;
     for (const code of codes) {
         for (const idx of lk.bySetNum.get(`${code}|${num}`) || []) {
+            if (allow && !allow[idx]) continue;
             if (meta.nonMain && meta.nonMain[idx] === 2) continue;
             if (pack?.lo && q?.lo) {
                 const d = refDistance(pack, q, idx);
@@ -293,48 +692,66 @@ export function mtgSetNumberTarget(text, result, meta, pack = null) {
     return { idx: pool[0], ref: meta.refs[pool[0]], number: num };
 }
 
-async function crossCardOcrTarget(result, warp, tb, meta, pack) {
+function warpToPixels(warp) {
+    if (warp && typeof warp.channels === 'function') {
+        return { data: warp.data, width: warp.cols, height: warp.rows, channels: warp.channels() };
+    }
+    return warp;
+}
+
+async function crossCardOcrTarget(result, warp, tb, meta, pack, allow = null) {
     try {
         const bestI = result.best?.i ?? result.top?.[0]?.i;
         const bestD = Number(result.best?.d ?? result.top?.[0]?.d ?? NaN);
         if (bestI == null) return null;
         if (meta.game === 'tcgp:3' || meta.game === 'tcgp:68' || meta.game === 'tcgp:71' || meta.game === 'tcgp:89') {
-            const idx = unambiguousPackTarget(meta, tb.number || '', bestI, { accepted: !!result.accepted, d: bestD, text: tb.text || '', pack, query: result.query });
+            const idx = unambiguousPackTarget(meta, tb.number || '', bestI, { accepted: !!result.accepted, d: bestD, text: tb.text || '', pack, query: result.query, allow });
             if (idx < 0) return null;
             const ref = meta.refs[idx];
             if (!result.top?.some((t) => t.i === idx)) {
-                result.top = [{ i: idx, d: bestD, match_pct: result.best?.match_pct ?? 50, confidence: result.confidence ?? 50 }, ...(result.top || [])];
+                const injD = (pack?.lo && result.query?.lo) ? refDistance(pack, result.query, idx) : bestD;
+                result.top = [{ i: idx, d: injD, match_pct: result.best?.match_pct ?? 50, confidence: result.confidence ?? 50 }, ...(result.top || [])];
             }
             return { ...tb, boosts: { ...(tb.boosts || {}), [ref]: OCR_DELTA }, decided_ref: ref, via: 'ocr' };
         }
         if (meta.game === 'tcgp:1') {
-            let hit = mtgSetNumberTarget(tb.text || '', result, meta, pack);
+            if (!(Number.isFinite(bestD) && bestD >= CROSS_CARD_MIN_D)) return null;
+            let hit = mtgSetNumberTarget(tb.text || '', result, meta, pack, allow);
             let extraMs = 0;
-            if (!hit && Number.isFinite(bestD) && bestD >= CROSS_CARD_MIN_D) {
-                const pixels = { data: warp.data, width: warp.cols, height: warp.rows, channels: warp.channels() };
+            if (!hit && tb.text && (tb.number || /\d/.test(tb.text))) {
+                const pixels = warpToPixels(warp);
                 const rWide = await recognizeCorner(cropPixels(pixels, [0.00, 0.90, 0.70, 0.10]), 'tcgp:1');
                 extraMs += rWide.ms || 0;
                 const combinedWide = `${tb.text || ''}\n${rWide?.text || ''}`;
                 if (rWide?.text) {
-                    hit = mtgSetNumberTarget(rWide.text, result, meta, pack)
-                        || mtgSetNumberTarget(combinedWide, result, meta, pack);
+                    hit = mtgSetNumberTarget(rWide.text, result, meta, pack, allow)
+                        || mtgSetNumberTarget(combinedWide, result, meta, pack, allow);
                 }
-                if (!hit) {
+                if (!hit && (rWide?.number || /\d/.test(rWide?.text || ''))) {
                     const strip = cropPixels(pixels, MTG_TIGHT_COLLECTOR_REGION);
-                    const src = new cv.Mat(strip.height, strip.width, strip.channels === 4 ? cv.CV_8UC4 : cv.CV_8UC3);
-                    const dst = new cv.Mat();
-                    try {
-                        src.data.set(strip.data);
-                        cv.resize(src, dst, new cv.Size(strip.width * 3, strip.height * 3), 0, 0, cv.INTER_LINEAR);
-                        const r2 = await recognizeCorner({ data: new Uint8Array(dst.data), width: dst.cols, height: dst.rows, channels: strip.channels }, 'tcgp:1');
-                        extraMs += r2.ms || 0;
-                    if (r2?.text) {
-                        hit = mtgSetNumberTarget(r2.text, result, meta, pack)
-                            || mtgSetNumberTarget(`${r2.text}\n${combinedWide}`, result, meta, pack);
+                    const ncvLoc = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+                    let upData = null;
+                    const tw = strip.width * 3, th = strip.height * 3;
+                    if (ncvLoc?.resizeImage) {
+                        upData = ncvLoc.resizeImage(strip.data, strip.width, strip.height, strip.channels, tw, th, 0);
                     }
-                    } finally {
-                        src.delete();
-                        dst.delete();
+                    if (!upData) {
+                        const src = new cv.Mat(strip.height, strip.width, strip.channels === 4 ? cv.CV_8UC4 : cv.CV_8UC3);
+                        const dst = new cv.Mat();
+                        try {
+                            src.data.set(strip.data);
+                            cv.resize(src, dst, new cv.Size(tw, th), 0, 0, cv.INTER_LINEAR);
+                            upData = new Uint8Array(dst.data);
+                        } finally {
+                            src.delete();
+                            dst.delete();
+                        }
+                    }
+                    const r2 = await recognizeCorner({ data: upData, width: tw, height: th, channels: strip.channels }, 'tcgp:1');
+                    extraMs += r2.ms || 0;
+                    if (r2?.text) {
+                        hit = mtgSetNumberTarget(r2.text, result, meta, pack, allow)
+                            || mtgSetNumberTarget(`${r2.text}\n${combinedWide}`, result, meta, pack, allow);
                     }
                 }
             }
@@ -358,13 +775,21 @@ async function crossCardOcrTarget(result, warp, tb, meta, pack) {
 
 /** OCR the pre-M15 strip (see readLegacyStrip) off a 600x840 cv warp; upscaled x4 first. */
 async function readLegacyStripFromWarp(warp, game, region = LEGACY_REGION) {
-    const pixels = { data: warp.data, width: warp.cols, height: warp.rows, channels: warp.channels() };
+    const pixels = warpToPixels(warp);
     const strip = cropPixels(pixels, region);
+    const tw = strip.width * 4, th = strip.height * 4;
+    const ncvLoc = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncvLoc?.resizeImage) {
+        const upData = ncvLoc.resizeImage(strip.data, strip.width, strip.height, strip.channels, tw, th, 0);
+        if (upData) {
+            return await recognizeCorner({ data: upData, width: tw, height: th, channels: strip.channels }, game);
+        }
+    }
     const src = new cv.Mat(strip.height, strip.width, strip.channels === 4 ? cv.CV_8UC4 : cv.CV_8UC3);
     const dst = new cv.Mat();
     try {
         src.data.set(strip.data);
-        cv.resize(src, dst, new cv.Size(strip.width * 4, strip.height * 4), 0, 0, cv.INTER_LINEAR);
+        cv.resize(src, dst, new cv.Size(tw, th), 0, 0, cv.INTER_LINEAR);
         return await recognizeCorner({ data: new Uint8Array(dst.data), width: dst.cols, height: dst.rows, channels: strip.channels }, game);
     } finally {
         src.delete();
@@ -377,23 +802,41 @@ async function readLegacyStripFromWarp(warp, game, region = LEGACY_REGION) {
  * number it reads may not decide (gatedOcrTarget over every printing of the winner's name,
  * hash distance taken from result.top; a target outside the top has no distance and fails).
  */
-async function legacyStripTarget(result, warp, meta) {
+async function legacyStripTarget(result, warp, meta, allow = null, onRan = null, preRead = null) {
     try {
         const bestI = result.best?.i ?? result.top?.[0]?.i;
         if (bestI == null || !meta.names) return null;
         const nameId = meta.names[bestI];
         if (nameId == null || nameId < 0) return null;
-        const strip = await readLegacyStripFromWarp(warp, meta.game);
-        if (!strip?.number) return null;
         const dByI = new Map((result.top || []).map((t) => [t.i, t.d]));
-        const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: result.best?.d ?? dByI.get(bestI) }];
-        for (let i = 0; i < meta.names.length; i++) {
-            if (i === bestI || meta.names[i] !== nameId) continue;
-            pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d: dByI.get(i) });
+        const leadD = result.best?.d ?? dByI.get(bestI);
+        const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: leadD }];
+        let hasViableAlt = false;
+        const nameList = getMetaLookup(meta)?.byName.get(nameId) || [];
+        for (const i of nameList) {
+            if (i === bestI || (allow && !allow[i])) continue;
+            const d = dByI.get(i);
+            pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d });
+            if (Number.isFinite(d) && Number.isFinite(leadD) && d - leadD <= PHONE_OCR_MAX_DD && meta.numbers[i]) {
+                hasViableAlt = true;
+            }
         }
+        if (!hasViableAlt || !shouldTieBreak(pool)) return null;
+        onRan?.();
+        const strip = (preRead ? await preRead : null) || await readLegacyStripFromWarp(warp, meta.game);
+        if (!strip?.number) return null;
         const targetRef = gatedOcrTarget(pool, strip.number, meta);
-        if (!targetRef) return null;
-        return { number: strip.number, conf: strip.conf || 0, boosts: {}, decided_ref: targetRef, via: 'ocr', ms: strip.ms || 0, legacy: true };
+        if (targetRef) {
+            return { number: strip.number, conf: strip.conf || 0, boosts: {}, decided_ref: targetRef, via: 'ocr', ms: strip.ms || 0, legacy: true };
+        }
+        // Multi-hit legacy collector number (e.g. Mountain #244 shared by M10 & M14):
+        // return the read number without decided_ref so candidatesFrom can rank matching sets ahead of non-matching ones.
+        const matchingHits = pool.filter((c) => c.number && numbersMatch(c.number, strip.number)
+            && (!Number.isFinite(leadD) || !Number.isFinite(c.d) || c.d - leadD <= PHONE_OCR_MAX_DD));
+        if (matchingHits.length >= 1) {
+            return { number: strip.number, conf: strip.conf || 0, boosts: {}, decided_ref: null, via: null, ms: strip.ms || 0, legacy: true };
+        }
+        return null;
     } catch { return null; }
 }
 
@@ -408,41 +851,53 @@ export function retroFractionTarget(pool, text, meta) {
     if (!number) return null;
     const ref = gatedOcrTarget(pool, number, meta);
     if (!ref) return null;
-    const i = meta.refs.indexOf(ref);
+    const refIdx = getMetaLookup(meta)?.refIdx;
+    const i = refIdx ? (refIdx.get(ref) ?? -1) : meta.refs.indexOf(ref);
     return i >= 0 && meta.retro[i] ? { ref, number } : null;
 }
 
-async function retroFractionStripTarget(result, warp, meta) {
+async function retroFractionStripTarget(result, warp, meta, allow = null, preRead = null) {
     try {
         const bestI = result.best?.i ?? result.top?.[0]?.i;
         if (bestI == null || !meta.names || !meta.retro) return null;
         const nameId = meta.names[bestI];
         if (nameId == null || nameId < 0) return null;
-        const read = await readLegacyStripFromWarp(warp, meta.game, RETRO_FRACTION_REGION);
-        if (!read?.text) return null;
         const dByI = new Map((result.top || []).map((t) => [t.i, t.d]));
-        const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: result.best?.d ?? dByI.get(bestI) }];
-        for (let i = 0; i < meta.names.length; i++) {
-            if (i === bestI || meta.names[i] !== nameId) continue;
-            pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d: dByI.get(i) });
+        const leadD = result.best?.d ?? dByI.get(bestI);
+        const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: leadD }];
+        let hasViableRetroAlt = false;
+        const nameList = getMetaLookup(meta)?.byName.get(nameId) || [];
+        for (const i of nameList) {
+            if (i === bestI || (allow && !allow[i])) continue;
+            const d = dByI.get(i);
+            pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d });
+            if (meta.retro[i] && Number.isFinite(d) && Number.isFinite(leadD) && d - leadD <= PHONE_OCR_MAX_DD && meta.numbers[i]) {
+                hasViableRetroAlt = true;
+            }
         }
+        if (!hasViableRetroAlt || !shouldTieBreak(pool)) return null;
+        const read = (preRead ? await preRead : null) || await readLegacyStripFromWarp(warp, meta.game, RETRO_FRACTION_REGION);
+        if (!read?.text) return null;
         const hit = retroFractionTarget(pool, read.text, meta);
         if (!hit) return null;
         return { number: hit.number, conf: read.conf || 0, boosts: {}, decided_ref: hit.ref, via: 'ocr', ms: read.ms || 0, legacy: true };
     } catch { return null; }
 }
 
-function candidatesOf(result, meta) {
+function candidatesOf(result, meta, allow = null) {
     if (!result) return [];
     const idx = new Set((result.top || []).map((t) => t.i));
     for (const i of result.best?.siblings || []) idx.add(i);
     const bestI = result.best?.i ?? result.top?.[0]?.i;
     const name = meta.names && bestI != null ? meta.names[bestI] : -1;
     if (name >= 0) {
-        for (let i = 0; i < meta.names.length; i++) if (meta.names[i] === name) idx.add(i);
+        const list = getMetaLookup(meta)?.byName.get(name);
+        if (list) {
+            for (const i of list) idx.add(i);
+        }
     }
     return [...idx]
-        .filter((i) => meta.refs[i] != null)
+        .filter((i) => meta.refs[i] != null && (!allow || allow[i]))
         .map((i) => ({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', name_id: meta.names ? meta.names[i] : undefined }));
 }
 
@@ -479,11 +934,14 @@ export function gatedOcrTarget(pool, number, meta) {
     const lead = pool[0];
     const hits = pool.filter((c) => numbersMatch(c.number, number));
     if (hits.length !== 1 || hits[0].ref === lead.ref) return null;
-    const nameId = meta.names[meta.refs.indexOf(lead.ref)];
+    const lk = getMetaLookup(meta);
+    const leadIdx = lk ? (lk.refIdx.get(lead.ref) ?? -1) : meta.refs.indexOf(lead.ref);
+    const nameId = leadIdx >= 0 ? meta.names[leadIdx] : -1;
     if (nameId == null || nameId < 0) return null;
     let global = 0;
-    for (let i = 0; i < meta.names.length; i++) {
-        if (meta.names[i] === nameId && numbersMatch(meta.numbers[i] || '', number)) global++;
+    const nameList = lk?.byName.get(nameId) || [];
+    for (const i of nameList) {
+        if (numbersMatch(meta.numbers[i] || '', number)) global++;
     }
     if (global !== 1) return null;
     const target = hits[0];
@@ -508,32 +966,86 @@ export function phoneOcrTarget(row, number, meta) {
  */
 export async function refinePhoneRowWithOcr(row, pack, meta, allow = null) {
     try {
-        if (!row || row.touched || row.source !== 'phone' || !row.photo) return;
-        if (pack?.game !== 'tcgp:1' || !meta?.refs?.length) return;
+        if (!row || row.touched || !['phone', 'webcam'].includes(row.source) || !row.photo) return;
+        if (!pack?.game || !layoutFor(pack.game)?.ocr || !meta?.refs?.length) return;
         if (!Array.isArray(row.cands) || row.cands.length < 2) return;
         const { pool } = phonePool(row);
-        if (!shouldTieBreak(pool)) return;
+        const allowPokeCross = pack.game === 'tcgp:3' && !row.accepted;
+        const tiePool = shouldTieBreak(pool) ? pool : (allowPokeCross ? row.cands.map((c) => ({
+            ref: c.ref,
+            number: row.details?.[c.ref]?.number || c.tuple?.[2] || '',
+            set_abbr: row.details?.[c.ref]?.group_abbr || c.tuple?.[3] || '',
+            d: c.d ?? null,
+        })) : []);
+        if (!shouldTieBreak(tiePool)) return;
 
         if (!cv) await cvReady(pickSrc());
         const drawn = await drawPhotoOcr(row.photo);
         if (!drawn) return;
-        const tb = await tieBreak({ card: drawn.pixels, game: pack.game, cands: pool });
+        const tb = await tieBreak({ card: drawn.pixels, game: pack.game, cands: tiePool });
         let number = tb.number || '';
-        if (!number) number = (await readLegacyStrip(drawn.canvas)) || '';
+        let ocrConf = tb.conf ?? null;
+        if (!number && pack.game === 'tcgp:1') {
+            number = (await readLegacyStrip(drawn.canvas)) || '';
+            ocrConf = number ? 0.85 : ocrConf;
+        }
+        if (tb.text) row.ocrText = tb.text;
+        if (ocrConf != null) row.ocrConf = ocrConf;
         if (!number) return;
+        row.ocrNumber = number;
 
-        const targetRef = phoneOcrTarget(row, number, meta);
+        let targetRef = (pack.game === 'tcgp:2' && tb.decided_ref)
+            ? tb.decided_ref
+            : phoneOcrTarget(row, number, meta);
+        let synthTarget = null;
+        if (!targetRef && pack.game === 'tcgp:79' && /^\d{3}$/.test(String(number).trim()) && pack?.refs?.length) {
+            const lead = row.cands[0];
+            const lk = getMetaLookup(meta);
+            const leadIdx = lead ? (lk ? (lk.refIdx.get(lead.ref) ?? -1) : meta.refs.indexOf(lead.ref)) : -1;
+            const leadNameId = leadIdx >= 0 ? meta.names[leadIdx] : -1;
+            const leadNum = leadIdx >= 0 ? (meta.numbers[leadIdx] || '') : '';
+            if (leadNameId >= 0 && !numbersMatch(leadNum, number)) {
+                const hits = [];
+                const nameList = lk?.byName.get(leadNameId) || [];
+                for (const i of nameList) {
+                    if (numbersMatch(meta.numbers[i] || '', number)) hits.push(i);
+                }
+                if (hits.length === 1 && meta.refs[hits[0]] !== lead.ref
+                    && (!allow || allow.length < pack.n || allow[hits[0]])) {
+                    targetRef = meta.refs[hits[0]];
+                    if (!row.cands.some((c) => c.ref === targetRef) && pack.refs[hits[0]]) {
+                        synthTarget = {
+                            ref: targetRef,
+                            tuple: pack.refs[hits[0]],
+                            confidence: lead.confidence ?? 95,
+                            match_pct: lead.match_pct ?? 95,
+                            d: lead.d ?? null,
+                            fromPack: true,
+                        };
+                    }
+                }
+            }
+        }
+        if (!targetRef && allowPokeCross && String(number).includes('/')) {
+            const want = canonNumber(number);
+            const hits = tiePool.filter((c) => c.number && String(c.number).includes('/') && canonNumber(c.number) === want);
+            const leadD = Number(tiePool[0]?.d);
+            if (hits.length === 1 && hits[0].ref !== tiePool[0].ref
+                && (!Number.isFinite(leadD) || !Number.isFinite(Number(hits[0].d)) || Number(hits[0].d) <= leadD + PHONE_OCR_MAX_DD)) {
+                targetRef = hits[0].ref;
+            }
+        }
         if (!targetRef) return;
         // An excluded printing must never become the OCR-decided lead.
         if (allow && pack?.refs && allow.length >= pack.n) {
             const ti = pack.refs.findIndex((t) => t[0] === targetRef);
             if (ti >= 0 && !allow[ti]) return;
         }
-        const target = row.cands.find((c) => c.ref === targetRef);
+        const target = row.cands.find((c) => c.ref === targetRef) || synthTarget;
         if (!target) return;
         target.printingState = 'likely';
         target.ocr = number;
-        row.cands = [target, ...row.cands.filter((c) => c !== target)];
+        row.cands = [target, ...row.cands.filter((c) => c !== target && c.ref !== targetRef)].slice(0, Math.max(5, row.cands.length));
         if ('choice' in row) row.choice = 0;
         row.ocrState = 'decided';
     } catch { /* fail closed: row keeps the hash order, no label */ }

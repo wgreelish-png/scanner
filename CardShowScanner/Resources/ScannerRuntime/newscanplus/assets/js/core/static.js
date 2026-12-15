@@ -17,7 +17,15 @@ export function staticUrl(path) {
     const base = globalThis.NSP_STATIC;
     if (!base) return path;
     for (const [from, to] of PREFIXES) {
-        if (path.startsWith(from)) return base + to + path.slice(from.length);
+        if (path.startsWith(from)) {
+            const rel = path.slice(from.length);
+            const url = base + to + rel;
+            if (from === '/newscanplus/assets/vendor/' && !rel.includes('?')) {
+                const md5 = globalThis.NSP_STATIC_VENDOR?.[rel];
+                if (typeof md5 === 'string' && md5) return `${url}?v=${md5}`;
+            }
+            return url;
+        }
     }
     return path;
 }

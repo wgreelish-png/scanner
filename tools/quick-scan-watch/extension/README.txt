@@ -1,4 +1,4 @@
-Quick Scan Watch 1.1.0
+Quick Scan Watch 1.2.0
 For CardShowScanner • Chrome or Edge on a computer
 
 Set up once
@@ -10,6 +10,10 @@ Set up once
 4. Pin Quick Scan Watch from the Extensions menu.
 5. Open or reload https://tcgtracking.com/newscanplus/quick and use it normally.
 
+Updating an existing installation
+Replace the files in the original extension folder. Click Reload on its
+extension card, then reload the Quick Scan tab.
+
 Every visit
 The extension watches the active Quick Scan page, including later loads.
 Use the games and scan actions you care about. The site may need a working
@@ -18,14 +22,16 @@ camera for some features to load. Opening the extension is optional.
 A number on the icon means modules are waiting for review. A question mark
 indicates unresolved checks in your history. Click the icon for details.
 The green strip shows progress for the open tab. The Review and All tracked
-lists span visits. The watcher starts a new history with this checkpoint.
+lists span visits. Updating the extension in the same folder preserves the
+December checkpoint history and reviewed alerts.
 
 The December 15, 2026 checkpoint contains verified hashes for 96 public
 script paths. Review compares a file with its most recent verified copy, or
 with the checkpoint on its first check. All tracked also shows the separate
-comparison with the 47 original upstream iOS pins for CardShowScanner Builds
-132 and 136. The iOS comparison uses the upstream versions of seven files
-customized in the app. Those historical differences appear in All tracked.
+comparison with the 54 vendor scripts pinned in CardShowScanner Build 137.
+Seven scripts have iPhone-specific changes. Their comparison uses the
+original vendor hashes. Saved observations can be checked against these
+pins offline. Each pinned script in the report includes its iOS feature.
 
 • First seen — a module path outside the checkpoint, observed in this history
   for the first time. It may have existed before this visit.

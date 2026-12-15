@@ -2,6 +2,15 @@ import XCTest
 @testable import CardShowScanner
 
 final class ScannerTextRecognitionTests: XCTestCase {
+    func testCollectorReplyOmitsWeakOrInvalidLinesAndBoundsEachPass() {
+        let lines = ScannerCollectorHandler.collectorLines([
+            row("003/102", confidence: 0.4), row("001/102", x: -1), row("002/102")
+        ] + Array(repeating: row(String(repeating: "x", count: 150)), count: 40))
+        XCTAssertEqual(lines.first, "002/102")
+        XCTAssertEqual(lines.count, 32)
+        XCTAssertEqual(lines.last?.count, 100)
+    }
+
     private func row(_ text: String, x: Double = 0.1, y: Double = 0.8, width: Double = 0.5, height: Double = 0.03,
                      confidence: Float = 0.95) -> ScannerTextObservation {
         ScannerTextObservation(text: text, confidence: confidence, x: x, y: y, width: width, height: height)
