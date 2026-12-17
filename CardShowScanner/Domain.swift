@@ -41,7 +41,7 @@ struct CardCandidate: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-enum ScannerRecognitionSource: String { case visual, text }
+enum ScannerRecognitionSource: String { case visual, text, hosted }
 
 struct ScanResult: Identifiable {
     let id: UUID
@@ -59,6 +59,10 @@ struct ScanResult: Identifiable {
     var binderIndex: Int? = nil
     var binderCount: Int? = nil
     var binderRemainder: [ScanResult] = []
+    // Hybrid review also retains candidates supplied only by the local scanner.
+    var hostedProductIDs: Set<String> = []
+    var hostedBinderPageImage = false
+    var heldLocalProductID: String? = nil
 }
 
 /// Tracks recognition episodes, independently of inventory identity and quantity.

@@ -4,7 +4,7 @@ Build 140 uses the December 17 Quick Scan Watch and supplementary module capture
 
 Nineteen changed files use the captured bytes directly. The four hand merges cover `quickscan.js`, `quickscan-worker.js`, `scan-backends.js` and `scan-engine.js`. The manifest preserves both upstream and local hashes for all seven adapted files. The website's mobile UI and hosted image upload flow are separate from these dependencies.
 
-The scanner runs bundled JavaScript from the app's local server. Quick Scan Watch helps a developer review future updates. Changing recognition code still requires building the app. Game pack downloads continue to use the app's separate database updater. The hosted Scan API and website UI are outside this integration.
+The scanner runs bundled JavaScript from the app's local server. Quick Scan Watch helps a developer review future updates. Changing recognition code still requires building the app. Game pack downloads continue to use the app's separate database updater. Build 141 adds [optional hosted New Scan Plus recognition](HostedNSP.md) in Swift. The bundled modules, website UI and public TCGTracking Scan API remain separate.
 
 ## Build 140 capture and review
 
@@ -12,7 +12,7 @@ The scanner runs bundled JavaScript from the app's local server. Quick Scan Watc
 
 **Binder Scan** uses one stopped-camera still and the local image scanner with a 20-card limit. It preserves reading order and retains separate detections for identical products. Only detections with a usable crop and confidence of at least 50 enter review. The bridge returns one page to its original shutter command so per-card messages cannot overwrite one another. Swift presents each pocket separately and waits for confirmation. Skipping, ending review or leaving manual search does not automatically save anything. An unsuccessful save leaves the current selection in place. The pending queue is held in memory. It is lost if the app terminates.
 
-Binder review uses the base visual candidates. The additional single-card artwork and collector checks, automatic text fallback and sticker reading stay off for a page. No camera image goes to the hosted Scan API.
+Binder review uses the base visual candidates. The additional single-card artwork and collector checks, automatic text fallback and sticker reading stay off for a page. On-Device mode sends no camera images to a hosted service.
 
 ### Close matches
 

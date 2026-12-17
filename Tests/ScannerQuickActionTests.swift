@@ -54,6 +54,137 @@ import SwiftData
         return first
     }
 
+    private func hostedDetections(_ ids: [Int], pack: NSPPack, printing: String? = "Holofoil") throws -> [NSPDetection] {
+        let cards = ids.map { id -> [String: Any] in
+            var entry: [String: Any] = ["accepted": true, "confidence": 98, "product_id": id,
+                                        "name": "Hosted \(id)", "set": "Fixture Set"]
+            if let printing { entry["printing"] = ["label": printing, "state": "detected"] }
+            return entry
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["ok": true, "game": pack.key, "cards": cards])
+        return try NSPRecognition.decode(data, pack: pack, maxCards: 20)
+    }
+
+    func testHostedBinderPreservesEachCopyAndPageImageUntilExplicitConfirmation() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+        let detections = try hostedDetections([50, 50], pack: pack)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+        let photo = NSPPhoto(jpeg: Data([0xff, 0xd8, 0xff, 0xd9]), binder: true)
+        let inspectOnly = try hostedDetections([60], pack: pack, printing: nil)
+        XCTAssertFalse(model.reviewHosted(detections + inspectOnly, photo: photo, pack: pack, replacing: nil))
+        XCTAssertNil(model.result)
+        XCTAssertTrue(model.reviewHosted(detections, photo: photo, pack: pack, replacing: nil))
+        for (index, detection) in detections.enumerated() {
+            try await waitForIdle(model)
+            let review = try XCTUnwrap(model.result)
+            XCTAssertEqual(review.id, detection.id)
+            XCTAssertEqual(review.source, .hosted)
+            XCTAssertEqual(review.binderIndex, index + 1)
+            XCTAssertEqual(review.binderCount, 2)
+            XCTAssertTrue(review.hostedBinderPageImage)
+            XCTAssertEqual(review.capturedImageData, photo.jpeg)
+            XCTAssertEqual(list.quantity, index)
+            model.selectAndAdd(try XCTUnwrap(review.candidates.first), list: list, context: context, reviewID: review.id)
+        }
+        XCTAssertNil(model.selected)
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [.binder, .binder])
+        XCTAssertFalse(model.reviewHosted(detections, photo: photo, pack: pack, replacing: nil))
+    }
+
+    func testHybridPreservesLocalAlternativesEditsAndPendingBinderPockets() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(),
+                                     pricing: QuickActionPricing(quote: .init(marketPrice: 7, skuID: "321")),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .topLoaders)
+        defer { model.stop() }
+        var local = binderPage([15, 16])
+        local.candidates.append(card(17))
+        local.capturedImageData = Data([0xff, 0xd8, 1, 0xff, 0xd9])
+        model.receive(local)
+        model.changeCondition("Lightly Played")
+        model.changePrinting("Reverse Holofoil")
+        try await waitForIdle(model)
+        let original = try XCTUnwrap(model.selected)
+        let photo = NSPPhoto(jpeg: try XCTUnwrap(local.capturedImageData), binder: false)
+        let detections = try hostedDetections([18], pack: pack)
+        XCTAssertFalse(model.reviewHosted(detections, photo: photo, pack: pack, replacing: UUID()))
+        XCTAssertFalse(model.reviewHosted(detections, photo: photo, pack: pack, replacing: nil))
+        XCTAssertEqual(model.selected, original)
+        XCTAssertTrue(model.reviewHosted(detections, photo: photo, pack: pack, replacing: local.id))
+        let hybrid = try XCTUnwrap(model.result)
+        XCTAssertEqual(hybrid.candidates.map(\.identity.productID), ["p:18", "p:15", "p:17"])
+        XCTAssertEqual(hybrid.hostedProductIDs, ["p:18"])
+        XCTAssertFalse(hybrid.hostedBinderPageImage)
+        XCTAssertEqual(hybrid.capturedImageData, photo.jpeg)
+        XCTAssertEqual(hybrid.binderIndex, 1)
+        XCTAssertEqual(hybrid.binderCount, 2)
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        XCTAssertEqual(list.quantity, 0)
+        let oldChoice = hybrid.candidates[1]
+        XCTAssertEqual(oldChoice, original)
+        model.selectAndAdd(oldChoice, list: list, context: context, reviewID: hybrid.id)
+        try await waitForIdle(model)
+        let added = try XCTUnwrap(list.orderedCards.first)
+        XCTAssertEqual(added.snapshot.identity, original.identity)
+        XCTAssertEqual(added.snapshot.marketPrice, 7)
+        XCTAssertEqual(added.inventoryLocation, .topLoaders)
+        XCTAssertEqual(session.lastConsumedRecognitionRef, "p:15")
+        XCTAssertEqual(model.result?.id, local.binderRemainder.first?.id)
+    }
+
+    func testHostedReviewRejectsInactiveWrongGameTagAndStaleRequestsAndNeverAutoAdds() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+        let other = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:1"))
+        let matches = try hostedDetections([32], pack: pack)
+        let photo = NSPPhoto(jpeg: Data([0xff, 0xd8, 0xff, 0xd9]), binder: false)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(),
+                                     pricing: QuickActionPricing(quote: .init(marketPrice: 17, skuID: "111")))
+        XCTAssertFalse(model.reviewHosted(matches, photo: photo, pack: pack, replacing: nil))
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        XCTAssertFalse(model.reviewHosted(matches, photo: photo, pack: other, replacing: nil))
+        model.onPriceTagCapture = { _, _ in XCTFail("Hosted photos have no tag evidence") }
+        XCTAssertFalse(model.reviewHosted(matches, photo: photo, pack: pack, replacing: nil))
+        model.onPriceTagCapture = nil
+        model.paused = true
+        XCTAssertFalse(model.reviewHosted(matches, photo: photo, pack: pack, replacing: nil))
+        model.paused = false
+        let local = ScanResult(id: UUID(), candidates: [card(32)], accepted: true, same: false)
+        model.receive(local)
+        model.changePrinting("Reverse Holofoil")
+        try await waitForIdle(model)
+        let quoted = try XCTUnwrap(model.selected)
+        XCTAssertTrue(model.reviewHosted(matches, photo: photo, pack: pack, replacing: local.id))
+        XCTAssertEqual(model.selected, quoted)
+        XCTAssertEqual(model.selected?.identity.skuID, "111")
+        XCTAssertFalse(model.priceLoading)
+        var gate = RecognitionGate()
+        let review = try XCTUnwrap(model.result)
+        gate.receive(review)
+        XCTAssertFalse(gate.consumeAutomatic(review))
+        XCTAssertEqual(list.quantity, 0)
+        model.selectAndAdd(quoted, list: list, context: context, reviewID: review.id)
+        XCTAssertEqual(list.quantity, 1)
+        let nextPhoto = NSPPhoto(jpeg: photo.jpeg, binder: false)
+        XCTAssertTrue(model.reviewHosted(matches, photo: nextPhoto, pack: pack, replacing: nil))
+        XCTAssertEqual(model.result?.capturedImageData, nextPhoto.jpeg)
+        XCTAssertNil(model.result?.binderIndex)
+        XCTAssertEqual(list.quantity, 1)
+        model.scanNextCard()
+        model.stop()
+        XCTAssertFalse(model.reviewHosted(matches, photo: .init(jpeg: photo.jpeg, binder: false), pack: pack, replacing: nil))
+    }
+
     func testBinderRetryAdvancesOnlyAfterSaveAndIgnoresRepeatedTapOnIdenticalCopies() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)

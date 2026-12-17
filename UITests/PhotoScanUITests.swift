@@ -1,6 +1,54 @@
 import XCTest
 
 @MainActor final class PhotoScanUITests: XCTestCase {
+    func testCloudPreviewRequiresConfirmationAndASeparateSave() {
+        continueAfterFailure = false
+        let app = launchPhotoLayoutFixture(extra: ["--uitest-nsp-cloud"])
+        defer { app.terminate() }
+        let shutter = app.buttons["photoScan.capture"]
+        let review = app.navigationBars["Choose the Card"]
+        let preview = app.navigationBars["Check with NSP"]
+        let upload = app.buttons["nsp.uploadPhoto"]
+        let use = app.buttons["nsp.reviewResults"]
+        assertFullPhotoPreview(in: app)
+        tapShutter(shutter)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertFalse(use.exists)
+        UITestInteraction.tapToolbar(preview.buttons["Close"], in: app)
+        waitToClose(preview)
+        assertFullPhotoPreview(in: app)
+        tapShutter(shutter)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        UITestInteraction.tap(upload, in: app)
+        XCTAssertTrue(use.waitForExistence(timeout: 5))
+        UITestInteraction.tap(use, in: app)
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
+        UITestInteraction.tap(add, in: app)
+        waitToClose(review)
+        assertFullPhotoPreview(in: app)
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+    }
+
+    func testHybridCancellationKeepsTheLocalMatch() {
+        continueAfterFailure = false
+        let app = launchPhotoLayoutFixture(extra: ["--uitest-nsp-hybrid"])
+        defer { app.terminate() }
+        assertFullPhotoPreview(in: app)
+        tapShutter(app.buttons["photoScan.capture"])
+        let review = app.navigationBars["Choose the Card"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        UITestInteraction.tap(app.buttons["nsp.checkLocal"], in: app)
+        let preview = app.navigationBars["Check with NSP"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        UITestInteraction.tapToolbar(preview.buttons["Close"], in: app)
+        waitToClose(preview)
+        UITestInteraction.tap(app.buttons["scanReview.add.mock:photo-layout"], in: app)
+        waitToClose(review)
+        assertFullPhotoPreview(in: app)
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+    }
+
     func testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview() {
         continueAfterFailure = false
         let app = launchPhotoLayoutFixture()
@@ -114,7 +162,7 @@ import XCTest
         XCTAssertTrue(picker.buttons["Photo Scan"].isSelected, "Photo mode preference survives reopening")
     }
 
-    private func launchPhotoLayoutFixture() -> XCUIApplication {
+    private func launchPhotoLayoutFixture(extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
@@ -123,7 +171,7 @@ import XCTest
                                "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
                                "-scannerTextRecognitionEnabled", "NO",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
-                               "-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+                               "-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"] + extra
         app.launch()
         return app
     }

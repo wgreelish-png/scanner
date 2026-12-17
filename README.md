@@ -47,7 +47,7 @@ For example, choose **Lightly Played** for a stack, then change one card to
 Played**. The camera remembers your choice when you reopen the app.
 
 **Photo Scan** is available in scanner Options → Scan Mode, alongside Live Scan.
-Tap **Take Photo** to capture one card, stop the camera and recognize the static
+By default, tap **Take Photo** to capture one card, stop the camera and recognize the static
 image using the saved on-device database. The camera returns to full-screen
 framing after you add or discard a match. The frozen photo keeps the same
 framing until the next live picture arrives. On return the app requests the same rear lens
@@ -57,7 +57,9 @@ preference is remembered.
 
 **Scan Binder Page** is a second shutter in Photo Scan. Choose the game, condition and scan location, then frame the whole page. The app looks for up to 20 cards in one photo. Compare the count with your page and check each crop, printing and condition before tapping a match. Two copies in separate pockets can both be added. **Skip This Card** moves to the next detection. **Search Manually** lets you correct a card and advances when you close search. **End Binder Scan** keeps saved cards and discards the remaining suggestions. Use **Take Photo** for any missing pockets. Price-tag reading uses single-card scans, so turn it off to see the binder shutter. The shutter uses the location you chose, regardless of its name.
 
-See [Photo Scan and phone checks](docs/PhotoScan112.md).
+**Optional New Scan Plus** is in **Settings → New Scan Plus**. Save your separate NSP key, tap **Test Connection**, then choose **Cloud** to preview each Photo Scan or **Hybrid** to check a local match on demand. Only **Upload This Photo** sends the displayed image. NSP stores matched images. Live Scan and show price-tag checks stay on the phone. Hosted binder reviews show the whole page. Check each card before saving it.
+
+See [New Scan Plus setup and limits](docs/HostedNSP.md) and [Photo Scan and phone checks](docs/PhotoScan112.md).
 
 Live scanning uses an edge-to-edge camera with floating controls. Matches use a two-column grid with large full-card artwork (one column at accessibility text sizes). A short consistency check filters early guesses before opening a full-height list of possible matches. Tap the correct match to save it and return to the camera; Discard stays pinned. Tentative names and cached prices never flash over the camera. The camera is no longer confined to a small embedded window.
 

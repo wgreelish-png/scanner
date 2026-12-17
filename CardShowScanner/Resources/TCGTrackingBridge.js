@@ -121,6 +121,7 @@
   let setPriceTagCapture = () => false;
   let setCaptureMode = () => false;
   let capturePhoto = async () => false;
+  let prepareHostedPhoto = () => false;
   let retakePhoto = async () => false;
   let holdPhotoReview = () => false;
   let captureTextImage = async () => null;
@@ -141,12 +142,13 @@
     setPriceTagCapture = (enabled, expectedNonce) => {
       if (!running || expectedNonce !== config.nonce || typeof enabled !== 'boolean') return false;
       priceTagCaptureEnabled = enabled;
+      if (enabled) photoStill = null;
       if (!enabled && comparison) delete comparison.result.priceTagImageBase64;
       return true;
     };
     let photoRestState = ['ready', 'noMatch', 'failed'].includes(config.photoReviewState) ? config.photoReviewState : 'failed';
     let photoFramingRequested = captureMode === 'photo' && !['ready', 'noMatch', 'failed'].includes(config.photoReviewState);
-    let photoGeneration = 0, photoOperation = null, photoState = 'off', imageCandidates = null;
+    let photoGeneration = 0, photoOperation = null, photoState = 'off', imageCandidates = null, photoStill = null;
     let cameraGeneration = 0, cameraModules = null;
     // Native identifies the physical autofocus rear camera in the device's own
     // language. Device IDs are WebKit-origin scoped and stay in this install.
@@ -301,6 +303,7 @@
       if (refinement?.mode === 'photo') cancelRefinement();
       cancelTextCapture();
       photoGeneration++;
+      photoStill = null;
       // The worker can be stopped; a main-thread synchronous OpenCV pass cannot
       // be preempted, but its result is still fenced. Keep the already-loaded pack.
       const owner = photoOperation;
@@ -542,7 +545,7 @@
     const still = document.createElement('canvas'); still.hidden = true;
     still.style.cssText = `${previewStyle};display:none;pointer-events:none`;
     frame.append(video, canvas, still); root.append(frame, button, hint); document.body.append(root);
-    const clearStill = () => { still.hidden = true; still.style.display = 'none'; still.width = still.height = 1; };
+    const clearStill = () => { photoStill = null; still.hidden = true; still.style.display = 'none'; still.width = still.height = 1; };
 
     // play() can resolve before WebKit presents the new lens's first frames.
     // Let its autofocus start tracking without running recognition on the preview.
@@ -860,7 +863,71 @@
       }
       return cards;
     };
-    capturePhoto = async (expectedNonce, binder = false) => {
+    const freezePhoto = maxSide => {
+      // Copy pixels before stopping tracks. The canvas holds the oriented frame
+      // and its JPEG export has no source file EXIF or location metadata.
+      const w = video.videoWidth, h = video.videoHeight;
+      if (!Number.isFinite(w) || !Number.isFinite(h) || w < 2 || h < 2 || video.readyState < 2) throw new Error('No frame');
+      const scale = Math.min(1, maxSide / Math.max(w, h));
+      still.width = Math.max(1, Math.floor(w * scale)); still.height = Math.max(1, Math.floor(h * scale));
+      const context = still.getContext('2d', { alpha: false });
+      if (!context) throw new Error('No canvas');
+      context.drawImage(video, 0, 0, still.width, still.height); still.hidden = false; still.style.display = 'block';
+    };
+    const encodePhotoJPEG = binder => {
+      const maxSide = binder ? 2048 : 1600;
+      const limit = binder ? 1_600_000 : 800_000;
+      const prefix = 'data:image/jpeg;base64,';
+      let resized = null;
+      try {
+        if (still.width < 2 || still.height < 2) return null;
+        let image = still;
+        const scale = maxSide / Math.max(still.width, still.height);
+        if (scale < 1) {
+          resized = document.createElement('canvas');
+          resized.width = Math.floor(still.width * scale); resized.height = Math.floor(still.height * scale);
+          const context = resized.getContext('2d', { alpha: false });
+          if (!context) return null;
+          context.imageSmoothingQuality = 'high';
+          context.drawImage(still, 0, 0, resized.width, resized.height);
+          image = resized;
+        }
+        for (const quality of [0.87, 0.70]) {
+          const url = image.toDataURL('image/jpeg', quality);
+          if (url.startsWith(prefix) && url.length > prefix.length && url.length <= prefix.length + limit) {
+            return url.slice(prefix.length);
+          }
+        }
+        return null;
+      } catch { return null; }
+      finally { if (resized) { resized.width = resized.height = 1; resized.remove(); } }
+    };
+    prepareHostedPhoto = (expectedNonce, binder, reuseStill) => {
+      if (!running || expectedNonce !== config.nonce || typeof binder !== 'boolean' || typeof reuseStill !== 'boolean' ||
+          captureMode !== 'photo' || !eligible() || starting || photoOperation || textCapture || priceTagCaptureEnabled) return false;
+      if (reuseStill) {
+        if (!['ready', 'noMatch'].includes(photoState) || photoFramingRequested || !photoStill ||
+            photoStill.generation !== photoGeneration || photoStill.binder !== binder) return false;
+        const jpeg = encodePhotoJPEG(binder);
+        return jpeg ? { kind: 'hostedPhoto', nonce: config.nonce, binder, jpeg } : false;
+      }
+      if (!photoFramingRequested || !stream || photoState !== 'framing') return false;
+      photoGeneration++; photoStill = null; photoFramingRequested = false;
+      pending = null; held = false; awaitingRemoval = false; clearManualAttempt();
+      photoState = 'processing'; photoRestState = 'failed';
+      try {
+        freezePhoto(binder ? 2048 : 1600);
+        stopCamera(true);
+        const jpeg = encodePhotoJPEG(binder);
+        if (!jpeg) { photoState = 'failed'; return false; }
+        held = true; heldRef = null;
+        photoState = photoRestState = 'ready';
+        return { kind: 'hostedPhoto', nonce: config.nonce, binder, jpeg };
+      } catch {
+        stopCamera(true); photoState = 'failed'; return false;
+      }
+    };
+    capturePhoto = async (expectedNonce, binder = false, includePreview = false) => {
       if (binder && priceTagCaptureEnabled) return false;
       if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || !eligible() || starting ||
           photoOperation || !photoFramingRequested || !stream || photoState !== 'framing' || !backend || !imageCandidates) return false;
@@ -869,15 +936,8 @@
       photoFramingRequested = false; pending = null; held = false; awaitingRemoval = false;
       clearManualAttempt(); post({ kind: 'hide' });
       try {
-        // Copy pixels before stopping tracks: decoding a bitmap from a stopped
-        // video element races its availability on WebKit. This canvas is bounded.
-        const w = video.videoWidth, h = video.videoHeight;
-        if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) throw new Error('No frame');
-        const scale = Math.min(1, 2048 / Math.max(w, h));
-        still.width = Math.max(1, Math.floor(w * scale)); still.height = Math.max(1, Math.floor(h * scale));
-        const context = still.getContext('2d', { alpha: false });
-        if (!context) throw new Error('No canvas');
-        context.drawImage(video, 0, 0, still.width, still.height); still.hidden = false; still.style.display = 'block';
+        freezePhoto(2048);
+        photoStill = priceTagCaptureEnabled ? null : { generation: token, binder };
         stopCamera(true); emitPhotoState('processing'); report(binder ? 'Finding cards on this page…' : 'Scanning photo…');
         bitmap = await createImageBitmap(still);
         if (!photoCurrent(token, sourcePack)) return false;
@@ -910,6 +970,9 @@
         if (priceTagCaptureEnabled) {
           const jpeg = priceTagImage({ source: still, quad: detected.quad, w: result.w, h: result.h });
           if (jpeg) update.priceTagImageBase64 = jpeg;
+        } else if (includePreview && photoStill?.generation === token) {
+          const jpeg = encodePhotoJPEG(false);
+          if (jpeg) update.capturedImageBase64 = jpeg;
         }
         diagnostic('recognition_snapshot', issueFields());
         emitPhotoState('ready'); post(update); report('Photo ready for review.'); return true;
@@ -927,7 +990,12 @@
     };
     retakePhoto = async expectedNonce => {
       if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || photoOperation || startupFailed) return false;
-      if (photoFramingRequested) return true;
+      if (photoFramingRequested) {
+        // A rejected local JPEG command may leave the existing preview in
+        // framing while Swift has moved to failure. Acknowledge the real state.
+        if (photoState === 'framing' && stream && !starting && eligible()) emitPhotoState('framing');
+        return true;
+      }
       cancelPhoto(); photoFramingRequested = true;
       held = false; heldRef = removalRef = null; awaitingRemoval = false; pending = null; clearManualAttempt();
       post({ kind: 'hide' }); backend?.reset?.();
@@ -995,6 +1063,7 @@
     resetRecognition = () => {
       cancelTextCapture();
       if (captureMode !== 'photo') return;
+      photoStill = null;
       held = false; heldRef = null; pending = null; post({ kind: 'hide' }); emitPhotoState(photoRestState);
     };
     releaseReview = () => {
@@ -1342,7 +1411,7 @@
         };
         resetRecognition = () => {
           cancelTextCapture();
-          if (captureMode === 'photo') { held = false; pending = null; emitPhotoState(photoRestState); return; }
+          if (captureMode === 'photo') { photoStill = null; held = false; pending = null; emitPhotoState(photoRestState); return; }
           clearManualAttempt(); pending = null; held = false; heldRef = removalRef = removalAbsentSince = ambiguousRefs = null; heldScan = null; latestScan = null; awaitingRemoval = false; stopRecognition(); backend?.reset?.();
           if (recognitionEligible() && stream) stopLoop = beginLoop();
           updateCameraWorkload();
@@ -1413,5 +1482,5 @@
     if (captureMode === 'photo') emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
     if (config.autoStart) await button.onclick();
   }
-  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), captureBinderPage: nonce => capturePhoto(nonce, true), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
+  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: (nonce, includePreview) => capturePhoto(nonce, false, includePreview === true), captureBinderPage: nonce => capturePhoto(nonce, true), prepareHostedPhoto: (nonce, binder, reuseStill) => prepareHostedPhoto(nonce, binder, reuseStill), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
 })();

@@ -38,9 +38,19 @@
         9E9D52660D0F413DE874FB7B /* NiimbotRollReadCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CDA250731AD518E479AE0DB; };
         B8BB1589A38B571E5705A8B7 /* NiimbotRollReadCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 479B9F21CE613DD4BDA8DCB0; };
         A5E681491101111115D9534C /* TCGGameRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 923CB9EBF0BD3E9B131EF630; };
+        4CA371484D5927DAB388C81E /* NSPCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67091FD7DA7998DB2565B35D; };
+        69C17A55F23FFDFD948F2348 /* NSPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDFD90FEE381E14FAF272AB6; };
+        45FB26A1D7D40B3AFF8C77D3 /* NSPRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F08C54A48EE3332B053073B; };
+        066DF084DEFA1815BDBA202C /* NSPSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68CA3B2090B623609F026D68; };
+        D31CB295091F57EA1DD26848 /* NSPPhotoReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6771680C56E9C838E1F863D; };
         C8CD793E1A97B91B823D41E0 /* TCGGamePricingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02DA35EC122736B6C7453AF9; };
         36CA8B180855D97510990222 /* ScannerGameCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9413C12E911BCCE893D7469E; };
         117C82789D1557FA91C375F0 /* TCGGameRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8673CF1D925E68E84977CDC1; };
+        0D874FCEBBB5E8A45AF558A1 /* NSPCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB8191198914E9887BF2B531; };
+        C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667B0BFF64475D76A9F3D259; };
+        F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F86C22B; };
+        4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE65E6FCCEC40F5B44431DD; };
+        1B12CD3D6F2558BF07093D6C /* NSPPhotoReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6095DA14FB3677A6E3EEE84A; };
         E33F36F44A9692E78F612A17 /* ScannerGameCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A61C1F93E239C17ECAC08A5; };
         957D1E69BA431AF57BB729DD /* CustomPriceTagTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE7ADFE706B5712B097616B7; };
         22B48C46ED7BF98D06A69D09 /* CustomLabelQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 630D9A0BC07C8290DC07AFA2; };
@@ -345,9 +355,19 @@
         4CDA250731AD518E479AE0DB /* NiimbotRollReadCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiimbotRollReadCoordinatorTests.swift; sourceTree = "<group>"; };
         479B9F21CE613DD4BDA8DCB0 /* NiimbotRollReadCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiimbotRollReadCoordinator.swift; sourceTree = "<group>"; };
         923CB9EBF0BD3E9B131EF630 /* TCGGameRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TCGGameRegistryTests.swift; sourceTree = "<group>"; };
+        67091FD7DA7998DB2565B35D /* NSPCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPCatalogTests.swift; sourceTree = "<group>"; };
+        EDFD90FEE381E14FAF272AB6 /* NSPClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClientTests.swift; sourceTree = "<group>"; };
+        8F08C54A48EE3332B053073B /* NSPRecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPRecognitionTests.swift; sourceTree = "<group>"; };
+        68CA3B2090B623609F026D68 /* NSPSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPSettingsTests.swift; sourceTree = "<group>"; };
+        F6771680C56E9C838E1F863D /* NSPPhotoReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPPhotoReviewTests.swift; sourceTree = "<group>"; };
         02DA35EC122736B6C7453AF9 /* TCGGamePricingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TCGGamePricingTests.swift; sourceTree = "<group>"; };
         9413C12E911BCCE893D7469E /* ScannerGameCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerGameCatalogTests.swift; sourceTree = "<group>"; };
         8673CF1D925E68E84977CDC1 /* TCGGameRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TCGGameRegistry.swift; sourceTree = "<group>"; };
+        EB8191198914E9887BF2B531 /* NSPCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPCatalog.swift; sourceTree = "<group>"; };
+        667B0BFF64475D76A9F3D259 /* NSPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClient.swift; sourceTree = "<group>"; };
+        C9FE22422E6C49706F86C22B /* NSPRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPRecognition.swift; sourceTree = "<group>"; };
+        0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPSettings.swift; sourceTree = "<group>"; };
+        6095DA14FB3677A6E3EEE84A /* NSPPhotoReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPPhotoReview.swift; sourceTree = "<group>"; };
         6A61C1F93E239C17ECAC08A5 /* ScannerGameCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerGameCatalog.swift; sourceTree = "<group>"; };
         DE7ADFE706B5712B097616B7 /* CustomPriceTagTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomPriceTagTests.swift; sourceTree = "<group>"; };
         630D9A0BC07C8290DC07AFA2 /* CustomLabelQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomLabelQueueTests.swift; sourceTree = "<group>"; };
@@ -667,6 +687,11 @@
 			isa = PBXGroup;
 			children = (
                 923CB9EBF0BD3E9B131EF630 /* TCGGameRegistryTests.swift */,
+                67091FD7DA7998DB2565B35D /* NSPCatalogTests.swift */,
+                EDFD90FEE381E14FAF272AB6 /* NSPClientTests.swift */,
+                8F08C54A48EE3332B053073B /* NSPRecognitionTests.swift */,
+                68CA3B2090B623609F026D68 /* NSPSettingsTests.swift */,
+                F6771680C56E9C838E1F863D /* NSPPhotoReviewTests.swift */,
                 02DA35EC122736B6C7453AF9 /* TCGGamePricingTests.swift */,
                 9413C12E911BCCE893D7469E /* ScannerGameCatalogTests.swift */,
                 DE7ADFE706B5712B097616B7 /* CustomPriceTagTests.swift */,
@@ -779,6 +804,11 @@
 			isa = PBXGroup;
 			children = (
                 8673CF1D925E68E84977CDC1 /* TCGGameRegistry.swift */,
+                EB8191198914E9887BF2B531 /* NSPCatalog.swift */,
+                667B0BFF64475D76A9F3D259 /* NSPClient.swift */,
+                C9FE22422E6C49706F86C22B /* NSPRecognition.swift */,
+                0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */,
+                6095DA14FB3677A6E3EEE84A /* NSPPhotoReview.swift */,
                 6A61C1F93E239C17ECAC08A5 /* ScannerGameCatalog.swift */,
                 773DE2FFDCF091FA6971B5BC /* CustomPriceTagView.swift */,
                 7E172021C3E2B0854087F6F7 /* CustomPriceTag.swift */,
@@ -1112,6 +1142,11 @@
 			buildActionMask = 2147483647;
 			files = (
                 A5E681491101111115D9534C /* TCGGameRegistryTests.swift in Sources */,
+                4CA371484D5927DAB388C81E /* NSPCatalogTests.swift in Sources */,
+                69C17A55F23FFDFD948F2348 /* NSPClientTests.swift in Sources */,
+                45FB26A1D7D40B3AFF8C77D3 /* NSPRecognitionTests.swift in Sources */,
+                066DF084DEFA1815BDBA202C /* NSPSettingsTests.swift in Sources */,
+                D31CB295091F57EA1DD26848 /* NSPPhotoReviewTests.swift in Sources */,
                 C8CD793E1A97B91B823D41E0 /* TCGGamePricingTests.swift in Sources */,
                 36CA8B180855D97510990222 /* ScannerGameCatalogTests.swift in Sources */,
                 957D1E69BA431AF57BB729DD /* CustomPriceTagTests.swift in Sources */,
@@ -1223,6 +1258,11 @@
 			buildActionMask = 2147483647;
 			files = (
                 117C82789D1557FA91C375F0 /* TCGGameRegistry.swift in Sources */,
+                0D874FCEBBB5E8A45AF558A1 /* NSPCatalog.swift in Sources */,
+                C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */,
+                F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */,
+                4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */,
+                1B12CD3D6F2558BF07093D6C /* NSPPhotoReview.swift in Sources */,
                 E33F36F44A9692E78F612A17 /* ScannerGameCatalog.swift in Sources */,
                 2247332A2F2394DAEB08CD33 /* CustomPriceTagView.swift in Sources */,
                 811C56D028286E43C1EB65DC /* CustomPriceTag.swift in Sources */,
@@ -1441,11 +1481,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 140;
+				CURRENT_PROJECT_VERSION = 141;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Recognize trading cards using the TCGTracking live scanner.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Recognize trading cards on this iPhone and optionally send a photo you approve to New Scan Plus.";
 				INFOPLIST_FILE = Config/AppInfo.plist;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -1478,11 +1518,11 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 140;
+				CURRENT_PROJECT_VERSION = 141;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
-				INFOPLIST_KEY_NSCameraUsageDescription = "Recognize trading cards using the TCGTracking live scanner.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Recognize trading cards on this iPhone and optionally send a photo you approve to New Scan Plus.";
 				INFOPLIST_FILE = Config/AppInfo.plist;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

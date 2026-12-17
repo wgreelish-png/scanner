@@ -112,6 +112,8 @@ struct StockCountPricing: MarketPricing {
     @State private var manualSearchReviewLocation: ShowInventoryLocation?
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
+    @State private var showingNSPSettings = false
+    @State private var comparisonPhoto: NSPPhotoRequest?
     @State private var endingBinderReview: UUID?
     @State private var reopenPhotoPreview = false
     @State private var selectedRecentCard: InventoryCard?
@@ -273,6 +275,16 @@ struct StockCountPricing: MarketPricing {
             }
         }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: finishConnection) { connectionView }
+        .sheet(isPresented: $showingNSPSettings, onDismiss: startIfReady) {
+            NavigationStack {
+                NSPSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingNSPSettings = false }
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $showingManualSearch, onDismiss: finishManualSearch) {
             ManualCardSearchView(list: list, game: session.game ?? game, allowsGameChange: false, draft: draft,
                                  focusSearchOnAppear: true, pricing: scannerPricing,
@@ -477,6 +489,10 @@ struct StockCountPricing: MarketPricing {
                     if let live = model.liveProvider {
                         ScannerCaptureModeMenu(provider: live, selection: $captureMode,
                             blocked: model.selected != nil || model.selectionInProgress || model.saving || model.paused)
+                        Button("New Scan Plus", systemImage: "icloud") {
+                            guard model.suspendForManualSearch() else { return }
+                            showingNSPSettings = true
+                        }.disabled(model.paused || model.selected != nil || live.photoState == .processing || live.textRecognitionBusy)
                         Toggle("Text Recognition Fallback", isOn: $textRecognitionEnabled)
                             .accessibilityIdentifier("scanner.textRecognitionOption")
                             .accessibilityHint("Reads card text once after a photo has no match. Live Scan offers Read Card Text.")
@@ -537,7 +553,7 @@ struct StockCountPricing: MarketPricing {
                     enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress)
             }
             if captureMode == .photo, let live = model.liveProvider {
-                ScannerPhotoCaptureControls(provider: live,
+                ScannerPhotoCaptureControls(provider: live, model: model, game: session.game ?? game,
                     enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress,
                     allowsBinderPage: rescanTagCheck?.checkPriceTags != true && rescanTagCheck?.isReadingTags != true,
                     onRetry: {
@@ -847,6 +863,10 @@ struct StockCountPricing: MarketPricing {
             Text(index < count ? "Tap a match to add just this card, then review the next one."
                  : "Tap a match to add just this card and finish the page.")
                 .font(.subheadline).foregroundStyle(.secondary)
+            if model.result?.hostedBinderPageImage == true {
+                Text("Full page shown. Match this suggestion to the correct pocket before adding.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let data = model.result?.capturedImageData, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit().frame(height: 148)
                     .frame(maxWidth: .infinity)
@@ -875,17 +895,47 @@ struct StockCountPricing: MarketPricing {
         }.disabled(reviewActionsBlocked || model.quickActionCoolingDown)
     }
 
+    @ViewBuilder private var hostedReviewControls: some View {
+        if let result = model.result, result.source == .hosted {
+            Label("NSP suggestions · Check the set and printing. Prices use your selected market source.",
+                  systemImage: "icloud").font(.subheadline).foregroundStyle(.secondary)
+        } else if captureMode == .photo, NSPAccount.shared.mode == .hybrid,
+                  rescanTagCheck?.checkPriceTags != true, rescanTagCheck?.isReadingTags != true,
+                  let provider = model.liveProvider, !provider.priceTagCaptureEnabled,
+                  let result = model.result, result.source == .visual,
+                  let data = result.capturedImageData, let key = TCGGameRegistry.scannerKey(for: session.game ?? game),
+                  let pack = NSPCatalog.pack(key: key) {
+            Button("Check with NSP", systemImage: "icloud") {
+                guard model.result?.id == result.id, !reviewActionsBlocked else { return }
+                comparisonPhoto = NSPPhotoRequest(photo: NSPPhoto(jpeg: data, binder: false),
+                    pack: pack, mode: .hybrid, sessionID: session.id, reviewID: result.id)
+            }
+            .buttonStyle(.bordered).accessibilityIdentifier("nsp.checkLocal")
+            .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+        }
+    }
+
+    private func compareHosted(_ request: NSPPhotoRequest, matches: [NSPDetection]) {
+        guard visible, scenePhase == .active, request.sessionID == session.id, session.isActive,
+              request.reviewID == model.result?.id, request.reviewID != nil, !reviewActionsBlocked,
+              NSPAccount.shared.mode == .hybrid, model.liveProvider?.priceTagCaptureEnabled == false else { return }
+        if !model.reviewHosted(matches, photo: request.photo, pack: request.pack, replacing: request.reviewID) {
+            model.error = "The comparison could not be applied. Your local matches are unchanged."
+        }
+    }
+
     private var confirmationReview: some View {
         let binder = binderPosition
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let card = model.selected {
-                        let matches = Array((model.result?.candidates ?? []).prefix(5))
+                        let matches = model.result?.candidates ?? []
                         let showsTopMatches = model.result?.source == .visual
                         if let binder {
                             binderReviewHeader(index: binder.index, count: binder.count)
                         }
+                        hostedReviewControls
                         if showsTopMatches {
                             if model.result?.requestedComparison == true {
                                 Label("Both matches are uncertain. Check the set and card number before adding.",
@@ -986,6 +1036,9 @@ struct StockCountPricing: MarketPricing {
                         }
                     }.padding().frame(maxWidth: .infinity).background(.regularMaterial)
                 }
+                .sheet(item: $comparisonPhoto) { request in
+                    NSPUploadPreview(request: request) { compareHosted(request, matches: $0) }
+                }
                 .confirmationDialog("End this binder scan?", isPresented: Binding(
                     get: { endingBinderReview != nil },
                     set: { if !$0 { endingBinderReview = nil } }),
@@ -1012,6 +1065,10 @@ struct StockCountPricing: MarketPricing {
                 let productID = candidate.identity.productID
                 let matchRank = showsRank ? (candidate.id == candidates.first?.id ? "Closest match" : "Second match") : nil
                 VStack(alignment: .leading, spacing: 8) {
+                    if let result = model.result, result.source == .hosted {
+                        Text(result.hostedProductIDs.contains(productID) ? "NSP match" : "On-device match")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
                     ScanReviewDropdown(title: "Type / printing", value: draft.identity.printing,
                         options: model.printings(for: candidate),
                         accessibilityID: "scanReview.printing." + productID,
@@ -1126,6 +1183,7 @@ struct StockCountPricing: MarketPricing {
         startIfReady()
     }
     private func startIfReady() {
+        guard !showingNSPSettings else { return }
         if pendingManualSearchFromReview, manualSearchTransitionReady,
            visible, session.isActive, scenePhase == .active, !model.paused,
            !showingConnection, !returningFromConnection, !showingListReview, selectedRecentCard == nil {

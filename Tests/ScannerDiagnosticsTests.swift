@@ -1033,6 +1033,35 @@ import SwiftUI
         return try JSONDecoder().decode(TCGBridgeEnvelope.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
+    func testHostedPhotoPreparationRequiresCurrentDocumentAndBoundedJPEG() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        func jpeg(width: Int, height: Int) throws -> Data {
+            let size = CGSize(width: width, height: height)
+            return try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format)
+                .image { $0.fill(CGRect(origin: .zero, size: size)) }.jpegData(compressionQuality: 0.8))
+        }
+        func payload(_ image: Data, nonce: String = "page", binder: Bool = false, kind: String = "hostedPhoto") throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["kind": kind, "nonce": nonce, "binder": binder,
+                "jpeg": image.base64EncodedString()], options: .withoutEscapingSlashes)
+        }
+        let single = try jpeg(width: 1600, height: 16)
+        let page = try jpeg(width: 2048, height: 16)
+        let decoded = try NSPPhoto.prepared(payload(single), nonce: "page", binder: false)
+        XCTAssertEqual(decoded.jpeg, single)
+        XCTAssertFalse(decoded.binder)
+        let binder = try NSPPhoto.prepared(payload(page, binder: true), nonce: "page", binder: true)
+        XCTAssertEqual(binder.jpeg, page)
+        XCTAssertTrue(binder.binder)
+        XCTAssertNotEqual(decoded.id, binder.id)
+        XCTAssertThrowsError(try NSPPhoto.prepared(payload(single, nonce: "old"), nonce: "page", binder: false))
+        XCTAssertThrowsError(try NSPPhoto.prepared(payload(single, kind: "scan"), nonce: "page", binder: false))
+        XCTAssertThrowsError(try NSPPhoto.prepared(payload(page, binder: true), nonce: "page", binder: false))
+        XCTAssertThrowsError(try NSPPhoto.prepared(payload(page), nonce: "page", binder: false))
+        XCTAssertThrowsError(try NSPPhoto.prepared(payload(Data(single.dropLast())), nonce: "page", binder: false))
+        XCTAssertThrowsError(try NSPPhoto.prepared(payload(Data(repeating: 0xff, count: 600_001)), nonce: "page", binder: false))
+    }
+
     func testBinderPageRequiresCurrentDocumentValidCropsAndSeparateReviews() throws {
         let jpeg = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 28))
             .image { $0.fill(CGRect(x: 0, y: 0, width: 20, height: 28)) }.jpegData(compressionQuality: 0.8))

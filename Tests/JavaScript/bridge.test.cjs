@@ -1864,7 +1864,8 @@ test('photo price tag crop uses the same frozen photo and disabling capture omit
   assert.equal(h.bridge.setPriceTagCapture(false, nonce), true);
   assert.equal(await h.bridge.retakePhoto(nonce), true);
   assert.equal(await h.bridge.capturePhoto(nonce), true);
-  assert.equal(h.photoDraws.length, 3, 'Disabled photo capture draws only the ordinary still');
+  assert.equal(h.photoDraws.length, 3, 'On-device capture only draws its still, with no JPEG for upload');
+  assert.equal(h.messages.filter(m => m.kind === 'scan').at(-1).capturedImageBase64, undefined);
   assert.equal(h.messages.filter(message => message.kind === 'scan').at(-1).priceTagImageBase64, undefined);
   h.bridge.stop();
 });
@@ -2705,4 +2706,112 @@ test('Binder Scan respects the tag switch, card cap and interrupted page ownersh
   assert.equal(await inflight, false);
   assert.equal(h.messages.some(m => m.kind === 'scan'), false);
   assert.equal(h.bitmaps.every(b => b.closed), true);
+});
+
+test('an explicit hosted shutter prepares a bounded single or Binder JPEG without matching or delivering a scan', async t => {
+  for (const binder of [false, true]) {
+    await t.test(binder ? 'binder' : 'single', async t => {
+      const sizes = [];
+      const h = harness({ videoSize: [4032, 3024], canvasJPEG(type, quality) {
+        sizes.push([this.width, this.height, type, quality]);
+        return 'data:image/jpeg;base64,/9j/2Q==';
+      } });
+      t.after(() => h.bridge.stop());
+      const nonce = 'hosted-local-preview';
+      await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+      assert.equal(h.bridge.prepareHostedPhoto('old-page', binder, false), false);
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, 'binder', false), false);
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, binder, true), false, 'reuse never takes another photograph');
+      assert.equal(h.photoDraws.length, 0);
+      const reply = h.bridge.prepareHostedPhoto(nonce, binder, false);
+      assert.deepEqual(clean(reply), { kind: 'hostedPhoto', nonce, binder, jpeg: '/9j/2Q==' });
+      assert.deepEqual(sizes, [binder ? [2048, 1536, 'image/jpeg', 0.87] : [1600, 1200, 'image/jpeg', 0.87]]);
+      assert.equal(h.photoDraws.length, 1);
+      assert.equal(h.photoDraws[0].args[0].tag, 'video');
+      assert.equal(h.photoDraws[0].tracksLive, true, 'freeze before closing the camera');
+      assert.ok(h.cameraTracks.every(track => track.readyState === 'ended'));
+      assert.deepEqual(h.photoCalls, []);
+      assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, binder, false), false, 'one capture per preview');
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, binder, true), false, 'hosted still is not a Hybrid local result');
+      assert.equal(await h.bridge.retakePhoto(nonce), true);
+      assert.equal(h.cameraRequests, 2);
+    });
+  }
+});
+
+test('Hybrid reuses the exact local still in ready and no-match states without opening the camera', async t => {
+  for (const state of ['single match', 'single no match', 'binder no match']) {
+    await t.test(state, async t => {
+      const binder = state.startsWith('binder');
+      const h = harness({ scanPhoto: () => photoResult({ count: state === 'single match' ? 1 : 0 }),
+        canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
+      t.after(() => h.bridge.stop());
+      const nonce = 'hybrid-local-preview';
+      await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+      if (binder) assert.deepEqual(clean((await h.bridge.captureBinderPage(nonce)).cards), []);
+      else assert.equal(await h.bridge.capturePhoto(nonce, true), true);
+      const scans = h.messages.filter(m => m.kind === 'scan');
+      assert.equal(scans.length, state === 'single match' ? 1 : 0);
+      if (scans.length) assert.equal(scans[0].capturedImageBase64, '/9j/2Q==');
+      const oldCount = h.messages.length;
+      const frozenContainer = h.photoDraws[0].args[0];
+      assert.equal(frozenContainer.tag, 'video');
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, !binder, true), false, 'Binder and a single still cannot be confused');
+      const reply = h.bridge.prepareHostedPhoto(nonce, binder, true);
+      assert.deepEqual(clean(reply), { kind: 'hostedPhoto', nonce, binder, jpeg: '/9j/2Q==' });
+      assert.equal(h.messages.length, oldCount, 'local result and photo state remain unchanged');
+      assert.equal(h.cameraRequests, 1);
+      assert.equal(h.photoDraws.filter(d => d.args[0].tag === 'video').length, 1);
+      assert.equal(h.photoCalls.length, 1);
+      await h.bridge.retakePhoto(nonce);
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, binder, true), false, 'a new preview cannot reuse the old still');
+    });
+  }
+});
+
+test('hosted preparation rejects invalid bytes and local stills retired by privacy or lifecycle changes', async t => {
+  for (const action of ['oversize', 'wrong format', 'price tags', 'background', 'cooling', 'manual search']) {
+    await t.test(action, async t => {
+      const h = harness({
+        canvasJPEG: () => action === 'oversize' ? 'data:image/jpeg;base64,' + 'a'.repeat(800_001)
+          : action === 'wrong format' ? 'data:image/png;base64,YWJj' : 'data:image/jpeg;base64,/9j/2Q==',
+        scanPhoto: () => photoResult({ count: 0 }),
+      });
+      t.after(() => h.bridge.stop());
+      const nonce = 'invalid-hosted';
+      await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+      if (action === 'oversize' || action === 'wrong format') {
+        assert.equal(h.bridge.prepareHostedPhoto(nonce, false, false), false);
+        assert.ok(h.cameraTracks.every(track => track.readyState === 'ended'));
+        assert.equal(h.photoCalls.length, 0);
+        assert.equal(await h.bridge.retakePhoto(nonce), true);
+        return;
+      }
+      await h.bridge.capturePhoto(nonce);
+      if (action === 'price tags') {
+        assert.equal(h.bridge.setPriceTagCapture(true, nonce), true);
+        assert.equal(h.bridge.prepareHostedPhoto(nonce, false, true), false);
+        assert.equal(h.bridge.setPriceTagCapture(false, nonce), true);
+      } else if (action === 'background') {
+        h.document.hidden = true; h.events.get('visibilitychange')();
+      } else if (action === 'cooling') h.bridge.setResourceMode('cooling', nonce, true);
+      else h.bridge.suspendForManualSearch(nonce);
+      assert.equal(h.bridge.prepareHostedPhoto(nonce, false, true), false);
+      assert.equal(h.cameraRequests, 1);
+    });
+  }
+});
+
+test('a refused hosted shutter can re-acknowledge the existing preview without reopening the camera', async t => {
+  const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
+  t.after(() => h.bridge.stop());
+  const nonce = 'hosted-disabled-by-tags';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', priceTagCaptureEnabled: true });
+  assert.equal(h.bridge.prepareHostedPhoto(nonce, false, false), false);
+  assert.equal(h.photoDraws.length, 0);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(h.cameraTracks[0].readyState, 'live');
 });

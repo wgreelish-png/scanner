@@ -39,6 +39,9 @@ struct SettingsView: View {
                 }.accessibilityIdentifier("settings.defaultGame")
                 Toggle("Sound effects", isOn: $sound).accessibilityIdentifier("settings.sound")
                 Toggle("Haptic feedback", isOn: $haptics).accessibilityIdentifier("settings.haptics")
+                NavigationLink { NSPSettingsView() } label: {
+                    SettingsDestinationLabel("New Scan Plus", subtitle: "Recognition mode, cloud key and usage", symbol: "viewfinder", tint: .indigo)
+                }.accessibilityIdentifier("settings.nsp")
             }
             Section {
                 Picker("Image quality", selection: Binding(
@@ -630,12 +633,13 @@ private struct AboutPrivacySettingsView: View {
                 Text("OppsV2 market activity covers active opportunities, so some cards have no activity data. Graded Research remains experimental and has separate product and grade coverage.")
             }
             Section("On this iPhone") {
-                Text("Lists, sessions and diagnostic logs stay on this iPhone unless you export them. Camera frames and barcode images are processed on this phone.")
+                Text("Lists, sessions and diagnostic logs stay on this iPhone unless you export them. Live camera frames, barcode images and price-tag photos are processed on this phone.")
                 Text("Label drafts and print progress are saved on this iPhone. Printing uses the Bluetooth printer you explicitly select while the app is open. Label prices are independent of inventory quantities, acquisition costs and show budgets.")
-                Text("Website sign-in details and Direct Beta API credentials use device-only Keychain storage. Remove saved website credentials with Forget Saved Sign-In; manage API credentials in API Connection.")
+                Text("Website sign-in details, Direct Beta API credentials and the separate New Scan Plus key use device-only Keychain storage. Manage each credential from its own settings screen.")
             }
             Section("Internet requests & sharing") {
                 Text("Game databases download from TCGTracking. Card artwork and market quotes use internet requests. Market activity and Research send selected catalog identifiers to TCGTracking or through your configured server.")
+                Text("Photo recognition stays on this iPhone in On-Device mode. Cloud and Hybrid can send a photo directly to New Scan Plus after you confirm that upload. New Scan Plus says it stores matched photos to improve recognition. Retention periods and handling of unmatched photos are unspecified.")
                 Text("PSA lookup sends the certification number to your configured server and its certification service. CSV and diagnostic exports use the iOS share sheet.")
             }
         }.navigationTitle("About & Privacy").navigationBarTitleDisplayMode(.inline)

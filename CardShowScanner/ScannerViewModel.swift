@@ -61,6 +61,7 @@ struct ScannerManualSearchPromptPolicy {
     private var reviewCaptureMode: ScannerCaptureMode?
     private var pendingBinderCards: [ScanResult] = []
     private var lastBinderCaptureID: UUID?
+    private var lastHostedPhotoID: UUID?
     private var actionList: CardList?
     private struct SavedAddition {
         let receipt: ScannerAddReceipt
@@ -194,7 +195,7 @@ struct ScannerManualSearchPromptPolicy {
             // its preceding hide can be coalesced by the newest-only stream.
             let changedCard = savedRecognitionRef.map { first.identity.productID != $0 } ?? false
             let newEpisode = savedRecognitionEpisode.map { scan.id != $0 } ?? false
-            guard (scan.source == .text || scan.requestedComparison || first.confidence >= 50), changedCard || newEpisode else { return }
+            guard (scan.source != .visual || scan.requestedComparison || first.confidence >= 50), changedCard || newEpisode else { return }
             waitingForRemoval = false; self.savedRecognitionRef = nil; savedRecognitionEpisode = nil
             diagnostics.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
@@ -203,6 +204,66 @@ struct ScannerManualSearchPromptPolicy {
         firstReview.binderRemainder = []
         reviewCaptureMode = liveProvider?.captureMode
         presentReview(firstReview, first: first)
+    }
+
+    /// A hosted result only opens an editable review. The normal confirmation
+    /// path remains responsible for pricing and adding each physical card.
+    @discardableResult
+    func reviewHosted(_ detections: [NSPDetection], photo: NSPPhoto, pack: NSPPack, replacing reviewID: UUID?) -> Bool {
+        guard consumer != nil, !paused, !manualSearchSuspended, !saving, !selectionInProgress,
+              onPriceTagCapture == nil, liveProvider?.priceTagCaptureEnabled != true,
+              let session = scanDraft?.session ?? self.session, session.isActive, let game = session.game,
+              session.listID == (scanDraft?.list ?? actionList)?.id, pack.localGame != nil,
+              NSPCatalog.pack(forGame: game) == pack, !photo.jpeg.isEmpty, lastHostedPhotoID != photo.id,
+              (1...20).contains(detections.count), detections.count == 1 || (photo.binder && reviewID == nil),
+              Set(detections.map(\.id)).count == detections.count else { return false }
+
+        var reviews: [ScanResult] = []
+        for (index, detection) in detections.enumerated() {
+            var products = Set<String>()
+            let matches = detection.matches.compactMap { $0.candidate(game: game, pack: pack) }
+                .filter { products.insert($0.identity.productID).inserted }
+            guard let first = matches.first, let lead = detection.matches.first else { return false }
+            let accepted = detection.accepted && lead.candidate(game: game, pack: pack)?.identity.productID == first.identity.productID
+            reviews.append(ScanResult(id: detection.id, candidates: matches, accepted: accepted, same: false,
+                                      capturedImageData: photo.jpeg, source: .hosted,
+                                      binderIndex: photo.binder ? index + 1 : nil, binderCount: photo.binder ? detections.count : nil,
+                                      hostedProductIDs: products, hostedBinderPageImage: photo.binder))
+        }
+        var first = reviews.removeFirst()
+        if let reviewID {
+            guard var local = result, local.id == reviewID, local.source != .hosted,
+                  local.priceTagImageData == nil, let selected else { return false }
+            local.source = .hosted
+            local.accepted = first.accepted
+            local.requestedComparison = false
+            local.hostedProductIDs = first.hostedProductIDs
+            local.heldLocalProductID = local.candidates.first?.identity.productID
+            local.capturedImageData = local.capturedImageData ?? photo.jpeg
+            // Keep the user's printing choice and native price evidence for matching
+            // products. Distinct local alternatives remain reachable after the check.
+            let originals = local.candidates.map { $0.identity.productID == selected.identity.productID ? selected : $0 }
+            local.candidates = first.candidates.map { hosted in
+                guard var original = originals.first(where: { $0.identity.productID == hosted.identity.productID }) else { return hosted }
+                original.printings = Array(Set(original.printings + hosted.printings + [original.identity.printing])).sorted()
+                return original
+            } + originals.filter { !first.hostedProductIDs.contains($0.identity.productID) }
+            result = local
+            matchArtwork?.prefetch(local.candidates, quality: CardImageQuality.current())
+            if let suggested = local.candidates.first, suggested.identity.productID != selected.identity.productID {
+                let next = reviewCandidate(suggested)
+                self.selected = next
+                confirmed = next.requiresPrintingSelection != true
+                refreshPrice(forceRefresh: false)
+            }
+        } else {
+            guard result == nil, selected == nil else { return false }
+            first.binderRemainder = reviews
+            receive(first)
+            guard result?.id == first.id else { return false }
+        }
+        lastHostedPhotoID = photo.id
+        return true
     }
 
     private func presentReview(_ scan: ScanResult, first: CardCandidate) {
@@ -327,7 +388,9 @@ struct ScannerManualSearchPromptPolicy {
     func printings(for candidate: CardCandidate) -> [String] {
         let card = reviewCandidate(candidate)
         let catalog = candidatePrintings[candidate.identity.productID] ?? []
-        return Array(Set((catalog.isEmpty ? card.printings : catalog) + [card.identity.printing])).sorted()
+        let hosted = result?.hostedProductIDs.contains(candidate.identity.productID) == true
+            ? result?.candidates.first { $0.identity.productID == candidate.identity.productID }?.printings ?? [] : []
+        return Array(Set((catalog.isEmpty ? card.printings : catalog) + hosted + [card.identity.printing])).sorted()
     }
     /// A visible match menu edits that candidate without confirming or saving it.
     /// Printing labels belong to a product; never carry a finish to another match.
@@ -449,7 +512,10 @@ struct ScannerManualSearchPromptPolicy {
               let session = scanDraft?.session ?? self.session else { return }
         saving = true
         defer { saving = false }
-        let recognitionRef = result?.candidates.first?.identity.productID ?? selected.identity.productID
+        // A hosted check can change the top suggestion while the local camera
+        // still waits for the original recognized physical card to leave the frame.
+        let originalRef = result?.heldLocalProductID ?? result?.candidates.first?.identity.productID
+        let recognitionRef = originalRef ?? selected.identity.productID
         let episode = result?.id
         let previousIDs = Set(list.cards.map(\.id)), previousRef = session.lastConsumedRecognitionRef
         let review = result, printingChoices = candidatePrintings
@@ -457,12 +523,12 @@ struct ScannerManualSearchPromptPolicy {
             let savedSession: ScanSession, savedList: CardList
             if let draft = scanDraft {
                 try SessionService.commitDraft(draft, card: selected, context: context,
-                    recognitionRef: self.result?.candidates.first?.identity.productID, inventoryLocation: inventoryLocation, saveCard: saveCard)
+                    recognitionRef: originalRef, inventoryLocation: inventoryLocation, saveCard: saveCard)
                 savedSession = draft.session; savedList = draft.list
                 self.session = savedSession; actionList = savedList
             } else {
                 try SessionService.withScanSave(session: session, list: list, context: context) {
-                    try self.saveCard(selected, session, list, context, self.result?.candidates.first?.identity.productID, inventoryLocation)
+                    try self.saveCard(selected, session, list, context, originalRef, inventoryLocation)
                 }
                 savedSession = session; savedList = list
             }

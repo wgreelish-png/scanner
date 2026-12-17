@@ -20,17 +20,78 @@ struct ScannerCaptureModeMenu: View {
     }
 }
 
-struct ScannerPhotoCaptureControls: View {
+@MainActor struct ScannerPhotoCaptureControls: View {
     @ObservedObject var provider: TCGTrackingScannerProvider
+    let model: ScannerViewModel
+    let game: String
     let enabled: Bool
-    var allowsBinderPage = false
+    let allowsBinderPage: Bool
     let onRetry: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var preview: NSPPhotoRequest?
+    @State private var handoff: (request: NSPPhotoRequest, matches: [NSPDetection])?
+    private let account = NSPAccount.shared
+
+    private var pack: NSPPack? {
+        guard allowsBinderPage, !provider.priceTagCaptureEnabled, account.mode != .onDevice,
+              let key = TCGGameRegistry.scannerKey(for: game) else { return nil }
+        return NSPCatalog.pack(key: key)
+    }
+    private var cloud: Bool { pack != nil && account.mode == .cloud }
+
     var body: some View {
-        PhotoScanActionPanel(state: provider.photoState, enabled: enabled,
-            canCapture: provider.canCapturePhoto, canRetake: provider.canRetakePhoto,
-            onCapture: provider.capturePhoto, onRetake: provider.retakePhoto, onRetry: onRetry,
-            canCaptureBinderPage: provider.canCaptureBinderPage,
-            onCaptureBinderPage: allowsBinderPage && !provider.priceTagCaptureEnabled ? { provider.captureBinderPage() } : nil)
+        VStack(spacing: 4) {
+            if account.mode == .cloud && pack == nil && provider.photoState == .framing {
+                Text("Using on-device recognition for this game or tag check.").font(.caption)
+            }
+            PhotoScanActionPanel(state: provider.photoState, enabled: enabled,
+                canCapture: provider.canCapturePhoto, canRetake: provider.canRetakePhoto,
+                onCapture: { capture(binder: false) }, onRetake: provider.retakePhoto, onRetry: onRetry,
+                canCaptureBinderPage: provider.canCaptureBinderPage,
+                onCaptureBinderPage: allowsBinderPage && !provider.priceTagCaptureEnabled ? { capture(binder: true) } : nil,
+                cloudPreview: cloud)
+            if provider.photoState == .noMatch, pack != nil, account.mode == .hybrid {
+                Button("Check with NSP", systemImage: "icloud") {
+                    provider.prepareHostedPhoto(binder: provider.lastPhotoWasBinder, reuseStill: true)
+                }.buttonStyle(.bordered)
+                    .disabled(!enabled || provider.textRecognitionBusy || provider.preparingHostedPhoto || preview != nil)
+                    .accessibilityIdentifier("nsp.checkMiss")
+            }
+        }
+        .onChange(of: provider.hostedPhoto?.id) { _, value in
+            guard value != nil else { preview = nil; handoff = nil; return }
+            guard let photo = provider.hostedPhoto, let pack, enabled, scenePhase == .active,
+                  let sessionID = model.session?.id else { provider.clearHostedPhoto(); return }
+            preview = NSPPhotoRequest(photo: photo, pack: pack, mode: account.mode, sessionID: sessionID)
+        }
+        .sheet(item: $preview, onDismiss: finishPreview) { request in
+            NSPUploadPreview(request: request) { matches in
+                handoff = (request, matches)
+            }
+        }
+    }
+
+    private func capture(binder: Bool) {
+        if cloud { provider.prepareHostedPhoto(binder: binder, reuseStill: false) }
+        else if binder { provider.captureBinderPage() }
+        else { provider.capturePhoto() }
+    }
+
+    private func finishPreview() {
+        let currentID = provider.hostedPhoto?.id
+        provider.clearHostedPhoto()
+        defer { handoff = nil }
+        guard enabled, scenePhase == .active, currentID != nil else { return }
+        guard let handoff else {
+            if provider.photoState == .ready { provider.retakePhoto() }
+            return
+        }
+        let request = handoff.request
+        guard request.id == currentID, request.sessionID == model.session?.id,
+              request.pack == pack, request.mode == account.mode, provider.photoState.isResting else { return }
+        if !model.reviewHosted(handoff.matches, photo: request.photo, pack: request.pack, replacing: nil) {
+            model.error = "This photo is no longer available for review. Take another photo."
+        }
     }
 }
 
@@ -73,6 +134,7 @@ struct PhotoScanActionPanel: View {
     var onRetry: (() -> Void)? = nil
     var canCaptureBinderPage = false
     var onCaptureBinderPage: (() -> Void)? = nil
+    var cloudPreview = false
 
     private var isRetake: Bool { state == .ready || state == .noMatch || state == .failed }
     private var needsRetry: Bool { state == .failed && !canRetake && onRetry != nil }
@@ -86,8 +148,9 @@ struct PhotoScanActionPanel: View {
         switch state {
         case .off: return "Preparing Photo Scan…"
         case .framing:
+            if cloudPreview { return "Cloud · Preview your photo before sending it to NSP." }
             return onCaptureBinderPage == nil ? "Frame one card, then take a photo." : "Frame one card or a binder page."
-        case .processing: return "Scanning photo · Camera is off"
+        case .processing: return cloudPreview ? "Preparing photo preview…" : "Scanning photo · Camera is off"
         case .ready: return "Photo scanned · Camera is off"
         case .noMatch: return "No confident match. Retake or search manually."
         case .failed: return "Photo scan interrupted. Retake or search manually."

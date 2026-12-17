@@ -329,6 +329,38 @@ struct ScannerComparisonOffer: Equatable {
     }
 }
 
+struct NSPPhoto: Identifiable, Sendable {
+    let id = UUID()
+    let jpeg: Data
+    let binder: Bool
+
+    private struct Reply: Decodable {
+        let kind: String
+        let nonce: String
+        let binder: Bool
+        let jpeg: String
+    }
+
+    static func prepared(_ data: Data, nonce: String, binder: Bool) throws -> NSPPhoto {
+        let maximumBase64 = binder ? 1_600_000 : 800_000
+        let maximumSide = binder ? 2_048 : 1_600
+        guard data.count <= maximumBase64 + 256 else { throw BridgeFailure.invalidPayload }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        guard reply.kind == "hostedPhoto", reply.nonce == nonce, reply.binder == binder,
+              reply.jpeg.utf8.count <= maximumBase64,
+              let jpeg = Data(base64Encoded: reply.jpeg), jpeg.starts(with: [0xff, 0xd8]),
+              jpeg.suffix(2).elementsEqual([0xff, 0xd9]),
+              let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              CGImageSourceGetCount(source) == 1, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, (2...maximumSide).contains(width),
+              let height = info[kCGImagePropertyPixelHeight] as? Int, (2...maximumSide).contains(height) else {
+            throw BridgeFailure.invalidPayload
+        }
+        return NSPPhoto(jpeg: jpeg, binder: binder)
+    }
+}
+
 /// A single still, delivered as the reply to the active Binder Scan shutter.
 /// No page, queue or crop is written to disk by the scanner.
 struct ScannerBinderPage: Decodable {
@@ -566,6 +598,9 @@ enum ScannerResourceMode: String, Equatable {
     private var comparisonDeadline: Task<Void, Never>?
     @Published private(set) var captureMode = ScannerCaptureMode.live
     @Published private(set) var photoState = PhotoScanState.off
+    @Published private(set) var hostedPhoto: NSPPhoto?
+    @Published private(set) var preparingHostedPhoto = false
+    @Published private(set) var lastPhotoWasBinder = false
     @Published private(set) var textRecognitionEnabled = false
     @Published private(set) var textRecognitionBusy = false
     @Published private(set) var textRecognitionMessage: String?
@@ -592,6 +627,9 @@ enum ScannerResourceMode: String, Equatable {
     private var resourcePauseDeadline: Task<Void, Never>?
     private var photoCommandID = UUID()
     private var photoCommandDeadline: Task<Void, Never>?
+    private var hostedPhotoRequestID = UUID()
+    private var hostedPhotoDeadline: Task<Void, Never>?
+    private var hostedPhotoReusesStill = false
     private var photoAwaitingRetake = false
     private var photoRestingState = PhotoScanState.failed
     private var game = "Pokémon"
@@ -674,6 +712,7 @@ enum ScannerResourceMode: String, Equatable {
         }
         resourcePauseDeadline?.cancel()
         photoCommandDeadline?.cancel()
+        hostedPhotoDeadline?.cancel()
         for observer in resourceObservers { NotificationCenter.default.removeObserver(observer) }
     }
     func start(game: String) {
@@ -745,6 +784,7 @@ enum ScannerResourceMode: String, Equatable {
         resourceObservers.removeAll()
         resourceRequestID = UUID(); resourcePauseDeadline?.cancel(); resourcePauseDeadline = nil
         invalidatePhotoCommand()
+        lastPhotoWasBinder = false
         updatePhotoState(.off)
         reviewRelease.restart()
         pageTask?.cancel(); pageTask = nil; pageNavigation = nil
@@ -1069,6 +1109,7 @@ enum ScannerResourceMode: String, Equatable {
     func setPriceTagCaptureEnabled(_ enabled: Bool) {
         guard priceTagCaptureEnabled != enabled else { return }
         priceTagCaptureEnabled = enabled
+        if enabled { clearHostedPhoto() }
         dispatchPriceTagCapture()
     }
 
@@ -1098,13 +1139,116 @@ enum ScannerResourceMode: String, Equatable {
     func captureBinderPage() { beginPhoto(binder: true) }
 
     private func beginPhoto(binder: Bool) {
-        guard canCapturePhoto, !binder || !priceTagCaptureEnabled else { return }
+        guard canCapturePhoto, !preparingHostedPhoto, !binder || !priceTagCaptureEnabled else { return }
+        lastPhotoWasBinder = binder
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         photoAwaitingRetake = true; photoRestingState = .failed
         normalizer = TCGBridgeNormalizer(); reviewRelease.discardPending()
         updatePhotoState(.processing)
         status = binder ? "Finding cards on this page…" : "Capturing photo…"
         dispatchPhotoCommand(binder ? "captureBinderPage" : "capturePhoto")
+    }
+
+    /// Produces a preview locally. Even an explicit hosted shutter never starts an upload.
+    func prepareHostedPhoto(binder: Bool, reuseStill: Bool) {
+        let requestNonce = nonce
+        #if DEBUG
+        let fixtureReady = usesPhotoLayoutFixture && active && resourceForeground && resourceMode != .cooling &&
+            !documentFailed && !manualSearchSuspended
+        #else
+        let fixtureReady = false
+        #endif
+        guard fixtureReady || allowsRecognitionReply(nonce: requestNonce) else { return }
+        guard captureMode == .photo,
+              !priceTagCaptureEnabled, !textRecognitionBusy, !preparingHostedPhoto else { return }
+        if reuseStill {
+            guard photoState == .ready || photoState == .noMatch, photoAwaitingRetake, lastPhotoWasBinder == binder else { return }
+        } else {
+            guard canCapturePhoto else { return }
+            invalidatePhotoCommand()
+            lastPhotoWasBinder = binder
+            photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
+            photoAwaitingRetake = true; photoRestingState = .failed
+            normalizer = TCGBridgeNormalizer(); reviewRelease.discardPending()
+            updatePhotoState(.processing)
+            status = "Preparing photo…"
+        }
+        invalidateHostedPhoto()
+        let id = hostedPhotoRequestID
+        hostedPhotoReusesStill = reuseStill
+        preparingHostedPhoto = true
+        #if DEBUG
+        if fixtureReady {
+            let jpeg = ScannerPhotoLayoutFixture.binderPage(game: game).capturedImageData
+            let body: [String: Any] = ["kind": "hostedPhoto", "nonce": requestNonce, "binder": binder,
+                "jpeg": jpeg?.base64EncodedString() ?? ""]
+            if let data = try? JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes),
+               let prepared = try? NSPPhoto.prepared(data, nonce: requestNonce, binder: binder) {
+                finishHostedPhotoPreparation(prepared, reuseStill: reuseStill)
+            } else {
+                failHostedPhotoPreparation(reuseStill: reuseStill)
+            }
+            return
+        }
+        #endif
+        hostedPhotoDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, self.hostedPhotoRequestID == id, self.nonce == requestNonce else { return }
+            if reuseStill { self.failHostedPhotoPreparation(reuseStill: true) }
+            else { self.failPhotoCommand() }
+        }
+        webView.callAsyncJavaScript("return window.CardShowBridge?.prepareHostedPhoto(expectedNonce, binder, reuseStill);",
+            arguments: ["expectedNonce": requestNonce, "binder": binder, "reuseStill": reuseStill],
+            in: nil, in: .page) { [weak self] reply in
+                guard let self, self.hostedPhotoRequestID == id, self.nonce == requestNonce else { return }
+                guard self.allowsRecognitionReply(nonce: requestNonce), self.captureMode == .photo,
+                      !self.priceTagCaptureEnabled, !self.textRecognitionBusy,
+                      reuseStill ? (self.photoState == .ready || self.photoState == .noMatch) : self.photoState == .processing else {
+                    self.invalidateHostedPhoto()
+                    return
+                }
+                do {
+                    guard let body = try reply.get() as? [String: Any] else { throw BridgeFailure.invalidPayload }
+                    let data = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
+                    let prepared = try NSPPhoto.prepared(data, nonce: requestNonce, binder: binder)
+                    self.finishHostedPhotoPreparation(prepared, reuseStill: reuseStill)
+                } catch {
+                    self.failHostedPhotoPreparation(reuseStill: reuseStill)
+                }
+        }
+    }
+
+    func clearHostedPhoto() {
+        let interruptedShutter = preparingHostedPhoto && !hostedPhotoReusesStill
+        invalidateHostedPhoto()
+        if interruptedShutter, photoState == .processing {
+            synchronizePhotoState(.failed)
+        }
+    }
+
+    private func invalidateHostedPhoto() {
+        hostedPhotoRequestID = UUID()
+        hostedPhotoDeadline?.cancel(); hostedPhotoDeadline = nil
+        if preparingHostedPhoto { preparingHostedPhoto = false }
+        if hostedPhoto != nil { hostedPhoto = nil }
+    }
+
+    private func failHostedPhotoPreparation(reuseStill: Bool) {
+        invalidateHostedPhoto()
+        if !reuseStill { synchronizePhotoState(.failed) }
+        status = "Could not prepare this photo. Take another photo to try again."
+    }
+
+    private func finishHostedPhotoPreparation(_ prepared: NSPPhoto, reuseStill: Bool) {
+        hostedPhotoRequestID = UUID()
+        hostedPhotoDeadline?.cancel(); hostedPhotoDeadline = nil
+        if !reuseStill {
+            recognitionReviewHeld = true
+            synchronizePhotoState(.ready)
+            status = "Photo ready to preview."
+        }
+        hostedPhoto = prepared
+        preparingHostedPhoto = false
     }
 
     func retakePhoto() {
@@ -1167,10 +1311,12 @@ enum ScannerResourceMode: String, Equatable {
     }
 
     private func invalidatePhotoCommand() {
+        invalidateHostedPhoto()
         photoCommandID = UUID(); photoCommandDeadline?.cancel(); photoCommandDeadline = nil
     }
 
     private func updatePhotoState(_ state: PhotoScanState) {
+        if ![.ready, .noMatch, .processing].contains(state) { invalidateHostedPhoto() }
         guard photoState != state else { return }
         photoState = state
         DiagnosticLog.shared.record("scanner.photo_state", ["phase": state.rawValue])
@@ -1183,7 +1329,11 @@ enum ScannerResourceMode: String, Equatable {
             switch operation {
             case "capturePhoto":
                 synchronizePhotoState(.ready)
-                continuation.yield(ScannerPhotoLayoutFixture.match(game: game))
+                var match = ScannerPhotoLayoutFixture.match(game: game)
+                if !priceTagCaptureEnabled && NSPAccount.shared.mode == .hybrid {
+                    match.capturedImageData = ScannerPhotoLayoutFixture.binderPage(game: game).capturedImageData
+                }
+                continuation.yield(match)
             case "captureBinderPage":
                 finishBinderCapture(ScannerPhotoLayoutFixture.binderPage(game: game))
             case "retakePhoto": synchronizePhotoState(.framing)
@@ -1204,9 +1354,16 @@ enum ScannerResourceMode: String, Equatable {
         }
         var arguments: [String: Any] = ["expectedNonce": requestNonce]
         if let mode { arguments["mode"] = mode.rawValue }
-        let code = operation == "setCaptureMode"
-            ? "return await window.CardShowBridge?.setCaptureMode(mode, expectedNonce);"
-            : "return await window.CardShowBridge?.\(operation)(expectedNonce);"
+        let code: String
+        switch operation {
+        case "setCaptureMode":
+            code = "return await window.CardShowBridge?.setCaptureMode(mode, expectedNonce);"
+        case "capturePhoto":
+            arguments["includePreview"] = !priceTagCaptureEnabled && NSPAccount.shared.mode == .hybrid
+            code = "return await window.CardShowBridge?.capturePhoto(expectedNonce, includePreview);"
+        default:
+            code = "return await window.CardShowBridge?.\(operation)(expectedNonce);"
+        }
         webView.callAsyncJavaScript(code, arguments: arguments, in: nil, in: .page) { [weak self] result in
             guard let self, self.active, self.nonce == requestNonce, self.photoCommandID == id else { return }
             self.photoCommandDeadline?.cancel(); self.photoCommandDeadline = nil
@@ -1408,6 +1565,7 @@ enum ScannerResourceMode: String, Equatable {
     }
     func resetRecognition() {
         invalidateTextRecognition()
+        clearHostedPhoto()
         cancelReferenceRequests()
         recognitionReviewHeld = false; textRecognitionMessage = nil
         manualSearchSuggested = false

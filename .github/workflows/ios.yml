@@ -241,6 +241,11 @@ jobs:
               CardShowScannerTests/PhotoScanProviderPreferenceTests
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/NSPCatalogTests \
+              CardShowScannerTests/NSPClientTests \
+              CardShowScannerTests/NSPRecognitionTests \
+              CardShowScannerTests/NSPSettingsTests \
+              CardShowScannerTests/NSPPhotoReviewTests \
               CardShowScannerTests/ScannerDiagnosticsTests \
               CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/PhotoScanStateTests \
@@ -477,6 +482,8 @@ jobs:
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/PhotoScanUITests/testCloudPreviewRequiresConfirmationAndASeparateSave \
+              CardShowScannerUITests/PhotoScanUITests/testHybridCancellationKeepsTheLocalMatch \
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
               CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch \
               CardShowScannerUITests/PhotoScanUITests/testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview
