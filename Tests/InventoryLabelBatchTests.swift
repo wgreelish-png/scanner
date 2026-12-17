@@ -31,6 +31,94 @@ import XCTest
             unprintedCopies: plan.unprintedCopies, changedCopies: plan.changedCopies)
     }
 
+    func testSelectedLabelsQueueExactlyTheChosenCopiesAndKeepSplitLocationProofs() throws {
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let approvals = store(), listID = UUID()
+        let display = ShowInventoryLocation.website(401)
+        let scopes: Set<ShowInventoryLocation> = [.topLoaders, display]
+        let source: ShowInventorySource.ID = .list(listID)
+        let priced = item(1, name: "Split stock").card
+        let blank = item(2, name: "Write-in stock", market: nil).card
+        try ledger.addOwnedInventory(listID: listID, listName: "Selected stock", rows: [
+            .init(card: priced, quantity: 200), .init(card: blank, quantity: 3, inventoryLocation: display)
+        ])
+        let pricedLot = try XCTUnwrap(ledger.inventory.first { $0.card == priced })
+        let blankLot = try XCTUnwrap(ledger.inventory.first { $0.card == blank })
+        try ledger.moveInventory(itemID: pricedLot.id, quantity: 100, from: .topLoaders, to: display)
+
+        let topKey = ShowInventorySelectionKey(lotID: pricedLot.id, location: .topLoaders)
+        let displayKey = ShowInventorySelectionKey(lotID: pricedLot.id, location: display)
+        let blankKey = ShowInventorySelectionKey(lotID: blankLot.id, location: display)
+        let selection = try SelectedInventoryLabelBatch(quantities: [topKey: 81, displayKey: 72, blankKey: 1],
+            stock: ledger, sourceID: source, includedLocations: scopes)
+        XCTAssertEqual(selection.copies(for: pricedLot.id), 153)
+        XCTAssertEqual(selection.inventory.first { $0.id == pricedLot.id }?.quantity(in: display), 72)
+        let originalStock = ledger.inventory
+        XCTAssertNoThrow(try selection.validateCurrent(stock: ledger, includedLocations: scopes))
+        try approve(pricedLot, in: approvals, labeled: false)
+        let bases = selection.ordinaryPrintBases(stock: ledger, approvals: approvals, queueEntries: [])
+        XCTAssertNotEqual(bases[topKey]?.id, bases[displayKey]?.id)
+        let queued = try selection.inventory.flatMap { lot -> [LabelQueueEntry] in
+            let draft = InventoryLabelBatch.draft(for: lot, mode: .custom, marketQuotes: [:], store: approvals)
+            let raster = LabelRaster(width: draft.paperSize.headDots, height: draft.paperSize.feedDots,
+                                     data: Data(repeating: 0x80, count: 12 * draft.paperSize.feedDots))
+            return try selection.queueEntries(for: draft, raster: raster,
+                pricingRevisionID: approvals.record(for: lot.id)?.priceRevisionID, bases: bases)
+        }
+        let savedQueue = try JSONDecoder().decode([LabelQueueEntry].self, from: JSONEncoder().encode(queued))
+        XCTAssertEqual(savedQueue.count, 154)
+        let groups = Dictionary(grouping: savedQueue, by: { $0.stockLocation })
+        XCTAssertEqual(groups[.topLoaders]?.map(\.copyNumber), Array(1...81))
+        XCTAssertEqual(groups[display]?.filter { $0.inventoryID == pricedLot.id }.map(\.copyNumber), Array(1...72))
+        XCTAssertEqual(groups[display]?.first { $0.inventoryID == blankLot.id }?.blankPrice, true)
+        XCTAssertTrue(savedQueue.allSatisfy { $0.inventorySourceID == source })
+        XCTAssertEqual(savedQueue.first { $0.stockLocation == .topLoaders }?.inventorySourceQuantity, 100)
+        XCTAssertEqual(savedQueue.first { $0.inventoryID == blankLot.id }?.inventorySourceQuantity, 3)
+        XCTAssertEqual(ledger.inventory, originalStock)
+
+        let topCompleted = savedQueue.map { entry -> LabelQueueEntry in
+            var copy = entry
+            if copy.stockLocation == .topLoaders { copy.state = .completed }
+            return copy
+        }
+        let left = approvals.ordinaryLabelCoverage(in: ledger, scopeID: source, scopedQuantities: [pricedLot.id: 100],
+            queueEntries: topCompleted, location: .topLoaders)
+        let right = approvals.ordinaryLabelCoverage(in: ledger, scopeID: source, scopedQuantities: [pricedLot.id: 100],
+            queueEntries: topCompleted, location: display)
+        XCTAssertEqual(left[pricedLot.id]?.currentPrice, 81)
+        XCTAssertEqual(right[pricedLot.id]?.currentPrice, 0)
+    }
+
+    func testSelectedLabelSnapshotRejectsOtherSourcesAndRestockedCopies() throws {
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let listID = UUID()
+        let source = ShowInventorySource.ID.list(listID)
+        let location = ShowInventoryLocation.website(402)
+        try ledger.addOwnedInventory(listID: listID, listName: "Owned", rows: [.init(card: item(1).card, quantity: 2)], location: location)
+        let lotID = try XCTUnwrap(ledger.inventory.first?.id)
+        let key = ShowInventorySelectionKey(lotID: lotID, location: location)
+        XCTAssertThrowsError(try SelectedInventoryLabelBatch(quantities: [key: 1], stock: ledger,
+            sourceID: .list(UUID()), includedLocations: [location]))
+        XCTAssertThrowsError(try SelectedInventoryLabelBatch(quantities: [key: 101], stock: ledger,
+            sourceID: source, includedLocations: [location])) {
+            XCTAssertEqual($0 as? SelectedInventoryLabelFailure, .tooManyCopies)
+        }
+        let expectedVersions = [key: ledger.labelStockVersion(for: lotID, location: location).index]
+        let selected = try SelectedInventoryLabelBatch(quantities: [key: 1], stock: ledger,
+            sourceID: source, includedLocations: [location], expectedStockVersions: expectedVersions)
+        XCTAssertThrowsError(try selected.validateCurrent(stock: ledger, includedLocations: []))
+        try ledger.moveInventory(itemID: lotID, quantity: 1, from: location, to: .binder)
+        try ledger.moveInventory(itemID: lotID, quantity: 1, from: .binder, to: location)
+        XCTAssertEqual(ledger.availableInventoryQuantity(forLotID: lotID, source: source, location: location), 2)
+        XCTAssertThrowsError(try selected.validateCurrent(stock: ledger, includedLocations: [location])) {
+            XCTAssertEqual($0 as? SelectedInventoryLabelFailure, .changed)
+        }
+        XCTAssertThrowsError(try SelectedInventoryLabelBatch(quantities: [key: 1], stock: ledger, sourceID: source,
+            includedLocations: [location], expectedStockVersions: expectedVersions)) {
+            XCTAssertEqual($0 as? SelectedInventoryLabelFailure, .changed)
+        }
+    }
+
     func testAllUsesAvailableStockQuantitiesInDeterministicOrderWithoutChangingSource() {
         let store = store(), first = item(1, quantity: 3), second = item(2, quantity: 4)
         let later = item(3, name: "Zubat", quantity: 101), soldOut = item(4, quantity: 0)

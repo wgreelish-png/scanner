@@ -13,6 +13,9 @@ import { resolveRiftboundVariant, GAME_KEY as RIFTBOUND_KEY } from './riftbound.
 import { resolveGundamVariant, GAME_KEY as GUNDAM_KEY } from './gundam.js';
 import { resolveOnePieceVariant, GAME_KEY as ONEPIECE_KEY } from './onepiece.js';
 import { resolveSorceryVariant, GAME_KEY as SORCERY_KEY } from './sorcery.js';
+import { resolveFabVariant, GAME_KEY as FAB_KEY } from './fab.js';
+import { resolveUnionArenaVariant, GAME_KEY as UNION_ARENA_KEY } from './unionarena.js';
+import { resolveCyberpunkVariant, GAME_KEY as CYBERPUNK_KEY } from './cyberpunk.js';
 
 export const GAME_RESOLVERS = {
     [MTG_KEY]: resolveMtgVariant,
@@ -23,6 +26,9 @@ export const GAME_RESOLVERS = {
     [GUNDAM_KEY]: resolveGundamVariant,
     [ONEPIECE_KEY]: resolveOnePieceVariant,
     [SORCERY_KEY]: resolveSorceryVariant,
+    [FAB_KEY]: resolveFabVariant,
+    [UNION_ARENA_KEY]: resolveUnionArenaVariant,
+    [CYBERPUNK_KEY]: resolveCyberpunkVariant,
 };
 
 /**
@@ -46,4 +52,7 @@ export {
     resolveGundamVariant,
     resolveOnePieceVariant,
     resolveSorceryVariant,
+    resolveFabVariant,
+    resolveUnionArenaVariant,
+    resolveCyberpunkVariant,
 };

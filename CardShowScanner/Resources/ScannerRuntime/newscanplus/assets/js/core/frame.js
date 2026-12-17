@@ -126,7 +126,10 @@ export function createGrabber(video, { longSide = 1280, smallSide = 320, ring = 
   const owner = new Map();
 
   function ensure() {
-    const [w, h, s] = fitLong(video.videoWidth, video.videoHeight, longSide);
+    const vw = video?.videoWidth ?? video?.width;
+    const vh = video?.videoHeight ?? video?.height;
+    if (!vw || !vh || (video?.readyState ?? 4) < 2) return null;
+    const [w, h, s] = fitLong(vw, vh, longSide);
     if (!w || !h) return null;
     const k = w + 'x' + h;
     if (k !== key) {
@@ -152,7 +155,10 @@ export function createGrabber(video, { longSide = 1280, smallSide = 320, ring = 
       return f;
     },
     grabSmall() {
-      const [w, h, s] = fitLong(video.videoWidth, video.videoHeight, smallSide);
+      const vw = video?.videoWidth ?? video?.width;
+    const vh = video?.videoHeight ?? video?.height;
+    if (!vw || !vh || (video?.readyState ?? 4) < 2) return null;
+    const [w, h, s] = fitLong(vw, vh, smallSide);
       if (!w || !h) return null;
       const k = w + 'x' + h;
       if (k !== sKey) {

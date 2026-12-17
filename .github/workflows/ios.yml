@@ -42,6 +42,9 @@ on:
           - label_queue
           - show_readiness
           - inventory_locations
+          - inventory_browse
+          - pick_lists
+          - graded_research
           - navigation_price
           - camera_lifecycle
       image_session:
@@ -210,6 +213,9 @@ jobs:
               CardShowScannerTests/ScannerTextProviderPreferenceTests \
               CardShowScannerTests/ScannerTextRecognitionStateTests \
               CardShowScannerTests/ScannerTextRecognitionFlowTests \
+              CardShowScannerTests/CardImageQualityTests \
+              CardShowScannerTests/ScannerDatabaseCacheTests \
+              CardShowScannerTests/ScannerDatabaseUpdaterTests \
               CardShowScannerTests/PhotoScanStateTests \
               CardShowScannerTests/PhotoScanProviderPreferenceTests \
               CardShowScannerTests/ManualCatalogFilterTests \
@@ -221,7 +227,10 @@ jobs:
               CardShowScannerTests/ScannerUndoTests \
               CardShowScannerTests/OwnedListInventoryTests \
               CardShowScannerTests/ShowTransactionListServiceTests \
-              CardShowScannerTests/ShowInventoryReconciliationTests/testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen \
+              CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/CardShowInventoryModelTests \
+              CardShowScannerTests/CardShowInventoryServiceTests \
+              CardShowScannerTests/ScannerPageRecoveryTests \
               CardShowScannerTests/ManualCardSearchTests \
               CardShowScannerTests/CardEditorPricingTests \
               CardShowScannerTests/ManualCatalogFilterTests \
@@ -244,8 +253,33 @@ jobs:
               CardShowScannerTests/DeviceHealthValuesTests \
               CardShowScannerTests/ScannerPageRecoveryTests \
               CardShowScannerTests/ScannerManualSearchLifecycleTests
+          elif [ "$SCANNER_TEST_SCOPE" = graded_research ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/DirectResearchTests \
+              CardShowScannerTests/ResearchTests \
+              CardShowScannerTests/BetaAPICadenceTests \
+              CardShowScannerTests/CardResearchModelTests \
+              CardShowScannerTests/ResearchConnectionTests \
+              CardShowScannerTests/ResearchEvidenceTests \
+              CardShowScannerTests/OpenAPISetResolverTests \
+              CardShowScannerTests/OpenAPIProductLookupTests
+          elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/CardShowInventoryClientTests \
+              CardShowScannerTests/ShowPickListTests \
+              CardShowScannerTests/ShowPickListStoreTests \
+              CardShowScannerTests/ShowPickListTransferCSVTests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowInventorySortTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests/testCombinedAvailableInventoryProjectsEachVisibleLotOnceAndMatchesScopedCostAndSourceTotals \
+              CardShowScannerTests/ShowInventoryReconciliationTests/testCombinedAvailableInventoryFollowsWebsiteAdoptionAndInvalidatesAfterClearAndSale
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowPickListTests \
+              CardShowScannerTests/ShowPickListStoreTests \
+              CardShowScannerTests/ShowPickListTransferCSVTests \
+              CardShowScannerTests/ShowInventorySortTests \
               CardShowScannerTests/ShowWebsiteLocationsTests \
               CardShowScannerTests/CardShowInventoryClientTests \
               CardShowScannerTests/CardShowInventoryServiceTests \
@@ -364,9 +398,22 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewRetainsUnprintedLabelsUntilQueueIsLeft \
               CardShowScannerUITests/InventoryLabelsUITests/testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences \
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
+          elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
+            bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections \
+              CardShowScannerUITests/ShowTransactionsUITests/testAccessibilitySizeSelectionMenuClearsTheChosenLotWithoutChangingStock \
+              CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \
+              CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate
           elif [ "$SCANNER_TEST_SCOPE" = inventory_locations ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ShowPickListUITests \
               CardShowScannerUITests/CardShowInventoryUITests \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySelectionAndConfirmationCartKeepStockUntilTheSaleIsRecorded \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \
+              CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \
               CardShowScannerUITests/ShowTransactionsUITests/testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations \
               CardShowScannerUITests/AppNavigationUITests/testWebsiteLocationsSelectionSurvivesRelaunchAndKeepsDuplicateNamesSeparate \
               CardShowScannerUITests/AppNavigationUITests/testWebsiteLocationFoldersAndSearchSelectTheSameWebsiteIDsAcrossReentry \
@@ -380,6 +427,8 @@ jobs:
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ReviewPresentationUITests/testListLookupStaysVisibleAfterScrollingAndPreservesCardsAndOfferDraft \
               CardShowScannerUITests/ShowTransactionsUITests/testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \
+              CardShowScannerUITests/ShowTransactionsUITests/testAllInventoryShowsCombinedCopiesRoutesActionsAndRemembersChosenLocation \
               CardShowScannerUITests/ShowTransactionsUITests/testMovingOneCopyFromTopLoadersToBinderPersistsWithoutChangingShowStock \
               CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate \
               CardShowScannerUITests/ShowTransactionsUITests/testChangingShowAddScanLocationKeepsPreviousDraftAndAddsOnlyToBinder \
@@ -415,11 +464,15 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ScannerDownloadPreviewUITests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans \
               CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft \
               CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \
               CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave \
               CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack \
+              CardShowScannerUITests/CardShowInventoryUITests/testReplaceRequiresConfirmationAndCancelDoesNotImport \
+              CardShowScannerUITests/CardShowInventoryUITests/testDirectSourceFixtureCanCancelLocalRescanAndStillMergeWebsiteStock \
+              CardShowScannerUITests/ShowTransactionsUITests/testWebsiteSourceFolderSwitchImportsIntoPairedInventoryAndReturnsToIt \
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
             bash scripts/run_ios_tests.sh \
@@ -470,7 +523,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and run Research UI checks independently
         id: research_ui_tests
-        run: bash scripts/run_ios_tests.sh CardShowScannerUITests/ResearchUITests CardShowScannerUITests/CardShowInventoryUITests
+        env:
+          SCANNER_TEST_SCOPE: ${{ inputs.test_scope || 'all' }}
+        run: |
+          if [ "$SCANNER_TEST_SCOPE" = graded_research ]; then
+            bash scripts/run_ios_tests.sh CardShowScannerUITests/ResearchUITests
+          else
+            bash scripts/run_ios_tests.sh CardShowScannerUITests/ResearchUITests CardShowScannerUITests/CardShowInventoryUITests
+          fi
       - name: Publish Research UI summary
         if: ${{ always() && steps.research_ui_tests.outcome != 'skipped' }}
         run: python3 scripts/report_xcode_test_summary.py NativeTests.log

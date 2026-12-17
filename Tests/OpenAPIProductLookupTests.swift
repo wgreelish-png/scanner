@@ -22,8 +22,8 @@ import XCTest
             "prices": ["market": 999, "low": 888]
         ])
     }
-    private func card() -> CardCandidate {
-        CardCandidate(identity: CardIdentity(game: "Pokémon", productID: "p:512035", printing: "Normal", language: "English", condition: "Lightly Played"),
+    private func card(game: String = "Pokémon", productID: String = "p:512035", language: String = "English") -> CardCandidate {
+        CardCandidate(identity: CardIdentity(game: game, productID: productID, printing: "Normal", language: language, condition: "Lightly Played"),
                       name: "A display name cannot establish identity", set: "A display set cannot establish identity", number: "?",
                       marketPrice: nil, confidence: 95, printings: ["Normal"])
     }
@@ -165,6 +165,43 @@ import XCTest
         XCTAssertNil(unsupportedSet)
         let laterCalls = await lookup.calls
         XCTAssertEqual(laterCalls.count, 1)
+    }
+
+    func testExpandedPublicLookupRejectsAndCachesNumericProductIDsByCategory() async throws {
+        let folder = directory(); defer { try? FileManager.default.removeItem(at: folder) }
+        let fetched = Date(timeIntervalSince1970: 1_800_000_000)
+        let onePieceReply = try productData(productID: 640042, categoryID: 68, groupID: 68_001)
+        let japaneseReply = try productData(productID: 640042, categoryID: 85, groupID: 85_001)
+        let loader = ProductLookupLoader([.response(200, onePieceReply), .response(200, onePieceReply), .response(200, japaneseReply)])
+        let missingPack = ProductLookupLocalResolver(set: nil)
+        let lookup = OpenAPIProductLookup(loader: loader, now: { fetched }, cacheDirectory: folder)
+        let resolver = CatalogOpenAPISetResolver(local: missingPack, lookup: lookup)
+        let onePiece = card(game: "One Piece Card Game", productID: "p:640042")
+        let japanese = card(game: "Pokémon Japan", productID: "p:640042", language: "Japanese")
+
+        let onePieceSet = try await resolver.setID(for: onePiece)
+        XCTAssertEqual(onePieceSet, 68_001)
+        do {
+            _ = try await resolver.setID(for: japanese)
+            XCTFail("A matching product number from another category cannot resolve the set")
+        } catch {
+            XCTAssertEqual(error as? OpenAPIPricingFailure, .invalidResponse)
+        }
+        let japaneseSet = try await resolver.setID(for: japanese)
+        XCTAssertEqual(japaneseSet, 85_001)
+        let calls = await loader.requests
+        XCTAssertEqual(calls.compactMap { $0.url?.absoluteString },
+                       Array(repeating: "https://openapi.tcgtracking.com/v1/products/640042", count: 3))
+
+        let offlineLoader = ProductLookupLoader([])
+        let restartedLookup = OpenAPIProductLookup(loader: offlineLoader, now: { fetched }, cacheDirectory: folder)
+        let restartedResolver = CatalogOpenAPISetResolver(local: missingPack, lookup: restartedLookup)
+        let cachedOnePiece = try await restartedResolver.setID(for: onePiece)
+        let cachedJapanese = try await restartedResolver.setID(for: japanese)
+        XCTAssertEqual(cachedOnePiece, 68_001)
+        XCTAssertEqual(cachedJapanese, 85_001)
+        let offlineCalls = await offlineLoader.requests
+        XCTAssertTrue(offlineCalls.isEmpty)
     }
 
     func testResolverRejectsCrossProductMetadataAndDoesNotOverrideAmbiguousLocalMapping() async throws {

@@ -201,7 +201,7 @@ import SwiftData
                 CustomPriceTagView(isBulk: true, paperPreferences: paperPreferences, inventoryLocation: inventoryLocation,
                                    onPrintingCompleted: finishPrinting)
             case .queue:
-                LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: finishPrinting)
+                LabelPrintQueueView(inventoryLocation: savedQueueLocation, onPrintingCompleted: finishPrinting)
             case .printer:
                 LabelPrinterSettingsView(inventoryLocation: inventoryLocation, onPrintingCompleted: finishPrinting)
             }
@@ -238,7 +238,13 @@ import SwiftData
 
     private var queueStatus: String {
         guard queue.isLoaded else { return "Needs attention" }
+        if pinnedInventoryLocation == nil, savedQueueLocation == nil { return "Multiple inventories" }
         return queue.belongsToInventory(inventoryLocation) ? outstandingQueueCount.formatted() : "Other inventory"
+    }
+
+    private var savedQueueLocation: ShowInventoryLocation? {
+        let locations = Set(queue.entries.compactMap(\.stockLocation))
+        return pinnedInventoryLocation == nil && locations.count > 1 ? nil : inventoryLocation
     }
 
     @ViewBuilder private var finishedScanHistoryLink: some View {
@@ -379,9 +385,11 @@ struct InventorySourcePicker: View {
     @Binding var selection: ShowInventorySource.ID?
     var unavailableName: String? = nil
     let identifier: String
+    var label = "Source"
+    var allTitle = "All Working Inventory"
 
     private var selectedName: String {
-        guard let selection else { return "All Working Inventory" }
+        guard let selection else { return allTitle }
         return Self.displayNames(sources)[selection] ?? unavailableName ?? "Selected Source"
     }
 
@@ -411,17 +419,17 @@ struct InventorySourcePicker: View {
     var body: some View {
         let names = Self.displayNames(sources)
         HStack {
-            Text("Source").font(.subheadline.weight(.semibold))
+            Text(label).font(.subheadline.weight(.semibold))
             Spacer()
-            Picker("Source", selection: $selection) {
-                Text("All Working Inventory").tag(nil as ShowInventorySource.ID?)
+            Picker(label, selection: $selection) {
+                Text(allTitle).tag(nil as ShowInventorySource.ID?)
                 ForEach(sources) { source in Text(names[source.id] ?? source.name).tag(Optional(source.id)) }
                 if let selection, !sources.contains(where: { $0.id == selection }) {
                     Text(selectedName).tag(Optional(selection))
                 }
             }
             .pickerStyle(.menu).labelsHidden()
-            .accessibilityLabel("Source").accessibilityValue(selectedName)
+            .accessibilityLabel(label).accessibilityValue(selectedName)
             .accessibilityIdentifier(identifier)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)

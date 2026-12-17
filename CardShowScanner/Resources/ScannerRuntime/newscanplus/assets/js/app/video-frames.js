@@ -8,15 +8,15 @@ export function createFrameReader() {
     let ctx = null;
     return {
         read(video, longSide, retainFrame = false) {
-            const vw = video.videoWidth;
-            const vh = video.videoHeight;
-            if (!vw || !vh || video.readyState < 2) return null;
+            const vw = video?.videoWidth ?? video?.width;
+            const vh = video?.videoHeight ?? video?.height;
+            if (!vw || !vh || (video?.readyState ?? 4) < 2) return null;
             const s = Math.min(1, longSide / Math.max(vw, vh));
             const w = Math.round(vw * s);
             const h = Math.round(vh * s);
             if (!canvas || canvas.width !== w || canvas.height !== h) {
                 canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-                ctx = canvas.getContext('2d');
+                ctx = canvas.getContext('2d', { willReadFrequently: true });
                 ctx.imageSmoothingEnabled = true;
                 ctx.imageSmoothingQuality = 'high';
             }

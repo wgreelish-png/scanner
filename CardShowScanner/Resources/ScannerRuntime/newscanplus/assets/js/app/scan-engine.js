@@ -5,8 +5,8 @@
  * createScanEngine({maxFuse=3, maxCands=8, stillDrift=0.04, lsd='auto', track=true, stages=true}) -> Engine
  *   lsd/track/stages switch the speed paths below (tests compare against the plain pipeline with
  *   {lsd: true, track: false, stages: false}).
- *   setPack({n, lo, hi, cl})           refs are not needed here: results carry pack indices; cl may be 2n long
- *                                      (second half = printing groups, see pack.js)
+ *   setPack({game, n, lo, hi, cl, flags, refs?})  results carry pack indices; cl may be 2n long
+ *                                              (second half = printing groups, see pack.js)
  *   reset()                            drop fused frames and the tracking seed
  *   scanMat(mat, {reset, retainAcceptedBorder=false}) -> Scan
  *                                      an opt-in motion reset may retry accepted geometry for <=650ms;
@@ -15,7 +15,7 @@
  *   scanRGBA({data, width, height}, {reset}) -> Scan    copied into one reused Mat
  *   quadRGBA({data, width, height}) -> {quad|null, w, h}  fastQuad on a small (~320 px) frame (gated + solid only)
  *   dispose()                          frees the reused Mats
- * Scan: {result: null | {accepted, gap, hint, glare, confidence, base,
+ * Scan: {result: null | {accepted, gap, hint, glare, confidence, base, query,
  *          best: {i, d, match_pct, confidence, siblings: i[], printing}, top: [{i, d, match_pct}]},
  *        quad: card-order quad in frame px | null, solid, w, h, frames, tracked, stage: 'one'|'quick'|'full'|'',
  *        ms: {detect, lsd, warp, hash, match, total}}
@@ -42,10 +42,10 @@
 import { cv } from '../core/cv.js';
 import { detectCandidates, fastQuad, trackCandidates } from '../core/detect.js';
 import { warpCard, warpCardPair } from '../core/warp.js';
-import { bh1 } from '../core/hash.js';
+import { bh1Query } from '../core/hash.js';
 import { glareScore } from '../core/quality.js';
 import { cornerDrift, polyArea, quadAspect } from '../core/geom.js';
-import { GAP_MIN, queryFromHex, matchFrames } from '../core/localmatch.js';
+import { GAP_MIN, matchFrames } from '../core/localmatch.js';
 
 const now = () => performance.now();
 const QUICK = 4;
@@ -93,7 +93,7 @@ function lazyHasher(mat, cands, ms, seen) {
                 }
                 const b = now();
                 try {
-                    const query = queryFromHex(bh1(card));
+                    const query = bh1Query(card);
                     const g = idx === 0 ? glareScore(card) : null;
                     queries.push(query);
                     if (idx === 0) glare = g;
@@ -170,7 +170,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
                     const qs = hasher.upTo(k);
                     if (!qs.length) break;
                     const r = match([qs]);
-                    if (r.best && r.gap >= gapMin) {
+                    if (r.accepted && r.best && r.gap >= gapMin) {
                         res = r;
                         stage = k === 1 ? 'one' : 'quick';
                     }
@@ -297,6 +297,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
         acceptedBorder = null;
         if (res.best) {
             const cand = used.cands[res.best.cand];
+            const query = used.queries[res.best.cand];
             selectedBase = cand.base;
             selectedSupport = cand.support;
             anchor = used.quads[cand.base];
@@ -312,6 +313,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
                 glare,
                 confidence: res.confidence,
                 base: cand.base,
+                query: { lo: query.lo.slice(), hi: query.hi.slice() },
                 best: {
                     i: res.best.i, d: res.best.d, match_pct: res.best.match_pct, confidence: res.best.confidence,
                     siblings: res.best.siblings, printing: res.best.printing,
@@ -327,7 +329,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
 
     return {
         setPack(p) {
-            pack = { n: p.n, lo: p.lo, hi: p.hi, cl: p.cl };
+            pack = { game: p.game || '', n: p.n, lo: p.lo, hi: p.hi, cl: p.cl, flags: p.flags || null, refs: p.refs || null };
             allow = null;
             reset();
         },

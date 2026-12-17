@@ -1,11 +1,11 @@
 # Card Show inventory
 
-**Show → Inventory → View Scan List** opens an unfinished count. **Save & Close**
+**Show → Inventory → Inventory Settings → View Scan List** opens an unfinished count. **Save & Close**
 keeps the scanned cards in that list. **Continue Scanning** appends to it.
 **Add to Inventory** transfers the pending copies to local stock. In a **Clear
 and Rescan** count, **Finish Rescan** replaces local stock with the counted cards.
 
-Under **Show → Inventory → Add New Cards → Scan Lists and Rescan**, open a finished list to review it or scan more
+Under **Show → Inventory → Inventory Settings → Scan Lists and Rescan**, open a finished list to review it or scan more
 cards for the same source. The camera preview separates previously added cards
 from the ones waiting to be added. Swipe left on a pending row to delete that
 row and its quantity.
@@ -38,8 +38,7 @@ These totals remain available after the detailed camera events rotate out.
 
 ## Print tags for one list
 
-In **Show → Inventory**, choose the list in the source filter and open **Price
-Tags**. You can also choose the source directly in **Show → Price Tags**.
+In **Show → Inventory → Inventory Settings**, choose a list under **Added from** and open **Print Tags for This Source**. You can also choose the source directly in **Show → Price Tags**.
 
 - **Print Missing Tags** prepares copies with no known printed or detected
   sticker. Check the physical card when a sticker could not be read.
@@ -58,7 +57,7 @@ You can keep the list off the show floor and add it to inventory later.
 
 ## Export to TCGTracking
 
-Open **Show → Inventory → Export for TCGTracking** to export committed show
+Open **Show → Inventory → Inventory Settings → Export for TCGTracking** to export committed show
 stock across all games. Each row groups available copies of one exact TCGplayer
 SKU. Finish any open scan first if its pending cards belong in the export.
 
@@ -83,7 +82,7 @@ TCGTracking.
 
 ## Website inventory import
 
-Choose your account locations in **Settings → Website inventory locations**. Each selected website ID has its own inventory. In **Show → Inventory**, choose a location and tap **Source from TCGTracking** to review a Merge or Replace. **Source from List** adds newly eligible copies of a saved list to the selected inventory. **Add New Cards** offers manual entry and scanning. **Clear Inventory** removes all local copies in the selected inventory after confirmation.
+Choose your account locations in **Settings → Website inventory locations**. Each selected website ID has its own inventory. In **Show → Inventory**, choose a location and tap **Actions → From TCGTracking** to review a Merge or Replace. **Source from List** adds newly eligible copies of a saved list to the selected inventory. **Add New Cards** offers manual entry and scanning. **Clear Inventory** removes all local copies in the selected inventory after confirmation.
 
 
 Build 64 adds [inline transaction selection and Merge/Replace imports](InventorySelectionAndImportModes.md).

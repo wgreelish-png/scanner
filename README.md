@@ -8,18 +8,31 @@ The website session is remembered in WebKit's persistent store. Settings and sca
 
 ## Show inventory
 
+Open **Show → Pick Lists → New Pick List** to review catalog cards across your active TCGTracking locations, including boxes outside your local show inventory. TCGTracking can also report custom stock separately. The app identifies that exclusion when it occurs. Filter by game, set, condition, and minimum or maximum USD market price per copy. Sort by price to compare cards across boxes. Price limits include their endpoints. Leave both limits blank to include unpriced cards.
+
+Select the cards and quantities to bring. Your selection stays with you as you change filters. Review the selected copies, choose the website location you use for the show, and confirm. You can edit the plan until you start picking.
+
+During a run, follow the cards by source location or jump to another box. Pick the full quantity or enter how many you found. **Skip** sets a card aside for later. **Not in Location** records the outstanding copies as missing from that box. Your progress is saved on this iPhone and reopens offline.
+
+Finish the list to save or share its transfer CSV. Each row identifies the source stock row, the destination, the card variant, and the number of copies you actually picked. Use the file to apply the moves in TCGTracking. Its documented **Bulk Import → Add** operation adds copies at the destination and leaves stock at the source. A direct CSV transfer importer is unverified.
+
 Open **Settings → Website Inventory Locations** to choose locations from your TCGTracking account. Browse **BATCH → PKMN → 001** to select **BATCH_PKMN_001**, or search for a folder or a full or partial location name. Each selected location gets its own inventory under **Show → Inventory**. The app uses the website’s location ID and displays its spelling. Turning a location off hides its stock. Turning it back on restores access to its cards and history. Existing local stock remains accessible.
 
-Choose an inventory, then use one of these actions.
+**Show → Inventory** opens on **All Inventory** the first time. Search by name, set, card number, or SKU to see how many physical copies match across the included locations. Choose a location beneath the search field to narrow the list and its count. The app remembers that choice when you reopen Inventory. A link from a saved list still opens its specific location. [Inventory browse and selection mockup](docs/mockups/ShowInventory.png)
 
-- **Source from TCGTracking** reviews the quantities at that website location. Choose Merge or Replace before applying them.
-- **Source from List** lets you choose a saved list, review the copies still eligible to add, and add them to this inventory. After a clear, the same list can restore the copies that were cleared here.
-- **Add New Cards** offers manual entry or scanning. Choose **Scan Lists and Rescan → Clear and Rescan** to count an inventory again. You can pause a count and resume it before applying it.
-- **Clear Inventory** confirms the location and its full card count before removing all local copies there, across every game and source.
+Tap **Select** to choose copies for a **Transaction**, **Price Tags**, or **Delete**. Each row starts at one copy. Adjust the quantity for that card and location, or keep searching to add other cards to the selection. A transaction can include copies from several locations on one receipt. Deleting shows the cards and quantities by location for confirmation.
 
-A saved scan list can contain cards for multiple locations. Choose **Scan location** to set the destination for upcoming cards. The list’s **Add to Inventory** action respects the destinations saved on its rows. In an inventory, use **Move Cards** to transfer a specific quantity to another location, or filter by source to print tags for one list. **Export for TCGTracking** uses the website name for the selected inventory. **Additions Only** compares quantities against that same website location.
+Open the gear in **Show → Inventory** for **Inventory Settings**. There you can filter by game or source, import from TCGTracking or a saved list, scan, add cards manually, resume an unfinished scan, and export. From All Inventory, choose the location for an import, export or clear. To recount, open **Scan Lists and Rescan → Clear and Rescan**.
+
+In **Inventory Settings → From TCGTracking**, choose **Merge** or **Replace** and tap **Preview Import**. Check the location, website quantity, local totals and copies to add or remove. Merge can remove previously imported copies when website stock drops. Cancel leaves your inventory unchanged. Confirm to apply the reviewed download. If local stock or the saved source changed in the meantime, preview it again.
+
+A saved scan list can contain cards for multiple locations. Choose **Scan location** to set the destination for upcoming cards. The list’s **Add to Inventory** action respects the destinations saved on its rows. In an individual inventory, use **Inventory Settings → Move Cards** to transfer a specific quantity to another location, or filter by source to print tags for one list. **Export for TCGTracking** uses the website name for the selected inventory. **Additions Only** compares quantities against that same website location.
 
 ## Scan and confirm
+
+In Build 139, Live Scan can bring up closely matched cards earlier when it sees the same two repeatedly. For weaker pairs, choose **Compare Matches**, **Search Manually**, or **Keep Scanning**. Opening a comparison never saves a card. Check the set and number before tapping a match.
+
+**Settings → Diagnostics → Recent visual scan choices** shows how often you saved the first displayed match or an alternate in Live or Photo Scan. The counts cover the retained diagnostic files. A recorded Undo reverses a choice. Manual search, text recognition, failed saves and extra copies are excluded.
 
 Build 113 streamlines manual confirmation into the existing search sheet, adds
 optional set/collector-number filters, verifies the local scanner before loading
@@ -60,6 +73,12 @@ From list review, **Search & Add Card** searches the downloaded game catalog as 
 Build 22 originally added [market evidence summaries and native charts](docs/EvidenceVisualizations.md): exact-SKU price comparisons, selectable sales-volume windows, separate graded daily-price/sales charts, and visible coverage/freshness facts. It preserves daily API caching and existing scanning, inventory and offer behavior.
 
 Build 28 combines Market and Graded Research in [one card page](docs/CombinedCardResearch.md). Printing and language stay shared, Market adds condition choices, and Graded adds grader/grade choices. A compact update label and information sheet replace the large evidence block. Chart enhancements remain deferred.
+
+## Quick Scan Watch for Chrome and Edge
+
+[Install Quick Scan Watch](tools/quick-scan-watch/) to flag new or changed JavaScript during visits to TCGTracking Quick Scan. The desktop extension keeps comparisons local and runs separately from the iPhone app.
+
+Build 137 separates collector-number review and per-game artwork checks from the camera loop. The [scanner update guide](docs/ScannerRecognition.md) explains how to compare an authorized capture, update one feature and verify Live and Photo scanning.
 
 ## Build and tests
 
@@ -358,9 +377,11 @@ python3 scripts/configure_signing.py --team YOUR_10_CHARACTER_TEAM_ID
 
 For a new checkout, use the explicit-team command. The helper is idempotent for the same team and refuses to overwrite a differing local configuration. Edit the local xcconfig directly when switching teams. No Apple account passwords, certificates or provisioning profiles are stored in it. You still need the Apple account available in Xcode and normal device provisioning; this does not change Personal Team expiration limits.
 
-## Research and PSA slabs — build 17
+## Graded Research and PSA slabs — build 136
 
-[Research and PSA slabs](docs/ResearchAndPSA.md) adds sales activity, population, distinct guide estimates/market values and sparse daily history for an exact catalog language/printing/grader/grade. Open **Research** from Edit Card or **Research a PSA Slab** on Home. The slab flow reads a supported barcode or typed certification number, uses an optional authorized metadata adapter, then asks you to confirm the catalog card before showing Research. Missing coverage stays unavailable; research is read-only and does not change inventory prices or saved offers.
+Open **Settings → API connection** to save your credentials and run **Test Graded Research**. In **Research**, search or scan a card, open **Graded**, and select the exact printing, language, grader and grade. Alternatively, choose **Research a PSA Slab** to start with a certification number. [Graded Research](docs/ResearchAndPSA.md) supports the ten games in the December Beta index through Direct TCGTracking and the updated optional server.
+
+The headline shows TCGTracking’s **Research market value** when available, then a labeled **Guide estimate**. A missing value stays unavailable. Browsing grades leaves raw inventory prices, price tags and saved offers unchanged.
 
 Settings → API connection offers **Direct TCGTracking** or **My Server**. Direct mode saves your user-entered shipper ID/API key in device-only Keychain and requests the fixed Beta API from the phone. Build 25 adds [automatic IP access](docs/AutomaticBetaIP.md): while the app is active, the matching signed-in website session replaces only this phone’s recorded previous IP and retains other devices/servers (build 33). It stops when you leave the app. The optional HTTPS [Research server](server/research/README.md) keeps upstream keys on a server with a stable IP and uses a separate device token. The Research API does not resolve PSA certificates; automatic metadata still needs an authorized server adapter, which can remain available while Research uses direct mode. Otherwise use manual catalog/grade selection. Live IP-update/network-switch behavior, direct access, server deployment and physical PSA-label acceptance remain unverified; see the feature guides for checks and limitations.
 

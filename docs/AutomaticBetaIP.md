@@ -6,6 +6,8 @@ In **Settings → API connection → Direct TCGTracking**, save your Beta Shippe
 
 Build 33 manages only the address recorded by this iPhone for the selected Beta Shipper ID. When it changes, the app removes that recorded previous address, adds the current one if missing and preserves every other entry. My Server mode still skips phone IP management. IPs are address-level entries; the website does not attach device identities to them.
 
+If another client depends on the same public IP as your iPhone, changing networks can remove that shared address. Turn off **Keep This iPhone Connected** and manage shared addresses manually, or use **My Server** with its own allowlisted outbound IP.
+
 Older builds did not persist phone IP history. On the first upgraded check, no old address is guessed or removed: the app keeps existing entries, adds the detected current address if needed and starts tracking it. Addresses already removed by an older build must be re-added on the website; this change cannot reconstruct them.
 
 ## How a check works

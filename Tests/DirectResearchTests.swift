@@ -4,7 +4,7 @@ import XCTest
 @MainActor final class DirectResearchTests: XCTestCase {
     func testConfiguredResearchRejectsUnsupportedBetaGameBeforeReadingConnection() async throws {
         do {
-            _ = try await ConfiguredResearchProvider().research(for: card(game: "Riftbound"), forceRefresh: false)
+            _ = try await ConfiguredResearchProvider().research(for: card(game: "Gundam"), forceRefresh: false)
             XCTFail("Unsupported Beta coverage must not ask for credentials")
         } catch { XCTAssertEqual(error as? ResearchFailure, .unsupportedCard) }
     }
@@ -29,10 +29,12 @@ import XCTest
         ])
     }
 
-    private func index(dataHash: String?) throws -> Data {
+    private func index(dataHash: String?, category: Int = 3, group: Int = 1430, includesUnknownCategory: Bool = false) throws -> Data {
         var set: [String: Any] = ["product_count": 1, "grade_row_count": 1]
         if let dataHash { set["etag"] = dataHash }
-        return try JSONSerialization.data(withJSONObject: ["categories": ["3": ["sets": ["1430": set]]]])
+        var categories: [String: Any] = [String(category): ["sets": [String(group): set]]]
+        if includesUnknownCategory { categories["metadata"] = ["schema_note": "supplemental metadata"] }
+        return try JSONSerialization.data(withJSONObject: ["categories": categories])
     }
 
     func testCredentialsAreBoundedHeaderSafeAndDescriptionsAreRedacted() async throws {
@@ -68,13 +70,14 @@ import XCTest
     }
 
     func testConnectionUsesAuthenticatedMetaAndDoesNotClaimProductCoverage() async throws {
-        let loader = DirectLoader([.init(data: Data("{}".utf8))])
+        let loader = DirectLoader([.init(data: try index(dataHash: nil, category: 68, includesUnknownCategory: true))])
         let client = DirectResearchClient(credentials: credentials, loader: loader, cache: DirectResearchSetCache(), cadence: nil)
         try await client.testConnection()
         let requests = await loader.requests
         let request = try XCTUnwrap(requests.first)
         XCTAssertEqual(request.url?.absoluteString, "https://beta.tcgtracking.com/v1/research/meta")
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Api-Key"), credentials.apiKey)
+        XCTAssertEqual(requests.count, 1, "Connection checks coverage metadata without selecting a product or grade")
     }
 
     func testUnsupportedIdentityMissingSetAndInvalidCredentialsDoNotMakeRequests() async throws {
@@ -94,7 +97,7 @@ import XCTest
     }
 
     func testKnownPublicCatalogGamesOutsideBetaCoverageFailBeforeResolutionOrHTTP() async throws {
-        for (game, category) in [("Riftbound", 89), ("One Piece", 68), ("Pokémon Japan", 85)] {
+        for (game, category) in [("Digimon Card Game", 63), ("Gundam", 86), ("Star Wars: Unlimited", 79)] {
             XCTAssertEqual(OpenAPIMarketPricing.categoryID(game), category, "This must exercise a known catalog game")
             for usesCadence in [false, true] {
                 let loader = DirectLoader([]), resolver = UnsupportedResearchResolver()
@@ -111,6 +114,60 @@ import XCTest
                 XCTAssertEqual(resolutions, 0, "Do not load an unsupported game's catalog set")
             }
         }
+    }
+
+    func testDirectResearchUsesTheExactIndexedSetForAllTenSupportedGames() async throws {
+        let catalog: [(String, Int)] = [
+            ("Magic", 1), ("Yu-Gi-Oh!", 2), ("Pokémon", 3), ("Dragon Ball Super: Masters", 27),
+            ("MetaZoo", 66), ("One Piece", 68), ("Lorcana", 71), ("Dragon Ball Super: Fusion World", 80),
+            ("Pokémon Japan", 85), ("Riftbound", 89)
+        ]
+        let instant = self.instant
+        for (game, category) in catalog {
+            let loader = DirectLoader([
+                .init(data: try index(dataHash: nil, category: category, includesUnknownCategory: true)),
+                .init(data: try fixture(category: category))
+            ])
+            let cadence = BetaAPICadence(now: { instant }, wait: { _ in })
+            let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
+                                              cache: DirectResearchSetCache(), cadence: cadence)
+            let result = try await client.research(for: card(game: game), forceRefresh: false)
+            XCTAssertEqual(result.meta.categoryID, category)
+            XCTAssertEqual(result.product.productID, 42)
+            let paths = await loader.requests.map { $0.url?.path }
+            XCTAssertEqual(paths, ["/v1/research/meta", "/v1/\(category)/sets/1430/research"])
+        }
+    }
+
+    func testCharmanderControlPreservesPSA9AlongsideQualifiedGradeAndReportedZero() async throws {
+        let data = Data(#"""
+        {"meta":{"category_id":3,"group_id":22872,"generated_at":"2026-12-13T11:00:06Z"},"products":{
+          "512035":{"product_id":512035,"name":"Charmander - 044","ext_number":"044","variants":{
+            "EN:Holofoil":{"language":"EN","finish":"Holofoil","updated_at":"2026-12-10T00:00:00Z","grades":[
+              {"grader":"PSA","grade":"9","pop":3566,"sales":0,"guide_value":167.35,"market_value":null,
+               "last_sold_at":"2026-12-10","synced_on":"2026-12-10","daily_history":{
+                 "updated_at":"2026-12-11T03:03:34Z","stats":{"last_sale":{"date":"2026-12-10"}}}},
+              {"grader":"PSA","grade":"9 (OC)","guide_value":25}
+            ]}
+          }}
+        }}
+        """#.utf8)
+        let loader = DirectLoader([.init(data: try index(dataHash: nil, group: 22872)), .init(data: data)])
+        let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(22872), loader: loader,
+                                          cache: DirectResearchSetCache(), cadence: BetaAPICadence(wait: { _ in }))
+        let result = try await client.research(for: card("p:512035"), forceRefresh: false)
+        let variant = try XCTUnwrap(result.product.variants["EN:Holofoil"])
+        XCTAssertEqual(result.product.productID, 512035)
+        XCTAssertEqual(result.product.number, "044")
+        XCTAssertEqual(variant.grades.map(\.grade), ["9", "9 (OC)"])
+        let grade = try XCTUnwrap(variant.grades.first)
+        XCTAssertEqual(grade.population, 3566)
+        XCTAssertEqual(grade.sales, 0)
+        XCTAssertEqual(grade.guideValue, Decimal(string: "167.35", locale: Locale(identifier: "en_US_POSIX")))
+        XCTAssertNil(grade.marketValue)
+        XCTAssertEqual(grade.lastSoldAt, "2026-12-10")
+        XCTAssertEqual(grade.dailyHistory?.updatedAt, "2026-12-11T03:03:34Z")
+        XCTAssertEqual(grade.dailyHistory?.stats?.lastSale?.date, "2026-12-10")
     }
 
     func testDirectAuthCoverageSchemaIdentityAndRedirectFailuresStayExplicit() async throws {
@@ -134,15 +191,39 @@ import XCTest
 
     func testConnectionRejectsDeniedMalformedAndRedirectedMetaResponses() async throws {
         for (reply, expected) in [(DirectLoader.Reply(status: 401), ResearchFailure.directAuthorizationRequired),
-                                  (.init(status: 403), .accessDenied), (.init(data: Data("[]".utf8)), .invalidResponse),
-                                  (.init(data: Data("{}".utf8), url: URL(string: "https://other.example.com/meta")), .invalidResponse)] {
+                                  (.init(status: 403), .accessDenied), (.init(status: 404), .notCovered),
+                                  (.init(data: Data("[]".utf8)), .invalidResponse),
+                                  (.init(data: Data("{}".utf8)), .invalidResponse),
+                                  (.init(data: Data(#"{"categories":{}}"#.utf8)), .invalidResponse),
+                                  (.init(data: try index(dataHash: nil, category: 86)), .invalidResponse),
+                                  (.init(data: try index(dataHash: nil), url: URL(string: "https://other.example.com/meta")), .invalidResponse)] {
             let client = DirectResearchClient(credentials: credentials, loader: DirectLoader([reply]), cache: DirectResearchSetCache(), cadence: nil)
             do { try await client.testConnection(); XCTFail("Unverified metadata must not pass") }
             catch { XCTAssertEqual(error as? ResearchFailure, expected) }
         }
     }
 
-    func testHourlyCacheReusesSetButIsolatesCredentialsAndDoesNotBypassCadenceOnRefresh() async throws {
+    func testExactUnlistedSetStopsBeforeShardAndMissingProductKeepsItsValidSet() async throws {
+        let unlistedLoader = DirectLoader([.init(data: try index(dataHash: nil, category: 68, group: 1431))])
+        let unlisted = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: unlistedLoader,
+            cache: DirectResearchSetCache(), cadence: BetaAPICadence(wait: { _ in }))
+        do { _ = try await unlisted.research(for: card(game: "One Piece"), forceRefresh: false); XCTFail("An unlisted exact set is unavailable") }
+        catch { XCTAssertEqual(error as? ResearchFailure, .notCovered) }
+        let preflight = await unlistedLoader.requests.map { $0.url?.path }
+        XCTAssertEqual(preflight, ["/v1/research/meta"])
+
+        let loader = DirectLoader([.init(data: try index(dataHash: nil)), .init(data: try fixture())])
+        let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
+                                          cache: DirectResearchSetCache(), cadence: BetaAPICadence(wait: { _ in }))
+        do { _ = try await client.research(for: card("p:43"), forceRefresh: false); XCTFail("A different product is unavailable") }
+        catch { XCTAssertEqual(error as? ResearchFailure, .notCovered) }
+        let result = try await client.research(for: card(), forceRefresh: false)
+        XCTAssertEqual(result.product.productID, 42)
+        let requests = await loader.requests
+        XCTAssertEqual(requests.count, 2, "A valid set must remain usable when it omitted just one product")
+    }
+
+    func testFreshFallbackCacheReusesSetAndIsolatesCredentials() async throws {
         let loader = DirectLoader([.init(data: try fixture()), .init(data: try fixture())]), cache = DirectResearchSetCache()
         let now = instant
         let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader, cache: cache, now: { now }, cadence: nil)
@@ -157,7 +238,8 @@ import XCTest
 
     func testExpiredCacheUsesHTTPETagAnd304RevalidatesTheExactSet() async throws {
         let loader = DirectLoader([.init(data: try fixture(), headers: ["ETag": "\"fixture-v1\""]), .init(status: 304)])
-        let cache = DirectResearchSetCache(), firstDate = instant, expired = instant.addingTimeInterval(3_601)
+        let cache = DirectResearchSetCache(), firstDate = instant
+        let expired = instant.addingTimeInterval(BetaAPICadence.researchIndexLifetime)
         let first = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader, cache: cache, now: { firstDate }, cadence: nil)
         _ = try await first.research(for: card(), forceRefresh: false)
         let second = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader, cache: cache, now: { expired }, cadence: nil)
@@ -169,14 +251,63 @@ import XCTest
         XCTAssertEqual(requests[1].value(forHTTPHeaderField: "Cache-Control"), "no-cache")
     }
 
+    func testUnsolicitedOrMismatched304CannotVerifyCachedSet() async throws {
+        for tag in ["*", "unquoted", "\"first\"", "W/\"first\""] {
+            let loader = DirectLoader([.init(data: try fixture(), headers: ["ETag": tag]),
+                                       .init(status: 304, headers: ["ETag": "\"other\""])])
+            let clock = DirectCadenceClock(instant)
+            let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
+                                              cache: DirectResearchSetCache(), now: { clock.read() }, cadence: nil)
+            _ = try await client.research(for: card(), forceRefresh: false)
+            clock.advance(BetaAPICadence.researchIndexLifetime)
+            do {
+                _ = try await client.research(for: card(), forceRefresh: false)
+                XCTFail("Conditional responses must validate the exact HTTP entity")
+            } catch { XCTAssertEqual(error as? ResearchFailure, .invalidResponse) }
+            let requests = await loader.requests
+            let expected: String? = tag.hasSuffix("\"first\"") ? tag : nil
+            XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "If-None-Match"), expected)
+        }
+    }
+
     func testExpiredSetIsNotSilentlyReturnedWhenProviderFails() async throws {
         let loader = DirectLoader([.init(data: try fixture()), .init(status: 503)])
-        let cache = DirectResearchSetCache(), firstDate = instant, expired = instant.addingTimeInterval(3_601)
+        let cache = DirectResearchSetCache(), firstDate = instant
+        let expired = instant.addingTimeInterval(BetaAPICadence.researchIndexLifetime)
         let first = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader, cache: cache, now: { firstDate }, cadence: nil)
         _ = try await first.research(for: card(), forceRefresh: false)
         let second = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader, cache: cache, now: { expired }, cadence: nil)
         do { _ = try await second.research(for: card(), forceRefresh: false); XCTFail("Stale data must not look freshly verified") }
         catch { XCTAssertEqual(error as? ResearchFailure, .serviceUnavailable(503)) }
+    }
+
+    func testShard404EvictsMemoryDiskAndHTTPValidatorBeforeRetry() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let disk = BetaAPIDiskCache(directory: directory), cache = DirectResearchSetCache(disk: disk)
+        let clock = DirectCadenceClock(instant)
+        let loader = DirectLoader([
+            .init(data: try fixture(), headers: ["ETag": "\"old-shard\""]),
+            .init(status: 404), .init(data: try fixture())
+        ])
+        let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
+                                          cache: cache, now: { clock.read() }, cadence: nil)
+        _ = try await client.research(for: card(), forceRefresh: false)
+        clock.advance(BetaAPICadence.researchIndexLifetime)
+        do { _ = try await client.research(for: card(), forceRefresh: false); XCTFail("A missing shard must retire its cached response") }
+        catch { XCTAssertEqual(error as? ResearchFailure, .notCovered) }
+        let key = BetaAPICadence.account(for: credentials) + ":3:1430"
+        let memory = await cache.entry(for: key, now: clock.read())
+        let persisted = await disk.entry(for: key, kind: .research)
+        XCTAssertNil(memory)
+        XCTAssertNil(persisted)
+        let restarted = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
+            cache: DirectResearchSetCache(disk: BetaAPIDiskCache(directory: directory)), now: { clock.read() }, cadence: nil)
+        _ = try await restarted.research(for: card(), forceRefresh: false)
+        let requests = await loader.requests
+        XCTAssertEqual(requests.count, 3)
+        XCTAssertEqual(requests[1].value(forHTTPHeaderField: "If-None-Match"), "\"old-shard\"")
+        XCTAssertNil(requests[2].value(forHTTPHeaderField: "If-None-Match"))
     }
 
     func testCanceledDirectNetworkResponseCannotReturnResearch() async throws {
@@ -198,7 +329,7 @@ import XCTest
         }
     }
 
-    func testDailyIndexAndEqualDataHashSkipShardBeyondHourlyWindowAndOnManualRefresh() async throws {
+    func testFifteenMinuteIndexAndEqualDataHashSkipShardOnScheduledAndManualRevalidation() async throws {
         let hash = String(repeating: "a", count: 32), clock = DirectCadenceClock(instant)
         let loader = DirectLoader([
             .init(data: try index(dataHash: hash), headers: ["ETag": "\"index-http-a\""]),
@@ -209,11 +340,11 @@ import XCTest
         let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
                                           cache: DirectResearchSetCache(), now: { clock.read() }, cadence: cadence)
         let first = try await client.research(for: card(), forceRefresh: false)
-        clock.advance(3_601)
+        clock.advance(BetaAPICadence.researchIndexLifetime - 1)
         let ordinary = try await client.research(for: card(), forceRefresh: false)
         XCTAssertEqual(ordinary, first)
         var requests = await loader.requests
-        XCTAssertEqual(requests.count, 2, "A cached daily index with an unchanged data hash must skip the hourly shard request")
+        XCTAssertEqual(requests.count, 2, "A fresh index and unchanged hash should reuse the shard")
         let manual = try await client.research(for: card(), forceRefresh: true)
         XCTAssertEqual(manual, first)
         requests = await loader.requests
@@ -222,16 +353,16 @@ import XCTest
         XCTAssertEqual(requests[1].url?.path, "/v1/3/sets/1430/research")
         XCTAssertEqual(requests[2].url?.path, "/v1/research/meta")
         XCTAssertEqual(requests[2].value(forHTTPHeaderField: "If-None-Match"), "\"index-http-a\"")
-        clock.advance(86_401)
-        let nextDay = try await client.research(for: card(), forceRefresh: false)
-        XCTAssertEqual(nextDay, first)
+        clock.advance(BetaAPICadence.researchIndexLifetime)
+        let nextCheck = try await client.research(for: card(), forceRefresh: false)
+        XCTAssertEqual(nextCheck, first)
         requests = await loader.requests
-        XCTAssertEqual(requests.count, 4, "An expired daily index must revalidate while an unchanged data hash still skips the shard")
+        XCTAssertEqual(requests.count, 4, "An expired index must revalidate while an unchanged data hash still skips the shard")
         XCTAssertEqual(requests[3].url?.path, "/v1/research/meta")
         XCTAssertEqual(requests[3].value(forHTTPHeaderField: "If-None-Match"), "\"index-http-a\"")
     }
 
-    func testChangedIndexDataHashFetchesFreshHourlyShardWithItsHTTPETag() async throws {
+    func testChangedIndexDataHashFetchesFreshShardWithItsHTTPETag() async throws {
         let oldHash = String(repeating: "a", count: 32), newHash = String(repeating: "b", count: 32)
         let clock = DirectCadenceClock(instant)
         let loader = DirectLoader([
@@ -247,7 +378,7 @@ import XCTest
         clock.advance(60)
         _ = try await client.research(for: card(), forceRefresh: true)
         let requests = await loader.requests
-        XCTAssertEqual(requests.count, 4, "Changed index data must bypass a still-fresh hourly shard")
+        XCTAssertEqual(requests.count, 4, "Changed index data must bypass a still-fresh shard")
         XCTAssertEqual(requests[2].value(forHTTPHeaderField: "If-None-Match"), "\"index-http-a\"")
         XCTAssertEqual(requests[3].url?.path, "/v1/3/sets/1430/research")
         XCTAssertEqual(requests[3].value(forHTTPHeaderField: "If-None-Match"), "\"shard-body-http-a\"")
@@ -255,7 +386,7 @@ import XCTest
         XCTAssertNotEqual(requests[3].value(forHTTPHeaderField: "If-None-Match"), newHash)
     }
 
-    func testMissingIndexOrShardDataHashFallsBackToDailyHTTPRevalidation() async throws {
+    func testMissingIndexOrShardDataHashFallsBackToFifteenMinuteHTTPRevalidation() async throws {
         let hash = String(repeating: "a", count: 32)
         let cases: [(String?, String?)] = [(nil, hash), (hash, nil)]
         for (indexHash, shardHash) in cases {
@@ -269,10 +400,10 @@ import XCTest
             let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
                                               cache: DirectResearchSetCache(), now: { clock.read() }, cadence: cadence)
             _ = try await client.research(for: card(), forceRefresh: false)
-            clock.advance(3_601)
+            clock.advance(BetaAPICadence.researchIndexLifetime - 1)
             _ = try await client.research(for: card(), forceRefresh: false)
             var requests = await loader.requests; XCTAssertEqual(requests.count, 2)
-            clock.advance(82_800)
+            clock.advance(1)
             _ = try await client.research(for: card(), forceRefresh: false)
             requests = await loader.requests
             XCTAssertEqual(requests.count, 4)
@@ -281,6 +412,26 @@ import XCTest
             XCTAssertEqual(requests[3].url?.path, "/v1/3/sets/1430/research")
             XCTAssertEqual(requests[3].value(forHTTPHeaderField: "If-None-Match"), "\"body-http\"")
         }
+    }
+
+    func testManualRefreshWithoutDataHashRevalidatesWithSeparateHTTPTags() async throws {
+        let clock = DirectCadenceClock(instant)
+        let loader = DirectLoader([
+            .init(data: try index(dataHash: nil), headers: ["ETag": "\"index-http\""]),
+            .init(data: try fixture(), headers: ["ETag": "\"body-http\""]),
+            .init(status: 304), .init(status: 304)
+        ])
+        let client = DirectResearchClient(credentials: credentials, resolver: DirectResolver(1430), loader: loader,
+            cache: DirectResearchSetCache(), now: { clock.read() }, cadence: BetaAPICadence(now: { clock.read() }, wait: { _ in }))
+        let first = try await client.research(for: card(), forceRefresh: false)
+        clock.advance(60)
+        let refreshed = try await client.research(for: card(), forceRefresh: true)
+        XCTAssertEqual(first, refreshed)
+        let requests = await loader.requests
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(requests[2].value(forHTTPHeaderField: "If-None-Match"), "\"index-http\"")
+        XCTAssertEqual(requests[3].value(forHTTPHeaderField: "If-None-Match"), "\"body-http\"")
+        XCTAssertEqual(requests[3].value(forHTTPHeaderField: "Cache-Control"), "no-cache")
     }
 
     func testCadenceIndexAndShardCachesIsolateChangedAPIKeys() async throws {
@@ -327,7 +478,7 @@ import XCTest
         let restored = try await restarted.research(for: card(), forceRefresh: false)
         XCTAssertEqual(restored, original)
         let offlineRequests = await offlineLoader.requests
-        XCTAssertTrue(offlineRequests.isEmpty, "A same-account restart should reuse the verified daily index and its exact shard")
+        XCTAssertTrue(offlineRequests.isEmpty, "A same-account restart should reuse the fresh index and its exact shard")
         let otherCredentials = DirectResearchCredentials(shipperID: credentials.shipperID, apiKey: "another-persisted-account-key")
         let otherLoader = DirectLoader([.init(data: try index(dataHash: hash)), .init(data: try fixture(dataHash: hash))])
         let otherDisk = BetaAPIDiskCache(directory: folder)
@@ -373,7 +524,7 @@ import XCTest
         let hash = String(repeating: "a", count: 32)
         let failures: [(DirectLoader.Reply, ResearchFailure)] = [
             (.init(status: 401), .directAuthorizationRequired), (.init(status: 403), .accessDenied),
-            (.init(status: 503), .serviceUnavailable(503)), (.init(data: Data("[]".utf8)), .invalidResponse)
+            (.init(status: 404), .notCovered), (.init(data: Data("[]".utf8)), .invalidResponse)
         ]
         for (failure, expected) in failures {
             let clock = DirectCadenceClock(instant)

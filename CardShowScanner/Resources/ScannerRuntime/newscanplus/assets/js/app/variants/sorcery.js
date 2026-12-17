@@ -25,6 +25,9 @@ import {
     CARD_H,
     resizeArea200,
     cardBaseName,
+    toWorkSurface,
+    alignReference,
+    zoneFlatFoilMetrics,
 } from './common.js';
 
 export const GAME_KEY = 'tcgp:77';
@@ -118,8 +121,8 @@ export function scoreSorceryAlphaBeta200(scanRgba200, alphaRgba200, betaRgba200)
     }
 
     let bestAlign = -2, bdx = 0, bdy = 0;
-    for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = -3; dx <= 3; dx++) {
+    for (let dy = -4; dy <= 6; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
             const ctxA = nccBox(rA, dx, dy, 12, 3);
             const ctxB = nccBox(rB, dx, dy, 12, 3);
             const symA = nccBox(rA, dx, dy, 3, 3);
@@ -152,8 +155,33 @@ export function resolveSorceryVariant({ scanRgba, scanW, scanH, candidates, refI
     }
 
     const topBase = cardBaseName(top.name);
-    const alphaCand = candidates.find(c => cardBaseName(c.name) === topBase && isAlphaGroup(c.set_name || c.group));
-    const betaCand = candidates.find(c => cardBaseName(c.name) === topBase && isBetaGroup(c.set_name || c.group));
+    const samePool = candidates.filter((c) => cardBaseName(c.name) === topBase);
+    const alphaCand = samePool.find((c) => isAlphaGroup(c.set_name || c.group) && !/\b(?:foil|preconstructed)\b/i.test(c.name || ''))
+        || samePool.find((c) => isAlphaGroup(c.set_name || c.group));
+    const betaCand = samePool.find((c) => isBetaGroup(c.set_name || c.group) && !/\b(?:foil|preconstructed)\b/i.test(c.name || ''))
+        || samePool.find((c) => isBetaGroup(c.set_name || c.group));
+
+    // Same-set Foil vs Non-Foil product sibling (e.g. Arthurian Legends Rescue (Foil) vs Rescue).
+    // Only demote a Foil lead when flat chroma confirms it is non-foil; plain controls overlap foil chroma.
+    const isFoilName = (n) => /\(foil\)/i.test(String(n || ''));
+    const topSet = String(top.set_name || top.group || '').trim();
+    const foilSib = samePool.find((c) => c.ref !== top.ref && String(c.set_name || c.group || '').trim() === topSet && isFoilName(c.name) !== isFoilName(top.name));
+    if (foilSib && isFoilName(top.name) && (!alphaCand || !betaCand)) {
+        const plainCand = foilSib;
+        const pImg = refImages instanceof Map ? refImages.get(plainCand.ref) : refImages?.[plainCand.ref];
+        if (pImg?.rgba) {
+            const sSurf = toWorkSurface(scanRgba, scanW, scanH);
+            const rSurf = alignReference(sSurf, toWorkSurface(pImg.rgba, pImg.w || CARD_W, pImg.h || CARD_H));
+            if (sSurf && rSurf) {
+                const card = zoneFlatFoilMetrics(sSurf, rSurf, [0.08, 0.08, 0.92, 0.88]);
+                const body = zoneFlatFoilMetrics(sSurf, rSurf, [0.10, 0.56, 0.90, 0.86]);
+                if (card.chromaP90 <= 32.0 && body.chromaP90 <= 32.0 && card.waveAB <= 45.0) {
+                    return { game: GAME_KEY, ref: plainCand.ref, variant: 'Normal', printing: 'Normal', changedRef: true, reason: 'sorcery_plain_over_foil' };
+                }
+            }
+        }
+    }
+
     if (!alphaCand || !betaCand) {
         return { ref: top.ref, variant: 'Normal', reason: 'default' };
     }
@@ -187,6 +215,7 @@ export function resolveSorceryVariant({ scanRgba, scanW, scanH, candidates, refI
         game: GAME_KEY,
         ref: target.ref,
         variant: 'Normal',
+        printing: 'Normal',
         changedRef: target.ref !== top.ref,
         reason: res.reason,
     };

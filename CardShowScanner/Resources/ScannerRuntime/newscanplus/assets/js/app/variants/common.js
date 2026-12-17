@@ -16,54 +16,122 @@ export const WORK_H = 280;
  *  - lap: 4-neighbor Laplacian magnitude on interior (198x278)
  *  - floor: median Laplacian floor (camera sharpness baseline)
  */
+const workSurfaceCache = new WeakMap();
+
 export function toWorkSurface(rgba, srcW = WORK_W, srcH = WORK_H) {
     if (!rgba || rgba.length < srcW * srcH * 4) return null;
+    if (srcW === WORK_W && srcH === WORK_H) {
+        const cached = workSurfaceCache.get(rgba);
+        if (cached) return cached;
+    }
     const W = WORK_W;
     const H = WORK_H;
     const n = W * H;
     const L = new Float32Array(n);
-    const A = new Float32Array(n);
-    const B = new Float32Array(n);
-    const R = new Float32Array(n);
-    const G = new Float32Array(n);
-    const Bl = new Float32Array(n);
-
-    for (let y = 0; y < H; y++) {
-        const sy = srcH === H ? y : Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
-        for (let x = 0; x < W; x++) {
-            const sx = srcW === W ? x : Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
-            const si = (sy * srcW + sx) * 4;
-            const r = rgba[si];
-            const g = rgba[si + 1];
-            const b = rgba[si + 2];
-            const di = y * W + x;
-            R[di] = r;
-            G[di] = g;
-            Bl[di] = b;
-            L[di] = 0.299 * r + 0.587 * g + 0.114 * b;
-            A[di] = r - g;
-            B[di] = 0.5 * (r + g) - b;
+    if (srcW === W && srcH === H) {
+        for (let i = 0, si = 0; i < n; i++, si += 4) {
+            L[i] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
+        }
+    } else {
+        for (let y = 0; y < H; y++) {
+            const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
+            const rowOff = sy * srcW;
+            const dRow = y * W;
+            for (let x = 0; x < W; x++) {
+                const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
+                const si = (rowOff + sx) * 4;
+                L[dRow + x] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
+            }
         }
     }
 
     const lw = W - 2;
     const lh = H - 2;
-    const lap = new Float32Array(lw * lh);
-    const sample = [];
-    for (let y = 1; y < H - 1; y++) {
-        const row = y * W;
-        const lrow = (y - 1) * lw;
-        for (let x = 1; x < W - 1; x++) {
-            const i = row + x;
-            const v = Math.abs(4 * L[i] - L[i - 1] - L[i + 1] - L[i - W] - L[i + W]);
-            lap[lrow + (x - 1)] = v;
-            if ((y & 1) === 0 && (x & 1) === 0) sample.push(v);
+    let rgbDone = false;
+    let lapDone = false;
+    const fillRgb = () => {
+        if (rgbDone) return;
+        rgbDone = true;
+        const R = new Float32Array(n);
+        const G = new Float32Array(n);
+        const Bl = new Float32Array(n);
+        const A = new Float32Array(n);
+        const B = new Float32Array(n);
+        if (srcW === W && srcH === H) {
+            for (let i = 0, si = 0; i < n; i++, si += 4) {
+                const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
+                R[i] = r; G[i] = g; Bl[i] = b;
+                A[i] = r - g;
+                B[i] = 0.5 * (r + g) - b;
+            }
+        } else {
+            for (let y = 0; y < H; y++) {
+                const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
+                const rowOff = sy * srcW;
+                const dRow = y * W;
+                for (let x = 0; x < W; x++) {
+                    const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
+                    const si = (rowOff + sx) * 4;
+                    const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
+                    const di = dRow + x;
+                    R[di] = r; G[di] = g; Bl[di] = b;
+                    A[di] = r - g;
+                    B[di] = 0.5 * (r + g) - b;
+                }
+            }
         }
-    }
-    sample.sort((p, q) => p - q);
-    const floor = sample.length ? sample[sample.length >> 1] : 0;
+        Object.defineProperties(surf, {
+            R: { value: R, enumerable: true },
+            G: { value: G, enumerable: true },
+            Bl: { value: Bl, enumerable: true },
+            A: { value: A, enumerable: true },
+            B: { value: B, enumerable: true },
+        });
+    };
+    const fillLap = () => {
+        if (lapDone) return;
+        lapDone = true;
+        const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+        if (ncv?.fillLap200 && W === WORK_W && H === WORK_H) {
+            const res = ncv.fillLap200(L);
+            Object.defineProperties(surf, {
+                lap: { value: res.lap, enumerable: true },
+                floor: { value: res.floor, enumerable: true },
+            });
+            return;
+        }
+        const lap = new Float32Array(lw * lh);
+        const sample = [];
+        for (let y = 1; y < H - 1; y++) {
+            const row = y * W;
+            const lrow = (y - 1) * lw;
+            for (let x = 1; x < W - 1; x++) {
+                const i = row + x;
+                const v = Math.abs(4 * L[i] - L[i - 1] - L[i + 1] - L[i - W] - L[i + W]);
+                lap[lrow + (x - 1)] = v;
+                if ((y & 1) === 0 && (x & 1) === 0) sample.push(v);
+            }
+        }
+        sample.sort((p, q) => p - q);
+        const floor = sample.length ? sample[sample.length >> 1] : 0;
+        Object.defineProperties(surf, {
+            lap: { value: lap, enumerable: true },
+            floor: { value: floor, enumerable: true },
+        });
+    };
 
-    return { W, H, R, G, Bl, L, A, B, lap, lw, lh, floor };
+    const surf = { W, H, L, lw, lh };
+    Object.defineProperties(surf, {
+        R: { enumerable: true, configurable: true, get() { fillRgb(); return surf.R; } },
+        G: { enumerable: true, configurable: true, get() { fillRgb(); return surf.G; } },
+        Bl: { enumerable: true, configurable: true, get() { fillRgb(); return surf.Bl; } },
+        A: { enumerable: true, configurable: true, get() { fillRgb(); return surf.A; } },
+        B: { enumerable: true, configurable: true, get() { fillRgb(); return surf.B; } },
+        lap: { enumerable: true, configurable: true, get() { fillLap(); return surf.lap; } },
+        floor: { enumerable: true, configurable: true, get() { fillLap(); return surf.floor; } },
+    });
+    if (srcW === WORK_W && srcH === WORK_H) workSurfaceCache.set(rgba, surf);
+    return surf;
 }
 
 /**
@@ -72,7 +140,9 @@ export function toWorkSurface(rgba, srcW = WORK_W, srcH = WORK_H) {
 export function blurSurface(surf) {
     if (!surf) return null;
     const { W, H } = surf;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
     const blurPlane = (src) => {
+        if (ncv?.reprintMorph200 && W === WORK_W && H === WORK_H) return ncv.reprintMorph200(src, 4);
         const dst = new Float32Array(W * H);
         for (let y = 0; y < H; y++) {
             const y0 = Math.max(0, y - 1);
@@ -121,6 +191,13 @@ export function blurSurface(surf) {
 export function alignReference(scan, ref) {
     if (!scan || !ref) return null;
     const { W, H } = scan;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.alignRef200 && W === WORK_W && H === WORK_H && ref.W === WORK_W && ref.H === WORK_H) {
+        const res = ncv.alignRef200(scan.L, ref.R, ref.G, ref.Bl, ref.L, ref.A, ref.B);
+        if (res) {
+            return { W, H, R: res.R, G: res.G, Bl: res.Bl, L: res.L, A: res.A, B: res.B, lap: res.lap, lw: W - 2, lh: H - 2, floor: ref.floor };
+        }
+    }
     let sSum = 0;
     let sCnt = 0;
     for (let y = 24; y < 256; y += 4) {
@@ -206,6 +283,16 @@ export function zoneFlatFoilMetrics(scan, alignedRef, zone) {
     const y0 = Math.max(1, Math.round(zone[1] * H));
     const x1 = Math.min(W - 1, Math.round(zone[2] * W));
     const y1 = Math.min(H - 1, Math.round(zone[3] * H));
+
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.zoneFlatFoil200 && W === WORK_W && H === WORK_H) {
+        const res = ncv.zoneFlatFoil200(
+            scan.L, scan.A, scan.B, scan.lap,
+            alignedRef.L, alignedRef.A, alignedRef.B, alignedRef.lap,
+            x0, y0, x1, y1,
+        );
+        if (res) return res;
+    }
 
     const rL = alignedRef.L;
     const grads = [];
@@ -365,10 +452,14 @@ export function findVariant(variants, matchLabelOrFn) {
  * Strip parenthetical suffixes from a card name to compare base card names across siblings.
  */
 export function baseCardName(name) {
-    return String(name || '')
+    let s = String(name || '');
+    if (s.includes(' // ') && /\b(?:battle droid|clone trooper|shield|experience|x-wing|tie fighter)\b/i.test(s.split(' // ')[1])) s = s.split(' // ')[0];
+    return s
+        .replace(/\s+-\s*(?:(?:OP|EB|ST|PRB)\d{1,3}-\d{1,3}|P-\d{1,3})\b/gi, '')
         .replace(/\s*\(\d{3,4}\)/g, '')
         .split(' (')[0]
-        .replace(/\s*-\s*\d+\/\d+.*$/, '')
+        .replace(/\s+-\s+(?:19|20)\d{2}\s+[A-Za-z][A-Za-z.'\s-]*$/i, '')
+        .replace(/\s*-\s*(?:\d+\/[A-Za-z0-9-]+|\d{1,4}|[A-Za-z]+(?:\s+[A-Za-z]+)?\s+Deck|(?:Armarouge|Pikachu|Darkrai|Cinderace|Eevee|Charizard|Mewtwo)\s+\d{1,3}).*$/i, '')
         .trim()
         .toLowerCase();
 }
@@ -386,19 +477,61 @@ const REG_LIST = [0.015, 0.915, 0.095, 0.985, 10, 10];
 const CORNER_PATCHES = [[11, 262, 33, 269], [33, 263, 55, 270], [10, 256, 38, 263], [11, 261, 56, 270]];
 
 export function cardBaseName(name) {
-    return String(name || '')
-        .replace(/\s+-\s+\d+\/\d+\b/g, '')
+    let s = String(name || '');
+    if (s.includes(' // ') && /\b(?:battle droid|clone trooper|shield|experience|x-wing|tie fighter)\b/i.test(s.split(' // ')[1])) s = s.split(' // ')[0];
+    return s
+        .replace(/^Red-Eyes B\. Dragon\b/i, 'Red-Eyes Black Dragon')
+        .replace(/\s+-\s*(?:(?:OP|EB|ST|PRB)\d{1,3}-\d{1,3}|P-\d{1,3})\b/gi, '')
+        .replace(/\s+-\s+[A-Z]{2,4}\s+\d{1,4}\b/g, '')
+        .replace(/\s+-\s+(?:LGS|FAB|HER|ENG|WIN|JDG)\d{2,4}\b/gi, '')
+        .replace(/\s+-\s+\d{1,4}\/\d{1,4}\b/g, '')
+        .replace(/\s+-\s+\d+\/[A-Za-z0-9-]+\b/gi, '')
+        .replace(/\s*\(30th Celebration\)/gi, '')
         .replace(/\s*\[[^\]]*\]/g, '')
         .replace(/\s*\([^)]*\)/g, '')
-        .replace(/\s+-\s+(?:\d+\/\d+|"[^"]*")$/, '')
+        .replace(/\s+-\s+(?:19|20)\d{2}\s+[A-Za-z][A-Za-z.'\s-]*$/i, '')
+        .replace(/\s+-\s+(?:\d+\/[A-Za-z0-9-]+|\d{1,4}|[A-Za-z]+(?:\s+[A-Za-z]+)?\s+Deck|(?:Armarouge|Pikachu|Darkrai|Cinderace|Eevee|Charizard|Mewtwo)\s+\d{1,3}|"[^"]*")$/i, '')
         .trim()
         .toLowerCase();
 }
 
 export function isPlainReprintName(name) {
     const s = String(name || '');
+    if (/\s+-\s+(?:[A-Za-z]+(?:\s+[A-Za-z]+)?\s+Deck|(?:Armarouge|Pikachu|Darkrai|Cinderace|Eevee|Charizard|Mewtwo)\s+\d{1,3})$/i.test(s)) {
+        return false;
+    }
     const rest = s.slice(s.replace(/\s*\([^)]*\).*$/, '').length).trim();
     return rest === '' || /^\(\d+\)$/.test(rest);
+}
+
+/**
+ * Same-art cross-set reprint, including frame/treatment siblings.
+ * Strips numeric `(123)` disambiguators, single-letter `[a]` version tags,
+ * frame/treatment parentheticals, and a trailing ` - Full Art`, then rejects
+ * anything that still looks like a different card (parens, brackets, slash,
+ * art card, or token). Deck-exclusive suffixes stay non-plain, matching
+ * `isPlainReprintName`.
+ *
+ * `decideMtgSymCornerStage4b` applies this for candidates within 1.2 of the lead.
+ * reprint-rerank.js does not need an edit. If an outer gate still skips a
+ * non-plain name before that call, use this hook:
+ *   import { isCrossSetReprintName } from './variants/common.js';
+ *   const d0 = Number(pool[0]?.d ?? 0);
+ *   const dGap = Number(c.d ?? d0) - d0;
+ *   const nameOk = isPlainReprintName(cName) || (dGap <= 1.2 && isCrossSetReprintName(cName));
+ *   if (!nameOk) continue;
+ */
+export function isCrossSetReprintName(name) {
+    const s = String(name || '')
+        .replace(/\s*\(\d+\)/g, '')
+        .replace(/\s*\[[a-z]\]/gi, '')
+        .replace(/\s*\((?:Borderless|Extended Art|Showcase|Retro Frame|Old Border|Stained Glass|Rainbow Foil|Surge Foil|Galaxy Foil|Foil Etched|Full Art|Epic)\)/gi, '')
+        .replace(/\s+-\s+Full Art\s*$/i, '')
+        .trim();
+    if (/\s+-\s+(?:[A-Za-z]+(?:\s+[A-Za-z]+)?\s+Deck|(?:Armarouge|Pikachu|Darkrai|Cinderace|Eevee|Charizard|Mewtwo)\s+\d{1,3})$/i.test(s)) {
+        return false;
+    }
+    return !/[([\]/]|art\s+card|token\b/i.test(s);
 }
 
 function luma200(rgba) {
@@ -466,6 +599,8 @@ function morphBox(src, rad, isMax) {
 }
 
 function blackhat(g, rad) {
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.reprintMorph200 && (rad === 1 || rad === 2)) return ncv.reprintMorph200(g, rad === 1 ? 0 : 1);
     const closed = morphBox(morphBox(g, rad, true), rad, false);
     const out = new Float32Array(CARD_W * CARD_H);
     for (let i = 0; i < CARD_W * CARD_H; i++) out[i] = closed[i] - g[i];
@@ -473,6 +608,8 @@ function blackhat(g, rad) {
 }
 
 function tophat(g, rad) {
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.reprintMorph200 && rad === 2) return ncv.reprintMorph200(g, 2);
     const opened = morphBox(morphBox(g, rad, false), rad, true);
     const out = new Float32Array(CARD_W * CARD_H);
     for (let i = 0; i < CARD_W * CARD_H; i++) out[i] = g[i] - opened[i];
@@ -480,6 +617,8 @@ function tophat(g, rad) {
 }
 
 function inkMap(g) {
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.reprintMorph200) return ncv.reprintMorph200(g, 3);
     const tmp = new Float32Array(CARD_W * CARD_H);
     const out = new Float32Array(CARD_W * CARD_H);
     for (let y = 0; y < CARD_H; y++) {
@@ -624,9 +763,9 @@ function strokeCellMap(g) {
     return map;
 }
 
-export function extractMtgReprintPools(rgba) {
+export function extractMtgReprintPools(rgba, g = null) {
     if (!rgba || rgba.length < CARD_W * CARD_H * 4) return null;
-    const g = luma200(rgba);
+    const luma = g || luma200(rgba);
     function poolReg([x0f, y0f, x1f, y1f, gw, gh]) {
         const x0 = Math.round(x0f * CARD_W), y0 = Math.round(y0f * CARD_H);
         const rw = Math.max(gw, Math.round((x1f - x0f) * CARD_W));
@@ -640,7 +779,7 @@ export function extractMtgReprintPools(rgba) {
                 const px1 = Math.min(CARD_W, Math.max(px0 + 1, x0 + Math.floor(((gx + 1) * rw) / gw)));
                 let s = 0, cnt = 0;
                 for (let y = py0; y < py1; y++) {
-                    for (let x = px0; x < px1; x++) { s += g[y * CARD_W + x]; cnt++; }
+                    for (let x = px0; x < px1; x++) { s += luma[y * CARD_W + x]; cnt++; }
                 }
                 cells[gy * gw + gx] = cnt ? s / cnt : 0;
             }
@@ -660,45 +799,130 @@ export function extractMtgReprintPools(rgba) {
     };
 }
 
-export function extractReprintFeatures(rgba, width = CARD_W, height = CARD_H) {
+const reprintFeatCache = new WeakMap();
+
+export function extractReprintFeatures(rgba, width = CARD_W, height = CARD_H, opts = null) {
     if (!rgba || width !== CARD_W || height !== CARD_H) return null;
-    const g = luma200(rgba);
-    const bh = blackhat(g, 1);
-    const ink = inkMap(g);
-    const n = GW * GH;
-    const ch = new Float32Array(2 * n);
-    for (let r = 0; r < GH; r++) {
-        for (let c = 0; c < GW; c++) {
-            let rSum = 0, gSum = 0, bSum = 0;
-            for (let dy = 0; dy < GC; dy++) {
-                const rowOff = ((r * GC + dy) * CARD_W + c * GC) * 4;
-                for (let dx = 0; dx < GC; dx++) {
-                    const p = rowOff + dx * 4;
-                    rSum += rgba[p];
-                    gSum += rgba[p + 1];
-                    bSum += rgba[p + 2];
+    const cached = reprintFeatCache.get(rgba);
+    if (cached) return cached;
+    // Only buffers returned by the current store have precomputed features.
+    // Recreate the two large high-pass planes exactly, only if consumed.
+    if (globalThis.nspNativeRefStore) {
+        let stored;
+        try { stored = globalThis.nspNativeRefStore.featuresFor?.(rgba); } catch { /* ordinary extraction below */ }
+        if (stored) {
+            // The hot corner-vote loop reads both fields per pixel. Replace
+            // the accessors after first use and release the intermediate luma.
+            const fillPlanes = () => {
+                const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+                if (ncv?.highPassBox200) {
+                    const { hp1, hp3 } = ncv.highPassBox200(rgba);
+                    Object.defineProperties(feat, {
+                        hp1: { value: hp1, enumerable: true },
+                        hp3: { value: hp3, enumerable: true },
+                    });
+                    return;
                 }
-            }
-            const y = Math.max(40, (0.299 * rSum + 0.587 * gSum + 0.114 * bSum) / (GC * GC));
-            const idx = r * GW + c;
-            ch[idx] = (rSum - gSum) / (GC * GC) / y;
-            ch[n + idx] = (rSum - bSum) / (GC * GC) / y;
+                const g = luma200(rgba);
+                Object.defineProperties(feat, {
+                    hp1: { value: highPassBox(g, 1), enumerable: true },
+                    hp3: { value: highPassBox(g, 3), enumerable: true },
+                });
+            };
+            const feat = {
+                ...stored, rgba,
+                get hp1() { fillPlanes(); return feat.hp1; },
+                get hp3() { fillPlanes(); return feat.hp3; },
+            };
+            reprintFeatCache.set(rgba, feat);
+            return feat;
         }
     }
-    const mtgPools = extractMtgReprintPools(rgba);
-    return {
-        bht: areaPoolRegion(bh, REG_T),
-        bhb: areaPoolRegion(bh, REG_B),
-        inkt: areaPoolRegion(ink, REG_T),
-        inkb: areaPoolRegion(ink, REG_B),
-        dg: strokeCellMap(g),
-        ch,
-        hp1: highPassBox(g, 1),
-        hp3: highPassBox(g, 3),
-        mtgSym: mtgPools?.mtgSym || null,
-        listIcon: mtgPools?.listIcon || null,
-        rgba,
+    const g = luma200(rgba);
+    const feat = { rgba };
+    let bhDone = false, inkDone = false, dgVal = null, chVal = null, hpDone = false, mtgPoolsVal = undefined;
+    const fillBh = () => {
+        if (bhDone) return;
+        bhDone = true;
+        const bh = blackhat(g, 1);
+        Object.defineProperties(feat, {
+            bht: { value: areaPoolRegion(bh, REG_T), enumerable: true },
+            bhb: { value: areaPoolRegion(bh, REG_B), enumerable: true },
+        });
     };
+    const fillInk = () => {
+        if (inkDone) return;
+        inkDone = true;
+        const ink = inkMap(g);
+        Object.defineProperties(feat, {
+            inkt: { value: areaPoolRegion(ink, REG_T), enumerable: true },
+            inkb: { value: areaPoolRegion(ink, REG_B), enumerable: true },
+        });
+    };
+    const fillDg = () => {
+        if (!dgVal) dgVal = strokeCellMap(g);
+        return dgVal;
+    };
+    const fillCh = () => {
+        if (chVal) return chVal;
+        const n = GW * GH;
+        const ch = new Float32Array(2 * n);
+        for (let r = 0; r < GH; r++) {
+            for (let c = 0; c < GW; c++) {
+                let rSum = 0, gSum = 0, bSum = 0;
+                for (let dy = 0; dy < GC; dy++) {
+                    const rowOff = ((r * GC + dy) * CARD_W + c * GC) * 4;
+                    for (let dx = 0; dx < GC; dx++) {
+                        const p = rowOff + dx * 4;
+                        rSum += rgba[p];
+                        gSum += rgba[p + 1];
+                        bSum += rgba[p + 2];
+                    }
+                }
+                const y = Math.max(40, (0.299 * rSum + 0.587 * gSum + 0.114 * bSum) / (GC * GC));
+                const idx = r * GW + c;
+                ch[idx] = (rSum - gSum) / (GC * GC) / y;
+                ch[n + idx] = (rSum - bSum) / (GC * GC) / y;
+            }
+        }
+        chVal = ch;
+        return chVal;
+    };
+    const fillHp = () => {
+        if (hpDone) return;
+        hpDone = true;
+        const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+        if (ncv?.highPassBox200) {
+            const { hp1, hp3 } = ncv.highPassBox200(rgba);
+            Object.defineProperties(feat, {
+                hp1: { value: hp1, enumerable: true },
+                hp3: { value: hp3, enumerable: true },
+            });
+            return;
+        }
+        Object.defineProperties(feat, {
+            hp1: { value: highPassBox(g, 1), enumerable: true },
+            hp3: { value: highPassBox(g, 3), enumerable: true },
+        });
+    };
+    const getPools = () => {
+        if (mtgPoolsVal === undefined) mtgPoolsVal = extractMtgReprintPools(rgba, g);
+        return mtgPoolsVal;
+    };
+    Object.defineProperties(feat, {
+        bht: { enumerable: true, configurable: true, get() { fillBh(); return feat.bht; } },
+        bhb: { enumerable: true, configurable: true, get() { fillBh(); return feat.bhb; } },
+        inkt: { enumerable: true, configurable: true, get() { fillInk(); return feat.inkt; } },
+        inkb: { enumerable: true, configurable: true, get() { fillInk(); return feat.inkb; } },
+        dg: { enumerable: true, configurable: true, get() { const v = fillDg(); Object.defineProperty(feat, 'dg', { value: v, enumerable: true }); return v; } },
+        ch: { enumerable: true, configurable: true, get() { const v = fillCh(); Object.defineProperty(feat, 'ch', { value: v, enumerable: true }); return v; } },
+        hp1: { enumerable: true, configurable: true, get() { fillHp(); return feat.hp1; } },
+        hp3: { enumerable: true, configurable: true, get() { fillHp(); return feat.hp3; } },
+        mtgSym: { enumerable: true, configurable: true, get() { return getPools()?.mtgSym || null; } },
+        listIcon: { enumerable: true, configurable: true, get() { return getPools()?.listIcon || null; } },
+    });
+    reprintFeatCache.set(rgba, feat);
+    return feat;
 }
 
 function shiftDg(map, dy, dx) {
@@ -718,8 +942,37 @@ function shiftDg(map, dy, dx) {
     return out;
 }
 
+const dgVoteCache = new WeakMap();
+
 export function dgVote(qMap, aMap, bMap, k = 30, bands = null) {
+    const bKey = bands ? `${k}:${bands.map((b) => `${b[0]},${b[1]}`).join(';')}` : `${k}:all`;
+    let qm = dgVoteCache.get(qMap);
+    if (!qm) { qm = new WeakMap(); dgVoteCache.set(qMap, qm); }
+    let am = qm.get(aMap);
+    if (!am) { am = new WeakMap(); qm.set(aMap, am); }
+    let bm = am.get(bMap);
+    if (!bm) { bm = new Map(); am.set(bMap, bm); }
+    const hit = bm.get(bKey);
+    if (hit) return hit;
+
     const n = GW * GH;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.dgVote200) {
+        let keepArg = null;
+        if (bands) {
+            keepArg = new Uint8Array(n);
+            for (const [y0, y1] of bands) {
+                const r0 = Math.floor(GH * y0);
+                const r1 = Math.min(GH, Math.ceil(GH * y1));
+                for (let r = r0; r < r1; r++) {
+                    for (let c = 2; c < GW - 2; c++) keepArg[r * GW + c] = 1;
+                }
+            }
+        }
+        const res = ncv.dgVote200(qMap, aMap, bMap, k, keepArg);
+        bm.set(bKey, res);
+        return res;
+    }
     const D = new Float32Array(n);
     const keep = new Uint8Array(n);
     if (!bands) {
@@ -741,20 +994,29 @@ export function dgVote(qMap, aMap, bMap, k = 30, bands = null) {
     const order = Int32Array.from({ length: n }, (_, i) => i).sort((i, j) => D[i] - D[j]);
     const idx = order.subarray(n - k);
 
-    let bestShift = qMap;
+    // Precompute 0.5*(a+b) once and search 9 shifts without allocating 9 Float32Array(7000) copies.
+    let bestDy = 0, bestDx = 0;
     let bestErr = Infinity;
     for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
-            const qs = shiftDg(qMap, dy, dx);
             let err = 0;
-            for (let i = 0; i < n; i++) {
-                if (!bands || keep[i]) {
-                    err += Math.abs(qs[i] - 0.5 * (aMap[i] + bMap[i])) + Math.abs(qs[n + i] - 0.5 * (aMap[n + i] + bMap[n + i]));
+            for (let r = 0; r < GH; r++) {
+                const rr = (r - dy + GH) % GH;
+                const dRow = r * GW;
+                const sRow = rr * GW;
+                for (let c = 0; c < GW; c++) {
+                    const i = dRow + c;
+                    if (!bands || keep[i]) {
+                        const si = sRow + ((c - dx + GW) % GW);
+                        err += Math.abs(qMap[si] - 0.5 * (aMap[i] + bMap[i]))
+                            + Math.abs(qMap[n + si] - 0.5 * (aMap[n + i] + bMap[n + i]));
+                    }
                 }
             }
             if (err < bestErr) {
                 bestErr = err;
-                bestShift = qs;
+                bestDy = dy;
+                bestDx = dx;
             }
         }
     }
@@ -762,20 +1024,25 @@ export function dgVote(qMap, aMap, bMap, k = 30, bands = null) {
     let sa = 0, sb = 0, dab = 0, wins = 0, dSum = 0;
     for (let j = 0; j < k; j++) {
         const i = idx[j];
-        const ca = Math.abs(bestShift[i] - aMap[i]) + Math.abs(bestShift[n + i] - aMap[n + i]);
-        const cb = Math.abs(bestShift[i] - bMap[i]) + Math.abs(bestShift[n + i] - bMap[n + i]);
+        const r = (i / GW) | 0;
+        const c = i - r * GW;
+        const si = ((r - bestDy + GH) % GH) * GW + ((c - bestDx + GW) % GW);
+        const ca = Math.abs(qMap[si] - aMap[i]) + Math.abs(qMap[n + si] - aMap[n + i]);
+        const cb = Math.abs(qMap[si] - bMap[i]) + Math.abs(qMap[n + si] - bMap[n + i]);
         sa += ca;
         sb += cb;
         dab += D[i];
         dSum += D[i];
         if (cb < ca) wins++;
     }
-    return {
+    const res = {
         v: (sa - sb) / ((bands ? dab : (sa + sb)) + 1e-6),
         v3: (sa - sb) / (dab + 1e-6),
         frac: wins / k,
         d: dSum / k,
     };
+    bm.set(bKey, res);
+    return res;
 }
 
 export function stampVote(qFeat, aFeat, bFeat, k = 12) {
@@ -901,6 +1168,10 @@ function zdotCorner(pA, pB, x0, y0, x1, y1, dy, dx) {
 }
 
 function alignCornerRef(qFeat, rFeat, dyMin = -13, dyMax = 2, dxMin = -3, dxMax = 4) {
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.alignCornerRef200) {
+        return ncv.alignCornerRef200(qFeat.hp1, rFeat.hp1, qFeat.hp3, rFeat.hp3, dyMin, dyMax, dxMin, dxMax);
+    }
     let best = -1e9, bdy = 0, bdx = 0;
     for (let dy = dyMin; dy <= dyMax; dy++) {
         for (let dx = dxMin; dx <= dxMax; dx++) {
@@ -940,17 +1211,32 @@ function normCornerPatch(plane, x0, y0, x1, y1, dy, dx) {
     return out;
 }
 
+const cornerVoteCache = new WeakMap();
+const cornerAvgHp1 = new Float32Array(CARD_W * CARD_H);
+const cornerAvgHp3 = new Float32Array(CARD_W * CARD_H);
+
 export function cornerVote(qFeat, aFeat, bFeat) {
     if (!qFeat?.hp1 || !qFeat?.hp3 || !aFeat?.hp1 || !aFeat?.hp3 || !bFeat?.hp1 || !bFeat?.hp3) {
         return { v: 0, frac: 0, fitA: 0, fitB: 0, setD: 0, numD: 0, nB: 0 };
     }
-    const avgHp1 = new Float32Array(CARD_W * CARD_H);
-    const avgHp3 = new Float32Array(CARD_W * CARD_H);
-    for (let i = 0; i < CARD_W * CARD_H; i++) {
-        avgHp1[i] = 0.5 * (aFeat.hp1[i] + bFeat.hp1[i]);
-        avgHp3[i] = 0.5 * (aFeat.hp3[i] + bFeat.hp3[i]);
+    let qm = cornerVoteCache.get(qFeat);
+    if (!qm) { qm = new WeakMap(); cornerVoteCache.set(qFeat, qm); }
+    let am = qm.get(aFeat);
+    if (!am) { am = new WeakMap(); qm.set(aFeat, am); }
+    const hit = am.get(bFeat);
+    if (hit) return hit;
+
+    // alignCornerRef only reads reference rectangle [10, 62) x [256, 270) — 728 floats instead of 56,000!
+    const a1 = aFeat.hp1, b1 = bFeat.hp1, a3 = aFeat.hp3, b3 = bFeat.hp3;
+    for (let y = 256; y < 270; y++) {
+        const row = y * CARD_W;
+        for (let x = 10; x < 62; x++) {
+            const i = row + x;
+            cornerAvgHp1[i] = 0.5 * (a1[i] + b1[i]);
+            cornerAvgHp3[i] = 0.5 * (a3[i] + b3[i]);
+        }
     }
-    const al0 = alignCornerRef(qFeat, { hp1: avgHp1, hp3: avgHp3 });
+    const al0 = alignCornerRef(qFeat, { hp1: cornerAvgHp1, hp3: cornerAvgHp3 });
     const alA = alignCornerRef(qFeat, aFeat, al0.dy - 1, al0.dy + 1, al0.dx - 1, al0.dx + 1);
     const alB = alignCornerRef(qFeat, bFeat, al0.dy - 1, al0.dy + 1, al0.dx - 1, al0.dx + 1);
 
@@ -990,7 +1276,7 @@ export function cornerVote(qFeat, aFeat, bFeat) {
     const numA = 0.5 * (fitsA[2] + fitsA[3]), numB = 0.5 * (fitsB[2] + fitsB[3]);
     const fitA = fitsA.reduce((a, b) => a + b, 0) / fitsA.length;
     const fitB = fitsB.reduce((a, b) => a + b, 0) / fitsB.length;
-    return {
+    const res = {
         v: (sa - sb) / (dab + 1e-6),
         frac: tot ? wins / tot : 0,
         fitA,
@@ -999,10 +1285,16 @@ export function cornerVote(qFeat, aFeat, bFeat) {
         numD: numB - numA,
         nB: numB,
     };
+    am.set(bFeat, res);
+    return res;
 }
 
 export function resizeArea200(src, sw, sh) {
     if (!src || !sw || !sh) return null;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.resizeArea200) {
+        return ncv.resizeArea200(src, sw, sh);
+    }
     if (sw === CARD_W && sh === CARD_H) {
         let opaque = true;
         for (let i = 3; i < src.length; i += 4) {

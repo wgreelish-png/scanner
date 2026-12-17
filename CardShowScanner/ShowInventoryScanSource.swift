@@ -68,6 +68,10 @@ private struct SourceLocationCounts {
     func quantity(in scope: ShowInventoryLocation?) -> Int {
         scope.map { self[$0] } ?? total
     }
+
+    func quantity(in scopes: Set<ShowInventoryLocation>) -> Int {
+        values.reduce(0) { sum, entry in sum + (scopes.contains(entry.key) ? entry.value : 0) }
+    }
 }
 
 /// Membership in a saved list follows physical lot IDs. A website takeover
@@ -119,6 +123,8 @@ private struct SourceLocationCounts {
     let sources: [ShowInventorySource]
     private lazy var allInventory = lots.map(\.item)
     private var selectedInventory: (id: SourceID?, location: ShowInventoryLocation?, items: [ShowInventoryItem])?
+    private var combinedInventory: (source: SourceID?, locations: Set<ShowInventoryLocation>, items: [ShowInventoryItem])?
+    private var combinedSources: (locations: Set<ShowInventoryLocation>, sources: [ShowInventorySource])?
     private let locationTotals: [SourceID: Counts]
 
     init(book: ShowBudgetBook) {
@@ -420,6 +426,50 @@ private struct SourceLocationCounts {
             scoped.quantity = locationTotals[source.id]?[location] ?? 0
             return scoped.quantity > 0 ? scoped : nil
         }
+    }
+
+    func sources(in locations: Set<ShowInventoryLocation>) -> [ShowInventorySource] {
+        if let cached = combinedSources, cached.locations == locations { return cached.sources }
+        let result = sources.compactMap { source -> ShowInventorySource? in
+            let count = locationTotals[source.id]?.quantity(in: locations) ?? 0
+            guard count > 0 else { return nil }
+            var projected = source
+            projected.quantity = count
+            return projected
+        }
+        combinedSources = (locations, result)
+        return result
+    }
+
+    func inventory(for source: SourceID?, in locations: Set<ShowInventoryLocation>) -> [ShowInventoryItem] {
+        if let cached = combinedInventory, cached.source == source, cached.locations == locations { return cached.items }
+        if locations.count == 1, let location = locations.first { return inventory(for: source, location: location) }
+        let items = lots.compactMap { lot -> ShowInventoryItem? in
+            let occupied = lot.item.allocatedLocations
+            let visible = occupied.intersection(locations)
+            guard !visible.isEmpty else { return nil }
+            if visible == occupied, source == nil || source == lot.origin { return lot.item }
+            var allocation: [ShowInventoryLocation: Int] = [:]
+            var cost: Int64? = lot.item.remainingCostCents.map { _ in 0 }
+            for location in visible {
+                let count = quantity(in: lot, source: source, location: location)
+                guard count > 0 else { continue }
+                allocation[location] = count
+                if let subtotal = cost {
+                    let available = lot.item.quantity(in: location)
+                    let slice = try? lot.item.allocatedCost(lot.item.remainingCostCents, in: location)
+                    let included = try? ShowCostBasisMath.consumedCost(totalCostCents: slice, quantity: available, consumedQuantity: count)
+                    cost = included.map { subtotal + $0 }
+                }
+            }
+            guard !allocation.isEmpty else { return nil }
+            var item = lot.item
+            item.setAllocation(allocation)
+            item.remainingCostCents = cost
+            return item
+        }
+        combinedInventory = (source, locations, items)
+        return items
     }
 
     func quantity(for lotID: UUID, source: SourceID?, location: ShowInventoryLocation? = nil) -> Int {

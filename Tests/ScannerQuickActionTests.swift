@@ -44,6 +44,99 @@ import SwiftData
         return try XCTUnwrap(list.orderedCards.last)
     }
 
+    func testVisualChoiceTracksCommittedRankAcrossRetryCopyUndoAndCorrection() async throws {
+        let suite = "VisualChoice-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let diagnostics = DiagnosticLog(directory: directory, defaults: defaults)
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        var refuseSave = true
+        var refuseUndo = false
+        let provider = TCGTrackingScannerProvider()
+        XCTAssertTrue(provider.setCaptureMode(.photo))
+        let model = ScannerViewModel(provider: provider, pricing: StockCountPricing(),
+            quickActionCooldown: .zero, diagnostics: diagnostics, saveCard: { candidate, session, list, context, ref, location in
+                if refuseSave { throw InjectedActionFailure.writeRefused }
+                try SessionService.add(candidate, session: session, list: list, context: context, recognitionRef: ref, inventoryLocation: location)
+            }, undoCard: { receipt, session, list, context in
+                if refuseUndo { throw InjectedActionFailure.writeRefused }
+                try SessionService.undoScannerAdd(receipt, session: session, list: list, context: context)
+            })
+        // Feed settled frames directly without starting a camera or opening a web document.
+        model.session = session
+        let episode = UUID()
+        var first = card(351), alternate = card(352)
+        first.confidence = 94.8
+        alternate.confidence = 68.1
+        model.receive(.init(id: episode, candidates: [first, alternate], accepted: false, same: false))
+        try await waitForIdle(model)
+        XCTAssertTrue(provider.setCaptureMode(.live))
+        model.selectAndAdd(alternate, list: list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.quantity, 0)
+        XCTAssertEqual(try diagnostics.recentVisualChoiceCounts().alternate, 0)
+
+        refuseSave = false
+        model.selectAndAdd(alternate, list: list, context: context)
+        try await waitForQuickActions(model)
+        model.addAnotherCopy(list: list, context: context)
+        XCTAssertEqual(list.quantity, 2)
+        model.undoLastAdd(list: list, context: context)
+        XCTAssertEqual(list.quantity, 1)
+        refuseUndo = true
+        model.undoLastAdd(list: list, context: context)
+        XCTAssertEqual(list.quantity, 1)
+        XCTAssertEqual(try diagnostics.recentVisualChoiceCounts().alternate, 1)
+
+        refuseUndo = false
+        model.undoLastAdd(list: list, context: context)
+        XCTAssertEqual(list.quantity, 0)
+        XCTAssertEqual(try diagnostics.recentVisualChoiceCounts().alternate, 0)
+        try await waitForIdle(model)
+        model.selectAndAdd(first, list: list, context: context)
+        try await waitForQuickActions(model)
+        model.receive(.init(id: UUID(), candidates: [card(353)], accepted: false, same: false, source: .text))
+        try await waitForIdle(model)
+        model.selectAndAdd(card(353), list: list, context: context)
+        try await waitForQuickActions(model)
+        XCTAssertEqual(list.quantity, 2)
+
+        let demo = ScannerViewModel(provider: MockScannerProvider(), pricing: StockCountPricing(), diagnostics: diagnostics)
+        demo.session = session
+        try await confirm(card(354), model: demo, list: list, context: context)
+
+        let reopened = DiagnosticLog(directory: directory, defaults: defaults)
+        let counts = try reopened.recentVisualChoiceCounts()
+        XCTAssertEqual(counts.first, 1)
+        XCTAssertEqual(counts.alternate, 0)
+        let url = directory.appendingPathComponent("current.jsonl")
+        let lines = String(decoding: try Data(contentsOf: url), as: UTF8.self).split(separator: "\n")
+        let events = try lines.map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+        func fields(_ event: String) -> [[String: String]] {
+            events.compactMap { ($0["event"] as? String) == event ? $0["fields"] as? [String: String] : nil }
+        }
+        XCTAssertEqual(fields("recognition.selected").count, 5)
+        let choices = fields("recognition.choice")
+        XCTAssertEqual(choices.count, 2)
+        let original = try XCTUnwrap(choices.first), correction = try XCTUnwrap(choices.last)
+        let choiceID = try XCTUnwrap(original["choice_id"])
+        XCTAssertNotNil(UUID(uuidString: choiceID))
+        XCTAssertEqual(original, ["choice_id": choiceID, "episode": episode.uuidString, "source": "visual", "capture_mode": "photo",
+                                  "candidate_index": "1", "candidates": "2", "accepted": "false",
+                                  "first_confidence": "95", "selected_confidence": "68"])
+        XCTAssertEqual(fields("recognition.choice_undone"), [["choice_id": choiceID, "episode": episode.uuidString]])
+        XCTAssertNotEqual(correction["choice_id"], choiceID)
+        XCTAssertEqual(correction["episode"], episode.uuidString)
+        XCTAssertEqual(correction["capture_mode"], "photo")
+        XCTAssertEqual(correction["candidate_index"], "0")
+        XCTAssertEqual(correction["selected_confidence"], "95")
+    }
+
     func testUpcomingScanDestinationAndQuickActionsKeepEachRowsAssignment() async throws {
         let suite = "ScanInventoryLocation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

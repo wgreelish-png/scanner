@@ -139,30 +139,44 @@ struct TagSaleSuggestion: Equatable {
     /// remains separate so saved transaction validation never changes its math.
     static func saleSuggestion(lines: [ShowTransactionCardLine], inventory: [ShowInventoryItem],
                                store: TagApprovalStore = .shared) -> TagSaleSuggestion? {
-        guard store.isLoaded, !lines.isEmpty, Set(lines.map(\.inventoryID)).count == lines.count else { return nil }
+        let keys = lines.map { $0.selectionKey().transactionOrderKey }
+        guard store.isLoaded, !lines.isEmpty, lines.count <= ShowBudgetBook.maximumTransactionCards,
+              Set(keys).count == lines.count, Set(inventory.map(\.id)).count == inventory.count else { return nil }
         let items = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
+        let groups = Dictionary(grouping: lines.indices) { lines[$0].inventoryID }
         var amounts: [UUID: Int64] = [:], bulk: [TagBundleLine] = []
+        var proceeds = Array(repeating: Int64(0), count: lines.count)
         var usesApproved = false
-        for line in lines {
-            guard line.quantity > 0, let item = items[line.inventoryID], item.quantity >= line.quantity else { return nil }
-            if let approved = store.record(for: line.inventoryID) {
+        for (id, indices) in groups {
+            guard let item = items[id] else { return nil }
+            var quantity = 0
+            for index in indices {
+                let line = lines[index]
+                let location: ShowInventoryLocation? = line.inventoryLocation ?? (indices.count > 1 ? .legacyDefault : nil)
+                let available = location.map { item.quantity(in: $0) } ?? item.quantity
+                guard line.quantity > 0, line.quantity <= available, line.quantity <= item.quantity - quantity else { return nil }
+                quantity += line.quantity
+            }
+            if let approved = store.record(for: id) {
                 usesApproved = true
                 switch approved.approvedTag {
                 case .twoForOne:
-                    bulk.append(TagBundleLine(id: line.inventoryID, quantity: line.quantity, isTwoForOne: true,
-                        profitInputs: store.preferences.profitInputs(for: item, quantity: line.quantity)))
+                    bulk.append(TagBundleLine(id: id, quantity: quantity, isTwoForOne: true,
+                        profitInputs: store.preferences.profitInputs(for: item, quantity: quantity)))
                 case .individual(let cents):
-                    let value = cents.multipliedReportingOverflow(by: Int64(line.quantity))
+                    let value = cents.multipliedReportingOverflow(by: Int64(quantity))
                     guard !value.overflow, ShowBudgetMoney.isValid(value.partialValue) else { return nil }
-                    amounts[line.inventoryID] = value.partialValue
+                    amounts[id] = value.partialValue
                 }
             } else {
                 // A source takeover must not silently replace an existing
                 // physical sticker with market rounding. The originating lot
                 // may still contain copies and can be repriced independently.
                 if let origin = item.adoptedFromInventoryID, store.record(for: origin) != nil { return nil }
-                guard let value = ShowSaleMath.suggestedTotal([line]) else { return nil }
-                amounts[line.inventoryID] = value
+                for index in indices {
+                    guard let value = ShowSaleMath.suggestedTotal([lines[index]]) else { return nil }
+                    proceeds[index] = value
+                }
             }
         }
         if !bulk.isEmpty {
@@ -174,14 +188,20 @@ struct TagSaleSuggestion: Equatable {
             guard offer.isEligible else { return nil }
             for allocation in offer.allocations { amounts[allocation.id] = allocation.chargedCents }
         }
+        for (id, amount) in amounts {
+            guard let indices = groups[id], let perLine = try? ShowCostBasisMath.allocate(totalCents: amount,
+                keys: indices.map { keys[$0] }, weights: indices.map { Decimal(lines[$0].quantity) }) else { return nil }
+            for (index, charge) in zip(indices, perLine) { proceeds[index] = charge }
+        }
         var total: Int64 = 0
-        var allocations: [ShowSaleAllocation] = []
-        for line in lines {
-            guard let amount = amounts[line.inventoryID] else { return nil }
+        for amount in proceeds {
             let sum = total.addingReportingOverflow(amount)
             guard !sum.overflow, ShowBudgetMoney.isValid(sum.partialValue) else { return nil }
             total = sum.partialValue
-            allocations.append(ShowSaleAllocation(inventoryID: line.inventoryID, quantity: line.quantity, receivedCents: amount))
+        }
+        let allocations = lines.indices.map { index in
+            ShowSaleAllocation(inventoryID: lines[index].inventoryID, quantity: lines[index].quantity,
+                               receivedCents: proceeds[index], inventoryLocation: lines[index].inventoryLocation)
         }
         return TagSaleSuggestion(totalCents: total, allocations: allocations, usesApprovedPrices: usesApproved)
     }

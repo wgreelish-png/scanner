@@ -127,6 +127,17 @@ export function padQuadsAspectAware(W, H) {
                 portraitForce: true,
             });
         }
+        // Bottom of a portrait card cut off inside a wide crop (top of the card at y = 0).
+        for (const pyBot of [0.40, 0.65, 0.72]) {
+            const yTop = 0.02 * H, yBot = pyBot * H;
+            out.push({
+                q: [[0, -yTop], [W - 1, -yTop], [W - 1, H - 1 + yBot], [0, H - 1 + yBot]],
+                full: true,
+                support: 0,
+                pad: pyBot,
+                portraitForce: true,
+            });
+        }
     }
     return out;
 }

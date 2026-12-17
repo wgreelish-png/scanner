@@ -18,6 +18,10 @@ struct TCGBridgeEnvelope: Decodable {
     var stage: String?
     var errorKind: String?
     var backend: String?
+    var plugin: String?
+    var decision: String?
+    var candidateIndex: Int?
+    var comparisonID: Int?
     var elapsedMS: Double?
     var scanMS: Double?
     var captureMS: Double?
@@ -144,6 +148,19 @@ struct ScannerDiagnosticRecord {
     var sampleEvery: TimeInterval
 
     static func validated(_ message: TCGBridgeEnvelope) -> Self? {
+        if message.kind == "diagnostic", let event = message.event,
+           ["recognition_plugin", "recognition_review", "ambiguous_review"].contains(event) {
+            guard let elapsed = message.elapsedMS, elapsed.isFinite, (0...60_000).contains(elapsed) else { return nil }
+            var fields = ["elapsed_ms": String(Int(elapsed.rounded()))]
+            fields["plugin"] = message.plugin
+            fields["decision"] = message.decision
+            fields["capture_mode"] = message.captureMode
+            if let index = message.candidateIndex { fields["candidate_index"] = String(index) }
+            if let frames = message.frames { fields["frames"] = String(frames) }
+            let name = "web." + event
+            guard let safe = DiagnosticReviewFields.validated(name, fields) else { return nil }
+            return Self(event: name, fields: safe, sampleEvery: 0)
+        }
         let allowed: Set<String> = ["bridge_ready", "bridge_stopped", "startup_started", "modules_ready", "index_ready", "pack_ready", "pack_cache_warning",
             "backend_ready", "camera_requested", "camera_acquired", "video_playing", "scanner_ready", "startup_failed",
             "scan_stats", "border_retry", "recognition_snapshot", "scan_issue", "recognition_settled", "camera_interrupted", "camera_backgrounded", "camera_workload", "camera_delivery", "javascript_error", "javascript_rejection"]
@@ -280,6 +297,35 @@ struct TCGBridgeCandidate: Decodable {
 enum BridgeFailure: LocalizedError {
     case invalidPayload
     var errorDescription: String? { "The scanner returned an invalid or unsupported result. Retry scanning." }
+}
+
+/// Only the pending prompt may fetch this specific pair from its original
+/// scanner document. Ordinary scan messages cannot opt into this path.
+struct ScannerComparisonOffer: Equatable {
+    let nonce: String
+    let id: Int
+
+    init?(_ prompt: TCGBridgeEnvelope) {
+        guard prompt.kind == "manualSearchSuggested", let id = prompt.comparisonID,
+              (1...Int(Int32.max)).contains(id) else { return nil }
+        self.nonce = prompt.nonce
+        self.id = id
+    }
+
+    func review(_ data: Data, game: String, priceTags: Bool) throws -> ScanResult {
+        guard data.count <= 1_200_000 else { throw BridgeFailure.invalidPayload }
+        let reply = try JSONDecoder().decode(TCGBridgeEnvelope.self, from: data)
+        guard reply.nonce == nonce, reply.comparisonID == id, reply.kind == "scan",
+              reply.same == false, reply.accepted == false, reply.candidates?.count == 2 else {
+            throw BridgeFailure.invalidPayload
+        }
+        var normalizer = TCGBridgeNormalizer()
+        guard var result = try normalizer.receive(reply, game: game, priceTagCaptureEnabled: priceTags) else {
+            throw BridgeFailure.invalidPayload
+        }
+        result.requestedComparison = true
+        return result
+    }
 }
 
 struct TCGBridgeNormalizer {
@@ -467,7 +513,17 @@ enum ScannerResourceMode: String, Equatable {
     let webView: WKWebView
     @Published private(set) var status = "Preparing TCGTracking…"
     @Published private(set) var downloadPreviewState: ScannerDownloadGateState = .idle
-    @Published private(set) var manualSearchSuggested = false
+    @Published private(set) var manualSearchSuggested = false {
+        didSet {
+            if !manualSearchSuggested {
+                comparisonOffer = nil
+                comparisonDeadline?.cancel()
+                comparisonDeadline = nil
+            }
+        }
+    }
+    private(set) var comparisonOffer: ScannerComparisonOffer?
+    private var comparisonDeadline: Task<Void, Never>?
     @Published private(set) var captureMode = ScannerCaptureMode.live
     @Published private(set) var photoState = PhotoScanState.off
     @Published private(set) var textRecognitionEnabled = false
@@ -512,6 +568,13 @@ enum ScannerResourceMode: String, Equatable {
     private var recoveryAttempts = 0
     private var reviewRelease = ScannerReviewReleaseQueue()
     private var databaseLease: UUID?
+    private struct ReferenceRequest: Sendable {
+        let task: Task<Void, Never>
+        let reply: ScannerRecognitionReply
+    }
+    private var referenceRequests: [UUID: ReferenceRequest] = [:]
+    private let referenceArtwork = NSCache<NSURL, NSString>()
+    private var collectorHandler: ScannerCollectorHandler?
     static let pageURL = LocalScannerServer.pageURL
     private var messageProxy: WeakScanMessageHandler?
     private static let deniedCameraStatus = "Camera access is off. Enable Camera in iPhone Settings → Card Show Scanner, then tap Retry Live Scanner."
@@ -532,6 +595,15 @@ enum ScannerResourceMode: String, Equatable {
         super.init()
         let proxy = WeakScanMessageHandler(owner: self); messageProxy = proxy
         config.userContentController.add(proxy, name: "scanResult")
+        config.userContentController.addScriptMessageHandler(WeakReferenceMessageHandler(owner: self),
+            contentWorld: .page, name: "cardShowReference")
+        let collector = ScannerCollectorHandler(isActiveNonce: { [weak self] nonce in
+            self?.allowsRecognitionReply(nonce: nonce) == true
+        })
+        collectorHandler = collector
+        config.userContentController.addScriptMessageHandler(collector, contentWorld: .page, name: "cardShowCollector")
+        referenceArtwork.countLimit = 16
+        referenceArtwork.totalCostLimit = 4 * 1024 * 1024
         webView.navigationDelegate = self; webView.uiDelegate = self
         #if DEBUG
         webView.isInspectable = true
@@ -549,7 +621,17 @@ enum ScannerResourceMode: String, Equatable {
         webView.scrollView.isScrollEnabled = false
     }
     deinit {
+        comparisonDeadline?.cancel()
         textTask?.cancel(); textDeadline?.cancel()
+        let requests = Array(referenceRequests.values)
+        for request in requests { request.task.cancel() }
+        let collector = collectorHandler
+        if !requests.isEmpty || collector != nil {
+            Task { @MainActor in
+                collector?.cancel()
+                for request in requests { request.reply.finish() }
+            }
+        }
         resourcePauseDeadline?.cancel()
         photoCommandDeadline?.cancel()
         for observer in resourceObservers { NotificationCenter.default.removeObserver(observer) }
@@ -588,6 +670,7 @@ enum ScannerResourceMode: String, Equatable {
     }
     private func loadBundledPage(restartingServer: Bool) {
         bridgeInstalled = false
+        cancelReferenceRequests()
         reviewRelease.loading()
         pageTask?.cancel()
         let startupNonce = nonce
@@ -616,6 +699,8 @@ enum ScannerResourceMode: String, Equatable {
         invalidateTextRecognition()
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         active = false; manualSearchSuspended = false; bridgeInstalled = false; nonce = UUID().uuidString; manualSearchSuggested = false
+        cancelReferenceRequests()
+        referenceArtwork.removeAllObjects()
         for observer in resourceObservers { NotificationCenter.default.removeObserver(observer) }
         resourceObservers.removeAll()
         resourceRequestID = UUID(); resourcePauseDeadline?.cancel(); resourcePauseDeadline = nil
@@ -648,8 +733,10 @@ enum ScannerResourceMode: String, Equatable {
                     guard mode != self.resourceMode || foreground != self.resourceForeground else { return }
                     self.resourceMode = mode; self.resourceForeground = foreground
                     if mode == .cooling || !foreground {
+                        if self.comparisonOffer != nil { self.resetRecognition() }
                         self.invalidateTextRecognition()
                         self.invalidatePhotoCommand()
+                        self.cancelReferenceRequests()
                         self.updatePhotoState(self.captureMode == .photo && mode == .cooling ? .cooling : .off)
                     }
                     if mode == .cooling {
@@ -730,6 +817,50 @@ enum ScannerResourceMode: String, Equatable {
         guard let url else { return false }
         return url.scheme == "http" && url.host == "127.0.0.1" && url.port == Int(LocalScannerServer.port) &&
             url.path == "/index.html" && url.query == nil && url.user == nil && url.password == nil
+    }
+    private func allowsRecognitionReply(nonce requestNonce: String) -> Bool {
+        active && bridgeInstalled && !documentFailed && !manualSearchSuspended && resourceForeground &&
+            resourceMode != .cooling && requestNonce == nonce && Self.allowed(webView.url)
+    }
+
+    fileprivate func receiveReference(_ message: WKScriptMessage, reply: ScannerRecognitionReply) {
+        let frame = message.frameInfo
+        guard message.webView === webView, frame.isMainFrame, frame.securityOrigin.protocol == "http",
+              frame.securityOrigin.host == "127.0.0.1", frame.securityOrigin.port == Int(LocalScannerServer.port),
+              Self.allowed(frame.request.url), let body = message.body as? [String: String], body.count == 2,
+              let requestNonce = body["nonce"], allowsRecognitionReply(nonce: requestNonce),
+              let ref = body["ref"], let url = ScannerReferenceArtwork.url(for: ref) else {
+            reply.finish()
+            return
+        }
+        if let cached = referenceArtwork.object(forKey: url as NSURL) {
+            reply.finish(cached as String)
+            return
+        }
+        guard referenceRequests.count < 6 else { reply.finish(); return }
+        let id = UUID()
+        let task = Task { [weak self] in
+            let result = await ScannerReferenceArtwork.load(ref: ref)
+            guard let self else { reply.finish(); return }
+            guard self.referenceRequests.removeValue(forKey: id) != nil else { return }
+            guard !Task.isCancelled, self.allowsRecognitionReply(nonce: requestNonce), let result else {
+                reply.finish()
+                return
+            }
+            self.referenceArtwork.setObject(result as NSString, forKey: url as NSURL, cost: result.utf8.count * 2)
+            reply.finish(result)
+        }
+        referenceRequests[id] = ReferenceRequest(task: task, reply: reply)
+    }
+
+    private func cancelReferenceRequests() {
+        collectorHandler?.cancel()
+        let requests = referenceRequests
+        referenceRequests.removeAll()
+        for request in requests.values {
+            request.task.cancel()
+            request.reply.finish()
+        }
     }
     func releaseReview(recognitionRef: String? = nil) {
         recognitionReviewHeld = false
@@ -910,6 +1041,7 @@ enum ScannerResourceMode: String, Equatable {
         guard mode != captureMode else { return true }
         guard photoState != .processing, !textRecognitionBusy else { return false }
         invalidateTextRecognition()
+        cancelReferenceRequests()
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         invalidatePhotoCommand()
         captureMode = mode; photoAwaitingRetake = false; photoRestingState = .failed
@@ -941,6 +1073,7 @@ enum ScannerResourceMode: String, Equatable {
     func prepareNextPhoto() {
         guard captureMode == .photo, !documentFailed, photoAwaitingRetake || photoState.isResting else { return }
         invalidateTextRecognition()
+        cancelReferenceRequests()
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         photoAwaitingRetake = false
         normalizer = TCGBridgeNormalizer(); reviewRelease.discardPending()
@@ -1052,6 +1185,50 @@ enum ScannerResourceMode: String, Equatable {
         invalidatePhotoCommand()
         if captureMode == .photo { updatePhotoState(.failed) }
     }
+    func comparePossibleMatches(_ offer: ScannerComparisonOffer) {
+        guard comparisonOffer == offer, manualSearchSuggested, comparisonDeadline == nil else { return }
+        guard allowsRecognitionReply(nonce: offer.nonce), captureMode == .live,
+              !textRecognitionBusy, !recognitionReviewHeld else {
+            resumeAfterManualSearchPrompt()
+            return
+        }
+        comparisonDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.comparisonOffer == offer else { return }
+            self.resetRecognition()
+            DiagnosticLog.shared.record("scanner.comparison_timeout")
+        }
+        webView.callAsyncJavaScript("return window.CardShowBridge?.comparePossibleMatches(expectedNonce, comparisonID);",
+            arguments: ["expectedNonce": offer.nonce, "comparisonID": offer.id], in: nil, in: .page) { [weak self] reply in
+                guard let self, self.comparisonOffer == offer, self.comparisonDeadline != nil else { return }
+                guard self.allowsRecognitionReply(nonce: offer.nonce), self.captureMode == .live,
+                      !self.textRecognitionBusy, !self.recognitionReviewHeld else {
+                    self.resetRecognition()
+                    return
+                }
+                do {
+                    guard let body = try reply.get() as? [String: Any] else {
+                        self.expireComparison()
+                        return
+                    }
+                    let data = try JSONSerialization.data(withJSONObject: body)
+                    let result = try offer.review(data, game: self.game, priceTags: self.priceTagCaptureEnabled)
+                    self.manualSearchSuggested = false
+                    self.recognitionReviewHeld = true
+                    self.normalizer = TCGBridgeNormalizer()
+                    DiagnosticLog.shared.record("scanner.comparison_opened")
+                    self.continuation.yield(result)
+                } catch {
+                    self.resetRecognition()
+                    DiagnosticLog.shared.record("scanner.comparison_failed")
+                }
+        }
+    }
+    private func expireComparison() {
+        guard comparisonOffer != nil else { return }
+        resumeAfterManualSearchPrompt()
+        status = "Comparison expired. Hold the card steady to try again."
+    }
     func resumeAfterManualSearchPrompt() {
         guard active, manualSearchSuggested else { return }
         manualSearchSuggested = false
@@ -1062,6 +1239,7 @@ enum ScannerResourceMode: String, Equatable {
         guard active, !manualSearchSuspended else { return }
         invalidateTextRecognition()
         manualSearchSuspended = true; manualSearchSuggested = false
+        cancelReferenceRequests()
         recognitionReviewHeld = false; textRecognitionMessage = nil
         invalidatePhotoCommand()
         if captureMode == .photo { updatePhotoState(.off) }
@@ -1154,6 +1332,7 @@ enum ScannerResourceMode: String, Equatable {
     }
     func resetRecognition() {
         invalidateTextRecognition()
+        cancelReferenceRequests()
         recognitionReviewHeld = false; textRecognitionMessage = nil
         manualSearchSuggested = false
         reviewRelease.discardPending()
@@ -1208,6 +1387,7 @@ enum ScannerResourceMode: String, Equatable {
         var config: [String: Any] = [
             "nonce": nonce, "game": gameKey, "autoStart": true, "cacheToken": LocalScannerServer.shared.cacheToken,
             "steadyCardBorder": UserDefaults.standard.object(forKey: "steadyCardBorder") as? Bool ?? true,
+            "compareWeakMatches": true,
             "manualSearchSuspended": manualSearchSuspended, "resourceMode": resourceMode.rawValue, "foreground": resourceForeground,
             "captureMode": captureMode.rawValue, "priceTagCaptureEnabled": installedPriceTagCapture,
             "diagnosticsEnabled": installedDeliveryDiagnostics, "photoReviewState": photoReviewConfiguration
@@ -1220,6 +1400,7 @@ enum ScannerResourceMode: String, Equatable {
             guard let self, self.active, self.nonce == requestNonce else { return }
             if case let .failure(error) = result {
                 self.documentFailed = true; self.photoDocumentFailed(); DiagnosticLog.shared.failure("web.injection_failed", error)
+                self.cancelReferenceRequests()
                 self.status = "Could not initialize bundled scanner modules. Retry Live Scanner."
             } else {
                 self.bridgeInstalled = true
@@ -1260,6 +1441,7 @@ enum ScannerResourceMode: String, Equatable {
             loadBundledPage(restartingServer: true)
         } else {
             documentFailed = true
+            cancelReferenceRequests()
             photoDocumentFailed()
             DiagnosticLog.shared.record("scanner.local_load_failed", ["quantity": String(recoveryAttempts),
                 "reason": recoveryAttempts > 0 ? "retry_exhausted" : "not_retryable"])
@@ -1271,6 +1453,7 @@ enum ScannerResourceMode: String, Equatable {
         pageTask?.cancel(); pageTask = nil; pageNavigation = nil; manualSearchSuggested = false
         documentFailed = true
         bridgeInstalled = false
+        cancelReferenceRequests()
         photoDocumentFailed()
         reviewRelease.restart()
         DiagnosticLog.shared.record("web.process_terminated")
@@ -1373,11 +1556,18 @@ enum ScannerResourceMode: String, Equatable {
             // The one-shot text operation owns the snapshot/review boundary.
             if (textRecognitionBusy || recognitionReviewHeld) && ["scan", "hide", "manualSearchSuggested"].contains(envelope.kind) { return }
             if envelope.kind == "manualSearchSuggested" {
-                guard !manualSearchSuggested else { return }
+                guard captureMode == .live, !manualSearchSuggested else { return }
+                comparisonOffer = ScannerComparisonOffer(envelope)
                 manualSearchSuggested = true
-                DiagnosticLog.shared.record("scanner.manual_search_suggested")
+                guard resourceForeground else { resumeAfterManualSearchPrompt(); return }
+                DiagnosticLog.shared.record(comparisonOffer == nil ? "scanner.manual_search_suggested" : "scanner.comparison_offered")
                 return
             }
+            if envelope.kind == "comparisonExpired", let id = envelope.comparisonID, comparisonOffer?.id == id {
+                expireComparison()
+                return
+            }
+            if envelope.comparisonID != nil { return }
             if envelope.kind == "status" {
                 if textRecognitionBusy { return }
                 let cameraStatus = AVCaptureDevice.authorizationStatus(for: .video)
@@ -1398,6 +1588,7 @@ enum ScannerResourceMode: String, Equatable {
         guard let record = ScannerDiagnosticRecord.validated(message) else { return }
         if let event = message.event, ["startup_failed", "camera_interrupted", "javascript_error", "javascript_rejection"].contains(event) {
             documentFailed = true
+            cancelReferenceRequests()
             photoDocumentFailed()
         }
         if message.event == "scanner_ready" { documentFailed = false }
@@ -1414,6 +1605,31 @@ enum ScannerResourceMode: String, Equatable {
     weak var owner: TCGTrackingScannerProvider?
     init(owner: TCGTrackingScannerProvider) { self.owner = owner }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) { owner?.receive(message) }
+}
+
+@MainActor final class ScannerRecognitionReply {
+    private var handler: ((Any?, String?) -> Void)?
+
+    init(_ handler: @escaping (Any?, String?) -> Void) { self.handler = handler }
+
+    func finish(_ value: Any? = nil) {
+        guard let handler else { return }
+        self.handler = nil
+        handler(value ?? NSNull(), nil)
+    }
+}
+
+@MainActor private final class WeakReferenceMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    private weak var owner: TCGTrackingScannerProvider?
+
+    init(owner: TCGTrackingScannerProvider) { self.owner = owner }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        let reply = ScannerRecognitionReply(replyHandler)
+        guard let owner else { reply.finish(); return }
+        owner.receiveReference(message, reply: reply)
+    }
 }
 
 struct TCGScannerWebView: UIViewRepresentable {

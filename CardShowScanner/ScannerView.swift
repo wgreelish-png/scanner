@@ -73,6 +73,8 @@ struct StockCountPricing: MarketPricing {
     let list: CardList
     let draft: ScanBatchDraft?
     let purpose: ScannerPurpose
+    @Environment(\.openFinishedScanList) private var openFinishedScanList
+    private let onReturnToList: (() -> Void)?
     private let onFinishRescan: (() throws -> Void)?
     private let onSaveAndClose: (() throws -> Void)?
     private let onBackgroundSave: (() throws -> Void)?
@@ -104,6 +106,7 @@ struct StockCountPricing: MarketPricing {
     @State private var returningFromConnection = false
     @State private var showingListReview = false
     @State private var showingManualSearchPrompt = false
+    @State private var comparisonOffer: ScannerComparisonOffer?
     @State private var showingManualSearch = false
     @State private var manualSearchReviewCondition: String?
     @State private var manualSearchReviewLocation: ShowInventoryLocation?
@@ -120,7 +123,8 @@ struct StockCountPricing: MarketPricing {
     }
 
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
-         purpose: ScannerPurpose = .standard, onFinishRescan: (() throws -> Void)? = nil,
+         purpose: ScannerPurpose = .standard, onReturnToList: (() -> Void)? = nil,
+         onFinishRescan: (() throws -> Void)? = nil,
          rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
          onBackgroundSave: (() throws -> Void)? = nil,
          previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:],
@@ -133,6 +137,7 @@ struct StockCountPricing: MarketPricing {
         let continuingCount = savedCount?.countListIDs.contains(list.id) == true
         let purpose: ScannerPurpose = continuingCount ? .leftoverStock : purpose
         self.purpose = purpose
+        self.onReturnToList = onReturnToList
         self.leftoverStockWebsiteLocation = purpose == .leftoverStock
             ? (leftoverStockWebsiteLocation ?? (continuingCount ? savedCount?.baseline.location : nil)) : nil
         self.leftoverStockInventoryScope = purpose == .leftoverStock
@@ -148,10 +153,20 @@ struct StockCountPricing: MarketPricing {
         self.previousSourceQuantity = previousSourceRows.reduce(0) { $0 + $1.quantity }
         self.rescanTagCheck = purpose.updatesShowInventory ? rescanTagCheck : nil
         _game = State(initialValue: session.game ?? "Pokémon")
-        let scannerModel = model ?? (purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel())
+        let scannerModel = model ?? Self.makeModel(for: purpose)
         _model = State(initialValue: scannerModel)
         _mode = State(initialValue: scannerModel.liveProvider == nil ? "Mock" : "Live")
     }
+
+    private static func makeModel(for purpose: ScannerPurpose) -> ScannerViewModel {
+        #if DEBUG
+        if purpose == .standard, ProcessInfo.processInfo.arguments.contains("--uitest-persistent-navigation") {
+            return PersistentNavigationFixtureScreen.scannerModel()
+        }
+        #endif
+        return purpose == .leftoverStock ? ScannerViewModel(pricing: StockCountPricing()) : ScannerViewModel()
+    }
+
     @State private var visible = false
     private var scannerPricing: any MarketPricing {
         if purpose == .leftoverStock { return StockCountPricing() }
@@ -173,7 +188,11 @@ struct StockCountPricing: MarketPricing {
                     .ignoresSafeArea(.container).ignoresSafeArea(.keyboard)
                     .accessibilityIdentifier("scanner.cameraSurface")
                     .onReceive(live.$manualSearchSuggested) { suggested in
-                        guard suggested else { return }
+                        guard suggested else {
+                            showingManualSearchPrompt = false
+                            comparisonOffer = nil
+                            return
+                        }
                         // Published sends before its stored value changes. Check
                         // current screen/provider state after that update commits.
                         Task { @MainActor in
@@ -191,6 +210,7 @@ struct StockCountPricing: MarketPricing {
                                 DiagnosticLog.shared.record("scanner.manual_search_prompt_suppressed", ["reason": "cooldown"], sampleEvery: 15)
                                 return
                             }
+                            comparisonOffer = live.comparisonOffer
                             showingManualSearchPrompt = true
                         }
                     }
@@ -206,7 +226,13 @@ struct StockCountPricing: MarketPricing {
                 Spacer(minLength: 0)
                 cameraFooter
                     .padding(.horizontal, 12).padding(.bottom, 8)
-                    .alert("Search for this card manually?", isPresented: $showingManualSearchPrompt) {
+                    .alert(comparisonOffer == nil ? "Search for this card manually?" : "Compare possible matches?",
+                           isPresented: $showingManualSearchPrompt) {
+                        if let comparisonOffer {
+                            Button("Compare Matches") {
+                                model.liveProvider?.comparePossibleMatches(comparisonOffer)
+                            }
+                        }
                         Button("Search Manually") { openManualSearch() }
                         Button("Keep Scanning", role: .cancel) {
                             DiagnosticLog.shared.activity(.action, screen: .scanner, action: .continueFlow, state: activityState)
@@ -215,7 +241,9 @@ struct StockCountPricing: MarketPricing {
                             DiagnosticLog.shared.record("scanner.manual_search_declined")
                         }
                     } message: {
-                        Text("No stable match after four seconds. Search the saved catalog to add this card to the same list, or keep scanning.")
+                        Text(comparisonOffer == nil
+                             ? "No stable match after four seconds. Search the saved catalog to add this card to the same list, or keep scanning."
+                             : "The same two cards keep coming up. Check them side by side, search the catalog, or keep scanning.")
                     }
             }
         }
@@ -354,7 +382,7 @@ struct StockCountPricing: MarketPricing {
                 SessionReviewView(session: session, list: list, onContinueScanning: {
                     model.paused = false
                     showingListReview = false
-                }).toolbar(.visible, for: .navigationBar)
+                }, onFinishScanning: finishScanning).toolbar(.visible, for: .navigationBar)
                     .toolbar(.visible, for: .tabBar)
             }
         }
@@ -383,6 +411,19 @@ struct StockCountPricing: MarketPricing {
         }
         .failureAlert(Binding(get: { model.selected == nil ? model.error : nil }, set: { model.error = $0 }))
     }
+    // Called only after Finish & Keep List has persisted the session.
+    private func finishScanning() {
+        DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
+        model.stop()
+        if purpose == .standard, let onReturnToList {
+            onReturnToList()
+        } else if purpose == .standard, let openFinishedScanList {
+            openFinishedScanList(draft?.list.id ?? list.id)
+        } else {
+            dismiss()
+        }
+    }
+
     private func closeScanner() {
         do {
             try onSaveAndClose?()
@@ -746,10 +787,9 @@ struct StockCountPricing: MarketPricing {
                         .frame(maxWidth: .infinity, minHeight: 44).accessibilityLabel("Close Scan")
                         .accessibilityIdentifier("scanner.finishSession")
                 } else if session.isActive {
-                    FinishSessionButton(session: session, title: purpose == .leftoverStock ? "Finish Count" : "Finish") {
-                        DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
-                        model.stop(); dismiss()
-                    }
+                    FinishSessionButton(session: draft?.session ?? session,
+                                        title: purpose == .leftoverStock ? "Finish Count" : "Finish",
+                                        onFinish: finishScanning)
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("scanner.finishSession")
                 }
@@ -796,6 +836,12 @@ struct StockCountPricing: MarketPricing {
                         let matches = Array((model.result?.candidates ?? []).prefix(5))
                         let showsTopMatches = model.result?.source == .visual
                         if showsTopMatches {
+                            if model.result?.requestedComparison == true {
+                                Label("Both matches are uncertain. Check the set and card number before adding.",
+                                      systemImage: "questionmark.circle")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("scanReview.uncertainPair")
+                            }
                             matchGrid(Array(matches.prefix(2)), showsRank: true)
                         }
                         if model.result?.source == .text {

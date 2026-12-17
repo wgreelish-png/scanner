@@ -387,10 +387,24 @@ struct ShowWebsiteUndoBoundary {
     }
 }
 
+extension ShowCostLedgerMutation {
+    /// A legacy website checkpoint could share copies with a purchase. A deleted copy cannot be claimed again
+    /// just because a later Undo restored another copy of the purchase to the same lot.
+    func removeDeletedWebsiteCopies(from overlap: inout [UUID: Int]) {
+        guard !overlap.isEmpty else { return }
+        for change in changes {
+            let id = change.after.id
+            guard let count = overlap[id], let before = change.before else { continue }
+            let remaining = count - (before.quantity - change.after.quantity)
+            overlap[id] = remaining > 0 ? remaining : nil
+        }
+    }
+}
+
 extension ShowTransactionReceipt {
     var locatedStockLines: [(line: ShowTransactionCardLine, location: ShowInventoryLocation)] {
         zip(incoming, draft.incoming).map { ($0.0, $0.1.inventoryLocation ?? draft.location) } +
-            outgoing.map { ($0, draft.location) }
+            zip(outgoing, draft.outgoing).map { ($0.0, $0.1.resolvedLocation(fallback: draft.location)) }
     }
 }
 
@@ -422,16 +436,19 @@ extension ShowBudgetBook {
     /// unknown source lot. Only those checkpoint copies overlap the website;
     /// purchases made afterward must remain independently available locally.
     func legacyLocalOverlapForNextImport() -> [UUID: Int] {
-        guard let event = inventoryReconciliations.last(where: { $0.scope == nil }), event.mode == nil else { return [:] }
+        guard let event = inventoryReconciliations.last(where: { $0.scope == nil }), event.mode == nil,
+              let checkpoint = costMutations.lastIndex(where: { $0.kind == .reconciliation && $0.operationID == event.id })
+        else { return [:] }
         let localIDs = Set(inventory.filter { $0.isLocalAcquisition }.map(\.id))
         var states = Dictionary(uniqueKeysWithValues: costLedgerBaseline.map { ($0.id, $0.quantity) })
-        for mutation in costMutations {
+        for mutation in costMutations.prefix(through: checkpoint) {
             for change in mutation.changes { states[change.after.id] = change.after.quantity }
-            if mutation.kind == .reconciliation && mutation.operationID == event.id {
-                return states.filter { localIDs.contains($0.key) && $0.value > 0 }
-            }
         }
-        return [:]
+        var overlap = states.filter { localIDs.contains($0.key) && $0.value > 0 }
+        for mutation in costMutations.dropFirst(checkpoint + 1) where mutation.kind == .deletion {
+            mutation.removeDeletedWebsiteCopies(from: &overlap)
+        }
+        return overlap
     }
 
     /// Source counts at the ledger checkpoint must not be confused with a later
@@ -489,5 +506,58 @@ extension ShowBudgetBook {
                 boundaries[location]?.preventsUndo(of: line, card: card, isManaged: managedLocation == location, after: position) == true { return true }
         }
         return false
+    }
+}
+
+extension ShowBudgetBook {
+    /// Evaluates a fresh download using the same lots and rules as the durable journal.
+    func previewInventoryReconciliation(_ seeds: [ShowInventorySeed], sourceLocationID: Int,
+                                        mode: ShowInventoryImportMode, scope: ShowInventoryLocation?) throws -> ShowInventoryReconciliationSummary {
+        try validateInventorySource(sourceLocationID, scope: scope)
+        let rows = seeds.sorted { $0.sourceInventoryID < $1.sourceInventoryID }
+        let (_, plan) = try makeInventoryReconciliation(rows, sourceLocationID: sourceLocationID,
+            snapshotID: Data(UUID().uuidString.utf8), mode: mode, location: .legacyDefault, scope: scope, now: Date())
+        return plan.summary
+    }
+
+    func validateInventorySource(_ sourceLocationID: Int, scope: ShowInventoryLocation?) throws {
+        let existingSource: Int?
+        if let scope { existingSource = inventorySourceLocationID(in: scope) }
+        else { existingSource = inventorySourceLocationID }
+        guard sourceLocationID > 0, existingSource.map({ $0 == sourceLocationID }) ?? true,
+              scope.flatMap(\.websiteID).map({ $0 == sourceLocationID }) ?? true,
+              scope.map({ bin in boundInventoryLocation(forWebsiteID: sourceLocationID).map { $0 == bin } ?? true }) ?? true else {
+            throw ShowTransactionFailure.inventoryLocationConflict
+        }
+    }
+
+    func makeInventoryReconciliation(_ rows: [ShowInventorySeed], sourceLocationID: Int, snapshotID: Data,
+                                     mode: ShowInventoryImportMode, location: ShowInventoryLocation, scope: ShowInventoryLocation?, now: Date) throws
+        -> (ShowInventoryReconciliation, ShowInventoryReconciliationMath.Plan) {
+        guard scope != nil || firstScopedWebsiteReconciliation == nil else { throw ShowTransactionFailure.inventoryLocationConflict }
+        // Validate the complete source before making a plan or changing state.
+        try ShowInventoryReconciliationMath.validate(rows)
+        guard !snapshotID.isEmpty, snapshotID.count <= 4_096 else { throw ShowTransactionFailure.invalidInventory }
+        guard inventoryReconciliations.count < ShowBudgetBook.maximumInventoryReconciliations else {
+            throw ShowBudgetFailure.capacityExceeded
+        }
+        let previousSourceRows: [ShowInventorySeed]
+        if let scope { previousSourceRows = websiteSourceRows(in: scope) ?? [] }
+        else { previousSourceRows = try inventoryReconciliations.last?.sourceRows ?? initialWebsiteSourceRows() }
+        let legacyLocalOverlap = scope == nil ? legacyLocalOverlapForNextImport() : [:]
+        let scopedOperations = scope.map { bin in Set(inventoryReconciliations.lazy.filter { $0.scope == bin }.map(\.id)) } ?? []
+        let planScope = scope.map { ShowInventoryReconciliationMath.Scope(location: $0, sourceOperations: scopedOperations) }
+        let count = try ShowInventoryReconciliationMath.newLotCount(seeds: rows, inventory: inventory,
+            mode: mode, previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, scope: planScope)
+        guard count <= ShowBudgetBook.maximumInventoryItems - inventory.count else { throw ShowBudgetFailure.capacityExceeded }
+        let timestamp = max(now, costMutations.map(\.recordedAt).max() ?? .distantPast)
+        var event = ShowInventoryReconciliation(id: UUID(), sourceLocationID: sourceLocationID,
+            snapshotID: snapshotID, recordedAt: timestamp, sourceRows: rows,
+            createdInventoryIDs: (0..<count).map { _ in UUID() }, mode: mode)
+        event.scope = scope
+        event.location = scope ?? location
+        let plan = try ShowInventoryReconciliationMath.plan(event, inventory: inventory,
+            previousSourceRows: previousSourceRows, legacyLocalOverlap: legacyLocalOverlap, scopedOperations: scopedOperations)
+        return (event, plan)
     }
 }

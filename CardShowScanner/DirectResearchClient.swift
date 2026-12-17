@@ -31,7 +31,7 @@ struct DirectResearchClient: ResearchProviding {
     private let cadence: BetaAPICadence?
 
     init(credentials: DirectResearchCredentials,
-         resolver: any OpenAPISetResolving = NativeOpenAPISetResolver.shared,
+         resolver: any OpenAPISetResolving = CatalogOpenAPISetResolver.shared,
          loader: any ResearchHTTPDataLoading = NativeResearchHTTPDataLoader(maximumBytes: DirectResearchClient.maximumSetBytes),
          cache: DirectResearchSetCache = .shared, now: @escaping @Sendable () -> Date = { Date() },
          cadence: BetaAPICadence? = .shared) {
@@ -43,14 +43,11 @@ struct DirectResearchClient: ResearchProviding {
         try Task.checkCancellation()
         let checked = try DirectResearchCredentials.validated(shipperID: credentials.shipperID, apiKey: credentials.apiKey)
         guard let category = OpenAPIMarketPricing.categoryID(card.identity.game),
-              BetaAPIGameSupport.contains(category),
+              BetaAPIGameSupport.supportsResearch(category),
               let productText = OpenAPIMarketPricing.productID(card.identity.productID),
               let product = Int(productText), product > 0 else { throw ResearchFailure.unsupportedCard }
-        guard let group = try await resolver.setID(for: card), group > 0 else { throw ResearchFailure.catalogUnavailable }
-        try Task.checkCancellation()
+        let group = try await ResearchClient.resolveGroup(for: card, using: resolver)
         let key = BetaAPICadence.account(for: checked) + ":\(category):\(group)"
-        let cached = await cache.entry(for: key, now: now())
-        try Task.checkCancellation()
         let info: BetaAPISetInfo?
         do {
             info = try await cadence?.setInfo(family: .research, category: category, group: group,
@@ -59,6 +56,8 @@ struct DirectResearchClient: ResearchProviding {
             try Task.checkCancellation()
             throw Self.safeFailure(error)
         }
+        try Task.checkCancellation()
+        let cached = await cache.entry(for: key, now: now())
         try Task.checkCancellation()
         if let cached {
             let dataHash = Self.dataETag(in: cached.data)
@@ -72,26 +71,37 @@ struct DirectResearchClient: ResearchProviding {
                     return result
                 }
                 // A changed provider data hash bypasses the time fallback.
-            } else if now().timeIntervalSince(cached.checkedAt) >= 0,
-                      now().timeIntervalSince(cached.checkedAt) < (cadence == nil ? 3_600 : BetaAPICadence.indexLifetime) {
-                return try Self.product(from: cached.data, category: category, group: group, product: product)
+            } else if !forceRefresh || cadence == nil {
+                let age = now().timeIntervalSince(cached.checkedAt)
+                if (0..<BetaAPICadence.researchIndexLifetime).contains(age) {
+                    return try Self.product(from: cached.data, category: category, group: group, product: product)
+                }
             }
         }
         var request = Self.request(path: "/v1/\(category)/sets/\(group)/research", credentials: checked)
         // The shard HTTP validator is deliberately separate from meta.etag.
-        if let etag = cached?.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let validator = BetaAPICadence.researchValidator(cached?.etag)
+        if let validator { request.setValue(validator, forHTTPHeaderField: "If-None-Match") }
         if forceRefresh { request.setValue("no-cache", forHTTPHeaderField: "Cache-Control") }
         let requestID = await cache.beginRequest(for: key)
         do {
             let (data, response) = try await fetch(request, credentials: checked)
             let body: Data
             let httpETag: String?
-            if response.statusCode == 304 {
-                guard let cached else { throw ResearchFailure.invalidResponse }
-                body = cached.data; httpETag = Self.etag(response) ?? cached.etag
-            } else {
+            let responseTag = response.value(forHTTPHeaderField: "ETag")
+            switch response.statusCode {
+            case 304:
+                guard let cached, BetaAPICadence.validResearch304(sent: validator, received: responseTag) else {
+                    throw ResearchFailure.invalidResponse
+                }
+                body = cached.data; httpETag = responseTag ?? validator
+            case 204, 404:
+                // This exact set is unavailable. Retire its conditional validator as well.
+                await cache.discard(for: key, requestID: requestID)
+                throw ResearchFailure.notCovered
+            default:
                 try Self.checkStatus(response.statusCode)
-                body = data; httpETag = Self.etag(response)
+                body = data; httpETag = BetaAPICadence.researchValidator(responseTag)
             }
             // Never accept a 304 or racing old shard that contradicts a known
             // index data hash. HTTP body hashes are not provider data hashes.
@@ -121,8 +131,14 @@ struct DirectResearchClient: ResearchProviding {
         let checked = try DirectResearchCredentials.validated(shipperID: credentials.shipperID, apiKey: credentials.apiKey)
         let (data, response) = try await fetch(Self.request(path: "/v1/research/meta", credentials: checked), credentials: checked)
         try Self.checkStatus(response.statusCode)
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              object["error"] == nil, (object["success"] as? Bool) != false else { throw ResearchFailure.invalidResponse }
+        do { try BetaAPICadence.validateIndex(data, family: .research) }
+        catch let failure as BetaAPIIndexValidationFailure {
+            try Task.checkCancellation()
+            await ServiceDiagnosticFields.record("beta.index_rejected", method: .direct, phase: .researchMeta, error: failure)
+            try Task.checkCancellation()
+            throw Self.safeFailure(failure.failure)
+        }
+        try Task.checkCancellation()
     }
 
     private func fetch(_ request: URLRequest, credentials: DirectResearchCredentials) async throws -> (Data, HTTPURLResponse) {
@@ -195,12 +211,6 @@ struct DirectResearchClient: ResearchProviding {
         }
     }
 
-    private static func etag(_ response: HTTPURLResponse) -> String? {
-        guard let value = response.value(forHTTPHeaderField: "ETag"), value.utf8.count <= 512,
-              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
-        return value
-    }
-
     private static func product(from data: Data, category: Int, group: Int, product: Int) throws -> ResearchProductDetails {
         guard data.count <= maximumSetBytes else { throw ResearchFailure.responseTooLarge }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -231,9 +241,10 @@ actor DirectResearchSetCache {
     func entry(for key: String, now: Date = Date()) async -> Entry? {
         if let entry = entries[key], entry.checkedAt <= now { return entry }
         entries[key] = nil; order.removeAll { $0 == key }
-        guard let saved = await disk?.entry(for: key, kind: .research), !Task.isCancelled else { return nil }
+        guard requests[key] == nil, let saved = await disk?.entry(for: key, kind: .research), !Task.isCancelled else { return nil }
         // An actor hop to disk may overlap a newer successful shard response.
         if let entry = entries[key] { return entry }
+        guard requests[key] == nil else { return nil }
         guard saved.checkedAt.timeIntervalSince1970.isFinite, saved.checkedAt <= now,
               Self.valid(saved.data, for: key) else {
             await disk?.remove(for: key, kind: .research)
@@ -248,6 +259,13 @@ actor DirectResearchSetCache {
     }
     func finishRequest(_ id: UUID, for key: String) {
         if requests[key] == id { requests[key] = nil }
+    }
+    func discard(for key: String, requestID: UUID) async {
+        guard requests[key] == requestID else { return }
+        entries[key] = nil
+        order.removeAll { $0 == key }
+        await disk?.remove(for: key, kind: .research)
+        finishRequest(requestID, for: key)
     }
     func revalidated(_ previous: Entry, for key: String, checkedAt: Date) async {
         // An old index check cannot overwrite a newer shard response while

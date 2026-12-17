@@ -58,6 +58,39 @@ import XCTest
         XCTAssertNil(unsupported)
     }
 
+    func testOnePieceAndPokemonJapanResolveExactProductReferencesInTheirOwnPacks() async throws {
+        let (cache, directory) = cache(); defer { try? FileManager.default.removeItem(at: directory) }
+        let resolver = NativeOpenAPISetResolver(cache: cache)
+        try await install([(85_001, "Triumphant", ["p:42", "p:85"])], in: cache, game: "tcgp:85")
+
+        let japanese = try await resolver.setID(for: card(game: "Pokémon Japan"))
+        XCTAssertEqual(japanese, 85_001)
+        let missingOnePiecePack = try await resolver.setID(for: card(game: "One Piece Card Game"))
+        XCTAssertNil(missingOnePiecePack)
+
+        try await install([(68_001, "Triumphant", ["p:42", "t:85"])], in: cache, game: "tcgp:68")
+        let onePiece = try await resolver.setID(for: card(game: "One Piece"))
+        XCTAssertEqual(onePiece, 68_001)
+        let japaneseAfterOnePiece = try await resolver.setID(for: card(game: "Pokemon Japan"))
+        XCTAssertEqual(japaneseAfterOnePiece, 85_001)
+        let japaneseOnlyProductInOnePiece = try await resolver.setID(for: card("p:85", game: "One Piece"))
+        XCTAssertNil(japaneseOnlyProductInOnePiece)
+    }
+
+    func testAmbiguousProductWithinOneNativeCategoryDoesNotAffectAnotherCategory() async throws {
+        let (cache, directory) = cache(); defer { try? FileManager.default.removeItem(at: directory) }
+        let resolver = NativeOpenAPISetResolver(cache: cache)
+        try await install([(68_001, "Triumphant", ["p:42"]), (68_002, "Another", ["p:42"])], in: cache, game: "tcgp:68")
+        try await install([(85_001, "Triumphant", ["p:42"])], in: cache, game: "tcgp:85")
+
+        let ambiguousOnePiece = try await resolver.setID(for: card(game: "One Piece"))
+        XCTAssertNil(ambiguousOnePiece)
+        let exactJapanese = try await resolver.setID(for: card(game: "Pokémon Japan"))
+        XCTAssertEqual(exactJapanese, 85_001)
+        let stillAmbiguousOnePiece = try await resolver.setID(for: card(game: "One Piece"))
+        XCTAssertNil(stillAmbiguousOnePiece)
+    }
+
     func testConflictingGroupsFailClosedEvenWhenOneSetNameMatches() async throws {
         let (cache, directory) = cache(); defer { try? FileManager.default.removeItem(at: directory) }
         try await install([(10, "Triumphant", ["p:42"]), (20, "Other", ["p:42"]), (10, "Another", ["p:42"])], in: cache)

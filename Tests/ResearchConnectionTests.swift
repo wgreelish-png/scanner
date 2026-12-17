@@ -89,4 +89,79 @@ import Security
         XCTAssertThrowsError(try store.loadDirect()) { XCTAssertFalse($0.localizedDescription.contains("broken-direct-secret")) }
         XCTAssertEqual(try store.load(), server)
     }
+
+    func testMyServerResearchUsesExactExpandedCategoryAndKeepsTheFullGradeIdentity() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://research.example.com"))
+        let body = Data(#"""
+        {"meta":{"category_id":68,"group_id":602},"product":{"product_id":85,"name":"Fixture card","variants":{
+          "EN:Normal":{"language":"EN","finish":"Normal","grades":[{"grader":"PSA","grade":"9 (OC)","guide_value":13}]}
+        }}}
+        """#.utf8)
+        let loader = ResearchConnectionLoader(body: body)
+        let client = ResearchClient(baseURL: origin, token: token, resolver: ConnectionSetResolver(group: 602), loader: loader)
+        let result = try await client.research(for: card(game: "One Piece"), forceRefresh: true)
+        XCTAssertEqual(result.meta.categoryID, 68)
+        XCTAssertEqual(result.product.variants["EN:Normal"]?.grades.first?.grade, "9 (OC)")
+        let requests = await loader.requests
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(request.url?.absoluteString, "https://research.example.com/api/v1/research/68/602/85")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + token)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Api-Key"))
+
+        do { _ = try await client.research(for: card(game: "Gundam"), forceRefresh: true); XCTFail("Unverified categories must not use the adapter") }
+        catch { XCTAssertEqual(error as? ResearchFailure, .unsupportedCard) }
+        let totalRequests = await loader.requests.count
+        XCTAssertEqual(totalRequests, 1)
+    }
+
+    func testCatalogLookupFailuresStayOutOfResearchTransport() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://research.example.com"))
+        let loader = ResearchConnectionLoader(body: Data())
+        let selected = card(game: "Pokémon Japan")
+        let offline = ResearchClient(baseURL: origin, token: token, resolver: ConnectionSetResolver(urlError: .notConnectedToInternet), loader: loader)
+        do { _ = try await offline.research(for: selected, forceRefresh: false); XCTFail("Catalog network errors should remain explicit") }
+        catch { XCTAssertEqual(error as? ResearchFailure, .networkUnavailable) }
+        let cancelled = ResearchClient(baseURL: origin, token: token, resolver: ConnectionSetResolver(urlError: .cancelled), loader: loader)
+        do { _ = try await cancelled.research(for: selected, forceRefresh: false); XCTFail("Cancelled catalog lookup should end research") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let missing = ResearchClient(baseURL: origin, token: token, resolver: ConnectionSetResolver(), loader: loader)
+        do { _ = try await missing.research(for: selected, forceRefresh: false); XCTFail("Missing exact catalog mapping should end research") }
+        catch { XCTAssertEqual(error as? ResearchFailure, .catalogUnavailable) }
+        let requests = await loader.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    private func card(game: String) -> CardCandidate {
+        CardCandidate(identity: .init(game: game, productID: "p:85", printing: "Normal", language: "English"),
+                      name: "Fixture card", set: "Fixture set", number: "85", marketPrice: nil,
+                      confidence: 100, printings: ["Normal"])
+    }
+}
+
+private struct ConnectionSetResolver: OpenAPISetResolving {
+    var group: Int? = nil
+    var urlError: URLError.Code? = nil
+
+    func setID(for card: CardCandidate) async throws -> Int? {
+        if let urlError { throw URLError(urlError) }
+        return group
+    }
+}
+
+private actor ResearchConnectionLoader: ResearchHTTPDataLoading {
+    let body: Data
+    private(set) var requests: [URLRequest] = []
+
+    init(body: Data) { self.body = body }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            throw ResearchFailure.invalidResponse
+        }
+        return (body, response)
+    }
 }

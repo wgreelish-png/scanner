@@ -58,16 +58,20 @@ struct ScannerManualSearchPromptPolicy {
     private var priceRequestID = UUID()
     private var savedRecognitionRef: String?
     private var savedRecognitionEpisode: UUID?
+    private var reviewCaptureMode: ScannerCaptureMode?
     private var actionList: CardList?
     private struct SavedAddition {
         let receipt: ScannerAddReceipt
         var review: ScanResult?
         let printings: [String: [String]]
         let chosenPrintings: [String: String]
+        let captureMode: ScannerCaptureMode?
+        let choiceID: UUID?
     }
     private var additions: [SavedAddition] = []
     private let provider: any ScannerProvider
     private let pricing: any MarketPricing
+    private let diagnostics: DiagnosticLog
     let matchArtwork: ScannerMatchArtworkCache?
     private let conditionDefaults: UserDefaults
     private let inventoryLocationDefaults: UserDefaults
@@ -103,6 +107,7 @@ struct ScannerManualSearchPromptPolicy {
          conditionDefaults: UserDefaults = .standard,
          inventoryLocationDefaults: UserDefaults = .standard,
          matchArtwork: ScannerMatchArtworkCache? = nil,
+         diagnostics: DiagnosticLog? = nil,
          saveCard: @escaping SessionService.CardSave = {
              try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4, inventoryLocation: $5)
          }, undoCard: @escaping @MainActor (ScannerAddReceipt, ScanSession, CardList, ModelContext) throws -> Void = {
@@ -110,6 +115,7 @@ struct ScannerManualSearchPromptPolicy {
          }) {
         let scannerProvider = provider ?? TCGTrackingScannerProvider()
         self.provider = scannerProvider
+        self.diagnostics = diagnostics ?? .shared
         self.matchArtwork = matchArtwork ?? (scannerProvider is TCGTrackingScannerProvider ? .shared : nil)
         self.pricing = pricing; self.saveCard = saveCard; self.confirmationTimeout = confirmationTimeout
         self.quickActionCooldown = quickActionCooldown; self.undoCard = undoCard
@@ -157,7 +163,7 @@ struct ScannerManualSearchPromptPolicy {
         preferredInventoryLocation = Self.savedInventoryLocation(from: inventoryLocationDefaults)
         scopedInventoryLocation = inventoryLocation
         self.session = session; actionList = list; scanDraft = draft
-        DiagnosticLog.shared.record("scanner.start", ["provider": liveProvider == nil ? "mock" : "live"])
+        diagnostics.record("scanner.start", ["provider": liveProvider == nil ? "mock" : "live"])
         if selected == nil { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil }
         Task { [pricing] in await pricing.prepare() }
         provider.start(game: game)
@@ -171,7 +177,7 @@ struct ScannerManualSearchPromptPolicy {
     }
     func receive(_ scan: ScanResult) {
         guard !paused, !manualSearchSuspended, !saving, selected == nil else {
-            DiagnosticLog.shared.record("recognition.held", sampleEvery: 5); return
+            diagnostics.record("recognition.held", sampleEvery: 5); return
         }
         if !scan.visible { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; return }
         guard !scan.same, let first = scan.candidates.first else { return }
@@ -182,20 +188,21 @@ struct ScannerManualSearchPromptPolicy {
             // its preceding hide can be coalesced by the newest-only stream.
             let changedCard = savedRecognitionRef.map { first.identity.productID != $0 } ?? false
             let newEpisode = savedRecognitionEpisode.map { scan.id != $0 } ?? false
-            guard (scan.source == .text || first.confidence >= 50), changedCard || newEpisode else { return }
+            guard (scan.source == .text || scan.requestedComparison || first.confidence >= 50), changedCard || newEpisode else { return }
             waitingForRemoval = false; self.savedRecognitionRef = nil; savedRecognitionEpisode = nil
-            DiagnosticLog.shared.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
+            diagnostics.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
         matchArtwork?.prefetch(scan.candidates, quality: CardImageQuality.current())
+        reviewCaptureMode = liveProvider?.captureMode
         result = scan; candidatePrintings = [:]; chosenPrintings = [:]; restoredInventoryLocation = nil
         let card = first.withCondition(scanCondition)
         selected = card
         confirmed = !card.requiresPrintingSelection.orFalse
         refreshPrice(forceRefresh: false)
-        DiagnosticLog.shared.record("recognition.result", ["episode": scan.id.uuidString, "candidates": String(scan.candidates.count), "accepted": String(scan.accepted), "confidence": String(Int(first.confidence)), "source": scan.source.rawValue])
+        diagnostics.record("recognition.result", ["episode": scan.id.uuidString, "candidates": String(scan.candidates.count), "accepted": String(scan.accepted), "confidence": String(Int(first.confidence)), "source": scan.source.rawValue])
     }
     func stop() {
-        if consumer != nil { DiagnosticLog.shared.record("scanner.stop") }
+        if consumer != nil { diagnostics.record("scanner.stop") }
         provider.stop(); consumer?.cancel(); consumer = nil
         // Keep the pending review and price selection across navigation/backgrounding.
     }
@@ -262,7 +269,7 @@ struct ScannerManualSearchPromptPolicy {
         let alreadyQuoted = !priceLoading && selected?.identity.productID == card.identity.productID &&
             selected?.identity.printing == card.identity.printing && selected?.identity.condition == card.identity.condition
         selected = card; confirmed = true; selectionInProgress = true
-        DiagnosticLog.shared.record("recognition.selected", ["candidate_index": String(index)])
+        diagnostics.record("recognition.selected", ["candidate_index": String(index)])
         let inventoryLocation = scanInventoryLocation
         pendingConfirmation = { [weak self] in
             guard let self else { return }
@@ -279,7 +286,7 @@ struct ScannerManualSearchPromptPolicy {
                 self.priceTask?.cancel(); self.priceRequestID = UUID(); self.priceLoading = false
                 self.selected?.marketPrice = nil; self.selected?.identity.skuID = nil; self.selected?.marketPriceMetadata = nil
                 self.priceMessage = "Price unavailable."
-                DiagnosticLog.shared.record("pricing.confirmation_timeout")
+                self.diagnostics.record("pricing.confirmation_timeout")
                 self.finishPendingConfirmation()
             }
         }
@@ -340,7 +347,7 @@ struct ScannerManualSearchPromptPolicy {
         let requestID = priceRequestID
         let requestCard = card
         let frozenCandidates = result?.candidates ?? [requestCard]
-        DiagnosticLog.shared.record("pricing.started")
+        diagnostics.record("pricing.started")
         priceLoading = true; priceMessage = nil
         priceTask = Task { [weak self, pricing] in
             do {
@@ -356,7 +363,7 @@ struct ScannerManualSearchPromptPolicy {
                 self.selected?.identity.skuID = quote?.skuID
                 self.selected?.marketPriceMetadata = quote?.marketPrice == nil ? nil : details.metadata
                 self.priceLoading = false
-                DiagnosticLog.shared.record("pricing.finished", ["priced": String(quote?.marketPrice != nil),
+                self.diagnostics.record("pricing.finished", ["priced": String(quote?.marketPrice != nil),
                     "source": details.metadata?.source.rawValue ?? "unspecified"])
                 self.priceMessage = quote?.marketPrice == nil ? "Market value unavailable for this printing and condition." : nil
                 self.finishPendingConfirmation()
@@ -366,7 +373,7 @@ struct ScannerManualSearchPromptPolicy {
             } catch {
                 guard let self, !Task.isCancelled, self.priceRequestID == requestID else { return }
                 self.priceLoading = false
-                DiagnosticLog.shared.record("pricing.failed", ServiceDiagnosticFields.failure(error))
+                self.diagnostics.record("pricing.failed", ServiceDiagnosticFields.failure(error))
                 self.priceMessage = (error as? MarketPricingFailure)?.errorDescription
                     ?? (error as? OpenAPIPricingFailure)?.errorDescription
                     ?? "Price unavailable. You can still add the card."
@@ -396,7 +403,7 @@ struct ScannerManualSearchPromptPolicy {
                     if !details.printings.isEmpty { self.candidatePrintings[candidate.identity.productID] = details.printings }
                 } catch {
                     guard !Task.isCancelled, self.priceRequestID == requestID else { return }
-                    DiagnosticLog.shared.record("pricing.printing_options_failed", ["provider": "openapi"])
+                    self.diagnostics.record("pricing.printing_options_failed", ["provider": "openapi"])
                 }
             }
         }
@@ -437,8 +444,9 @@ struct ScannerManualSearchPromptPolicy {
                 }
                 savedSession = session; savedList = list
             }
+            let choiceID = recordVisualChoice(in: review, selected: selected)
             rememberAddition(previousIDs: previousIDs, previousRef: previousRef, list: savedList,
-                             session: savedSession, review: review, printings: printingChoices)
+                             session: savedSession, review: review, printings: printingChoices, choiceID: choiceID)
             // Only a committed transaction releases the review snapshot.
             priceTask?.cancel(); priceRequestID = UUID()
             result = nil; candidatePrintings = [:]; chosenPrintings = [:]
@@ -449,14 +457,14 @@ struct ScannerManualSearchPromptPolicy {
                 liveProvider.releaseReview(recognitionRef: recognitionRef)
             }
             coolDownQuickActions()
-            DiagnosticLog.shared.record("add.saved", ["priced": String(selected.marketPrice != nil)])
+            diagnostics.record("add.saved", ["priced": String(selected.marketPrice != nil)])
             if UserDefaults.standard.object(forKey: "haptics") as? Bool ?? true {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
             if UserDefaults.standard.bool(forKey: "sound") { AudioServicesPlaySystemSound(1104) }
         } catch {
             self.error = "The card was not saved. Your selection is kept; tap your match again to retry."
-            DiagnosticLog.shared.failure("persistence.failed", error)
+            diagnostics.failure("persistence.failed", error)
         }
     }
     /// Confirms a separate physical copy with the last committed quote and current destination.
@@ -475,10 +483,10 @@ struct ScannerManualSearchPromptPolicy {
             rememberAddition(previousIDs: previousIDs, previousRef: previousRef, list: list,
                              session: session, review: nil, printings: [:])
             error = nil; coolDownQuickActions()
-            DiagnosticLog.shared.record("add.copy_saved", ["priced": String(last.receipt.card.marketPrice != nil)])
+            diagnostics.record("add.copy_saved", ["priced": String(last.receipt.card.marketPrice != nil)])
         } catch {
             self.error = "The copy was not saved. Tap Add Another Copy to retry."
-            DiagnosticLog.shared.failure("persistence.copy_failed", error)
+            diagnostics.failure("persistence.copy_failed", error)
         }
     }
     /// Undo is available only for this scanner's latest unchanged physical row.
@@ -494,6 +502,10 @@ struct ScannerManualSearchPromptPolicy {
             additions.removeLast()
             error = nil; coolDownQuickActions()
             if let review = last.review {
+                if let choiceID = last.choiceID {
+                    diagnostics.record("recognition.choice_undone", ["choice_id": choiceID.uuidString, "episode": review.id.uuidString])
+                }
+                reviewCaptureMode = last.captureMode
                 matchArtwork?.prefetch(review.candidates, quality: CardImageQuality.current())
                 confirmationDeadline?.cancel(); confirmationDeadline = nil; pendingConfirmation = nil
                 priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
@@ -505,10 +517,10 @@ struct ScannerManualSearchPromptPolicy {
                 priceMessage = nil; priceConnectionRequired = false
                 refreshPrice(forceRefresh: false)
             }
-            DiagnosticLog.shared.record("add.undone")
+            diagnostics.record("add.undone")
         } catch {
             self.error = "The card could not be undone. It is still saved; tap Undo Last Add to retry."
-            DiagnosticLog.shared.failure("persistence.undo_failed", error)
+            diagnostics.failure("persistence.undo_failed", error)
         }
     }
 
@@ -535,8 +547,28 @@ struct ScannerManualSearchPromptPolicy {
         }
     }
 
+    private func recordVisualChoice(in review: ScanResult?, selected: CardCandidate) -> UUID? {
+        guard diagnostics.enabled, !(provider is MockScannerProvider),
+              let review, review.source == .visual, (1...5).contains(review.candidates.count),
+              let first = review.candidates.first,
+              let index = review.candidates.firstIndex(where: { $0.identity.productID == selected.identity.productID }) else { return nil }
+        let picked = review.candidates[index]
+        guard first.confidence.isFinite, picked.confidence.isFinite else { return nil }
+        func score(_ confidence: Double) -> String { String(Int(min(100, max(0, confidence)).rounded())) }
+        let choiceID = UUID()
+        var fields = [
+            "choice_id": choiceID.uuidString, "episode": review.id.uuidString, "source": review.source.rawValue,
+            "candidate_index": String(index), "candidates": String(review.candidates.count),
+            "first_confidence": score(first.confidence), "selected_confidence": score(picked.confidence),
+            "accepted": String(review.accepted)
+        ]
+        if let reviewCaptureMode { fields["capture_mode"] = reviewCaptureMode.rawValue }
+        diagnostics.record("recognition.choice", fields)
+        return choiceID
+    }
+
     private func rememberAddition(previousIDs: Set<UUID>, previousRef: String?, list: CardList,
-                                  session: ScanSession, review: ScanResult?, printings: [String: [String]]) {
+                                  session: ScanSession, review: ScanResult?, printings: [String: [String]], choiceID: UUID? = nil) {
         actionList = list
         guard let row = list.orderedCards.last, !previousIDs.contains(row.id), row.quantity == 1 else { return }
         // Keep a small undo history without retaining a JPEG for every scanned card.
@@ -549,7 +581,8 @@ struct ScannerManualSearchPromptPolicy {
         }
         additions.append(SavedAddition(receipt: ScannerAddReceipt(item: row, session: session, list: list,
             previousRecognitionRef: previousRef), review: review, printings: printings,
-            chosenPrintings: review == nil ? [:] : chosenPrintings))
+            chosenPrintings: review == nil ? [:] : chosenPrintings,
+            captureMode: review == nil ? nil : reviewCaptureMode, choiceID: choiceID))
         if additions.count > 20 { additions.removeFirst(additions.count - 20) }
     }
     private func coolDownQuickActions() {
@@ -573,7 +606,7 @@ struct ScannerManualSearchPromptPolicy {
         restoredInventoryLocation = nil
         waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; priceMessage = nil; priceConnectionRequired = false; error = nil
         if let liveProvider, liveProvider.captureMode == .live { liveProvider.resetRecognition() }
-        DiagnosticLog.shared.record("recognition.rearmed")
+        diagnostics.record("recognition.rearmed")
     }
 }
 

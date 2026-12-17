@@ -22,6 +22,14 @@ const SUPER_W = 400;
 const SUPER_H = 560;
 
 export function warpCard(frame, quad) {
+  const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+  if (ncv?.warpPerspective && ncv?.resizeImage && frame?.data && frame.cols && frame.rows) {
+    const ch = typeof frame.channels === 'function' ? frame.channels() : (frame.channels || 4);
+    const qf = new Float64Array([quad[0][0], quad[0][1], quad[1][0], quad[1][1], quad[2][0], quad[2][1], quad[3][0], quad[3][1]]);
+    const big = ncv.warpPerspective(frame.data, frame.cols, frame.rows, ch, qf, SUPER_W, SUPER_H, 3, 0, 0, 0, 0, 0);
+    const out = ncv.resizeImage(big, SUPER_W, SUPER_H, 3, CARD_W, CARD_H, 1);
+    return { data: out, cols: CARD_W, rows: CARD_H, channels: () => 3, delete() {} };
+  }
   const src = cv.matFromArray(4, 1, cv.CV_32FC2, quad.flat());
   const dst = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, SUPER_W, 0, SUPER_W, SUPER_H, 0, SUPER_H]);
   const M = cv.getPerspectiveTransform(src, dst);

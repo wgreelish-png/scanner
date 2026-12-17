@@ -17,12 +17,12 @@
  *   listPackGroups(gameKey) -> Promise<Array<{group_id, name, abbr, n, bytes, meta_bytes}>>   [] for v1 packs
  *   parsePack(game, buf, refs) -> Pack   (v1 NSPK buffer)
  *
- * Pack: {game, ver, n, lo: Uint32Array(n*36), hi: Uint8Array(n*36), cl: Int32Array(2n), pg, refs, groups, format}
+ * Pack: {game, ver, n, lo: Uint32Array(n*36), hi: Uint8Array(n*36), cl: Int32Array(2n), pg, flags, refs, groups, format}
  *   hi is unpacked to one 4-bit value per block. refs[i] = [ref, name, number, group_abbr, group_name, rarity,
  *   image, variants]. cl[0..n) = art cluster id (-1 none). v2 shards store each ref's own art_cluster (smallest ref_id
  *   of that cluster, singletons included) so the id compares across sets and does not renumber when another set
  *   changes; assemble() then sets clusters with a single loaded ref to -1, as v1 did. cl[n..2n) = printing group, a stable 31-bit hash of the normalized base name (-1 if the name is
- *   empty; all -1 for v1 packs). pg is a view of that second half. Compare ids for equality only.
+ *   empty). assemble() and parseV1() recompute that hash from each ref name, so a cached shard picks up base-name fixes without a re-download. pg is a view of that second half. Compare ids for equality only.
  *   The printing groups ride in cl so the existing worker plumbing ({n, lo, hi, cl}) carries them; index cl only
  *   below n for clusters. groups = loaded group_ids (v2) or null (v1). format = 1 | 2.
  *
@@ -43,7 +43,8 @@ function packBase() {
     return staticUrl(BASE);
 }
 const STORE = 'packs';
-const FETCH_PARALLEL = 12;
+const FETCH_PARALLEL = 16;
+const NATIVE_CACHE_PARALLEL = 12;
 
 // Values whose IndexedDB write failed. The load still assembles from here; the next visit downloads again.
 const sessionCache = new Map();
@@ -91,9 +92,20 @@ async function requestPersistence() {
 async function remember(key, value) {
     try {
         await idbPut(key, value);
+        sessionCache.delete(key);
         return true;
     } catch {
         sessionCache.set(key, value);
+        return false;
+    }
+}
+
+async function rememberWebBatch(entries) {
+    try {
+        await webIdbPutMany(entries);
+        return true;
+    } catch {
+        for (const [k, v] of entries) sessionCache.set(k, v);
         return false;
     }
 }
@@ -111,7 +123,7 @@ export async function loadPackIndex({ requireNetwork = false, cacheResult = true
         // blocker, R2/edge blip): retry the same file first-party before
         // falling back to the last cached index.
         const sameOrigin = `${BASE}index.json`;
-        if (primary !== sameOrigin) {
+        if (primary !== sameOrigin && globalThis.location?.origin === 'https://tcgtracking.com') {
             try {
                 const res = await fetch(sameOrigin, { cache: 'no-store' });
                 if (!res.ok) throw new Error(`pack index ${res.status}`);
@@ -171,6 +183,42 @@ export async function listPackGroups(gameKey) {
     return manifest.shards.map(({ group_id, name, abbr, n, bytes, meta_bytes }) => ({ group_id, name, abbr, n, bytes, meta_bytes }));
 }
 
+export const PACK_FLAG_OP_BORDER_ALT = 1;
+export const PACK_FLAG_MTG_ART = 2;
+export const PACK_FLAG_MTG_SINK_85 = 4;
+export const PACK_FLAG_MTG_SINK_95 = 8;
+
+const FLAG_OP_BORDER_ALT_RE = /\b(?:Dash Pack|Set Sail Deck Set|Learn Together Deck Set)\b|\((?:Luffy|Ace|Zoro|Nami|Koby|Sabo|Shanks|Buggy|Blackbeard|Sanji|Law|Kid)\s+Deck\)/i;
+const FLAG_MTG_ART_RE = /\bArt Card\b|^Art Series:/i;
+const FLAG_MTG_SINK_85_RE = /\b(?:art card|art series|unknown event)\b/i;
+
+export function buildPackFlags(game, refs) {
+    const n = Array.isArray(refs) ? refs.length : 0;
+    const flags = new Uint8Array(n);
+    const g = String(game || '');
+    if (!n || (g !== 'tcgp:1' && g !== 'tcgp:68')) return flags;
+    if (g === 'tcgp:68') {
+        for (let i = 0; i < n; i++) {
+            const name = refs[i]?.[1] || '';
+            if (FLAG_OP_BORDER_ALT_RE.test(name)) flags[i] = PACK_FLAG_OP_BORDER_ALT;
+        }
+        return flags;
+    }
+    for (let i = 0; i < n; i++) {
+        const r = refs[i];
+        if (!r) continue;
+        const name = r[1] || '';
+        const abbr = String(r[3] || '');
+        const grp = r[4] || '';
+        let f = 0;
+        if (FLAG_MTG_ART_RE.test(name) || FLAG_MTG_ART_RE.test(grp)) f |= PACK_FLAG_MTG_ART;
+        if (FLAG_MTG_SINK_85_RE.test(`${name} ${grp}`) || /^UNK$/i.test(abbr)) f |= PACK_FLAG_MTG_SINK_85;
+        if (/^SLD$/i.test(abbr)) f |= PACK_FLAG_MTG_SINK_95;
+        flags[i] = f;
+    }
+    return flags;
+}
+
 export function parsePack(game, buf, refs) {
     return parseV1(game, buf, refs);
 }
@@ -224,7 +272,7 @@ async function verifyNativePack(path) {
     validateUpdateManifest(manifest);
     const dir = path.slice(0, path.lastIndexOf('/') + 1);
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(FETCH_PARALLEL / 2, manifest.shards.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(NATIVE_CACHE_PARALLEL / 2, manifest.shards.length) }, async () => {
         while (next < manifest.shards.length) {
             const shard = manifest.shards[next++];
             const [bin, meta] = await Promise.all([readNativeValue(`h:${dir}${shard.hash}`), readNativeValue(`m:${dir}${shard.meta}`)]);
@@ -266,7 +314,13 @@ async function loadV2(gameKey, manifestPath, onProgress, groups, { cacheOnly = f
         stats.cache = 'unavailable';
     }
     const have = new Set(listed ?? []);
-    if (listed === null) for (const k of sessionCache.keys()) have.add(k);
+    const allKeys = shards.flatMap(s => [hKey(s), mKey(s)]);
+    // Retry a failed durable write from memory before declaring this manifest complete.
+    for (const key of allKeys) {
+        if (!sessionCache.has(key)) continue;
+        if (!(await remember(key, sessionCache.get(key)))) stats.cache = 'failed';
+        have.add(key);
+    }
     const jobs = [];
     for (const s of shards) {
         if (!have.has(hKey(s))) jobs.push({ key: hKey(s), url: `${packBase()}${dir}${s.hash}.bin`, bytes: s.bytes, kind: 'h' });
@@ -275,28 +329,36 @@ async function loadV2(gameKey, manifestPath, onProgress, groups, { cacheOnly = f
     stats.cachedHashShards = shards.length - jobs.filter((j) => j.kind === 'h').length;
     stats.cachedMetaShards = shards.length - jobs.filter((j) => j.kind === 'm').length;
     if (jobs.length && cacheOnly) throw new Error('pack not cached');
-    await runJobs(jobs, onProgress, stats);
-
-    let got;
-    try {
-        got = await idbGetMany(shards.flatMap((s) => [hKey(s), mKey(s)]));
-    } catch {
-        got = shards.flatMap(() => [null, null]);
-        stats.cache = 'unavailable';
+    // Web downloads stay readable for this assembly while their IndexedDB writes are batched.
+    // Native writes are individually committed and read back through the bounded loopback transport.
+    const values = new Map();
+    await runJobs(jobs, onProgress, stats, values);
+    const missingKeys = allKeys.filter(k => !sessionCache.has(k) && !values.has(k));
+    if (missingKeys.length) {
+        try {
+            const vals = await idbGetMany(missingKeys);
+            for (let i = 0; i < missingKeys.length; i++) values.set(missingKeys[i], vals[i]);
+        } catch {
+            stats.cache = 'unavailable';
+        }
     }
     const parts = [];
-    for (const [j, s] of shards.entries()) {
-        let bin = got[2 * j] ?? sessionCache.get(hKey(s)) ?? null;
-        let meta = got[2 * j + 1] ?? sessionCache.get(mKey(s)) ?? null;
+    for (const s of shards) {
+        let bin = sessionCache.get(hKey(s)) ?? values.get(hKey(s)) ?? null;
+        let meta = sessionCache.get(mKey(s)) ?? values.get(mKey(s)) ?? null;
         if (!validShardPair(bin, meta)) {
             if (cacheOnly) throw new Error('pack cache damaged');
             // Cache evicted or damaged between the key listing and now: refetch this pair once.
+            values.delete(hKey(s));
+            values.delete(mKey(s));
+            sessionCache.delete(hKey(s));
+            sessionCache.delete(mKey(s));
             await runJobs([
                 { key: hKey(s), url: `${packBase()}${dir}${s.hash}.bin`, bytes: s.bytes, kind: 'h' },
                 { key: mKey(s), url: `${packBase()}${dir}${s.meta}.json.gz`, bytes: s.meta_bytes, kind: 'm' },
-            ], onProgress, stats);
-            bin = sessionCache.get(hKey(s)) ?? await idbGet(hKey(s)).catch(() => null);
-            meta = sessionCache.get(mKey(s)) ?? await idbGet(mKey(s)).catch(() => null);
+            ], onProgress, stats, values);
+            bin = sessionCache.get(hKey(s)) ?? values.get(hKey(s)) ?? await idbGet(hKey(s)).catch(() => null);
+            meta = sessionCache.get(mKey(s)) ?? values.get(mKey(s)) ?? await idbGet(mKey(s)).catch(() => null);
             if (!validShardPair(bin, meta)) throw new Error('pack meta mismatch');
         }
         parts.push({ bin, refs: meta.refs, group: Number(s.group_id) });
@@ -304,7 +366,7 @@ async function loadV2(gameKey, manifestPath, onProgress, groups, { cacheOnly = f
     // Maintenance validates the same shard pairs but does not need the extra
     // full-game recognition arrays while running in its headless page.
     const pack = prepareOnly ? null : assemble(gameKey, manifestPath, parts);
-    if (!want && !prepareOnly) {
+    if (!want && !prepareOnly && stats.cache === 'ok') {
         // Wait for the complete-pack marker before the camera may navigate away.
         const committed = await idbCommitMarker(gameKey, manifestPath, expectedMarker).then(() => true, () => { stats.cache = 'failed'; return false; });
         // Never prune the previous complete pack when its replacement marker failed.
@@ -318,7 +380,7 @@ async function loadV2(gameKey, manifestPath, onProgress, groups, { cacheOnly = f
     return pack;
 }
 
-async function runJobs(jobs, onProgress, stats) {
+async function runJobs(jobs, onProgress, stats, downloaded) {
     if (!jobs.length) return;
     const total = jobs.reduce((a, j) => a + j.bytes, 0);
     stats.total += total;
@@ -335,7 +397,19 @@ async function runJobs(jobs, onProgress, stats) {
         }
         onProgress?.(loaded, total, stats);
     };
+    const WRITE_CHUNK = 48;
     let next = 0;
+    const pendingWrites = [];
+    let writeChain = Promise.resolve();
+    const flushWrites = (force = false) => {
+        while (pendingWrites.length >= WRITE_CHUNK || (force && pendingWrites.length > 0)) {
+            const batch = pendingWrites.splice(0, WRITE_CHUNK);
+            writeChain = writeChain.then(async () => {
+                if (!(await rememberWebBatch(batch))) stats.cache = 'failed';
+            });
+        }
+        return writeChain;
+    };
     async function worker() {
         while (!failed && next < jobs.length) {
             const job = jobs[next++];
@@ -354,11 +428,20 @@ async function runJobs(jobs, onProgress, stats) {
                 stats.metaShards += 1;
             }
             stats.downloaded = stats.hashBytes + stats.metaBytes;
-            if (!(await remember(job.key, value))) stats.cache = 'failed';
+            if (nativeAvailable()) {
+                if (!(await remember(job.key, value))) stats.cache = 'failed';
+            } else {
+                downloaded.set(job.key, value);
+                pendingWrites.push([job.key, value]);
+                if (pendingWrites.length >= WRITE_CHUNK) void flushWrites(false);
+            }
         }
     }
     const guarded = () => worker().catch((err) => { failed = true; throw err; });
-    await Promise.all(Array.from({ length: Math.min(FETCH_PARALLEL, jobs.length) }, guarded));
+    const outcomes = await Promise.allSettled(Array.from({ length: Math.min(FETCH_PARALLEL, jobs.length) }, guarded));
+    await flushWrites(true);
+    const failure = outcomes.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
 }
 
 function checkShard(buf) {
@@ -396,11 +479,22 @@ const CRC32_TABLE = (() => {
     return t;
 })();
 
-function nameGroupId(name) {
-    const base = String(name || '')
-        .replace(/\s*\([^)]*\)/gu, '')
-        .replace(/\s+-\s+(?:[^-]*\d[^-]*|"[^"]*")$/u, '')
-        .replace(/\s+/gu, ' ')
+/** Same base string as desk-results.baseName, including deck / promo / token / double-sided-token marks. */
+export function nameGroupId(name) {
+    let s = String(name || '');
+    if (/\bdouble-sided token\b/i.test(s) && s.includes(' // ')) s = `${s.split(' // ')[0]} token`;
+    else if (s.includes(' // ') && /\b(?:battle droid|clone trooper|shield|experience|x-wing|tie fighter)\b/i.test(s.split(' // ')[1])) s = s.split(' // ')[0];
+    const base = s
+        .replace(/\bred-eyes b\.\s*dragon\b/gi, 'Red-Eyes Black Dragon')
+        .replace(/\s+-\s*(?:(?:OP|EB|ST|PRB)\d{1,3}-\d{1,3}|P-\d{1,3})\b/gi, '')
+        .replace(/\s+-\s+(?:[A-Z0-9]{2,6}-[A-Z0-9]{2,8}|(?:LGS|FAB|HER|ENG|WIN|JDG)\d{2,4}|[A-Z]{2,4}\s+\d{1,4})\b/gi, '')
+        .replace(/\s+-\s+\d+\/[A-Za-z0-9-]+\b/gi, '')
+        .replace(/\s*\[[^\]]*\]/g, '')
+        .replace(/\s*\([^)]*\)/g, '')
+        .replace(/\s+-\s+(?:19|20)\d{2}\s+[A-Za-z][A-Za-z.'\s-]*$/i, '')
+        .replace(/\s+-\s+(?:\d+\/\d+|\d{1,4}|[A-Za-z]+(?:\s+[A-Za-z]+)?\s+Deck|(?:Armarouge|Pikachu|Darkrai|Cinderace|Eevee|Charizard|Mewtwo)\s+\d{1,3}|"[^"]*")$/i, '')
+        .replace(/^token:\s*(.+)$/i, '$1 token')
+        .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase();
     if (!base) return -1;
@@ -435,9 +529,7 @@ function assemble(game, ver, parts) {
         for (let i = 0; i < L.n; i++) {
             const r = p.refs[i];
             refs[at + i] = r;
-            if (typeof r?.[1] === 'string' && /\s+-\s+"[^"]*"$/u.test(r[1])) {
-                cl[n + at + i] = nameGroupId(r[1]);
-            }
+            if (typeof r?.[1] === 'string' && r[1]) cl[n + at + i] = nameGroupId(r[1]);
         }
         at += L.n;
     }
@@ -445,7 +537,8 @@ function assemble(game, ver, parts) {
     const size = new Map();
     for (let i = 0; i < n; i++) if (cl[i] >= 0) size.set(cl[i], (size.get(cl[i]) || 0) + 1);
     for (let i = 0; i < n; i++) if (cl[i] >= 0 && size.get(cl[i]) === 1) cl[i] = -1;
-    return { game, ver, n, lo, hi, cl, pg: cl.subarray(n), refs, groups: parts.map((p) => p.group), format: 2 };
+    const flags = buildPackFlags(game, refs);
+    return { game, ver, n, lo, hi, cl, pg: cl.subarray(n), flags, refs, groups: parts.map((p) => p.group), format: 2 };
 }
 
 // ---------------------------------------------------------------- v1
@@ -455,8 +548,13 @@ async function loadV1(gameKey, entry, onProgress, { cacheOnly = false } = {}) {
     const stats = emptyStats();
     const key = `${gameKey}@${entry.ver}`;
     let cached = await idbGet(key).catch(() => { stats.cache = 'unavailable'; return null; }) ?? sessionCache.get(key);
+    let pack;
     if (cached) {
-        try { parseV1(gameKey, cached.bin, cached.refs); stats.cachedHashShards = 1; stats.cachedMetaShards = 1; }
+        try {
+            pack = parseV1(gameKey, cached.bin, cached.refs);
+            stats.cachedHashShards = 1;
+            stats.cachedMetaShards = 1;
+        }
         catch { cached = null; await idbDelete((savedKey) => savedKey === key); }
     }
     if (!cached) {
@@ -470,18 +568,19 @@ async function loadV1(gameKey, entry, onProgress, { cacheOnly = false } = {}) {
         ]);
         const meta = JSON.parse(new TextDecoder().decode(await gunzipIfNeeded(metaBytes)));
         cached = { bin: bin.buffer, refs: meta.refs };
+        pack = parseV1(gameKey, cached.bin, cached.refs);
         stats.hashBytes = bin.length;
         stats.metaBytes = metaBytes.length;
         stats.hashShards = 1;
         stats.metaShards = 1;
-        if (!(await remember(key, cached))) stats.cache = 'failed';
-        await idbPruneV1(gameKey, key).catch(() => {});
+        if (await remember(key, cached)) await idbPruneV1(gameKey, key).catch(() => {});
+        else stats.cache = 'failed';
     }
     stats.storage = await persistP;
     finishStats(stats);
     if (stats.downloaded === 0) onProgress?.(1, 1, stats);
     else onProgress?.(stats.downloaded, Math.max(stats.downloaded, stats.total), stats);
-    return parseV1(gameKey, cached.bin, cached.refs);
+    return pack;
 }
 
 function parseV1(game, buf, refs) {
@@ -502,7 +601,12 @@ function parseV1(game, buf, refs) {
     if (refs.length !== n) throw new Error('pack meta mismatch');
     const cl = new Int32Array(2 * n).fill(-1);
     cl.set(new Int32Array(buf, off, n));
-    return { game, ver, n, lo, hi, cl, pg: cl.subarray(n), refs, groups: null, format: 1 };
+    for (let i = 0; i < n; i++) {
+        const name = refs[i]?.[1];
+        if (typeof name === 'string' && name) cl[n + i] = nameGroupId(name);
+    }
+    const flags = buildPackFlags(game, refs);
+    return { game, ver, n, lo, hi, cl, pg: cl.subarray(n), flags, refs, groups: null, format: 1 };
 }
 
 // ---------------------------------------------------------------- io
@@ -510,9 +614,14 @@ function parseV1(game, buf, refs) {
 const FETCH_TRIES = 3;
 
 async function fetchBytes(url, onBytes) {
+    const base = packBase();
+    // The website can retry its own /newscanplus/packs route. The app's local server serves bundled assets only.
+    const isStaticPack = globalThis.location?.origin === 'https://tcgtracking.com' && base !== BASE && url.startsWith(base);
+    const sameOriginUrl = isStaticPack ? BASE + url.slice(base.length) : url;
     for (let attempt = 1; ; attempt++) {
+        const targetUrl = (isStaticPack && attempt > 1) ? sameOriginUrl : url;
         try {
-            return await fetchBytesOnce(url, onBytes);
+            return await fetchBytesOnce(targetUrl, onBytes);
         } catch (err) {
             // Network errors (TypeError, including a CORS-less edge error page), 429, and 5xx are worth retrying.
             const status = err.status ?? 0;
@@ -625,7 +734,7 @@ async function idbGet(key) {
 async function idbGetMany(keys) {
     if (!nativeAvailable()) return webIdbGetMany(keys);
     const results = new Array(keys.length); let next = 0;
-    await Promise.all(Array.from({ length: Math.min(FETCH_PARALLEL, keys.length) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(NATIVE_CACHE_PARALLEL, keys.length) }, async () => {
         while (next < keys.length) { const index = next++; results[index] = await idbGet(keys[index]); }
     }));
     return results;
@@ -697,6 +806,19 @@ async function webIdbPut(key, value) {
     return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).put(value, key);
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+    });
+}
+
+async function webIdbPutMany(entries) {
+    if (!entries.length) return;
+    const db = await idb();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readwrite');
+        const store = tx.objectStore(STORE);
+        for (const [key, value] of entries) store.put(value, key);
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
         tx.onabort = () => reject(tx.error);

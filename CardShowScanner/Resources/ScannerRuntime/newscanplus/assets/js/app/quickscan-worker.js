@@ -4,7 +4,7 @@
  *
  *   {type:'init', map, cvUrl, staticBase}              -> {type:'ready', bitmap}   bitmap: OffscreenCanvas 2D usable;
  *                                                         staticBase becomes self.NSP_STATIC (core/static.js)
- *   {type:'pack', n, lo, hi, cl}                       (ArrayBuffers transferred; no reply)
+ *   {type:'pack', game, n, lo, hi, cl, flags}          (ArrayBuffers transferred; no reply)
  *   {type:'scan', seq, bitmap | image, longSide, reset, retainAcceptedBorder?} -> {type:'scan', seq, scan}  bitmap is closed here
  *   {type:'quad', seq, image}                          -> {type:'quad', seq, quad, w, h}
  *   {type:'reset'}
@@ -45,7 +45,10 @@ async function handle(msg) {
     switch (msg.type) {
         case 'init': return init(msg);
         case 'pack':
-            pack = { n: msg.n, lo: new Uint32Array(msg.lo), hi: new Uint8Array(msg.hi), cl: new Int32Array(msg.cl) };
+            pack = {
+                game: msg.game || '', n: msg.n, lo: new Uint32Array(msg.lo), hi: new Uint8Array(msg.hi),
+                cl: new Int32Array(msg.cl), flags: msg.flags ? new Uint8Array(msg.flags) : null,
+            };
             allow = null;
             engine.setPack(pack);
             imageScan?.scanner.setPack(pack);
@@ -135,7 +138,7 @@ async function scanImage(msg) {
         const t1 = performance.now();
         try {
             ocr ||= await load(BASE + 'app/image-ocr.js');
-            await ocr.refineWithOcr(out, image, meta, pack);
+            await ocr.refineWithOcr(out, image, meta, pack, allow);
         } catch (err) {
             out.ocrError = String((err && err.message) || err);
         }

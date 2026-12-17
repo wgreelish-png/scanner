@@ -145,6 +145,79 @@ import SwiftData
         XCTAssertEqual(counts.2, 1)
     }
 
+    func testOtherPricedGradesRequireExplicitChoiceAndReuseExactProduct() async throws {
+        let variants: [String: Any] = [
+            "JP:Holofoil": ["language": "JP", "finish": "Holofoil", "grades": [
+                ["grader": "CGC", "grade": "9.5", "market_value": "21.50"],
+                ["grader": "CGC", "grade": "10", "sales": 5]
+            ]],
+            "DE:Normal": ["language": "DE", "finish": "Normal", "grades": [
+                ["grader": "CGC", "grade": "9.5", "guide_value": "60"]
+            ]],
+            "FR:Holofoil": ["language": "FR", "finish": "Holofoil", "grades": [
+                ["grader": "CGC", "grade": "9.5", "market_value": "50"],
+                ["grader": "CGC", "grade": "9.5", "market_value": "50"]
+            ]]
+        ]
+        let service = CombinedResearchService(researchDetails: try CombinedResearchFixtures.research(variants: variants))
+        let page = model(service, section: .graded)
+        page.start(); try await idle(page)
+        XCTAssertEqual(page.card.identity.language, "English")
+        XCTAssertTrue(page.languages.isEmpty)
+        XCTAssertNil(page.graded.selectedGrade)
+        XCTAssertEqual(page.otherGradedChoices.map(\.label), ["Japanese · CGC 9.5"])
+        let choice = try XCTUnwrap(page.otherGradedChoices.first)
+        page.selectGradedChoice(choice)
+        XCTAssertEqual(page.card.identity.language, "Japanese")
+        XCTAssertEqual(page.graded.selectedVariantKey, "JP:Holofoil")
+        XCTAssertEqual(page.graded.selectedGrade?.preferredValuation, .market(Decimal(string: "21.50")!))
+        XCTAssertNil(page.card.identity.skuID)
+        XCTAssertNil(page.card.marketPrice)
+        page.selectPrinting("Normal")
+        page.selectGradedChoice(choice)
+        XCTAssertNil(page.graded.selectedGrade, "The previous printing's menu cannot select a new variant")
+        page.selectLanguage("German")
+        XCTAssertEqual(page.graded.selectedVariantKey, "DE:Normal")
+        XCTAssertEqual(page.graded.selectedGrade?.preferredValuation, .guide(60))
+        let stats = await service.counts()
+        XCTAssertEqual(stats.0, 0)
+        XCTAssertEqual(stats.2, 1)
+        page.stop()
+    }
+
+    func testResumingGradedAfterFifteenMinutesRechecksWithoutForcingShardOrChangingGrade() async throws {
+        let service = CombinedResearchService()
+        var now = Date(timeIntervalSince1970: 10_000)
+        let page = CardResearchModel(card: CombinedResearchFixtures.card, initialSection: .graded,
+            publicPricing: service, opportunities: service, research: service, now: { now })
+        page.start(); try await idle(page)
+        page.graded.selectGrade(grader: "PSA", grade: "10")
+        page.stop()
+        now.addTimeInterval(899)
+        page.start(); try await idle(page)
+        var requests = await service.researchRequests
+        XCTAssertEqual(requests.count, 1)
+        page.stop()
+        now.addTimeInterval(1)
+        page.start(); try await idle(page)
+        requests = await service.researchRequests
+        XCTAssertEqual(requests.map { $0.1 }, [false, false])
+        XCTAssertEqual(page.graded.selectedGrade?.grade, "10")
+        page.stop()
+    }
+
+    func testResumingDoesNotRetryRejectedCredentials() async throws {
+        let service = CombinedResearchService(researchFailure: .accessDenied)
+        let page = model(service, section: .graded)
+        page.start(); try await idle(page)
+        page.stop(); page.start(); try await idle(page)
+        let stats = await service.counts()
+        XCTAssertEqual(stats.2, 1)
+        XCTAssertNil(page.graded.details)
+        XCTAssertNotNil(page.graded.message)
+        page.stop()
+    }
+
     func testAmbiguousPrintingRequiresExplicitSelectionEvenForTheCurrentLabel() async throws {
         let service = CombinedResearchService()
         var card = CombinedResearchFixtures.card; card.requiresPrintingSelection = true

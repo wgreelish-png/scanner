@@ -11,7 +11,7 @@ function deferred() {
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
   cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices,
-  scanPhoto, createPhotoBitmap, videoSize, packRefs,
+  scanPhoto, createPhotoBitmap, videoSize, packRefs, recommend,
   videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
@@ -60,7 +60,7 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     'app/quickscan.js': { startQuickScan(options) { scannerStarts++; activeLoops++; scannerOptions = options; let active = true; return () => { if (active) { active = false; activeLoops--; stopped++; } }; } },
     'app/shared.js': { useScope(scope) { assert.equal(scope, 'price'); }, catalogDetail() {} }
   };
-  const sandbox = { URL, console, document,
+  const sandbox = { URL, console, document, AbortController,
     async createImageBitmap(canvas) {
       if (createPhotoBitmap) await createPhotoBitmap(canvas);
       const bitmap = { width: canvas.width, height: canvas.height, closed: false, close() { this.closed = true; } };
@@ -88,10 +88,17 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     }, ...(cameraDevices ? { enumerateDevices: async () => cameraDevices(cameraTracks) } : {}) } },
     window: { addEventListener(name, fn) { windowEvents.set(name, fn); }, removeEventListener(name) { windowEvents.delete(name); }, webkit: { messageHandlers: { scanResult: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } } }
   };
+  if (recommend) {
+    const handlers = sandbox.window.webkit.messageHandlers;
+    handlers.cardShowReference = { postMessage: async body => body };
+    handlers.cardShowCollector = { postMessage: async body => body };
+  }
   const context = vm.createContext(sandbox);
   const script = new vm.Script(source, { importModuleDynamically: async specifier => {
-    const prefix = '/newscanplus/assets/js/'; assert.ok(specifier.startsWith(prefix));
-    const exports = modules[specifier.slice(prefix.length)]; assert.ok(exports, specifier);
+    const prefix = '/newscanplus/assets/js/';
+    const exports = specifier === '/features/review.js' && recommend ? { recommend }
+      : specifier.startsWith(prefix) && modules[specifier.slice(prefix.length)];
+    assert.ok(exports, specifier);
     const mod = new vm.SyntheticModule(Object.keys(exports), function () { for (const [k, v] of Object.entries(exports)) this.setExport(k, v); }, { context });
     await mod.link(() => {}); await mod.evaluate(); return mod;
   } });
@@ -467,6 +474,243 @@ test('stable ambiguous results remain selectable after a longer settling period'
   h.advance(400); h.scannerOptions.onShow({ same: true, accepted: false, confidence: 65 });
   assert.equal(h.messages.at(-1).accepted, false);
   assert.equal(h.messages.at(-1).candidates.length, 2);
+});
+
+function observeNearTie(h, indices, { score = 62, runnerScore = 32, distance = 7, gap = 0.65, hint, reset = false,
+  frame, thumbnail = () => '', extra = [] } = {}) {
+  const loop = h.scannerOptions;
+  const [lead, runner] = indices;
+  loop.onStats(borderStats());
+  loop.onTentative({ confidence: score, hint, top: [{ i: lead, d: distance }, { i: runner, d: distance + gap }] }, {
+    reset, reviewFrame: frame, makeThumb: thumbnail,
+    makeView: () => ({ ref: tuple(123 + lead), confidence: score, accepted: false,
+      cands: [{ tuple: tuple(123 + runner), confidence: runnerScore }, ...extra] }),
+  });
+}
+
+test('a repeated solid near tie opens explicit review even when the lead keeps flipping', async t => {
+  const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce: 'near-tie', game: 'tcgp:3', autoStart: true, priceTagCaptureEnabled: true });
+  const scans = () => h.messages.filter(message => message.kind === 'scan');
+  let thumbnails = 0;
+  const thumbnail = () => { thumbnails++; return 'data:image/jpeg;base64,c3RpbGw='; };
+  const source = { width: 1200, height: 1200 };
+  const frame = { source, quad: [[300, 200], [870, 200], [870, 950], [300, 950]], w: 1200, h: 1200 };
+  observeNearTie(h, [0, 1], { reset: true, thumbnail });
+  h.advance(400); observeNearTie(h, [1, 0], { thumbnail });
+  h.advance(449); observeNearTie(h, [0, 1], { thumbnail });
+  assert.equal(scans().length, 0);
+  assert.equal(thumbnails, 0, 'no JPEG encoded while evidence is still accumulating');
+  assert.equal(h.scannerOptions.shouldRetainFrame(), true);
+  h.advance(1); observeNearTie(h, [1, 0], { thumbnail, frame });
+  assert.equal(scans().length, 1);
+  assert.equal(scans()[0].accepted, false);
+  assert.deepEqual(scans()[0].candidates.map(row => row.ref), ['p:124', 'p:123']);
+  assert.equal(scans()[0].capturedImageBase64, 'c3RpbGw=');
+  assert.equal(scans()[0].priceTagImageBase64, '/9j/2Q==');
+  assert.equal(h.photoDraws[0].args[0], source);
+  assert.equal(thumbnails, 1);
+  assert.equal(h.activeLoops, 0);
+  assert.equal(manualSuggestions(h).length, 0);
+
+  h.bridge.releaseReview('p:123');
+  settle(h, { ref: tuple(124), accepted: true, confidence: 96 });
+  for (const pair of [[0, 1], [1, 0], [0, 1]]) {
+    h.advance(450); observeNearTie(h, pair);
+  }
+  assert.equal(scans().length, 1, 'either lead remains suppressed for the held physical card');
+  removeObservedCard(h);
+  for (const pair of [[1, 0], [0, 1], [1, 0]]) {
+    h.advance(450); observeNearTie(h, pair);
+  }
+  assert.equal(scans().length, 2, 'confirmed absence permits a fresh physical copy of the same card');
+  assert.equal(h.cameraRequests, 1);
+});
+
+test('weak, wide and changing Live candidates still use manual search', async t => {
+  for (const kind of ['weak', 'wide', 'poor distance', 'changing']) {
+    await t.test(kind, async t => {
+      const h = harness(); t.after(() => h.bridge.stop());
+      await h.bridge.install({ nonce: kind, game: 'tcgp:3', autoStart: true });
+      for (let i = 0; i <= 8; i++) {
+        observeNearTie(h, kind === 'changing' ? [0, 1 + i % 2] : [0, 1], {
+          score: kind === 'weak' ? 49 : 62,
+          gap: kind === 'wide' ? 2 : 0.65,
+          distance: kind === 'poor distance' ? 14 : 7,
+          thumbnail() { assert.fail('an unsettled attempt must never crop a thumbnail'); },
+        });
+        await Promise.resolve();
+        h.advance(500);
+      }
+      assert.equal(h.messages.filter(message => message.kind === 'scan').length, 0);
+      assert.equal(manualSuggestions(h).length, 1);
+    });
+  }
+});
+
+test('a Live motion reset, missing frame or retired loop clears prior near-tie evidence', async t => {
+  for (const action of ['motion', 'missing', 'restart']) {
+    await t.test(action, async t => {
+      const h = harness(); t.after(() => h.bridge.stop());
+      await h.bridge.install({ nonce: action, game: 'tcgp:3', autoStart: true });
+      const loop = h.scannerOptions;
+      const scans = () => h.messages.filter(message => message.kind === 'scan');
+      observeNearTie(h, [0, 1]);
+      h.advance(450); observeNearTie(h, [1, 0]);
+      if (action === 'missing') loop.onTentative(null);
+      if (action === 'restart') h.bridge.resetRecognition();
+      h.advance(450); observeNearTie(h, [0, 1], { reset: action === 'motion' });
+      assert.equal(scans().length, 0);
+      h.advance(450); observeNearTie(h, [1, 0]);
+      assert.equal(scans().length, 0);
+      h.advance(450); observeNearTie(h, [0, 1]);
+      assert.equal(scans().length, 1);
+    });
+  }
+});
+
+const weakMatch = { score: 23, runnerScore: 19, distance: 14.85, gap: 0.12 };
+function repeatWeakPair(h, options = {}) {
+  for (let i = 0; i < 5; i++) {
+    if (i) h.advance(500);
+    observeNearTie(h, i % 2 ? [1, 0] : [0, 1], { ...weakMatch, ...options });
+  }
+  return manualSuggestions(h).at(-1)?.comparisonID;
+}
+
+test('weak Live comparison is opt-in, frame-bound, and returns exactly two uninflated choices once', async t => {
+  let pluginCalls = 0;
+  const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==', recommend: () => { pluginCalls++; } });
+  t.after(() => h.bridge.stop());
+  const nonce = 'weak-live-compare';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, compareWeakMatches: true, priceTagCaptureEnabled: true });
+  const loop = h.scannerOptions;
+  const source = { width: 1200, height: 1200 };
+  const frame = { source, quad: [[300, 200], [870, 200], [870, 950], [300, 950]], w: 1200, h: 1200 };
+  let thumbnails = 0;
+  for (let i = 0; i < 5; i++) {
+    if (i) h.advance(i === 4 ? 499 : 500);
+    observeNearTie(h, i % 2 ? [1, 0] : [0, 1], { ...weakMatch, thumbnail: () => { thumbnails++; return ''; } });
+  }
+  assert.equal(manualSuggestions(h).length, 0, 'both the sample count and the elapsed time must pass');
+  assert.equal(loop.shouldRetainFrame(), true);
+  assert.equal(thumbnails, 0);
+  h.advance(1);
+  observeNearTie(h, [1, 0], { ...weakMatch, frame, extra: [{ tuple: tuple(125), confidence: 14 }],
+    thumbnail: () => { thumbnails++; return 'data:image/jpeg;base64,c3RpbGw='; } });
+  const [prompt] = manualSuggestions(h);
+  assert.ok(Number.isSafeInteger(prompt.comparisonID) && prompt.comparisonID > 0);
+  assert.deepEqual(prompt, { kind: 'manualSearchSuggested', comparisonID: prompt.comparisonID, nonce });
+  assert.equal(h.activeLoops, 0);
+  assert.equal(h.bridge.comparePossibleMatches('old-page', prompt.comparisonID), false);
+  assert.equal(h.bridge.comparePossibleMatches(nonce, String(prompt.comparisonID)), false);
+  assert.equal(h.bridge.comparePossibleMatches(nonce, prompt.comparisonID + 1), false);
+  const reply = h.bridge.comparePossibleMatches(nonce, prompt.comparisonID);
+  assert.equal(reply.kind, 'scan');
+  assert.equal(reply.nonce, nonce);
+  assert.equal(reply.comparisonID, prompt.comparisonID);
+  assert.equal(reply.accepted, false);
+  assert.equal(reply.same, false);
+  assert.equal(reply.confidence, 23);
+  assert.deepEqual(clean(reply.candidates.map(row => [row.ref, row.confidence])), [['p:124', 23], ['p:123', 19]]);
+  assert.equal(reply.capturedImageBase64, 'c3RpbGw=');
+  assert.equal(reply.priceTagImageBase64, '/9j/2Q==');
+  assert.equal(h.photoDraws[0].args[0], source);
+  assert.equal(thumbnails, 1);
+  assert.equal(h.bridge.comparePossibleMatches(nonce, prompt.comparisonID), false);
+  await Promise.resolve();
+  assert.equal(pluginCalls, 0);
+  assert.equal(h.messages.filter(message => message.kind === 'scan').length, 0, 'only the explicit RPC returns the choices');
+
+  h.bridge.releaseReview('p:123');
+  settle(h, { ref: tuple(124), accepted: true, confidence: 96 });
+  repeatWeakPair(h);
+  assert.equal(manualSuggestions(h).length, 1, 'comparison cannot reopen while waiting for physical removal');
+  assert.equal(h.messages.filter(message => message.kind === 'scan').length, 0);
+  removeObservedCard(h);
+  assert.ok(repeatWeakPair(h) > prompt.comparisonID, 'confirmed absence permits a fresh weak comparison');
+});
+
+test('disabling price-tag capture drops a frozen weak comparison tag for the current prompt', async t => {
+  const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
+  t.after(() => h.bridge.stop());
+  const nonce = 'weak-price-tag-opt-out';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, compareWeakMatches: true, priceTagCaptureEnabled: true });
+  const source = { width: 1200, height: 1200 };
+  const frame = { source, quad: [[300, 200], [870, 200], [870, 950], [300, 950]], w: 1200, h: 1200 };
+  const id = repeatWeakPair(h, { frame });
+  assert.ok(id > 0);
+  assert.equal(h.photoDraws.length, 1);
+  assert.equal(h.bridge.setPriceTagCapture(false, nonce), true);
+  assert.equal(h.bridge.setPriceTagCapture(true, nonce), true);
+  assert.equal(h.bridge.comparePossibleMatches(nonce, id).priceTagImageBase64, undefined);
+});
+
+test('weak comparison rejects poor or unstable evidence and keeps the four-second manual fallback', async t => {
+  const cases = {
+    'disabled': {}, 'far match': { distance: 15.01 }, 'zero confidence': { score: 0 },
+    'wide pair': { gap: 0.51 }, 'glare': { hint: 'tilt' }, 'changes': {}, 'motion': {},
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    await t.test(name, async t => {
+      const h = harness(); t.after(() => h.bridge.stop());
+      await h.bridge.install({ nonce: name, game: 'tcgp:3', autoStart: true, compareWeakMatches: name !== 'disabled' });
+      for (let i = 0; i <= 8; i++) {
+        if (i) h.advance(500);
+        observeNearTie(h, [0, name === 'changes' ? 1 + i % 2 : 1], { ...weakMatch, ...options,
+          reset: name === 'motion' && i % 3 === 0,
+          thumbnail() { assert.fail('manual fallback does not save a tentative JPEG'); } });
+        await Promise.resolve();
+        if (i < 8) assert.equal(manualSuggestions(h).length, 0);
+      }
+      assert.deepEqual(manualSuggestions(h), [{ kind: 'manualSearchSuggested', nonce: name }]);
+      assert.ok(!h.messages.some(message => message.kind === 'scan'));
+    });
+  }
+});
+
+test('weak comparison cannot outlive the prompt, scanner session or expiry', async t => {
+  for (const action of ['decline', 'manual', 'reset', 'new page', 'cooling', 'background', 'photo', 'stop', 'expire']) {
+    await t.test(action, async t => {
+      const h = harness(); t.after(() => h.bridge.stop());
+      const config = { nonce: 'comparison-lifecycle', game: 'tcgp:3', autoStart: true, compareWeakMatches: true };
+      await h.bridge.install(config);
+      const id = repeatWeakPair(h);
+      assert.ok(id > 0);
+      switch (action) {
+        case 'decline': h.bridge.resumeAfterManualSearchPrompt(); break;
+        case 'manual': h.bridge.suspendForManualSearch(config.nonce); break;
+        case 'reset': h.bridge.resetRecognition(); break;
+        case 'new page': {
+          await h.bridge.install(config);
+          const replacement = repeatWeakPair(h);
+          assert.ok(replacement > id, 'a prior ID cannot address a newly installed prompt even with the same nonce');
+          break;
+        }
+        case 'cooling': h.bridge.setResourceMode('cooling', config.nonce); break;
+        case 'background': h.document.hidden = true; h.events.get('visibilitychange')(); break;
+        case 'photo': h.bridge.setCaptureMode('photo', config.nonce); break;
+        case 'stop': h.bridge.stop(); break;
+        case 'expire':
+          h.advance(15000);
+          h.flushTimers();
+          assert.deepEqual(h.messages.filter(m => m.kind === 'comparisonExpired').map(m => m.comparisonID), [id]);
+          break;
+      }
+      assert.equal(h.bridge.comparePossibleMatches(config.nonce, id), false);
+      assert.ok(!h.messages.some(message => message.kind === 'scan'));
+      if (action === 'decline') {
+        repeatWeakPair(h);
+        assert.equal(manualSuggestions(h).length, 1, 'Keep Scanning still honors the existing attempt cooldown');
+        assert.equal(h.activeLoops, 1);
+      }
+      if (action === 'expire') {
+        h.bridge.resumeAfterManualSearchPrompt();
+        assert.equal(h.activeLoops, 1, 'a stale comparison can fall back to Keep Scanning');
+      }
+    });
+  }
 });
 
 test('tentative card names and prices never flash over the live camera', async () => {
@@ -2225,4 +2469,124 @@ test('re-enabling delivery diagnostics while photo capture is off never opens th
   h.bridge.stop();
   assert.equal(deliveryEvents(h).at(-1).cameraOnMS, 1000);
   assert.equal(deliveryEvents(h).at(-1).deliveredFPS, 30);
+});
+
+const reviewTick = () => new Promise(resolve => setImmediate(resolve));
+const reviewView = () => ({
+  ref: tuple(), accepted: true, confidence: 96, thumb: 'data:image/jpeg;base64,YQ==',
+  cands: [{ tuple: tuple(124, [{ id: 15, label: 'Holofoil', nm: 29, primary: true }]), confidence: 84 }]
+});
+
+test('review diagnostics report each decision once without private content and respect opting out', async t => {
+  for (const diagnosticsEnabled of [true, false]) {
+    const h = harness({ recommend: input => {
+      const vote = { plugin: 'collector', decision: 'suggested', elapsedMS: 39, candidateIndex: 1, text: 'PRIVATE' };
+      input.onDiagnostic?.({ ...vote, plugin: 'PRIVATE' });
+      input.onDiagnostic?.({ ...vote, decision: 'PRIVATE' });
+      input.onDiagnostic?.({ ...vote, candidateIndex: 99 });
+      input.onDiagnostic?.(vote);
+      input.onDiagnostic?.(vote);
+      return 'p:124';
+    }});
+    t.after(() => h.bridge.stop());
+    await h.bridge.install({ nonce: 'n', game: 'tcgp:3', autoStart: true, diagnosticsEnabled });
+    settle(h, reviewView());
+    await reviewTick();
+    const events = h.messages.filter(m => ['recognition_plugin', 'recognition_review'].includes(m.event));
+    assert.equal(h.messages.find(m => m.kind === 'scan').candidates[0].ref, 'p:124');
+    assert.equal(events.length, diagnosticsEnabled ? 2 : 0);
+    if (!diagnosticsEnabled) continue;
+    assert.deepEqual({ ...events[0] }, {
+      nonce: 'n', kind: 'diagnostic', event: 'recognition_plugin', captureMode: 'live',
+      plugin: 'collector', decision: 'suggested', elapsedMS: 39, candidateIndex: 1
+    });
+    assert.equal(events[1].decision, 'promoted');
+    assert.equal(events[1].candidateIndex, 1);
+    assert.ok(Number.isInteger(events[1].elapsedMS));
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE|p:12|base64/);
+  }
+});
+
+test('live review plugins use the refreshed crop and keep the correct product, confidence, and removal guard', async t => {
+  const calls = [];
+  const h = harness({ recommend: async input => {
+    calls.push([input.mode, input.thumb, await input.getArtwork('p:124'), await input.readCollector('crop')]);
+    return 'p:124';
+  }});
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce: 'check', game: 'tcgp:3', autoStart: true });
+  h.scannerOptions.onShow(reviewView());
+  h.advance(400);
+  h.scannerOptions.onShow({ same: true, accepted: true, confidence: 98, thumb: 'data:image/jpeg;base64,Yg==' });
+  h.advance(400);
+  h.scannerOptions.onShow({ same: true, accepted: true, confidence: 97 });
+  await reviewTick();
+  assert.deepEqual(clean(calls), [['live', 'data:image/jpeg;base64,Yg==', {nonce:'check',ref:'p:124'}, {nonce:'check',jpeg:'crop'}]]);
+  const scan = h.messages.find(m => m.kind === 'scan');
+  assert.deepEqual(scan.candidates.map(c => c.ref), ['p:124','p:123']);
+  assert.equal(scan.candidates[0].skuID, '15');
+  assert.equal(scan.candidates[0].marketPrice, 29);
+  assert.equal(scan.confidence, 84);
+  assert.equal(scan.accepted, false);
+  assert.equal(scan.candidates[0].requiresPrintingSelection, true);
+  assert.equal(scan.capturedImageBase64, 'Yg==');
+  h.bridge.releaseReview('p:124');
+  settle(h, reviewView());
+  await reviewTick();
+  assert.equal(calls.length, 1, 'the original hash still identifies this physical card');
+  removeObservedCard(h);
+  settle(h, reviewView());
+  await reviewTick();
+  assert.equal(calls.length, 2);
+});
+
+test('a stalled optional plugin falls back to the original settled live result exactly once', async t => {
+  const late = deferred();
+  const h = harness({ recommend: () => late.promise });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce:'n', game:'tcgp:3', autoStart:true });
+  settle(h, reviewView());
+  await reviewTick();
+  h.flushTimers();
+  await reviewTick();
+  late.resolve('p:124');
+  await reviewTick();
+  const scans = h.messages.filter(m => m.kind === 'scan');
+  assert.deepEqual(scans.map(m=>m.candidates[0].ref), ['p:123']);
+  assert.equal(scans[0].accepted, true);
+  assert.deepEqual(h.messages.filter(m => m.event === 'recognition_review').map(m => m.decision), ['timeout']);
+});
+
+test('manual search cancels a pending live suggestion and suppresses stale results', async t => {
+  let signal;
+  const late = deferred();
+  const h = harness({ recommend: input => { signal = input.signal; return late.promise; } });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce:'n', game:'tcgp:3', autoStart:true });
+  settle(h, reviewView());
+  await reviewTick();
+  assert.ok(h.bridge.suspendForManualSearch('n'));
+  assert.ok(signal.aborted);
+  late.resolve('p:124');
+  await reviewTick();
+  assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+  assert.deepEqual(h.messages.filter(m => m.event === 'recognition_review').map(m => m.decision), ['cancelled']);
+  await h.bridge.resumeAfterManualSearch('n');
+  assert.equal(h.activeLoops, 1);
+});
+
+test('photo review uses the captured still and can only promote an existing candidate', async t => {
+  for (const suggestion of ['p:124', 'p:999']) {
+    let input;
+    const h = harness({ recommend: context => { input = context; return suggestion; } });
+    t.after(() => h.bridge.stop());
+    await h.bridge.install({ nonce:'n', game:'tcgp:3', autoStart:true, captureMode:'photo' });
+    assert.ok(await h.bridge.capturePhoto('n'));
+    const scan = h.messages.find(m => m.kind === 'scan');
+    assert.equal(input.mode, 'photo');
+    assert.ok(input.photo.source.width > 0);
+    assert.equal(scan.candidates[0].ref, suggestion === 'p:124' ? suggestion : 'p:123');
+    assert.equal(scan.candidates.length, 5);
+    assert.equal(scan.accepted, suggestion !== 'p:124');
+  }
 });

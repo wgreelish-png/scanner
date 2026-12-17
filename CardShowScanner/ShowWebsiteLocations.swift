@@ -19,7 +19,9 @@ import Observation
     private let defaults: UserDefaults
     private static let storageKey = "show.websiteInventorySelections.v1"
     private static let catalogKey = "show.lastWebsiteLocationCatalog.v1"
+    private static let browsedInventoryKey = "show.lastBrowsedInventory.v1"
     private var lastCatalog: [CardShowInventoryLocation]?
+    private var browsedInventory: ShowInventoryLocation?
     private let publishesNames: Bool
     private var records: [Record]
     private var localInventories: Set<ShowInventoryLocation> = []
@@ -48,6 +50,7 @@ import Observation
         self.defaults = defaults
         self.publishesNames = publishesNames
         lastCatalog = defaults.data(forKey: Self.catalogKey).flatMap { try? JSONDecoder().decode([CardShowInventoryLocation].self, from: $0) }
+        browsedInventory = defaults.string(forKey: Self.browsedInventoryKey).flatMap(ShowInventoryLocation.init(rawValue:))
         records = defaults.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
         publishNames()
@@ -58,6 +61,21 @@ import Observation
         let selected = includedDestinations
         let unlinked = localInventories.subtracting(records.map(\.scope))
         return sorted(Array(selected.keys) + Array(unlinked), names: selected)
+    }
+
+    var lastBrowsedInventory: ShowInventoryLocation? {
+        guard let browsedInventory, availableLocations.contains(browsedInventory) else { return nil }
+        return browsedInventory
+    }
+
+    func rememberBrowsedInventory(_ scope: ShowInventoryLocation?) {
+        if let scope {
+            guard availableLocations.contains(scope) else { return }
+            defaults.set(scope.rawValue, forKey: Self.browsedInventoryKey)
+        } else {
+            defaults.removeObject(forKey: Self.browsedInventoryKey)
+        }
+        browsedInventory = scope
     }
 
     var includedDestinations: [ShowInventoryLocation: CardShowInventoryLocation] {
@@ -107,15 +125,18 @@ import Observation
             throw CardShowInventoryFailure.invalidResponse
         }
         var next = records
+        let scope: ShowInventoryLocation
         if let index = next.firstIndex(where: { $0.destination.id == destination.id }) {
+            scope = next[index].scope
             next[index].destination = destination
             next[index].included = included
         } else {
             guard store.isLoaded else { throw ShowTransactionFailure.invalidInventory }
-            let scope = store.book.boundInventoryLocation(forWebsiteID: destination.id) ?? .website(destination.id)
+            scope = store.book.boundInventoryLocation(forWebsiteID: destination.id) ?? .website(destination.id)
             guard !next.contains(where: { $0.scope == scope }) else { throw CardShowInventoryFailure.locationChanged }
             next.append(.init(scope: scope, destination: destination, included: included))
         }
+        if !included, browsedInventory == scope { rememberBrowsedInventory(nil) }
         persist(next)
         refreshLocalInventories(store)
     }

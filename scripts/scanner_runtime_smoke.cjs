@@ -34,12 +34,12 @@ assert.ok(['opencv-nsp-412.js', 'opencv-nsp-412-simd.js'].includes(build));
       engine.setPack(pack);
       const result = engine.scanRGBA({ width: 320, height: 320, data: new Uint8ClampedArray(320 * 320 * 4) }, { reset: true });
       assert.equal(result.result, null); assert.equal(result.quad, null); assert.equal(result.solid, false);
-      assert.deepEqual(result.diagnostics, { solid: false, tracked: false, scanStage: 'none', rawQuads: 0, rejectedQuads: 0, candidateQuads: 0, quadSource: 'none' });
+      // December probes two centered seeds even on blank frames. Neither may survive.
+      assert.deepEqual(result.diagnostics, { solid: false, tracked: false, scanStage: 'none', rawQuads: 2, rejectedQuads: 2, candidateQuads: 0, quadSource: 'none' });
     } finally { engine.dispose(); }
 
-    // Snapshot of the original default engine's complete decisions on a bright
-    // synthetic card, two tracked repeats and card removal. Captured before the
-    // diagnostic adaptation; excludes timings and the new metadata only.
+    // Compared with the unadapted December 15 engine on both OpenCV builds.
+    // Only timing and app diagnostics are excluded from the snapshot.
     const width = 480, height = 640, data = new Uint8ClampedArray(width * height * 4);
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const k = (y * width + x) * 4;
@@ -83,9 +83,12 @@ assert.ok(['opencv-nsp-412.js', 'opencv-nsp-412-simd.js'].includes(build));
       }
     } finally { brightEngine.dispose(); }
     assert.deepEqual(Buffer.from(data), sourcePixels, 'metadata must not alter source pixels');
+    assert.deepEqual(decisions.map(d => [d.result?.accepted, d.result?.best.i, d.tracked, d.solid]), [
+        [true, 0, false, true], [true, 0, true, true], [true, 0, true, true], [undefined, undefined, false, false],
+    ]);
     const canonical = JSON.stringify(decisions, (_key, value) => typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
     const decisionFingerprint = createHash('sha256').update(canonical).digest('hex');
-    assert.equal(decisionFingerprint, 'e39192ac050a599fe2ae27fbc048fdb705e2b79c5d56064a3a28bf7004302afd', 'default decisions must match the pre-diagnostics engine');
+    assert.equal(decisionFingerprint, '9da4b60b80ac04784a49588dfed8324d505cbd8c321ec397f5ab92ba4fb54f81', 'default decisions must match the December 15 engine');
 
     // Exercise real OpenCV detection/refitting and matching separately from the
     // unchanged default fingerprint. Control only time so CPU load cannot make

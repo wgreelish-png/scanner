@@ -2,7 +2,7 @@
  * scan-backends.js - where quick-scan frames are processed.
  *
  * createBackend() -> Promise<Backend>   module worker when possible, else the main thread
- * Backend: {kind: 'worker' | 'main', quadEveryMs, setPack(pack), scan(video, {reset, retainAcceptedBorder=false}) -> Promise<Scan | null>,
+ * Backend: {kind: 'worker' | 'main', quadEveryMs, setPack(pack), scan(source, {reset, retainAcceptedBorder=false}) -> Promise<Scan | null>,
  *           quad({data, width, height}) -> Promise<{quad, w, h} | null>, reset(), dispose()}
  *   Scan: scan-engine.js Scan plus ms.capture (main-thread frame capture) and, in the worker, ms.read.
  *   null = no video frame yet, backend switching, or a per-frame failure (logged).
@@ -18,11 +18,23 @@
 import { versioned, importMap } from './shared.js';
 import { createFrameReader } from './video-frames.js';
 import { pickSrc } from '../core/cv.js';
+import { buildPackFlags } from '../core/pack.js';
 
 const LONG = 1280;
 const WORKER_URL = '/newscanplus/assets/js/app/quickscan-worker.js';
 const CV_SRC = pickSrc();
 const INIT_TIMEOUT_MS = 30000;
+
+function readFrameSize(source) {
+    const width = source?.videoWidth ?? source?.width;
+    const height = source?.videoHeight ?? source?.height;
+    if (!width || !height || (source?.readyState ?? 4) < 2) return null;
+    return { width, height };
+}
+
+function preparePack(pack) {
+    return pack.flags?.length === pack.n ? pack : { ...pack, flags: buildPackFlags(pack.game, pack.refs) };
+}
 
 export async function createBackend() {
     let worker = null;
@@ -52,7 +64,7 @@ export async function createBackend() {
     return {
         get kind() { return cur.kind; },
         get quadEveryMs() { return cur.quadEveryMs; },
-        setPack(p) { pack = p; allow = null; if (!switching) cur.setPack(p); },
+        setPack(p) { pack = preparePack(p); allow = null; if (!switching) cur.setPack(pack); },
         setMeta(m) { meta = m; if (!switching) cur.setMeta(m); },
         setAllow(a) { allow = a; if (!switching) cur.setAllow(a); },
         scan: (video, opts) => (switching ? Promise.resolve(null) : cur.scan(video, opts)),
@@ -117,7 +129,11 @@ function workerBackend() {
             onDead: null,
             setPack(p) {
                 const lo = p.lo.slice(), hi = p.hi.slice(), cl = p.cl.slice();
-                w.postMessage({ type: 'pack', n: p.n, lo: lo.buffer, hi: hi.buffer, cl: cl.buffer }, [lo.buffer, hi.buffer, cl.buffer]);
+                const flags = p.flags.slice();
+                w.postMessage(
+                    { type: 'pack', game: p.game || '', n: p.n, lo: lo.buffer, hi: hi.buffer, cl: cl.buffer, flags: flags.buffer },
+                    [lo.buffer, hi.buffer, cl.buffer, flags.buffer],
+                );
             },
             setMeta(m) { if (!dead) w.postMessage({ type: 'meta', meta: m }); },
             setAllow(a) {
@@ -125,18 +141,20 @@ function workerBackend() {
                 const buf = a ? a.slice().buffer : null;
                 w.postMessage({ type: 'allow', allow: buf }, buf ? [buf] : []);
             },
-            async scan(video, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
-                if (dead || !video.videoWidth || video.readyState < 2) return null;
+            async scan(source, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
+                const size = readFrameSize(source);
+                if (dead || !size) return null;
                 const t0 = performance.now();
                 let msg;
                 let transfer, frameSource;
                 if (bitmapOK) {
-                    const bitmap = await videoBitmap(video);
+                    const bitmap = await frameBitmap(source, size);
+                    if (dead) { bitmap.close(); return null; }
                     if (retainFrame) frameSource = copyScanFrame(bitmap);
                     msg = { type: 'scan', bitmap, longSide: LONG, reset, retainAcceptedBorder };
                     transfer = [bitmap];
                 } else {
-                    const frame = reader.read(video, LONG, retainFrame);
+                    const frame = reader.read(source, LONG, retainFrame);
                     if (!frame) return null;
                     const { frameSource: retained, ...image } = frame;
                     frameSource = retained;
@@ -178,7 +196,7 @@ async function mainBackend() {
     await cvReady(versioned(CV_SRC));
     const engine = createScanEngine();
     let grabber = null;
-    let grabVideo = null;
+    let grabSource = null;
     let pack = null;
     let meta = null;
     let allow = null;
@@ -186,7 +204,7 @@ async function mainBackend() {
     return {
         kind: 'main',
         quadEveryMs: 160,
-        setPack: (p) => { pack = p; allow = null; engine.setPack(p); imageScan?.scanner.setPack(p); },
+        setPack: (p) => { pack = preparePack(p); allow = null; engine.setPack(pack); imageScan?.scanner.setPack(pack); },
         setMeta: (m) => { meta = m; },
         setAllow: (a) => { allow = a; engine.setAllow(a); imageScan?.scanner.setAllow(a); },
         async scanImage(bitmap, { maxCards = 9, first } = {}) {
@@ -207,7 +225,7 @@ async function mainBackend() {
                     const t1 = performance.now();
                     try {
                         const { refineWithOcr } = await import('./image-ocr.js');
-                        await refineWithOcr(out, image, meta, pack);
+                        await refineWithOcr(out, image, meta, pack, allow);
                     } catch (err) {
                         out.ocrError = String((err && err.message) || err);
                     }
@@ -219,12 +237,12 @@ async function mainBackend() {
                 return null;
             }
         },
-        async scan(video, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
-            if (!video.videoWidth || video.readyState < 2) return null;
-            if (grabVideo !== video) {
+        async scan(source, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
+            if (!readFrameSize(source)) return null;
+            if (grabSource !== source) {
                 grabber?.dispose();
-                grabber = createGrabber(video, { longSide: LONG, ring: 2 });
-                grabVideo = video;
+                grabber = createGrabber(source, { longSide: LONG, ring: 2 });
+                grabSource = source;
             }
             await new Promise((r) => setTimeout(r, 0));
             const t0 = performance.now();
@@ -255,7 +273,7 @@ async function mainBackend() {
         dispose() {
             grabber?.dispose();
             grabber = null;
-            grabVideo = null;
+            grabSource = null;
             engine.dispose();
             imageScan?.scanner.dispose();
         },
@@ -265,18 +283,18 @@ async function mainBackend() {
 // The 1080p camera frame is scaled to LONG while the bitmap is created (browser fast path) instead of in the
 // worker; browsers without resize options return the full frame and the worker scales it as before.
 let resizeOK = true;
-async function videoBitmap(video) {
-    const s = LONG / Math.max(video.videoWidth, video.videoHeight);
+async function frameBitmap(source, { width, height }) {
+    const s = LONG / Math.max(width, height);
     if (resizeOK && s < 1) {
         try {
-            return await createImageBitmap(video, {
-                resizeWidth: Math.round(video.videoWidth * s), resizeHeight: Math.round(video.videoHeight * s), resizeQuality: 'high',
+            return await createImageBitmap(source, {
+                resizeWidth: Math.round(width * s), resizeHeight: Math.round(height * s), resizeQuality: 'high',
             });
         } catch {
             resizeOK = false;
         }
     }
-    return createImageBitmap(video);
+    return createImageBitmap(source);
 }
 
 // Keep a bounded snapshot of the same bitmap transferred to recognition.

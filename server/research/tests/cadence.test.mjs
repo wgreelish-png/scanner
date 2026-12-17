@@ -12,8 +12,8 @@ const TOKEN = 'synthetic-cadence-device-token-000000000000';
 const KEY = 'tcgt_beta_' + 'c'.repeat(48);
 const options = { shipperID: '456', apiKey: KEY, deviceToken: TOKEN };
 const origin = 'https://beta.tcgtracking.com';
-function request(kind = 'opportunities', group = 42, force = false) {
-  return new Request(`https://research.example.test/api/v1/${kind}/3/${group}/101`, {
+function request(kind = 'opportunities', group = 42, force = false, category = 3) {
+  return new Request(`https://research.example.test/api/v1/${kind}/${category}/${group}/101`, {
     headers: { Authorization: `Bearer ${TOKEN}`, ...(force ? { 'Cache-Control': 'no-cache' } : {}) },
   });
 }
@@ -222,4 +222,161 @@ test('invalid index identity or unsolicited304 fails before requesting a shard; 
   const upstream = loader([]); const handle = createResearchHandler({ ...options, fetchImpl: upstream.fetchImpl });
   assert.equal((await handle(new Request(request().url, { method: 'HEAD', headers: { Authorization: `Bearer ${TOKEN}` } }))).status, 405);
   assert.equal(upstream.calls.length, 0);
+});
+
+test('the December research index admits only the ten confirmed categories and drops unsupported index keys', async () => {
+  const categories = [1, 2, 3, 27, 66, 68, 71, 80, 85, 89];
+  const catalog = { categories: { unknown: { sets: 'unrecognized' }, 999: null } };
+  const replies = [];
+  for (const category of categories) {
+    catalog.categories[category] = { category_id: category, sets: { 42: { category_id: category, group_id: 42 } } };
+    const item = shard('research'); item.meta.category_id = category;
+    replies.push(reply(item));
+  }
+  const upstream = loader([reply(catalog), ...replies]);
+  const handle = createResearchHandler({ ...options, fetchImpl: upstream.fetchImpl });
+  for (const category of [0, 4, 999, '085', '1e2']) assert.equal((await handle(request('research', 42, false, category))).status, 400);
+  for (const category of categories.filter(id => id > 3)) assert.equal((await handle(request('opportunities', 42, false, category))).status, 400);
+  assert.equal(upstream.calls.length, 0);
+  for (const category of categories) {
+    const data = await handle(request('research', 42, false, category)); assert.equal(data.status, 200);
+    assert.equal((await data.json()).meta.category_id, category);
+  }
+  assert.deepEqual(upstream.calls.map(call => call.url), [origin + '/v1/research/meta', ...categories.map(id => origin + '/v1/' + id + '/sets/42/research')]);
+  assert.equal((await handle(request('research', 777, false, 85))).status, 404);
+  assert.equal(upstream.calls.length, 11);
+});
+
+test('Research checks at 15 minutes and rejects stale 304/200 after changed data hash before reusing the new generation', async () => {
+  let clock = 1_800_000_000_000;
+  const upstream = loader([reply(index()), reply(shard('research')), reply(index('data-B')),
+    reply(null, {status:304}), reply(shard('research')), reply(shard('research', 42, 'data-B')), reply(index('data-B'))]);
+  const handle = createResearchHandler({ ...options, now: () => clock, fetchImpl: upstream.fetchImpl });
+  assert.equal((await handle(request('research'))).status, 200);
+  clock += 899_999;
+  assert.equal((await handle(request('research'))).status, 200); assert.equal(upstream.calls.length, 2);
+  clock++;
+  for (let i = 0; i < 2; i++) {
+    const stale = await handle(request('research')); assert.equal(stale.status, 502);
+    assert.equal((await stale.json()).error.code, 'upstream_invalid_response');
+    assert.equal(upstream.calls.at(-1).headers.get('If-None-Match'), null);
+    clock += 2_001;
+  }
+  const current = await handle(request('research')); assert.equal((await current.json()).meta.etag, 'data-B');
+  clock += 900_000;
+  assert.equal((await handle(request('research'))).status, 200);
+  assert.equal(upstream.calls.length, 7, 'matching index hash skips the set request');
+});
+
+test('hashless Research revalidates only using an actual HTTP validator for that body', async () => {
+  for (const [sent, received, expected] of [['W/"shard"', '"shard"', 200], ['"shard"', '"other"', 502], ['*', null, 502], [null, null, 502]]) {
+    let clock = 1_800_000_000_000;
+    const upstream = loader([reply(index(null), {etag:'W/"index"'}), reply(shard('research'), {etag:sent}),
+      reply(null, {status:304, etag:'W/"index"'}), reply(null, {status:304, etag:received})]);
+    const handle = createResearchHandler({ ...options, now: () => clock, fetchImpl: upstream.fetchImpl });
+    assert.equal((await handle(request('research'))).status, 200); clock += 900_000;
+    assert.equal((await handle(request('research'))).status, expected);
+    assert.equal(upstream.calls[2].headers.get('If-None-Match'), 'W/"index"');
+    assert.equal(upstream.calls[3].headers.get('If-None-Match'), sent === '*' ? null : sent);
+  }
+});
+
+test('404s and removal from a valid Research index evict the set body and HTTP validator across restarts', async t => {
+  let clock = 1_800_000_000_000;
+  for (const removedFromIndex of [false, true]) {
+    const directory = await mkdtemp(join(tmpdir(), 'tcg-research-removed-'));
+    t.after(() => rm(directory, {recursive:true, force:true}));
+    const updated = index(null);
+    if (removedFromIndex) delete updated.categories[3].sets[42];
+    const upstream = loader([reply(index(null)), reply(shard('research')), reply(updated),
+      ...(removedFromIndex ? [] : [reply({}, {status:404})])]);
+    const first = createResearchHandler({ ...options, cacheDirectory:directory, now: () => clock, fetchImpl:upstream.fetchImpl });
+    assert.equal((await first(request('research'))).status, 200); clock += 900_000;
+    const absent = await first(request('research')); assert.equal(absent.status, 404);
+    assert.equal((await absent.json()).error.code, 'not_covered');
+    const snapshot = JSON.parse(await readFile(join(directory, 'cache.json'), 'utf8'));
+    assert.ok(snapshot.entries.every(row => row.key !== 'research:3:42'));
+    const next = loader([reply(index(null)), reply(shard('research'))]);
+    const second = createResearchHandler({ ...options, cacheDirectory:directory, now: () => clock, fetchImpl:next.fetchImpl });
+    assert.equal((await second(request('research', 42, true))).status, 200);
+    assert.equal(next.calls[1].headers.get('If-None-Match'), null);
+  }
+});
+
+test('Research transient failures expose increasing bounded cooldowns and reset after success', async () => {
+  let clock = 1_800_000_000_000;
+  const upstream = loader([new Error('upstream offline'), ...[500, 502, 503, 504].map(status => reply({}, {status})),
+    reply(shard('research')), new Error('upstream offline')]);
+  const handle = createResearchHandler({ ...options, syncIndex:false, now: () => clock, fetchImpl:upstream.fetchImpl });
+  for (const [index, bounds] of [[1, 1], [2, 2], [3, 4], [6, 8], [6, 8]].entries()) {
+    const error = await handle(request('research')); assert.ok(error.status >= 500);
+    const interval = Number(error.headers.get('Retry-After')); assert.ok(interval >= bounds[0] && interval <= bounds[1]);
+    assert.equal((await handle(request('research'))).status, error.status);
+    assert.equal(upstream.calls.length, index+1);
+    clock += interval * 1000;
+  }
+  assert.equal((await handle(request('research'))).status, 200);
+  clock += 900_000;
+  assert.equal((await handle(request('research'))).headers.get('Retry-After'), '1');
+});
+
+test('Research 5xx Retry-After HTTP dates and long deadlines protect the shared request budget', async () => {
+  let clock = 1_800_000_000_000;
+  const upstream = loader([reply({}, {status:502, headers:{'Retry-After':new Date(clock + 7200_000).toUTCString()}}), reply(index()), reply(shard())]);
+  const handle = createResearchHandler({ ...options, now: () => clock, fetchImpl:upstream.fetchImpl });
+  assert.equal((await handle(request('research'))).headers.get('Retry-After'), '7200');
+  clock += 5000;
+  const blocked = await handle(request('opportunities')); assert.equal(blocked.headers.get('Retry-After'), '7195');
+  assert.equal(upstream.calls.length, 1); clock += 7195_000;
+  assert.equal((await handle(request('opportunities'))).status, 200);
+});
+
+test('a removed group cannot be restored by a Research fetch that started under the previous index', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tcg-research-race-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const removed = index(); delete removed.categories[3].sets[42];
+  let indexes = 0, finishShard, notifyStart;
+  const started = new Promise(resolve => { notifyStart = resolve; });
+  const handle = createResearchHandler({ ...options, cacheDirectory: directory, fetchImpl: async url => {
+    if (url.endsWith('/meta')) return reply(++indexes === 1 ? index() : removed);
+    notifyStart();
+    return new Promise(resolve => { finishShard = resolve; });
+  }});
+  const first = handle(request('research'));
+  await started;
+  assert.equal((await handle(request('research', 42, true))).status, 404);
+  finishShard(reply(shard('research')));
+  assert.equal((await first).status, 404);
+  const saved = JSON.parse(await readFile(join(directory, 'cache.json'), 'utf8'));
+  assert.ok(saved.entries.every(row => row.key !== 'research:3:42'));
+});
+
+test('cache migration retains old Opportunities data and reloads Research from a body with the full December fields', async t => {
+  const clock = 1_800_000_000_000;
+  const directory = await mkdtemp(join(tmpdir(), 'tcg-beta-upgrade-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const oldShard = shard('research');
+  const oldRows = [['index:research', index()], ['research:3:42', oldShard], ['index:opportunities', index()], ['opportunities:3:42', shard()]];
+  const old = { version: 1, entries: oldRows.map(([key, body]) => ({ key, body, etag:'"old-http"', checkedAt:clock })) };
+  await writeFile(join(directory, 'cache.json'), JSON.stringify(old));
+  const fresh = shard('research');
+  fresh.meta.category_id = 85;
+  fresh.products[101].variants = { 'JP:Normal': {language:'JP', finish:'Normal', grades:[{grader:'PSA', grade:'10', val_low:4, last_sale_price:0}]} };
+  const catalog = index();
+  catalog.categories[85] = { sets: { 42: { etag: 'data-A' } } };
+  const replacement = structuredClone(fresh);
+  replacement.meta.category_id = 3;
+  const upstream = loader([reply(catalog), reply(replacement), reply(fresh)]);
+  const handle = createResearchHandler({ ...options, cacheDirectory:directory, now: () => clock, fetchImpl:upstream.fetchImpl });
+  assert.equal((await handle(request())).status, 200); assert.equal(upstream.calls.length, 0);
+  const upgraded = await handle(request('research'));
+  assert.equal((await upgraded.json()).product.variants['JP:Normal'].grades[0].val_low, 4);
+  assert.equal((await handle(request('research', 42, false, 85))).status, 200);
+  assert.equal(upstream.calls.length, 3);
+  assert.ok(upstream.calls.every(call => call.headers.get('If-None-Match') === null));
+  const cold = loader([]);
+  const reopened = createResearchHandler({ ...options, cacheDirectory:directory, now: () => clock, fetchImpl:cold.fetchImpl });
+  const fromDisk = await reopened(request('research', 42, false, 85));
+  assert.equal((await fromDisk.json()).product.variants['JP:Normal'].grades[0].last_sale_price, 0);
+  assert.equal(cold.calls.length, 0);
 });

@@ -25,6 +25,10 @@ private struct ListSelectionButtonStyle: ButtonStyle {
     }
 }
 
+struct SavedListRoute: Hashable {
+    let id: UUID
+}
+
 @MainActor struct SavedListsView: View {
     var onOpenScan: (() -> Void)? = nil
     @Environment(\.modelContext) private var context
@@ -98,13 +102,7 @@ private struct ListSelectionButtonStyle: ButtonStyle {
                                 .accessibilityIdentifier("savedLists.select." + list.name)
                                 .accessibilityAddTraits(selectedListIDs.contains(list.id) ? .isSelected : [])
                         } else {
-                            NavigationLink {
-                                if LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true {
-                                    LeftoverStockView()
-                                } else {
-                                    CardListView(list: list, session: sessions.first { $0.listID == list.id })
-                                }
-                            } label: { savedListLabel(list) }
+                            NavigationLink(value: SavedListRoute(id: list.id)) { savedListLabel(list) }
                         }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: !selectingLists) {
@@ -125,6 +123,17 @@ private struct ListSelectionButtonStyle: ButtonStyle {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("My Lists")
+        .navigationDestination(for: SavedListRoute.self) { route in
+            if let list = lists.first(where: { $0.id == route.id }) {
+                if LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true {
+                    LeftoverStockView()
+                } else {
+                    CardListView(list: list, session: sessions.first { $0.listID == list.id })
+                }
+            } else {
+                ContentUnavailableView("List unavailable", systemImage: "tray")
+            }
+        }
         .searchable(text: $search, prompt: "Search lists")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -322,6 +331,7 @@ struct ListDeletionConfirmationView: View {
     @Environment(\.scenePhase) private var scenePhase
     var session: ScanSession? = nil
     var onContinueScanning: (() -> Void)? = nil
+    var onFinishScanning: (() -> Void)? = nil
     var transactionEditing = false
     @Query private var sessions: [ScanSession]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -365,10 +375,12 @@ struct ListDeletionConfirmationView: View {
     @State private var showingMissingPriceStatus = false
 
     init(list: CardList, session: ScanSession? = nil,
-         onContinueScanning: (() -> Void)? = nil, transactionEditing: Bool = false,
+         onContinueScanning: (() -> Void)? = nil, onFinishScanning: (() -> Void)? = nil,
+         transactionEditing: Bool = false,
          transactionStore: ShowBudgetStore = .shared, missingPricesModel: MissingListPricesModel? = nil) {
         self.list = list; self.session = session
         self.onContinueScanning = onContinueScanning; self.transactionEditing = transactionEditing
+        self.onFinishScanning = onFinishScanning
         _transactionStore = State(initialValue: transactionStore)
         _missingPrices = State(initialValue: missingPricesModel ?? MissingListPricesModel())
     }
@@ -464,14 +476,20 @@ struct ListDeletionConfirmationView: View {
                         DiagnosticLog.shared.record("navigation.scan_opened", ["phase": "standalone_list"])
                     }
                     catch { self.error = error.localizedDescription }
-                }
+                }.accessibilityIdentifier("list.confirmContinueScanning")
             } message: { Text("New cards append to this list. Any other active session will be finished and kept.") }
             // Register destinations on the List itself, never on a lazily
             // created offer row. One route permits only one push at a time.
             .navigationDestination(item: $reviewDestination) { destination in
                 switch destination {
                 case .scanner(let id):
-                    if let batch = navigationSession(id) { ScannerView(session: batch, list: list) }
+                    if let batch = navigationSession(id) {
+                        ScannerView(session: batch, list: list, onReturnToList: {
+                            // This list is already directly beneath the scanner.
+                            showFinishedCards()
+                            reviewDestination = nil
+                        })
+                    }
                     else { ContentUnavailableView("Session unavailable", systemImage: "tray") }
                 case .savedOffers(let id):
                     if let batch = navigationSession(id) { SavedOffersView(session: batch) }
@@ -590,7 +608,7 @@ struct ListDeletionConfirmationView: View {
                 NavigationStack {
                     Group {
                         if let location = list.cardShowInventory?.websiteLocation {
-                            CardShowInventoryView(workingStore: transactionStore, inventoryLocation: location)
+                            CardShowInventoryView(workingStore: transactionStore, entry: .website, inventoryLocation: location)
                         } else {
                             CardShowInventoryWebsiteLocationsView(workingStore: transactionStore)
                         }
@@ -753,6 +771,7 @@ struct ListDeletionConfirmationView: View {
             if let session = reviewSession {
                 SessionReviewHeader(session: session, list: list,
                     onContinue: { continueScanning(session) },
+                    onFinish: onFinishScanning ?? showFinishedCards,
                     myCardPriceText: $offerCardPrice, transactionMode: $offerTransactionMode,
                     restoredInputs: $restoredOfferInputs,
                     outcomeActions: transactionEditing ? nil : { totals, transaction in AnyView(listOutcomeActions(totals: totals, transaction: transaction)) },
@@ -1124,6 +1143,11 @@ struct ListDeletionConfirmationView: View {
             pendingOutcomeBudget = true
             outcomeError = (error as? LocalizedError)?.errorDescription ?? "The saved outcome needs to finish syncing. Tap Retry Outcome Sync."
         }
+    }
+    private func showFinishedCards() {
+        reviewSection = .cards
+        search = ""
+        endListSearchEditing()
     }
     private func continueScanning(_ session: ScanSession) {
         guard reviewDestination == nil else { return }

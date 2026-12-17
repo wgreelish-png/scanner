@@ -297,6 +297,8 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     static let maximumInventoryReconciliations = 20_000
     static let maximumInventoryListAdditions = 50_000
     static let maximumInventoryMoves = 50_000
+    static let maximumCostMutations = maximumTransactions * 2 + maximumCostAdjustments +
+        maximumInventoryReconciliations + maximumInventoryListAdditions + maximumInventoryMoves
     static let maximumQuantity = 1_000_000
     var version: Int
     /// Index of the first mutation written with SKU-aware physical counts.
@@ -307,6 +309,10 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     var usesSKURecounts: Bool {
         costMutations.contains { $0.scanSource?.matchingPolicy != nil || $0.confirmedRescanSKUs != nil || $0.observedRescanSKUs != nil } ||
             inventory.contains { $0.recountedSKU != nil || $0.observedRescanSKU != nil }
+    }
+
+    var usesLocatedOperations: Bool {
+        usesLocatedOutgoing || costMutations.contains { $0.kind == .deletion }
     }
 
     /// A book with split stock requires a reader that preserves both locations on save.
@@ -345,7 +351,10 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         for event in inventoryReconciliations { result.insert(event.location) }
         for addition in inventoryListAdditions { result.insert(addition.location) }
         for transaction in transactions { result.formUnion(transaction.draft.stockLocations) }
-        for mutation in costMutations { result.insert(mutation.location) }
+        for mutation in costMutations {
+            if let deletions = mutation.deletions { result.formUnion(deletions.lazy.map(\.location)) }
+            else { result.insert(mutation.location) }
+        }
         for item in inventory {
             if item.quantity > 0 && item.hasValidAllocations { result.formUnion(item.allocatedLocations) }
         }
@@ -419,7 +428,8 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard version == 10 || version == 9 || version == 8 || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
+        guard (8...11).contains(version) || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
+        guard version >= 11 || !usesLocatedOperations else { throw ShowBudgetFailure.invalidVersion }
         guard version >= 10 || !usesDynamicInventories else { throw ShowBudgetFailure.invalidVersion }
         if version >= 9 {
             guard let first = firstScopedWebsiteReconciliation, (0...inventoryReconciliations.count).contains(first),
@@ -473,7 +483,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, dynamicInventorySchema, websiteRescanReports, websiteRetainedTags, websiteLocationSchema, firstScopedWebsiteReconciliation, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
+        case version, locatedOperationsSchema, dynamicInventorySchema, websiteRescanReports, websiteRetainedTags, websiteLocationSchema, firstScopedWebsiteReconciliation, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
              costLedgerBaseline, costMutations, legacyTransactionIDs, legacyReversedTransactionIDs, inventoryReconciliations, inventoryListAdditions,
              rescanTagReport, retainedInventoryTagResults, binderRescanTagReport, binderRetainedInventoryTagResults
     }
@@ -486,7 +496,9 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         let websiteSchema = try values.decodeIfPresent(Int.self, forKey: .websiteLocationSchema)
         firstScopedWebsiteReconciliation = try values.decodeIfPresent(Int.self, forKey: .firstScopedWebsiteReconciliation)
         let dynamicSchema = try values.decodeIfPresent(Int.self, forKey: .dynamicInventorySchema)
-        guard (1...10).contains(storedVersion), dynamicSchema == (storedVersion >= 10 ? 1 : nil), websiteSchema == (storedVersion >= 9 ? 1 : nil), locationSchema == (storedVersion >= 7 ? 1 : nil),
+        let locatedOperationsSchema = try values.decodeIfPresent(Int.self, forKey: .locatedOperationsSchema)
+        guard (1...11).contains(storedVersion), locatedOperationsSchema == (storedVersion >= 11 ? 1 : nil),
+              dynamicSchema == (storedVersion >= 10 ? 1 : nil), websiteSchema == (storedVersion >= 9 ? 1 : nil), locationSchema == (storedVersion >= 7 ? 1 : nil),
               rescanSchema == (storedVersion >= 8 ? 1 : nil) else {
             throw ShowBudgetFailure.invalidVersion
         }
@@ -518,7 +530,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             legacyReversedTransactionIDs = try values.decode([UUID].self, forKey: .legacyReversedTransactionIDs)
         } else {
             let unsupportedJournal = try values.decodeIfPresent([ShowCostLedgerMutation].self, forKey: .costMutations) ?? []
-            guard !unsupportedJournal.contains(where: { $0.kind == .reconciliation || $0.kind == .listAddition || $0.kind == .clear || $0.location.websiteID != nil }) else {
+            guard !unsupportedJournal.contains(where: { $0.kind == .reconciliation || $0.kind == .listAddition || $0.kind == .clear || $0.kind == .deletion || $0.location.websiteID != nil }) else {
                 throw ShowBudgetFailure.invalidVersion
             }
             costLedgerBaseline = inventory.map(ShowCostStockState.init)
@@ -573,6 +585,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(version, forKey: .version)
         if version >= 7 { try values.encode(1, forKey: .inventoryLocationSchema) }
+        if version >= 11 { try values.encode(1, forKey: .locatedOperationsSchema) }
         if version >= 10 {
             try values.encode(1, forKey: .dynamicInventorySchema)
             try values.encodeIfPresent(websiteRescanReports, forKey: .websiteRescanReports)
@@ -759,7 +772,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             }
         }
         var reconciledQuantities: [UUID: Int] = [:]
-        for mutation in costMutations where mutation.kind == .reconciliation || mutation.kind.resetsInventory {
+        for mutation in costMutations where mutation.kind == .reconciliation || mutation.kind == .deletion || mutation.kind.resetsInventory {
             for change in mutation.changes {
                 // Decoded journal quantities are untrusted until replay. Check
                 // them before calculating deltas so damage cannot trap Int.

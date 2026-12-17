@@ -9,7 +9,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
         case .unsavedChanges: return "Finish or cancel your card edits before recording a transaction."
         case .listUnavailable: return "This scanned list is no longer available. Select it again before recording."
         case .sourceChanged: return "The scanned list changed while you were reviewing this deal. Select it again to review the current cards."
-        case .inventoryRefreshRequired: return "Working inventory changed after the downloaded snapshot. Open Inventory → Source and tap Refresh Inventory to get a new website copy. Your local changes are kept."
+        case .inventoryRefreshRequired: return "Working inventory changed after the download. Open Inventory Settings → From TCGTracking and tap Preview Import to review a new website copy."
         case .invalidCards: return "Choose a nonempty scanned list with valid cards and quantities."
         case .invalidOffer: return "The list’s offer settings are invalid. Review its percentages and per-card values."
         case .alreadyRecorded: return "This list already has a recorded transaction. Review or undo that transaction before recording it again."

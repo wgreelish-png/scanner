@@ -12,7 +12,7 @@ struct ScannerTextObservation: Sendable, Equatable {
     var width: Double
     var height: Double
 
-    fileprivate var isUsable: Bool {
+    var isUsable: Bool {
         confidence.isFinite && (0.25...1).contains(confidence) &&
             !text.isEmpty && text.count <= 200 &&
             [x, y, width, height].allSatisfy { $0.isFinite && (0...1).contains($0) } &&

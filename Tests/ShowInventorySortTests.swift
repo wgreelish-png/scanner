@@ -125,6 +125,47 @@ final class ShowInventorySortTests: XCTestCase {
         XCTAssertEqual(groups.first { $0.sku == nil }?.lots, [unresolved])
     }
 
+    func testSelectionRowsSplitTheSameLotIntoExactLocationCountsInDisplayOrder() {
+        let shelf = ShowInventoryLocation.website(72)
+        var split = item(1, quantity: 6)
+        split.setAllocation([.topLoaders: 2, .binder: 1, shelf: 3])
+        let other = item(2, quantity: 2)
+        let stock = [split, other]
+        let rows = ShowInventorySelection.rows(for: stock, locationOrder: [shelf: 0, .topLoaders: 1])
+        XCTAssertEqual(rows.map(\.id), [
+            .init(lotID: split.id, location: shelf), .init(lotID: split.id, location: .topLoaders),
+            .init(lotID: other.id, location: .topLoaders)
+        ])
+        XCTAssertEqual(rows.map(\.item.quantity), [3, 2, 2])
+        XCTAssertEqual(rows.map { $0.item.allocatedLocations }, [Set([shelf]), [.topLoaders], [.topLoaders]])
+        XCTAssertEqual(split.quantity(in: .binder), 1)
+    }
+
+    @MainActor func testSelectionValidationEnforcesSourceLocationAndLiveStockCaps() throws {
+        let shelf = ShowInventoryLocation.website(72)
+        let store = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let source = UUID()
+        try store.addOwnedInventory(listID: source, listName: "Stock A", rows: [.init(card: item(1).card, quantity: 4)])
+        let lot = try XCTUnwrap(store.inventory.first?.id)
+        try store.moveInventory(itemID: lot, quantity: 2, from: .topLoaders, to: .binder)
+        let topKey = ShowInventorySelectionKey(lotID: lot, location: .topLoaders)
+        let binderKey = ShowInventorySelectionKey(lotID: lot, location: .binder)
+        let shelfKey = ShowInventorySelectionKey(lotID: lot, location: shelf)
+        let allowed: Set<ShowInventoryLocation> = [.topLoaders, .binder, shelf]
+        let selected = [topKey: 2, binderKey: 2]
+        XCTAssertTrue(ShowInventorySelection.isAvailable(selected, in: store, source: .list(source), locations: allowed))
+        XCTAssertFalse(ShowInventorySelection.isAvailable(selected, in: store, source: .list(UUID()), locations: allowed))
+        XCTAssertFalse(ShowInventorySelection.isAvailable(selected, in: store, locations: [.topLoaders]))
+        XCTAssertFalse(ShowInventorySelection.isAvailable([topKey: 0], in: store, locations: allowed))
+        XCTAssertEqual(ShowInventorySelection.availableQuantities(for: [topKey, binderKey, shelfKey], in: store),
+                       [topKey: 2, binderKey: 2, shelfKey: 0])
+
+        try store.moveInventory(itemID: lot, quantity: 1, from: .binder, to: shelf)
+        XCTAssertFalse(ShowInventorySelection.isAvailable(selected, in: store, source: .list(source), locations: allowed))
+        XCTAssertTrue(ShowInventorySelection.isAvailable([topKey: 2, binderKey: 1, shelfKey: 1],
+            in: store, source: .list(source), locations: allowed))
+    }
+
     func testUnsupportedSavedPreferenceFallsBackToTheExistingNameOrder() {
         XCTAssertEqual(ShowInventorySort(preference: "unknown-future-option"), .nameAscending)
         XCTAssertEqual(ShowInventorySort(preference: ShowInventorySort.marketDescending.rawValue), .marketDescending)

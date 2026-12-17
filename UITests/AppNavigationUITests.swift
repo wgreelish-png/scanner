@@ -355,15 +355,16 @@ import XCTest
     private func openImportedFixtureResearch(in app: XCUIApplication) -> String {
         selectTab("Show", in: app)
         tapVisible(app.buttons["show.inventory"], in: app)
-        tapVisible(app.buttons["showInventory.importSnapshot"], in: app)
-        XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5))
-        let updated = app.staticTexts["cardShowInventory.updated"]
+        UITestInteraction.selectInventoryScope("topLoaders", in: app)
+        UITestInteraction.openInventoryAction("showInventory.fromWebsite", in: app)
+        XCTAssertTrue(app.navigationBars["Source from TCGTracking"].waitForExistence(timeout: 5))
+        let updated = app.staticTexts["cardShowInventory.previousCombinedUpdated"]
         reveal(updated, in: app)
         let importedAt = updated.label
         XCTAssertFalse(importedAt.isEmpty)
-        tapVisible(app.buttons["cardShowInventory.open"], in: app)
+        tapVisible(app.buttons["cardShowInventory.previousCombined"], in: app)
         XCTAssertTrue(app.navigationBars["Card Show"].waitForExistence(timeout: 5))
-        let source = app.staticTexts["This list mirrors your Card Show location. Use an editable copy to scan or change cards locally."]
+        let source = app.staticTexts["This is a saved snapshot from the former combined Card Show location."]
         reveal(source, in: app)
         XCTAssertTrue(source.exists)
         tapVisible(app.buttons["list.card.10000000-0000-0000-0000-000000000002"], in: app)
@@ -376,17 +377,17 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Card Show"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["scanner.options"].exists)
         XCTAssertFalse(app.buttons["list.searchAndAdd"].exists)
-        let source = app.staticTexts["This list mirrors your Card Show location. Use an editable copy to scan or change cards locally."]
+        let source = app.staticTexts["This is a saved snapshot from the former combined Card Show location."]
         reveal(source, in: app)
         XCTAssertTrue(source.exists)
+        let quantity = app.staticTexts["list.quantity"]
+        reveal(quantity, in: app)
+        XCTAssertEqual(quantity.label, "2 cards")
         goBack(from: "Card Show", in: app)
-        XCTAssertTrue(app.navigationBars["Card Show Inventory"].waitForExistence(timeout: 5))
-        let updated = app.staticTexts["cardShowInventory.updated"]
+        XCTAssertTrue(app.navigationBars["Source from TCGTracking"].waitForExistence(timeout: 5))
+        let updated = app.staticTexts["cardShowInventory.previousCombinedUpdated"]
         reveal(updated, in: app)
         XCTAssertEqual(updated.label, importedAt, "Research must not refresh or replace the saved snapshot")
-        let quantity = app.descendants(matching: .any)["cardShowInventory.quantity"]
-        reveal(quantity, in: app)
-        XCTAssertTrue(["2", "Physical cards, 2"].contains(quantity.label))
     }
 
     private func openFixtureEditor(in app: XCUIApplication) {

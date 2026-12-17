@@ -170,8 +170,9 @@ export function gundamIdBannerCorr(qRgba, rRgba, maxShift = 10) {
 }
 
 /**
- * Resolves Gundam Edition Beta (`β` in top-right block circle) vs regular set (`1` in top-right block circle)
- * for same-number plain reprints (e.g. Resource `R-001` Edition Beta vs Newtype Rising).
+ * Resolves Gundam same-number reprints from the top-right ID banner (`β` vs `1`, and
+ * cross-set pairs such as Hotarubi SC01 vs GD03). Exact collector number and the
+ * 0.85 / 0.08 banner bars still gate the switch.
  */
 export function decideGundamReprintFromFeatures(qFeat, pool, refFeats, details = {}) {
     if (!qFeat?.rgba || !Array.isArray(pool) || pool.length < 2) return null;
@@ -179,10 +180,8 @@ export function decideGundamReprintFromFeatures(qFeat, pool, refFeats, details =
     const rf0 = refFeats.get(cur);
     if (!rf0?.rgba) return null;
     const curName = details[cur]?.name || pool[0].tuple?.[1] || '';
-    const curGroup = details[cur]?.group_name || details[cur]?.group_id || pool[0].tuple?.[4] || '';
     const curNum = details[cur]?.number || pool[0].tuple?.[2] || '';
     if (!curNum || /\((?:C|U|R|LR)\+\)/i.test(curName)) return null;
-    const curIsBeta = /\bedition beta\b/i.test(curGroup);
     const c0 = gundamIdBannerCorr(qFeat.rgba, rf0.rgba);
     if (c0 < -1) return null;
 
@@ -192,8 +191,6 @@ export function decideGundamReprintFromFeatures(qFeat, pool, refFeats, details =
         const cGroup = details[c.ref]?.group_name || details[c.ref]?.group_id || c.tuple?.[4] || '';
         const cNum = details[c.ref]?.number || c.tuple?.[2] || '';
         if (cNum !== curNum || /\((?:C|U|R|LR)\+\)|judge pack|release event/i.test(`${cName} ${cGroup}`)) continue;
-        const cIsBeta = /\bedition beta\b/i.test(cGroup);
-        if (cIsBeta === curIsBeta) continue;
         const rfX = refFeats.get(c.ref);
         if (!rfX?.rgba) continue;
         const cX = gundamIdBannerCorr(qFeat.rgba, rfX.rgba);

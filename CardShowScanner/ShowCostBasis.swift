@@ -20,14 +20,18 @@ enum ShowCostBasisMath {
     /// Largest-remainder allocation preserves the exact negotiated total.
     /// UUID order resolves equal fractions independently of presentation order.
     static func allocate(totalCents: Int64, ids: [UUID], weights: [Decimal]) throws -> [Int64] {
-        guard ShowBudgetMoney.isValid(totalCents), ids.count == weights.count,
-              ids.count <= ShowBudgetBook.maximumTransactionCards,
-              Set(ids).count == ids.count,
+        try allocate(totalCents: totalCents, keys: ids.map(\.uuidString), weights: weights)
+    }
+
+    static func allocate(totalCents: Int64, keys: [String], weights: [Decimal]) throws -> [Int64] {
+        guard ShowBudgetMoney.isValid(totalCents), keys.count == weights.count,
+              keys.count <= ShowBudgetBook.maximumTransactionCards,
+              Set(keys).count == keys.count,
               weights.allSatisfy({ !$0.isNaN && $0 >= 0 }) else {
             throw ShowTransactionFailure.invalidDraft
         }
-        guard totalCents > 0 else { return Array(repeating: 0, count: ids.count) }
-        guard !ids.isEmpty else { throw ShowTransactionFailure.costAllocationRequired }
+        guard totalCents > 0 else { return Array(repeating: 0, count: keys.count) }
+        guard !keys.isEmpty else { throw ShowTransactionFailure.costAllocationRequired }
         var totalWeight = Decimal.zero
         for weight in weights {
             totalWeight += weight
@@ -54,12 +58,12 @@ enum ShowCostBasisMath {
             fractions.append(exact - floor)
         }
         let remainder = totalCents - allocated
-        guard remainder >= 0, remainder <= Int64(ids.count) else {
+        guard remainder >= 0, remainder <= Int64(keys.count) else {
             throw ShowTransactionFailure.costAllocationRequired
         }
-        let order = ids.indices.sorted {
+        let order = keys.indices.sorted {
             fractions[$0] == fractions[$1]
-                ? ids[$0].uuidString < ids[$1].uuidString
+                ? keys[$0] < keys[$1]
                 : fractions[$0] > fractions[$1]
         }
         for index in order.prefix(Int(remainder)) { cents[index] += 1 }

@@ -4,6 +4,61 @@ import XCTest
 /// use a checked screen coordinate, avoiding XCTest's AXScrollToVisible action
 /// on a button that is already in the navigation bar.
 @MainActor enum UITestInteraction {
+    @discardableResult
+    static func selectInventoryScope(_ rawValue: String, in app: XCUIApplication, search: String? = nil,
+                                     file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard tap(app.buttons["showInventory.chooseLocation"], in: app, file: file, line: line) else { return false }
+        if let search {
+            let field = app.searchFields["Search locations or folders"].firstMatch
+            let browse = app.buttons["showInventory.browseLocations"].firstMatch
+            if !field.exists, browse.waitForExistence(timeout: 2) { browse.tap() }
+            guard field.waitForExistence(timeout: 5) else {
+                XCTFail("The location browser did not open", file: file, line: line)
+                return false
+            }
+            field.tap()
+            field.typeText(search)
+        }
+        let option = app.buttons["showInventory.location." + rawValue].firstMatch
+        guard option.waitForExistence(timeout: 5), option.isEnabled else {
+            XCTFail("Inventory choice is unavailable: " + rawValue, file: file, line: line)
+            return false
+        }
+        option.tap()
+        return true
+    }
+
+    @discardableResult
+    static func openInventorySettings(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let settings = app.navigationBars["Inventory Settings"]
+        if settings.exists { return true }
+        guard tap(app.buttons["showInventory.settings"], in: app, file: file, line: line),
+              settings.waitForExistence(timeout: 5) else {
+            XCTFail("Inventory Settings did not open", file: file, line: line)
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    static func closeInventorySettings(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let settings = app.navigationBars["Inventory Settings"]
+        guard settings.waitForExistence(timeout: 5),
+              tapToolbar(settings.buttons.element(boundBy: 0), in: app, identifier: "navigation.back", file: file, line: line),
+              app.navigationBars["Show Inventory"].waitForExistence(timeout: 5) else {
+            XCTFail("Returning from Inventory Settings did not show inventory", file: file, line: line)
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    static func openInventoryAction(_ identifier: String, in app: XCUIApplication,
+                                    file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard openInventorySettings(in: app, file: file, line: line) else { return false }
+        return tap(app.buttons[identifier].firstMatch, in: app, identifier: identifier, file: file, line: line)
+    }
+
     /// SwiftUI searchable may provide its own keyboard accessory instead of a
     /// screen's custom Done button. Both paths must submit without clearing the query.
     @discardableResult

@@ -2,18 +2,23 @@ import SwiftUI
 import SwiftData
 import UIKit
 
+extension EnvironmentValues {
+    @Entry var openFinishedScanList: (@MainActor (UUID) -> Void)? = nil
+}
+
 /// Tabs navigate; only an explicit scan action creates a list or opens capture.
 struct HomeView: View {
     private enum Section: Hashable { case lists, scan, show, research, settings }
     @State private var section: Section = .scan
     @State private var listsNavigationID = UUID()
+    @State private var listsPath: [SavedListRoute] = []
     @State private var scanNavigationID = UUID()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var context
 
     var body: some View {
         TabView(selection: $section) {
-            NavigationStack {
+            NavigationStack(path: $listsPath) {
                 SavedListsView(onOpenScan: openScan)
             }
             .id(listsNavigationID)
@@ -41,6 +46,7 @@ struct HomeView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(Section.settings)
         }
+        .environment(\.openFinishedScanList, openFinishedScanList)
         .tint(.indigo)
         .toolbarBackground(.visible, for: .tabBar)
         .onChange(of: section) { _, _ in
@@ -75,7 +81,16 @@ struct HomeView: View {
     /// Explicit destination actions start at that tab's root. Ordinary tab
     /// changes keep their existing stacks and do not start a camera or session.
     private func openLists() {
+        listsPath = []
         listsNavigationID = UUID()
+        section = .lists
+    }
+    private func openFinishedScanList(_ listID: UUID) {
+        // Replace the entire scan stack, including any earlier game, so Back
+        // and a later visit to Scan can't reopen a completed camera session.
+        scanNavigationID = UUID()
+        listsNavigationID = UUID()
+        listsPath = [SavedListRoute(id: listID)]
         section = .lists
     }
     private func openScan() {

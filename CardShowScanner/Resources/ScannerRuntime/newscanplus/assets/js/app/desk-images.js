@@ -57,14 +57,23 @@ export async function decodeUpload(file, { maxLong = 2048 } = {}) {
     }
 }
 
-export function cropPhotos(bitmap, scan, { long = 640, maxBytes = 90000 } = {}) {
+export function cropPhotos(bitmap, scan, { long = 1200, maxBytes = 262144 } = {}) {
     const cards = scan?.cards || [];
     if (!bitmap || bitmap.closed || !cards.length || typeof document === 'undefined') return cards.map(() => '');
     const fx = scan.w ? bitmap.width / scan.w : 1;
     const fy = scan.h ? bitmap.height / scan.h : 1;
     return cards.map((card) => {
+        const hasQuad = card.quad?.length === 4;
+        const uprightFull = card.full && hasQuad
+            && card.quad[0][0] < card.quad[1][0] && card.quad[0][1] < card.quad[3][1]
+            && Math.abs(card.quad[0][1] - card.quad[1][1]) < 2;
+        if (hasQuad && !uprightFull) {
+            const src = card.quad.map(([x, y]) => [x * fx, y * fy]);
+            const warped = warpJpeg(bitmap, src, PREVIEW_W, Math.max(PREVIEW_LONG, long), maxBytes);
+            if (warped) return warped;
+        }
         let x0 = 0, y0 = 0, x1 = bitmap.width, y1 = bitmap.height;
-        if (!card.full && card.quad?.length) {
+        if (!card.full && hasQuad) {
             const xs = card.quad.map((p) => p[0] * fx), ys = card.quad.map((p) => p[1] * fy);
             x0 = Math.max(0, Math.floor(Math.min(...xs)));
             y0 = Math.max(0, Math.floor(Math.min(...ys)));
@@ -87,10 +96,10 @@ export function shrinkBitmap(bitmap, maxLong) {
     });
 }
 
-/** Phone inbox thumbs must stay under NSP_DESK_THUMB_MAX. Desktop uploads pass a larger maxBytes. */
+/** Phone inbox thumbs must stay under NSP_DESK_THUMB_MAX. Standard captures pass a larger maxBytes (256 KB). */
 const PHONE_THUMB_MAX = 20480;
-/** Preview aspect matches core/warp.js (200x280). Long edge matches a desktop upload crop. */
-const PREVIEW_LONG = 640;
+/** High-res portrait warp (857x1200, 5:7 aspect) preserves collector numbers, set symbols, stamps, and surface detail. */
+const PREVIEW_LONG = 1200;
 const PREVIEW_W = Math.round(PREVIEW_LONG * 200 / 280);
 const WARP_GRID = 8;
 
@@ -178,9 +187,9 @@ function paintWarp(ctx, image, quad, dw, dh) {
     return true;
 }
 
-export function quadJpeg(video, quad, frameW, frameH, maxBytes = 90000) {
-    const vw = video?.videoWidth | 0;
-    const vh = video?.videoHeight | 0;
+export function quadJpeg(video, quad, frameW, frameH, maxBytes = 262144) {
+    const vw = (video?.videoWidth || video?.width) | 0;
+    const vh = (video?.videoHeight || video?.height) | 0;
     if (!vw || !vh || !(frameW > 0) || !(frameH > 0) || quad?.length !== 4 || typeof document === 'undefined') return '';
     const fx = vw / frameW;
     const fy = vh / frameH;
@@ -195,16 +204,19 @@ export function quadJpeg(video, quad, frameW, frameH, maxBytes = 90000) {
     return cropJpeg(video, x0, y0, x1 - x0, y1 - y0, PREVIEW_LONG, maxBytes);
 }
 
-// One draw of the camera frame, then a mesh warp of that still. The live video is not sampled per triangle.
+// One draw of the camera frame (or ImageBitmap), then a mesh warp of that still. The live video is not sampled per triangle.
 function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
+    const vw = (video?.videoWidth || video?.width) | 0;
+    const vh = (video?.videoHeight || video?.height) | 0;
+    if (!vw || !vh) return '';
     const xs = srcQuad.map((p) => p[0]), ys = srcQuad.map((p) => p[1]);
     let x0 = Math.max(0, Math.floor(Math.min(...xs)));
     let y0 = Math.max(0, Math.floor(Math.min(...ys)));
-    let x1 = Math.min(video.videoWidth, Math.ceil(Math.max(...xs)));
-    let y1 = Math.min(video.videoHeight, Math.ceil(Math.max(...ys)));
+    let x1 = Math.min(vw, Math.ceil(Math.max(...xs)));
+    let y1 = Math.min(vh, Math.ceil(Math.max(...ys)));
     let sw = x1 - x0, sh = y1 - y0;
     if (sw < 8 || sh < 8) return '';
-    const cap = 1280 / Math.max(sw, sh);
+    const cap = 1600 / Math.max(sw, sh);
     const bw = Math.max(1, Math.round(sw * Math.min(1, cap)));
     const bh = Math.max(1, Math.round(sh * Math.min(1, cap)));
     let still;
@@ -221,7 +233,16 @@ function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
     const local = srcQuad.map(([x, y]) => [(x - x0) * (bw / sw), (y - y0) * (bh / sh)]);
     const ladder = maxBytes <= PHONE_THUMB_MAX
         ? [[220, 0.72], [220, 0.55], [160, 0.5], [120, 0.45], [96, 0.4]]
-        : [[PREVIEW_LONG, 0.82], [PREVIEW_LONG, 0.7], [Math.round(PREVIEW_LONG * 0.75), 0.7]];
+        : [
+            [PREVIEW_LONG, 0.88],
+            [PREVIEW_LONG, 0.80],
+            [PREVIEW_LONG, 0.70],
+            [960, 0.82],
+            [960, 0.70],
+            [720, 0.76],
+            [640, 0.68],
+            [480, 0.62],
+        ];
     try {
         for (const [edge, q] of ladder) {
             const s = Math.min(1, edge / Math.max(dw, dh));
@@ -247,7 +268,16 @@ function cropJpeg(bitmap, sx, sy, sw, sh, long, maxBytes) {
     if (sw < 8 || sh < 8) return '';
     const ladder = maxBytes <= PHONE_THUMB_MAX
         ? [[220, 0.72], [220, 0.55], [160, 0.5], [120, 0.45], [96, 0.4]]
-        : [[long, 0.82], [long, 0.7], [Math.round(long * 0.75), 0.7]];
+        : [
+            [long, 0.88],
+            [long, 0.80],
+            [long, 0.70],
+            [Math.min(long, 960), 0.82],
+            [Math.min(long, 960), 0.70],
+            [Math.min(long, 720), 0.76],
+            [Math.min(long, 640), 0.68],
+            [Math.min(long, 480), 0.62],
+        ];
     try {
         for (const [edge, q] of ladder) {
             const s = Math.min(1, edge / Math.max(sw, sh));

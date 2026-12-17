@@ -7,17 +7,23 @@
  * rankTies(pack, ids) -> ids    stable sort by (penalty, lowest NM price, input order)
  */
 const RARE_SET = new RegExp([
-    'promos?', 'misc', 'miscellaneous', 'summer magic', 'edgar', 'pre-?release', 'judge', 'arena', 'the list',
+    'promos?', 'promotion(al)?', 'misc', 'miscellaneous', 'summer magic', 'edgar', 'pre-?release', 'release event',
+    'event pack', 'tournament', 'winner', 'demo deck', 'revision pack', 'dash pack', 'welcome pack',
+    'judge', 'arena', 'the list',
     'list reprints', 'mystery booster', 'secret lair', 'world championship', 'collector\'?s edition',
     'international edition', 'art series', 'oversized', 'gift', 'playtest', 'test print', 'heroes of the realm',
     'celebrations?', 'anniversary', 'unique', 'jumbo', 'black star', 'championship', 'launch party', 'league',
     'friday night', 'fnm', 'buy-?a-?box', 'game day', 'media insert', 'store', 'staff', 'convention', 'sample',
     'prize pack', 'battle academy', 'deck exclusives?', 'blister exclusives?', 'trading card game classic',
-    'trainer kit', 'starter commander',
+    'southeast asia',
+    'trainer kit', 'starter commander', 'premium booster', 'learn together', 'set sail',
+    'blitz decks?', 'histor(?:ic|y) packs?', 'classic battles', 'armory decks?', 'silver age', 'premiere shop',
 ].map((w) => `\\b${w}\\b`).join('|'), 'i');
 
+const RARE_NAME = /\b(?:jolly roger foil|pirate foil|textured foil|dash pack|winner pack|event pack|judge pack|pre-?release|30th celebration|peelable ditto|xr|xsr|chrome rare)\b/i;
+
 const VARIANT_SET = new RegExp([
-    'foreign', 'black border', 'universes beyond', 'jumpstart', 'duel decks?', 'from the vault', 'masterpiece',
+    'foreign', 'black border', 'universes beyond', 'jumpstart', 'duel decks?', 'from the vault', 'masterpiece', 'box set',
     'expeditions', 'inventions', 'invocations', 'special guests', 'premium deck', 'spellbook', 'box topper',
     'showcase', 'extended art', 'borderless', 'full art', 'alt(ernate)? art', 'etched', 'retro', 'textured',
     'serialized', 'galaxy', 'shattered glass', 'japanese', 'chinese', 'korean',
@@ -25,14 +31,17 @@ const VARIANT_SET = new RegExp([
 
 export function setPenalty(tuple) {
     if (!tuple) return 0;
+    const rawSet = String(tuple[4] || '').trim();
     const set = `${tuple[4] || ''} ${tuple[3] || ''}`;
     const name = String(tuple[1] || '');
     let p = 0;
-    if (RARE_SET.test(set)) p += 4;
+    const isMe30Main = /^ME:\s*30th Celebration$/i.test(rawSet);
+    if ((!isMe30Main && RARE_SET.test(set)) || RARE_NAME.test(name)) p += 4;
     else if (VARIANT_SET.test(set)) p += 2;
     const hasNonNumParen = /\((?!\d+\))[^)]*\)/.test(name);
     if (hasNonNumParen && !/\btrick or trade\b/i.test(set)) p += 1;
     else if (VARIANT_SET.test(name)) p += 1;
+    if (tuple[3] === 'A' && /^alpha$/i.test(String(tuple[4] || '').trim())) p += 1;
     return p;
 }
 

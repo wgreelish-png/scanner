@@ -1,8 +1,7 @@
 import Foundation
 import Observation
 
-/// Read-only enrichment. Neither the selected guide estimate nor a change of
-/// grader/grade writes a price, condition, offer or inventory row.
+/// Read-only enrichment. Valuations and selections stay local to this page.
 @MainActor @Observable final class ResearchModel {
     private(set) var card: CardCandidate
     private(set) var details: ResearchProductDetails?
@@ -12,11 +11,16 @@ import Observation
     private(set) var loading = false
     private(set) var message: String?
     private let provider: any ResearchProviding
+    private let now: () -> Date
+    private var checkedAt: Date?
+    private var nextCheck: Task<Void, Never>?
     private var lookup: Task<Void, Never>?
     private var requestID = UUID()
 
-    init(card: CardCandidate, provider: any ResearchProviding, grader: String = "RAW", grade: String = "Raw") {
+    init(card: CardCandidate, provider: any ResearchProviding, grader: String = "RAW", grade: String = "Raw",
+         now: @escaping () -> Date = Date.init) {
         self.card = card; self.provider = provider; selectedGrader = grader; selectedGradeLabel = grade
+        self.now = now
     }
 
     var variantKeys: [String] {
@@ -55,6 +59,8 @@ import Observation
                     // Preserve an explicit valid variant choice on refresh.
                 } else { self.selectedVariantKey = requested.requiresPrintingSelection == true ? nil : Self.matchingVariant(in: result, for: requested.identity) }
                 self.loading = false
+                self.checkedAt = self.now()
+                self.resume()
                 DiagnosticLog.shared.record("research.lookup_finished", ["phase": "product"])
                 self.recordSelection()
             } catch {
@@ -65,13 +71,43 @@ import Observation
             }
         }
     }
+    /// Recheck metadata while this card is visible. Only a successful lookup
+    /// schedules a check, so authorization failures require an explicit retry.
+    func resume() {
+        guard details != nil, let checkedAt, !loading else { return }
+        nextCheck?.cancel()
+        let age = now().timeIntervalSince(checkedAt)
+        let lifetime = BetaAPICadence.researchIndexLifetime
+        guard (0..<lifetime).contains(age) else { refresh(forceRefresh: false); return }
+        nextCheck = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(lifetime - age)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.resume()
+        }
+    }
+
+    /// The response contains all variants for one exact product. Changing
+    /// printing or language never requires a second request for that product.
+    func useLoadedProduct(for draft: CardCandidate) -> Bool {
+        guard let details, draft.identity.game == card.identity.game,
+              draft.identity.productID == card.identity.productID else { return false }
+        card = draft
+        selectedVariantKey = draft.requiresPrintingSelection == true ? nil : Self.matchingVariant(in: details, for: draft.identity)
+        recordSelection()
+        return true
+    }
+
     func changeCard(_ card: CardCandidate, refresh: Bool = true) {
         cancel(); self.card = card; selectedVariantKey = nil; details = nil; message = nil
         if refresh { self.refresh(forceRefresh: false) }
     }
     func selectVariant(_ key: String) { selectedVariantKey = key; recordSelection() }
     func selectGrade(grader: String, grade: String) { selectedGrader = grader; selectedGradeLabel = grade; recordSelection() }
-    func cancel() { lookup?.cancel(); lookup = nil; requestID = UUID(); loading = false }
+    func cancel() {
+        nextCheck?.cancel(); nextCheck = nil
+        lookup?.cancel(); lookup = nil; requestID = UUID(); loading = false
+    }
 
     private func recordSelection() {
         guard details != nil else { return }
