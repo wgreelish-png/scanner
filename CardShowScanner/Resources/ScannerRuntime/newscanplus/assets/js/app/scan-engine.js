@@ -8,7 +8,7 @@
  *   setPack({game, n, lo, hi, cl, flags, refs?})  results carry pack indices; cl may be 2n long
  *                                              (second half = printing groups, see pack.js)
  *   reset()                            drop fused frames and the tracking seed
- *   scanMat(mat, {reset, retainAcceptedBorder=false}) -> Scan
+ *   scanMat(mat, {reset, bestCrop=false, retainAcceptedBorder=false}) -> Scan
  *                                      an opt-in motion reset may retry accepted geometry for <=650ms;
  *                                      fusion is always cleared and a fresh same-reference match is required
  *                                      mat: CV_8UC4/CV_8UC3 frame (~1280 long side); not freed here
@@ -50,6 +50,8 @@ import { GAP_MIN, matchFrames } from '../core/localmatch.js';
 const now = () => performance.now();
 const QUICK = 4;
 const ONE_GAP = GAP_MIN + 1.0;
+const BEST_CROP_STAGE_D = 8.0;
+const BEST_CROP_LSD_D = 9.0;
 const BORDER_RETRY_MS = 650;
 
 const quadKey = (q) => q.map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(';');
@@ -151,7 +153,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
     }
 
     // Matches one detected frame (stages, then fusion with history) without committing it.
-    function runFrame(mat, det, ms, seen) {
+    function runFrame(mat, det, ms, seen, { bestCrop = false } = {}) {
         const hasher = lazyHasher(mat, det.cands, ms, seen);
         try {
             const moved = anchor && !det.quads.some((q) => cornerDrift(anchor, q) <= stillDrift);
@@ -170,7 +172,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
                     const qs = hasher.upTo(k);
                     if (!qs.length) break;
                     const r = match([qs]);
-                    if (r.accepted && r.best && r.gap >= gapMin) {
+                    if (r.accepted && r.best && r.gap >= gapMin && (!bestCrop || r.best.d <= BEST_CROP_STAGE_D)) {
                         res = r;
                         stage = k === 1 ? 'one' : 'quick';
                     }
@@ -180,7 +182,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
             let used = null;
             let frames = 1;
             if (!stage) {
-                const n = past.length ? det.cands.length : Math.min(det.cands.length, maxCands);
+                const n = (past.length || bestCrop) ? det.cands.length : Math.min(det.cands.length, maxCands);
                 const qs = hasher.upTo(n);
                 if (!qs.length) return null;
                 if (past.length) trim(past[past.length - 1]);
@@ -201,7 +203,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
         }
     }
 
-    function scanMat(mat, { reset: fresh = false, retainAcceptedBorder = false } = {}) {
+    function scanMat(mat, { reset: fresh = false, bestCrop = false, retainAcceptedBorder = false } = {}) {
         const t0 = now();
         // Carry coordinates only. The old frame hashes, fused votes, and match
         // result must never survive a motion reset or validate the new frame.
@@ -250,27 +252,31 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
             ms.lsd += (d && d.ms.lsd) || 0;
             return d;
         };
-        // tracked seed -> full detection (contours) -> + LSD, each step only while there is no accepted match
+        // A rejected track falls back to contours. Best-crop scans also try line detection
+        // when an accepted contour has a high distance, as can happen on an inner card border.
         let det = null;
         let run = null;
         if (retry && pack) {
             borderRetry = true;
             det = detect(() => trackCandidates(mat, [retry.quad], { drift: stillDrift }));
-            if (det?.present) run = runFrame(mat, det, ms, seen);
+            if (det?.present) run = runFrame(mat, det, ms, seen, { bestCrop });
             borderRetained = !!(accepted(run) && run.used === run.cur && run.res.best?.i === retry.index);
             if (!borderRetained) { det = null; run = null; }
         } else {
             det = track && seeds && history.length ? detect(() => trackCandidates(mat, seeds, { drift: stillDrift })) : null;
-            if (det && pack) run = runFrame(mat, det, ms, seen);
+            if (det && pack) run = runFrame(mat, det, ms, seen, { bestCrop });
         }
         if (!accepted(run)) {
             det = detect(() => detectCandidates(mat, { maxCands, lsd: lsd === 'auto' && lsdFirst ? true : lsd }));
-            run = det.present && pack ? runFrame(mat, det, ms, seen) : null;
-            if (!accepted(run) && det.withLSD) {
+            run = det.present && pack ? runFrame(mat, det, ms, seen, { bestCrop }) : null;
+            if ((!accepted(run) || (bestCrop && run.res.best.d > BEST_CROP_LSD_D)) && det.withLSD) {
                 const more = detect(() => det.withLSD());
                 if (more.present && pack) {
-                    det = more;
-                    run = runFrame(mat, det, ms, seen);
+                    const lsdRun = runFrame(mat, more, ms, seen, { bestCrop });
+                    if (!accepted(run) || (accepted(lsdRun) && lsdRun.res.best.d < run.res.best.d)) {
+                        det = more;
+                        run = lsdRun;
+                    }
                 }
             }
         }

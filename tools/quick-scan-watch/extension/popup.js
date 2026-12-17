@@ -17,6 +17,20 @@ function node(tag, text, className) {
   if (className) n.className = className;
   return n;
 }
+// Only list URLs declared in this tab. A saved hash from another version
+// cannot verify the current response, including modules used inside workers.
+function unverifiedIOSVersions(audit, observed) {
+  const pins = new Map(audit.modules.filter(r=>r.upstreamSHA256).map(r=>[r.name,r.upstreamVersion]));
+  const missing = [];
+  for (const row of observed) {
+    if (row.state !== "listed") continue;
+    const asset = ScanScope.asset(row.url);
+    if (asset && pins.has(asset.name)) {
+      missing.push({name:asset.name, version:asset.version, url:asset.url, versionDiffersFromPin:asset.version !== pins.get(asset.name)});
+    }
+  }
+  return missing.sort((a,b)=>Number(b.versionDiffersFromPin) - Number(a.versionDiffersFromPin) || a.url.localeCompare(b.url));
+}
 function render() {
   if (!model) return;
   const {audit, session, pending} = model;
@@ -35,6 +49,7 @@ function render() {
   }
   el("status").classList.toggle("warn", Boolean(errors || session?.truncated || session?.disconnected));
   show("status", status);
+  show("baselineInfo","Alerts use the last verified copy or the "+audit.checkpointDate+" checkpoint. All tracked shows Build "+audit.builds+" iOS pins.");
   show("count", String(pending.length));
   show("total", String(rows.length));
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
@@ -68,6 +83,14 @@ function render() {
   }
   show("hint",available ? "ZIP includes the report and "+available+" verified script"+(available===1?"":"s")+" from this tab."
     : "Report only. Keep Quick Scan open to save verified scripts.");
+  const missing = unverifiedIOSVersions(audit, session?.rows || []);
+  el("missing").hidden = !missing.length;
+  if (missing.length) {
+    const different = missing.filter(r=>r.versionDiffersFromPin).length;
+    show("missingTitle",missing.length+" declared iOS script"+(missing.length===1?"":"s")+" awaiting capture");
+    show("missingPriority",different ? different+" with a different URL version "+(different===1?"appears":"appear")+" first." : "");
+    show("missingURLs",missing.map(r=>r.url).join("\n"));
+  }
   show("save",available ? "Save review ZIP" : "Save report ZIP");
   el("save").disabled = busy || !rows.length || !!session?.busy;
   el("ack").disabled = busy || !pending.length || !!session?.busy;
@@ -111,7 +134,8 @@ async function save({audit,session,tabId}) {
     }
   }
   const report = {...audit,exportedAt:new Date().toISOString(),tabAttached:!!session,
-    truncated:!!session?.truncated,disconnected:!!session?.disconnected,currentTab:observed};
+    truncated:!!session?.truncated,disconnected:!!session?.disconnected,currentTab:observed,
+    unverifiedIOSVersions:unverifiedIOSVersions(audit,observed)};
   entries.push({path:"report.json",bytes:encoder.encode(JSON.stringify(report,null,2)+"\n")});
   const manifest = ["host,path,v,observation,verification,http_status,saved_file,bytes,sha256"];
   for (const r of observed) {

@@ -33,16 +33,24 @@ async function loadRuntime(file, globals, exportsFor) {
     return module.namespace;
 }
 
-test('a rejected high-gap stage widens and returns a copy of the winning December hash', async () => {
+async function engineFixture({ match, lineCount = 0, maxCands = 8 }) {
     const pack = { game: 'tcgp:1', n: 2, flags: Uint8Array.of(1, 0) };
-    const quads = Array.from({ length: 5 }, (_, i) => [[i, 0], [50, 0], [50, 70], [i, 70]]);
-    const cands = quads.map((quad, base) => ({ base, quad, support: 0.93 }));
+    const lineCalls = [];
+    function detection(count, offset = 0) {
+        const quads = Array.from({ length: count }, (_, i) => [[offset + i, 0], [50, 0], [50, 70], [offset + i, 70]]);
+        const cands = quads.map((quad, base) => ({ base, quad, support: 0.93 }));
+        return { present: true, raw: count, rejected: 0, quads, cands, ms: { lsd: 0 } };
+    }
     const matches = [];
     const queries = [];
     const modules = {
         '../core/cv.js': { cv: {} },
         '../core/detect.js': {
-            detectCandidates: () => ({ present: true, raw: 5, rejected: 0, quads, cands, ms: { lsd: 0 } }),
+            detectCandidates: () => {
+                const det = detection(5);
+                if (lineCount) det.withLSD = () => { lineCalls.push(true); return detection(lineCount, 10); };
+                return det;
+            },
             fastQuad: () => null,
             trackCandidates: () => null,
         },
@@ -66,17 +74,23 @@ test('a rejected high-gap stage widens and returns a copy of the winning Decembe
                 assert.equal(activePack.flags, pack.flags);
                 const count = frames[0].length;
                 matches.push(count);
-                return {
-                    accepted: count === 5, gap: 8, confidence: 98,
-                    best: { i: count === 5 ? 1 : 0, d: 6, frame: 0, cand: count - 1 }, top: [],
-                };
+                const { accepted, distance, index } = match(count, frames[0][0].lo[0] >= 110);
+                return { accepted, gap: 8, confidence: 98,
+                    best: { i: index, d: distance, frame: 0, cand: count - 1 }, top: [] };
             },
         },
     };
     const { createScanEngine } = await loadRuntime('app/scan-engine.js', {}, name => modules[name]);
-    const engine = createScanEngine();
+    const engine = createScanEngine({ maxCands });
+    engine.setPack(pack);
+    return { engine, queries, matches, lineCalls };
+}
+
+test('a rejected high-gap stage widens and returns a copy of the winning December hash', async () => {
+    const { engine, queries, matches } = await engineFixture({
+        match: count => ({ accepted: count === 5, index: count === 5 ? 1 : 0, distance: 6 }),
+    });
     try {
-        engine.setPack(pack);
         const out = engine.scanMat({ cols: 100, rows: 150 });
         assert.deepEqual(matches, [1, 4, 5]);
         assert.equal(queries.length, 5, 'stages reuse their typed hashes');
@@ -92,6 +106,35 @@ test('a rejected high-gap stage widens and returns a copy of the winning Decembe
         assert.equal(queries[4].hi[0], 4);
     } finally {
         engine.dispose();
+    }
+});
+
+test('best crop widens tentative stages and uses a better accepted line crop only', async t => {
+    for (const scenario of [
+        { name: 'ordinary live scan accepts the first crop', bestCrop: false, distance: 10, matches: [1] },
+        { name: 'distance 8 still accepts the first crop', distance: 8, matches: [1] },
+        { name: 'distance 9 widens beyond maxCands without line detection', distance: 9, matches: [1, 4, 5] },
+        { name: 'accepted closer line crop wins', distance: 10, lineDistance: 7, lineAccepted: true, useLine: true, matches: [1, 4, 5, 1] },
+        { name: 'closer unaccepted line crop cannot displace an accepted contour', distance: 10, lineDistance: 6, lineAccepted: false, matches: [1, 4, 5, 1, 2] },
+        { name: 'an accepted tied line crop preserves the contour', distance: 10, lineDistance: 10, lineAccepted: true, matches: [1, 4, 5, 1, 2] },
+    ]) {
+        await t.test(scenario.name, async () => {
+            const { engine, matches, lineCalls } = await engineFixture({
+                lineCount: 2, maxCands: 3,
+                match: (_count, line) => line
+                    ? { accepted: scenario.lineAccepted, distance: scenario.lineDistance, index: 1 }
+                    : { accepted: true, distance: scenario.distance, index: 0 },
+            });
+            try {
+                const out = engine.scanMat({ cols: 100, rows: 150 }, { bestCrop: scenario.bestCrop ?? true, reset: true });
+                assert.deepEqual(matches, scenario.matches);
+                assert.equal(lineCalls.length, scenario.lineDistance === undefined ? 0 : 1);
+                assert.equal(out.result.accepted, true);
+                assert.equal(out.result.best.i, scenario.useLine ? 1 : 0);
+                assert.equal(out.diagnostics.candidateQuads, scenario.useLine ? 2 : 5);
+                assert.equal(out.diagnostics.matchDistance, scenario.useLine ? scenario.lineDistance : scenario.distance);
+            } finally { engine.dispose(); }
+        });
     }
 });
 
@@ -113,11 +156,12 @@ async function loadBackend(mode, calls) {
     const engine = () => ({
         setPack(pack) { calls.livePacks.push(pack); },
         setAllow() {},
-        scanRGBA(image) {
+        scanRGBA(image, options) {
+            calls.liveOptions.push({ ...options });
             calls.livePixels.push(image.data[0]);
             return { ms: {} };
         },
-        scanMat(mat) { return this.scanRGBA(mat); },
+        scanMat(mat, options) { return this.scanRGBA(mat, options); },
         dispose() {},
     });
     const modules = {
@@ -199,7 +243,7 @@ async function loadBackend(mode, calls) {
 test('worker and main scan Canvas and Video with identical flags, photo set locks and same-frame retention', async t => {
     for (const mode of ['main', 'bitmap', 'rgba']) {
         await t.test(mode, async () => {
-            const calls = { livePacks: [], livePixels: [], photoPacks: [], photoAllows: [], builtFlags: [], bitmaps: [], ocr: [] };
+            const calls = { livePacks: [], livePixels: [], liveOptions: [], photoPacks: [], photoAllows: [], builtFlags: [], bitmaps: [], ocr: [] };
             const backend = await loadBackend(mode, calls);
             const refs = [['printing-a', 'Alternate Art'], ['printing-b', 'Base']];
             const pack = { game: 'tcgp:68', n: 2, lo: Uint32Array.of(20, 40), hi: Uint8Array.of(4, 8), cl: Int32Array.of(1, 2, 1, 2), refs };
@@ -209,10 +253,14 @@ test('worker and main scan Canvas and Video with identical flags, photo set lock
                 backend.setPack(pack);
                 const live = await backend.scan(video);
                 assert.equal(live.frameSource, undefined);
-                const retained = await backend.scan(canvas, { retainFrame: true });
+                const retained = await backend.scan(canvas, { retainFrame: true, reset: true, retainAcceptedBorder: true, bestCrop: true });
                 assert.equal(retained.frameSource.pixel, 79);
                 assert.equal(await backend.scan({ ...video, readyState: 1 }), null);
                 assert.deepEqual(calls.livePixels, [61, 79]);
+                assert.deepEqual(calls.liveOptions, [
+                    { reset: false, bestCrop: false, retainAcceptedBorder: false },
+                    { reset: true, bestCrop: true, retainAcceptedBorder: true },
+                ]);
                 assert.deepEqual(calls.bitmaps, mode === 'bitmap' ? [[1280, 720], [720, 1280]] : []);
 
                 const meta = { refs };

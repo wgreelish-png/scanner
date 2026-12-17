@@ -50,7 +50,7 @@
  *   8. loadOcr() downloads ~4.6 MB det + ~4.3 MB rec + ~11 MB WASM once per worker. First call is cold.
  */
 import { cv } from '../cv.js';
-import { recognizeCorner, recognizeCornersBatch } from './engine.js';
+import { recognizeCorner, recognizeCornersBatch, recognizeDirectBatch } from './engine.js';
 import {
     OCR_W, OCR_H, layoutFor, cropPixels, canonNumber, numbersMatch, fractionsIn,
 } from './layouts.js';
@@ -283,7 +283,7 @@ export function setCodesIn(text, cands, { gluedLang = true } = {}) {
     return out;
 }
 
-export async function tieBreak({ card, game, cands = [], refCards = null, refCorners = null, prePrimary = null, preAltSpawn = null } = {}) {
+export async function tieBreak({ card, game, cands = [], refCards = null, refCorners = null, prePrimary = null, preAltSpawn = null, preTightCorner = null } = {}) {
     const layout = layoutFor(game);
     const pixels = cardPixels(card);
     const distinct = shouldTieBreak(cands);
@@ -301,14 +301,44 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
         let preProms = null;
         let batchRes = null;
         const ncvBatch = typeof globalThis !== 'undefined' && globalThis.nspNativeCv?.prepDetBatch ? globalThis.nspNativeCv : null;
-        // For YGO, try primary alone first (~2.8ms with static t=4 det + ASCII rec) so clean modern
-        // cards finish in 1 call; fall through to 4-crop static t=4 waves only when primary misses.
-        if (!prePrimary && !preAltSpawn && layout.kind === 'yugioh' && alts.length >= 1 && !ncvBatch && spawnOcr) {
-            const firstAltCount = Math.min(3, alts.length);
+        // For Pokemon (1 alt corner, same aspect), batch [primary, alt0] in ONE 2x3x96x224 static det
+        // call (~2.5ms total) so pre-SV bottom-right fractions avoid a second det+rec round trip.
+        if (!prePrimary && !preAltSpawn && layout.key === 'pokemon' && alts.length === 1 && ncvBatch) {
+            const waveCrops = [cropPixels(pixels, layout.region), cropPixels(pixels, alts[0])];
+            batchRes = await recognizeCornersBatch(waveCrops, game);
+        }
+        // For YGO, primary + alt0..alt2 are tight single-line (3.2%-tall) strips.
+        // Try [primary, alt0] via direct REC[2] (~1.5ms, 0ms DET); on miss try [alt1, alt2] via direct REC[2]
+        // (~1.5ms, 0ms DET) before falling back to DBNet on [primary, alt0].
+        else if (!prePrimary && !preAltSpawn && layout.kind === 'yugioh' && alts.length >= 1) {
+            const firstAltCount = Math.min(1, alts.length);
             const waveCrops = [cropPixels(pixels, layout.region)];
             for (let i = 0; i < firstAltCount; i++) waveCrops.push(cropPixels(pixels, alts[i]));
-            ownSpawn = spawnOcr(waveCrops, game);
-            if (ownSpawn) preProms = ownSpawn.promises;
+            if (ncvBatch) {
+                const direct = await recognizeDirectBatch(waveCrops, game);
+                const dText = direct.map((r) => r?.text || '').filter(Boolean).join('\n');
+                const dHit = distinct && dText ? matchYugiohCandidatesByOcr(cands, dText.split('\n')) : null;
+                if (dHit && dHit.conf >= 0.78) {
+                    batchRes = direct;
+                } else if (alts.length >= 2) {
+                    const nextCrops = [];
+                    const nextEnd = Math.min(3, alts.length);
+                    for (let i = firstAltCount; i < nextEnd; i++) nextCrops.push(cropPixels(pixels, alts[i]));
+                    const direct2 = await recognizeDirectBatch(nextCrops, game);
+                    const dText2 = [...direct, ...direct2].map((r) => r?.text || '').filter(Boolean).join('\n');
+                    const dHit2 = distinct && dText2 ? matchYugiohCandidatesByOcr(cands, dText2.split('\n')) : null;
+                    if (dHit2 && dHit2.conf >= 0.78) {
+                        batchRes = [...direct, ...direct2];
+                    } else {
+                        batchRes = await recognizeCornersBatch(waveCrops, game);
+                    }
+                } else {
+                    batchRes = await recognizeCornersBatch(waveCrops, game);
+                }
+            } else if (spawnOcr) {
+                ownSpawn = spawnOcr(waveCrops, game);
+                if (ownSpawn) preProms = ownSpawn.promises;
+            }
         }
 
         const applyAltOcr = (altOcr) => {
@@ -344,7 +374,7 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
 
             // Pre-Sun & Moon prints the fraction at the bottom right. A bottom-left read that
             // matches no candidate must not block that corner, and a 2× pass is below.
-            if (needAlts) {
+            if (needAlts && !preAltSpawn?.skip) {
                 let doneAlt = false;
                 let altStart = 0;
                 if (batchRes && batchRes.length > 1) {
@@ -376,6 +406,17 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
                         for (let base = 0; base < remAlts.length && !doneAlt; base += waveSize) {
                             const chunk = remAlts.slice(base, base + waveSize);
                             const crops = chunk.map((r) => cropPixels(pixels, r));
+                            if (base === 0 && crops.length >= 2) {
+                                const direct = await recognizeDirectBatch(crops, game);
+                                const dText = direct.map((r) => r?.text || '').filter(Boolean).join('\n');
+                                const dHit = distinct && dText ? matchYugiohCandidatesByOcr(cands, dText.split('\n')) : null;
+                                if (dHit && dHit.conf >= 0.78) {
+                                    for (let ai = 0; ai < direct.length; ai++) {
+                                        if (applyAltOcr(direct[ai])) { doneAlt = true; break; }
+                                    }
+                                    if (doneAlt) break;
+                                }
+                            }
                             const results = crops.length >= 2 ? await recognizeCornersBatch(crops, game) : [await recognizeCorner(crops[0], game)];
                             for (let ai = 0; ai < results.length; ai++) {
                                 if (applyAltOcr(results[ai])) { doneAlt = true; break; }
@@ -448,7 +489,34 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
             }
             upRegions.push([0.02, 0.89, 0.36, 0.105]);
             if (layout.key === 'pokemon') upRegions.push([0.58, 0.885, 0.40, 0.11]);
-            if (spawnOcr && upRegions.length >= 2) {
+            if (ncvBatch) {
+                if (preTightCorner && layout.key !== 'pokemon') {
+                    applyUpOcr(preTightCorner);
+                } else if (layout.key === 'mtg' && alts.length > 0 && !/\d/.test(ocr.text || '')) {
+                    // Both primary ([0,0.86,0.65,0.14]) and alt0 ([0,0.89,0.45,0.11]) already ran with
+                    // zero digits; the strictly nested tightCorner ([0.02,0.89,0.36,0.105]) has no digits.
+                } else {
+                    // Only OCR genuinely new tighter corner regions (or undersized primary/alt < 256x64),
+                    // skipping redundant 2x upscales that detSize immediately downscales right back to 256x64.
+                    const tightRegs = [[0.02, 0.89, 0.36, 0.105]];
+                    if (layout.key === 'pokemon') tightRegs.push([0.58, 0.885, 0.40, 0.11]);
+                    const batchCrops = [];
+                    for (const reg of tightRegs) {
+                        const c = cropPixels(pixels, reg);
+                        if (!c?.data) continue;
+                        batchCrops.push((c.width >= 288 && c.height >= 64) ? c : resizeTo(c, c.width * 2, c.height * 2, cv.INTER_CUBIC));
+                    }
+                    if (batchCrops.length >= 2) {
+                        const resList = await recognizeCornersBatch(batchCrops, game);
+                        for (const r of resList) {
+                            applyUpOcr(r);
+                            if (ocr.number && numberHits(ocr.number)) break;
+                        }
+                    } else if (batchCrops.length === 1) {
+                        applyUpOcr(await recognizeCorner(batchCrops[0], game));
+                    }
+                }
+            } else if (spawnOcr && upRegions.length >= 2) {
                 const upCrops = upRegions.map((reg) => {
                     const crop = cropPixels(pixels, reg);
                     return resizeTo(crop, crop.width * 2, crop.height * 2, cv.INTER_CUBIC);

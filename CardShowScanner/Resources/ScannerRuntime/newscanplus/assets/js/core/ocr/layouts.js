@@ -313,10 +313,19 @@ function touchesDigit(ch) {
     return !!ch && (ch === '/' || ch === '-' || (ch >= '0' && ch <= '9'));
 }
 
+const NORM_CACHE_MAX = 8192;
+const normNumCache = new Map();
+const canonNumCache = new Map();
+
 /** O/0 and l/I/|/t/i -> 1 only when the character touches a digit, slash, or hyphen. Set-code letters stay letters. */
 export function normNumber(text) {
+    const key = String(text || '');
+    if (key.length <= 48) {
+        const hit = normNumCache.get(key);
+        if (hit !== undefined) return hit;
+    }
     // Replace newlines with '#' only when two digit/confusable runs would otherwise merge across lines ("so1\n045/199", "tendril\n160/271").
-    const spaced = String(text || '').replace(/([0-9OolIti|])\s*\n+\s*(?=[0-9OolIti|])/g, '$1#');
+    const spaced = key.replace(/([0-9OolIti|])\s*\n+\s*(?=[0-9OolIti|])/g, '$1#');
     const chars = [...spaced.replace(/\s+/g, '')];
     for (let i = 0; i < chars.length; i++) {
         const repl = CONFUSABLE[chars[i]];
@@ -325,12 +334,27 @@ export function normNumber(text) {
         if ((chars[i] === 't' || chars[i] === 'l' || chars[i] === 'i' || chars[i] === 'o' || chars[i] === 'I' || (chars[i] === 'O' && !/[Pp]/.test(chars[i - 1] || ''))) && /[A-Za-z]/.test(chars[i - 1] || '')) continue;
         if (touchesDigit(chars[i - 1]) || touchesDigit(chars[i + 1])) chars[i] = repl;
     }
-    return chars.join('').toUpperCase();
+    const out = chars.join('').toUpperCase();
+    if (key.length <= 48) {
+        if (normNumCache.size >= NORM_CACHE_MAX) normNumCache.clear();
+        normNumCache.set(key, out);
+    }
+    return out;
 }
 
 /** Exact-match key: case, O/0, l/1, and leading zeros on each numeric run. */
 export function canonNumber(text) {
-    return normNumber(text).split(/([^0-9]+)/).map((part) => (/^[0-9]+$/.test(part) ? String(parseInt(part, 10)) : part)).join('');
+    const key = String(text || '');
+    if (key.length <= 48) {
+        const hit = canonNumCache.get(key);
+        if (hit !== undefined) return hit;
+    }
+    const out = normNumber(key).split(/([^0-9]+)/).map((part) => (/^[0-9]+$/.test(part) ? String(parseInt(part, 10)) : part)).join('');
+    if (key.length <= 48) {
+        if (canonNumCache.size >= NORM_CACHE_MAX) canonNumCache.clear();
+        canonNumCache.set(key, out);
+    }
+    return out;
 }
 
 export function numberExact(ocrText, gt) {

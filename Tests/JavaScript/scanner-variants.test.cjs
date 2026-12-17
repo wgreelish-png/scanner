@@ -10,13 +10,14 @@ const HEIGHT = 280;
 const PLAIN = 'p:10001';
 const STAMPED = 'p:10002';
 
-function eeveeArtwork(stamped) {
+function cardArtwork(stamp) {
   const rgba = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
       const i = (y * WIDTH + x) * 4;
       const texture = 100 + 25 * Math.sin(x * 0.27) + 25 * Math.cos(y * 0.33) + 10 * Math.sin((x + y) * 0.56);
-      const emblem = stamped && x >= 140 && x < 173 && y >= 140 && y < 163 && ((x >>> 2) + (y >>> 2)) % 2 === 0;
+      const emblem = stamp && x >= stamp.left && x < stamp.right && y >= stamp.top && y < stamp.bottom
+        && ((x >>> 2) + (y >>> 2)) % 2 === 0;
       rgba[i] = emblem ? 248 : texture + 16;
       rgba[i + 1] = emblem ? 238 : texture;
       rgba[i + 2] = emblem ? 220 : texture + 25;
@@ -63,10 +64,10 @@ function browser(t, images) {
   };
 }
 
-function candidate(ref, name, number = '173', d = 4) {
+function candidate(ref, name, number = '173', d = 4, abbr = 'SVP', group = 'SV: Scarlet & Violet Promo Cards') {
   return Object.freeze({
     ref, d, confidence: 84, printingState: 'ambiguous',
-    tuple: Object.freeze([ref, name, number, 'SVP', 'SV: Scarlet & Violet Promo Cards', 'Promo', null,
+    tuple: Object.freeze([ref, name, number, abbr, group, 'Promo', null,
       Object.freeze([{ label: 'Holofoil', id: ref.slice(2), nm: 4.25, primary: true }])]),
   });
 }
@@ -75,8 +76,8 @@ function fixture(t, { sameImages = false } = {}) {
   const plain = candidate(PLAIN, 'Eevee - 173');
   const stamped = candidate(STAMPED, 'Eevee - 173 (Pokémon Center Exclusive)', '173', 4.3);
   const other = candidate('p:10003', 'Eevee - 182', '182');
-  const plainPixels = eeveeArtwork(false);
-  const stampedPixels = sameImages ? plainPixels : eeveeArtwork(true);
+  const plainPixels = cardArtwork();
+  const stampedPixels = sameImages ? plainPixels : cardArtwork({ left: 140, right: 173, top: 140, bottom: 163 });
   const artwork = new Map([[PLAIN, jpegURL(1)], [STAMPED, jpegURL(2)]]);
   browser(t, new Map([[artwork.get(PLAIN), plainPixels], [artwork.get(STAMPED), stampedPixels]]));
   const requested = [];
@@ -106,6 +107,56 @@ test('plain Eevee pixels demote the stamped lead using the same vendor stamp rul
   const result = await refineVariants({ pack: { game: 'tcgp:3' }, candidates: [stamped, plain], getArtwork,
     thumb: { width: WIDTH, height: HEIGHT, data: plainPixels }, mode: 'live' });
   assert.deepEqual(result, [plain, stamped]);
+});
+
+test('Twilight Masquerade lower-left stamp comparison only demotes the stamped lead with plain evidence', async t => {
+  const { refineVariants } = await variantModule;
+  const plain = candidate(PLAIN, 'Teal Mask Ogerpon ex', '025/167', 4.3, 'TWM', 'SV06: Twilight Masquerade');
+  const stamped = candidate(STAMPED, 'Teal Mask Ogerpon ex (Twilight Masquerade Stamped)', '025/167', 4, 'MISC', 'Miscellaneous Cards & Products');
+  const plainPixels = cardArtwork();
+  const stampedPixels = cardArtwork({ left: 22, right: 53, top: 132, bottom: 148 });
+  const faintStamp = Uint8ClampedArray.from(plainPixels, (value, i) => value * 0.92 + stampedPixels[i] * 0.08);
+  const artwork = new Map([[PLAIN, jpegURL(1)], [STAMPED, jpegURL(2)]]);
+  browser(t, new Map([[artwork.get(PLAIN), plainPixels], [artwork.get(STAMPED), stampedPixels]]));
+  const candidates = Object.freeze([stamped, plain]);
+  const input = { pack: { game: 'tcgp:3' }, candidates, mode: 'photo', getArtwork: async ref => artwork.get(ref) };
+  const proposed = await refineVariants({ ...input, thumb: { width: WIDTH, height: HEIGHT, data: faintStamp } });
+  assert.strictEqual(proposed[0], plain);
+  assert.strictEqual(proposed[1], stamped);
+  assert.strictEqual(await refineVariants({ ...input, thumb: artwork.get(STAMPED) }), candidates);
+});
+
+test('a vendor same-product rainbow finish suggestion leaves the native printing and SKU unchanged', async t => {
+  const { refineVariants, supportsVariants } = await variantModule;
+  const { resolvePokemonVariant } = await import(pathToFileURL(path.resolve(__dirname,
+    '../../CardShowScanner/Resources/ScannerRuntime/newscanplus/assets/js/app/variants/pokemon.js')));
+  const normal = Object.freeze({ label: 'Normal', id: '701', nm: 3.25, primary: true });
+  const holofoil = Object.freeze({ label: 'Holofoil', id: '702', nm: 6.45 });
+  const base = candidate(PLAIN, 'Eevee - 173');
+  const lead = Object.freeze({ ...base, tuple: Object.freeze([...base.tuple.slice(0, 7), Object.freeze([normal, holofoil])]) });
+  const alternate = candidate(STAMPED, 'Eevee - 173', '173', 4.3, 'PRE', 'Prismatic Evolutions');
+  const plainPixels = cardArtwork();
+  const rainbow = plainPixels.slice();
+  const bands = [[255, 0, 0], [0, 255, 255], [0, 0, 255]];
+  for (let y = 40; y < 120; y++) {
+    for (let x = 30; x < 170; x++) rainbow.set(bands[Math.min(2, Math.floor((x - 30) / 45))], (y * WIDTH + x) * 4);
+  }
+  const evidence = resolvePokemonVariant({ scanRgba: rainbow, candidates: [{ ref: lead.ref, name: lead.tuple[1], variants: lead.tuple[7] }],
+    refImages: new Map([[lead.ref, { rgba: plainPixels, w: WIDTH, h: HEIGHT }]]) });
+  assert.equal(evidence?.reason, 'pokemon_art_rainbow');
+  assert.equal(evidence.printing, 'Holofoil');
+  assert.equal(evidence.variantId, '702');
+
+  const artwork = jpegURL(1);
+  browser(t, new Map([[artwork, plainPixels]]));
+  const candidates = Object.freeze([lead, alternate]);
+  const pack = { game: 'tcgp:3' };
+  assert.equal(supportsVariants(pack, candidates), true);
+  const unchanged = await refineVariants({ pack, candidates, mode: 'photo', getArtwork: async () => artwork,
+    thumb: { width: WIDTH, height: HEIGHT, data: rainbow } });
+  assert.strictEqual(unchanged, candidates);
+  assert.strictEqual(unchanged[0].tuple[7][0], normal);
+  assert.strictEqual(unchanged[0].tuple[7][1], holofoil);
 });
 
 test('identical reference art, offline artwork, and non-product candidates retain the original order', async t => {

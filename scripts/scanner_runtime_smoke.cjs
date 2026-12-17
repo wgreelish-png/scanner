@@ -13,6 +13,7 @@ assert.ok(['opencv-nsp-412.js', 'opencv-nsp-412-simd.js'].includes(build));
     const { bh1 } = await import(pathToFileURL(path.join(assets, 'js/core/hash.js')));
     const { queryFromHex, matchFrames } = await import(pathToFileURL(path.join(assets, 'js/core/localmatch.js')));
     const { createScanEngine } = await import(pathToFileURL(path.join(assets, 'js/app/scan-engine.js')));
+    const { createImageScanner, scanImagePasses } = await import(pathToFileURL(path.join(assets, 'js/app/image-scan.js')));
     const { warpCard } = await import(pathToFileURL(path.join(assets, 'js/core/warp.js')));
     const mat = new cv.Mat(96, 64, cv.CV_8UC3);
     let hex;
@@ -38,8 +39,9 @@ assert.ok(['opencv-nsp-412.js', 'opencv-nsp-412-simd.js'].includes(build));
       assert.deepEqual(result.diagnostics, { solid: false, tracked: false, scanStage: 'none', rawQuads: 2, rejectedQuads: 2, candidateQuads: 0, quadSource: 'none' });
     } finally { engine.dispose(); }
 
-    // Compared with the unadapted December 15 engine on both OpenCV builds.
-    // Only timing and app diagnostics are excluded from the snapshot.
+    // Compared with the unadapted December 17 capture on both OpenCV builds.
+    // Changing the detection size from 480 to 384 shifts the chosen quad by
+    // less than 0.008 pixels per coordinate. The snapshot excludes timing and app diagnostics.
     const width = 480, height = 640, data = new Uint8ClampedArray(width * height * 4);
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const k = (y * width + x) * 4;
@@ -88,10 +90,10 @@ assert.ok(['opencv-nsp-412.js', 'opencv-nsp-412-simd.js'].includes(build));
     ]);
     const canonical = JSON.stringify(decisions, (_key, value) => typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
     const decisionFingerprint = createHash('sha256').update(canonical).digest('hex');
-    assert.equal(decisionFingerprint, '9da4b60b80ac04784a49588dfed8324d505cbd8c321ec397f5ab92ba4fb54f81', 'default decisions must match the December 15 engine');
+    assert.equal(decisionFingerprint, '9185b2597dcc4869d72ca6a39fd2eaefe8aa4c64eb0e7edbf8a0eb5e386079b9', 'default decisions must match the December 17 engine');
 
     // Exercise real OpenCV detection/refitting and matching separately from the
-    // unchanged default fingerprint. Control only time so CPU load cannot make
+    // default fingerprint. Control only time so CPU load cannot make
     // the 650ms window flaky; all pixels, warps, hashes and matches remain real.
     const clockDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance');
     let retryTime = 0;
@@ -130,5 +132,48 @@ assert.ok(['opencv-nsp-412.js', 'opencv-nsp-412-simd.js'].includes(build));
       if (clockDescriptor) Object.defineProperty(globalThis, 'performance', clockDescriptor);
       else delete globalThis.performance;
     }
-    console.log(JSON.stringify({ build, hash: hex, matchedSyntheticReference: 0, blankFrameRejected: true, decisionFingerprint, sourcePixelsUnchanged: true, metadataVerified: true, retainedBorderVerified: true }));
+
+    // Identical cards in separate pockets retain their physical identity and reading order.
+    const pageWidth = 560, pageHeight = 700;
+    const cardWidth = 200, cardHeight = 280;
+    const pockets = [[56, 48], [288, 54], [60, 365]];
+    const page = new Uint8ClampedArray(pageWidth * pageHeight * 4);
+    for (let i = 0; i < page.length; i += 4) {
+      page[i] = page[i + 1] = page[i + 2] = 25;
+      page[i + 3] = 255;
+    }
+    for (const [left, top] of pockets) {
+      for (let row = 0; row < cardHeight; row++) {
+        const start = ((180 + row) * width + 140) * 4;
+        page.set(data.subarray(start, start + cardWidth * 4), ((top + row) * pageWidth + left) * 4);
+      }
+    }
+    const pageOriginal = Buffer.from(page);
+    const imageScanner = createImageScanner();
+    try {
+      imageScanner.setPack(brightPack);
+      const result = scanImagePasses(imageScanner, { width: pageWidth, height: pageHeight, data: page }, { maxCards: 20 });
+      assert.deepEqual(result.cards.map(card => [card.result.best.i, card.result.accepted, card.full]),
+        pockets.map(() => [0, true, false]), 'every physical copy should match independently');
+      result.cards.forEach((card, index) => {
+        const [left, top] = pockets[index];
+        const [centerX, centerY] = card.quad.reduce(([x, y], corner) => [x + corner[0] / 4, y + corner[1] / 4], [0, 0]);
+        assert.ok(Math.abs(centerX - left - cardWidth / 2) < 8 && Math.abs(centerY - top - cardHeight / 2) < 8,
+          `pocket ${index + 1} should be in reading order`);
+        const { thumb } = card;
+        assert.equal(thumb?.width, cardWidth);
+        assert.equal(thumb?.height, cardHeight);
+        assert.equal(thumb?.data?.length, cardWidth * cardHeight * 4);
+        const pixels = new cv.Mat(cardHeight, cardWidth, cv.CV_8UC4);
+        try {
+          pixels.data.set(thumb.data);
+          const match = matchFrames(brightPack, [[queryFromHex(bh1(pixels))]]);
+          assert.equal(match.best?.i, 0, 'the thumbnail should show the matched card');
+          assert.equal(match.accepted, true);
+        } finally { pixels.delete(); }
+      });
+      assert.equal(new Set(result.cards.map(card => card.thumb.data)).size, pockets.length);
+      assert.deepEqual(Buffer.from(page), pageOriginal, 'page detection should preserve the source pixels');
+    } finally { imageScanner.dispose(); }
+    console.log(JSON.stringify({ build, hash: hex, matchedSyntheticReference: 0, blankFrameRejected: true, decisionFingerprint, sourcePixelsUnchanged: true, metadataVerified: true, retainedBorderVerified: true, binderPageVerified: true }));
 })().catch(error => { console.error(error); process.exitCode = 1; });

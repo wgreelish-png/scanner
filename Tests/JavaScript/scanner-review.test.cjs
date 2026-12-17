@@ -47,12 +47,13 @@ test('collector abstains on unknown layouts, unrelated strong hits and same-numb
   assert.equal(supportsCollector({game:'custom'}, unrelated, false), false);
 });
 
-test('one local Vision pass receives bounded collector crops and can break a photo tie', async t => {
+test('one offline Vision pass resolves a photo tie and never brings a Magic printing in from the pack', async t => {
   const { recommend } = await registry;
-  const original = { Image: global.Image, ImageData: global.ImageData, document: global.document };
+  const original = { Image: global.Image, ImageData: global.ImageData, document: global.document, fetch: global.fetch };
   t.after(() => Object.assign(global, original));
   const diagnostics = [];
-  let crops = 0, calls = 0;
+  let crops = 0, calls = 0, requests = 0;
+  global.fetch = async () => { requests++; throw new Error('Offline'); };
   global.Image = class {
     naturalWidth = 600;
     naturalHeight = 840;
@@ -93,6 +94,18 @@ test('one local Vision pass receives bounded collector crops and can break a pho
     { plugin: 'collector', decision: 'unchanged' }, { plugin: 'variants', decision: 'unavailable' },
     { plugin: 'collector', decision: 'unavailable' }, { plugin: 'variants', decision: 'unavailable' },
   ]);
+
+  const displayed = pair('101', '102');
+  const packOnly = ['p:45', 'Sample', '045', 'DMR'];
+  const magic = { ...input, candidates: displayed, pack: { game: 'tcgp:1', refs: [...displayed.map(c => c.tuple), packOnly] },
+    readCollector: async () => ['C 0045'] };
+  diagnostics.length = 0;
+  assert.equal(await recommend(magic), null);
+  assert.deepEqual(displayed.map(c => c.ref), ['p:1', 'p:2']);
+  assert.deepEqual(diagnosticsWithoutTiming(diagnostics), [
+    { plugin: 'collector', decision: 'unchanged' }, { plugin: 'variants', decision: 'unavailable' },
+  ]);
+  assert.equal(requests, 0);
 });
 
 test('the review registry isolates failures, rejects invented candidates and abstains on conflicting results', async () => {

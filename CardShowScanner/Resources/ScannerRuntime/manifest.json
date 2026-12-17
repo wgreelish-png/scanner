@@ -1,20 +1,20 @@
 {
   "source": "TCGTracking authorized scanner integration",
-  "retrieved": "2026-12-15",
+  "retrieved": "2026-12-17",
   "files": [
     {
       "path": "/newscanplus/assets/js/app/desk-images.js",
       "feature": "capture",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/desk-images.js?v=1796423815",
-      "sha256": "ce55c63da7761a8a522462975cae09ecbdbe982f5857444865f3e43273d10eb2",
-      "bytes": 18245
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/desk-images.js?v=1797367670",
+      "sha256": "0f30cbff6c3d28c56775099e6158e0533451bd03edd0531efe38391fd19598dd",
+      "bytes": 19832
     },
     {
       "path": "/newscanplus/assets/js/app/desk-results.js",
       "feature": "results",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/desk-results.js?v=1797363905",
-      "sha256": "c8692268c0b143b6a98c3c89efeb3b0affa54e9b6905f9a5fc8add3604972531",
-      "bytes": 193595
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/desk-results.js?v=1797480405",
+      "sha256": "f974499cc9ec2cf1f656070bb954ad6745bfa989c326e37457c5025ff7a5b96f",
+      "bytes": 203408
     },
     {
       "path": "/newscanplus/assets/js/app/desk-variance.js",
@@ -26,16 +26,16 @@
     {
       "path": "/newscanplus/assets/js/app/image-ocr.js",
       "feature": "ocr",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/image-ocr.js?v=1797363905",
-      "sha256": "36b05c43e3550e5aa12171956978737cffc86cafe051d7a217a64f411bf1e844",
-      "bytes": 56571
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/image-ocr.js?v=1797449918",
+      "sha256": "4823a8dbbe1b51b97c4cfae2248f1bae13f6ee4c622ee98514b0f165200c5469",
+      "bytes": 69758
     },
     {
       "path": "/newscanplus/assets/js/app/image-scan.js",
       "feature": "photo",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/image-scan.js?v=1797363066",
-      "sha256": "bca8f5a043e7f26c2cae8d6f534f4bd669b186607e08d768c63d9768f35f6af9",
-      "bytes": 103636
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/image-scan.js?v=1797447904",
+      "sha256": "0f09d985c37636f6fe7b46c0392d9943fd79fe4106657d15143f7ab843f955d6",
+      "bytes": 140993
     },
     {
       "path": "/newscanplus/assets/js/app/module-graph.js",
@@ -68,27 +68,27 @@
     {
       "path": "/newscanplus/assets/js/app/pokemon-watermark.js",
       "feature": "variants/pokemon",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/pokemon-watermark.js?v=1797283404",
-      "sha256": "dcc89308341b11dfdb2cecd606268fd740b43079e42995c6e934317581479ce0",
-      "bytes": 88773
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/pokemon-watermark.js?v=1797480265",
+      "sha256": "1d54a0d85938adc8ec78020c29489cf5e642223984bd46f9f990d0185aaf5698",
+      "bytes": 91299
     },
     {
       "path": "/newscanplus/assets/js/app/quickscan-worker.js",
       "feature": "engine",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/quickscan-worker.js?v=1797281462",
-      "sha256": "a226a2be25aa418ddfe20b1118bbcf6aef845e1cce7ffca9957e8432020938b0",
-      "bytes": 6556,
-      "upstream_sha256": "eb5f9577381ee75cad89204e84a17c37a14007cc8aaa17af4e2fa0cffdcb0802",
-      "adaptation": "App adaptation: forward only explicit boolean retainAcceptedBorder to the scan engine for a motion-reset retry; hard reset and pack replacement still clear all tracking/fusion."
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/quickscan-worker.js?v=1797369277",
+      "sha256": "bc88c5521bc1a7d2b2e5bf95944a2b243fc2bfe0d62013d7135bf9b916658469",
+      "bytes": 6593,
+      "upstream_sha256": "48a8b393f9c85299fd023515c19622a97e513e5e89f66e74e63b2634bbee90bf",
+      "adaptation": "App adaptation: Forward bestCrop and the explicit retainAcceptedBorder reset flag. Full resets and pack changes clear all tracking and fusion."
     },
     {
       "path": "/newscanplus/assets/js/app/quickscan.js",
       "feature": "capture",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/quickscan.js?v=1797363352",
-      "sha256": "e12bc4403e0b1e3f723e8f7dff5fc91aa18e29d15db6aaa9f5bef78ecddce0f8",
-      "bytes": 24058,
-      "upstream_sha256": "0761e0fcdc8ce0bc41a98f8237c42e00f1876a559454fc9f6bb584b7488c638a",
-      "adaptation": "App adaptation: optional resolveCandidates=false retains on-device candidates; bounded scalar diagnostics. Optional retainAcceptedBorder retries a recent accepted inner-card pose for at most 650ms after motion, renders searching rather than stale green, rejects incompatible movement and requires a fresh accepted scan; default-disabled upstream behavior preserved. Retain the current review frame for optional show price-tag reading. Includes a motion-checked tentative match callback with lazy same-frame crops for reviewing repeated close matches."
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/quickscan.js?v=1797367658",
+      "sha256": "bc65f0b043ade4ecdd9c87e5924cdd594e222d3a65ed468102f9784f2dac6bcd",
+      "bytes": 31101,
+      "upstream_sha256": "4a3283016ed336ffec7433de81d6b453974da004e9e02cfb0f2f9243b70802c5",
+      "adaptation": "App adaptation: Keep local candidate resolution, scalar diagnostics and the opt-in 650 ms accepted-border retry. With verifyLiveCapture, freeze the submitted frame, bound bestCrop retries and check age, motion, framing and sharpness before publishing. Defer review and optional price tag crops to the same observation, including repeated close matches."
     },
     {
       "path": "/newscanplus/assets/js/app/rarity-label.js",
@@ -100,27 +100,27 @@
     {
       "path": "/newscanplus/assets/js/app/reprint-rerank.js",
       "feature": "results",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/reprint-rerank.js?v=1797362207",
-      "sha256": "cdb75e6893eb9bacc51cba110dc66fe88135d4212c9f724eaecb9c3d09fa5dce",
-      "bytes": 98767
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/reprint-rerank.js?v=1797480401",
+      "sha256": "f13de0ca0a3b190f277f46aa23d02bf2386fc0d5ca0be02f11b960a7ddf92137",
+      "bytes": 108451
     },
     {
       "path": "/newscanplus/assets/js/app/scan-backends.js",
       "feature": "engine",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/scan-backends.js?v=1797281460",
-      "sha256": "34c021c64a23a41d3e3da913dcc3e009c199f545d02ad7f85ca6d833f90abc39",
-      "bytes": 14278,
-      "upstream_sha256": "5f14f8f70a2aa7836192a609f410feb53e0ba34c22e016ee871f9444f4092662",
-      "adaptation": "App adaptation: forward the opt-in accepted-border motion-reset flag through main-thread, RGBA-worker and bitmap-worker scan transports without changing capture sizes or worker fallback behavior. Retain the current review frame for optional show price-tag reading."
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/scan-backends.js?v=1797369281",
+      "sha256": "fdea82f9e0cfe2f9ef801f3b329c02e534aaef811fadf08fd7075ac5a5b6702e",
+      "bytes": 14379,
+      "upstream_sha256": "a1baf7474ec2d7ba574b23fb314225ecb678c8cccc0a15fdd1388dd18d4875e7",
+      "adaptation": "App adaptation: Carry bestCrop, opt-in border retry and retained-frame requests across the main thread and both worker transports. Preserve worker fallback."
     },
     {
       "path": "/newscanplus/assets/js/app/scan-engine.js",
       "feature": "engine",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/scan-engine.js?v=1797281465",
-      "sha256": "8d8090c6d7b54d29be4acf542452efca2fcc9ab716ebb112a39a23d7ad9b694f",
-      "bytes": 16581,
-      "upstream_sha256": "548eef9471bc222d318659b0a53fe0fbca8870a238981473077cb2684ee0c327",
-      "adaptation": "App adaptation: scalar detection/match diagnostics. Explicit motion-reset option retains only accepted quad geometry for at most 650ms with unchanged edge/contrast/drift gates; old hashes/fusion are discarded, a current-frame accepted same-reference match is required, otherwise original full detection runs immediately. Default reset behavior is unchanged."
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/scan-engine.js?v=1797369305",
+      "sha256": "3b24780d0a24ecb89dc0655fe85b068e9702233347d7e6998312e803a179c366",
+      "bytes": 17125,
+      "upstream_sha256": "a9d10276ec1dbc80e0d078882613ef7307cca34d2ce71e6c0c5f600241cc63dd",
+      "adaptation": "App adaptation: Keep scalar diagnostics and the optional 650 ms same-reference geometry retry, clearing prior hashes and fusion. Retain the acceptance checks when evaluating alternate crops and line detections."
     },
     {
       "path": "/newscanplus/assets/js/app/shared.js",
@@ -132,9 +132,9 @@
     {
       "path": "/newscanplus/assets/js/app/variants/common.js",
       "feature": "variants",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/common.js?v=1797359466",
-      "sha256": "e5b5831db57e1fd7f85e825983b686f0322cb1cdc7b8bfd7a85fd58851de6b0b",
-      "bytes": 53932
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/common.js?v=1797443114",
+      "sha256": "d015b23dea4746817c9b23b49f263541e9215a3994670a3f703a3d2690e9fc3d",
+      "bytes": 57177
     },
     {
       "path": "/newscanplus/assets/js/app/variants/cyberpunk.js",
@@ -174,23 +174,23 @@
     {
       "path": "/newscanplus/assets/js/app/variants/mtg.js",
       "feature": "variants/mtg",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/mtg.js?v=1797362160",
-      "sha256": "4d27443cd359463bfc4a82ba19849e8de69b194d0053782ad1dd2efd9f69a93f",
-      "bytes": 180184
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/mtg.js?v=1797480488",
+      "sha256": "48c3933af310930cc6219559eb6ef3438bd68686f3f021058f678e5f99af41fa",
+      "bytes": 213646
     },
     {
       "path": "/newscanplus/assets/js/app/variants/onepiece.js",
       "feature": "variants/onepiece",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/onepiece.js?v=1797362347",
-      "sha256": "13238987aa2687918018aa4f9dd182739e5ca6ea1ad3ed1fb48271f0029495e8",
-      "bytes": 105524
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/onepiece.js?v=1797480371",
+      "sha256": "d9284139a30739ada43ae61700e29d015a7280f1b6440ca6add974aff96fbfac",
+      "bytes": 113535
     },
     {
       "path": "/newscanplus/assets/js/app/variants/pokemon.js",
       "feature": "variants/pokemon",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/pokemon.js?v=1797345587",
-      "sha256": "edc9a3ab62474d8cd92efaf1bba6049aae9b4fbc2dead92eae528cb3fd0fa054",
-      "bytes": 138451
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/pokemon.js?v=1797480254",
+      "sha256": "f7ee5256b4c06447b4afa17c76ea0a99b1fc082e87c6c6fdc62b78539788ae6d",
+      "bytes": 144859
     },
     {
       "path": "/newscanplus/assets/js/app/variants/riftbound.js",
@@ -216,9 +216,9 @@
     {
       "path": "/newscanplus/assets/js/app/variants/yugioh.js",
       "feature": "variants/yugioh",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/yugioh.js?v=1797362297",
-      "sha256": "8b2f704498b358007186f45020020a36bea009f0f05e86d71c5984378c5e7ac1",
-      "bytes": 89194
+      "url": "https://tcgtracking.com/newscanplus/assets/js/app/variants/yugioh.js?v=1797480350",
+      "sha256": "6b30b5f08f6b390e567fe292cd8559a4206eea89046c81b979445d55b03f3f0f",
+      "bytes": 92206
     },
     {
       "path": "/newscanplus/assets/js/app/video-frames.js",
@@ -230,6 +230,13 @@
       "adaptation": "Retain the current review frame for optional show price-tag reading."
     },
     {
+      "path": "/newscanplus/assets/js/core/card-watch.js",
+      "feature": "capture",
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/card-watch.js?v=1797367723",
+      "sha256": "45f87022f13c8c518d02821555dce48c51101c7ecb220ad791d59ba009d7f27e",
+      "bytes": 19540
+    },
+    {
       "path": "/newscanplus/assets/js/core/cv.js",
       "feature": "opencv",
       "url": "https://tcgtracking.com/newscanplus/assets/js/core/cv.js?v=1791240624",
@@ -239,9 +246,9 @@
     {
       "path": "/newscanplus/assets/js/core/detect.js",
       "feature": "geometry",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/detect.js?v=1797354738",
-      "sha256": "1815807d12c7878678336a6bdb84be843be2972018e15b459615e747d6150929",
-      "bytes": 28273
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/detect.js?v=1797442557",
+      "sha256": "a91361acac698cd246dc7ff917eead2a697eb4bf04a72d4849a9e1cae1614def",
+      "bytes": 36942
     },
     {
       "path": "/newscanplus/assets/js/core/edgefit.js",
@@ -283,9 +290,9 @@
     {
       "path": "/newscanplus/assets/js/core/lattice.js",
       "feature": "photo",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/lattice.js?v=1796942857",
-      "sha256": "462671f97f201fb6766ba64ad1d8e1fc20303e21868b78901fd8597afcd165f7",
-      "bytes": 15708
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/lattice.js?v=1797447849",
+      "sha256": "cb14a659ad70b4dfeb3c388ae02f8ce06938d4bd1d0fab546be36b5a765ff873",
+      "bytes": 15772
     },
     {
       "path": "/newscanplus/assets/js/core/lines.js",
@@ -297,9 +304,9 @@
     {
       "path": "/newscanplus/assets/js/core/localmatch.js",
       "feature": "matching",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/localmatch.js?v=1797357290",
-      "sha256": "a7d91d289658c0eb9b4a3dd93b6f020c0116834a6104af44bb42360a8a8ed9e2",
-      "bytes": 35010
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/localmatch.js?v=1797378992",
+      "sha256": "37794a2588eb38654a9fd655845165baff03db291b50ac648150dcef523ee37f",
+      "bytes": 42660
     },
     {
       "path": "/newscanplus/assets/js/core/motion.js",
@@ -311,30 +318,30 @@
     {
       "path": "/newscanplus/assets/js/core/ocr/engine.js",
       "feature": "ocr",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/ocr/engine.js?v=1797362070",
-      "sha256": "6e5e0bbeb3016c451f4d30c121259fec4b09f7abb3ea0c80e392c1168e0bbf9d",
-      "bytes": 35678
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/ocr/engine.js?v=1797389590",
+      "sha256": "c0699a0324d5c4ca2c36e0d57f7271e7fcb38568b53cd20063c223d4b9a342b0",
+      "bytes": 40451
     },
     {
       "path": "/newscanplus/assets/js/core/ocr/layouts.js",
       "feature": "ocr",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/ocr/layouts.js?v=1797345595",
-      "sha256": "66c340608489fded38ff52562a93f56b8fe8dc54ae208ab4ad83daf1d81c7517",
-      "bytes": 25662
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/ocr/layouts.js?v=1797378984",
+      "sha256": "0f08d165ff66c6070bbc4f14aa9c48d19677c3022e7252d9dbf7b0242b3928fa",
+      "bytes": 26381
     },
     {
       "path": "/newscanplus/assets/js/core/ocr/tiebreak.js",
       "feature": "ocr",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/ocr/tiebreak.js?v=1797363868",
-      "sha256": "9573b63f692311fca58a0c8526c8dbef3be52e64084eb7ab23ccdab8b304a08e",
-      "bytes": 33899
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/ocr/tiebreak.js?v=1797385396",
+      "sha256": "26bbd7594c3642bfdb3ffc21c87302cb3316dc4137b13157a7404d2d7176111e",
+      "bytes": 38413
     },
     {
       "path": "/newscanplus/assets/js/core/overlay.js",
       "feature": "capture",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/overlay.js?v=1791285654",
-      "sha256": "14d7b68a91187b9c4d61d77bb54559f3d3333091f595f253b8ebd8aaf4d3adba",
-      "bytes": 8009
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/overlay.js?v=1797371642",
+      "sha256": "400a5cb2482608c042de54689e83a7775173942a5245b51b82f3ee78df3e8b57",
+      "bytes": 8057
     },
     {
       "path": "/newscanplus/assets/js/core/pack.js",
@@ -362,9 +369,9 @@
     {
       "path": "/newscanplus/assets/js/core/setrank.js",
       "feature": "matching",
-      "url": "https://tcgtracking.com/newscanplus/assets/js/core/setrank.js?v=1797207782",
-      "sha256": "23ab52ad7f851d2e15049b9cd826c36660370b213d5cb0c5b632f31b2aa999fa",
-      "bytes": 3373
+      "url": "https://tcgtracking.com/newscanplus/assets/js/core/setrank.js?v=1797449518",
+      "sha256": "67cbf18374526d69f33967d984ba5130daea2e0113c7be6af53ebc3e4bbf7a61",
+      "bytes": 3400
     },
     {
       "path": "/newscanplus/assets/js/core/static.js",

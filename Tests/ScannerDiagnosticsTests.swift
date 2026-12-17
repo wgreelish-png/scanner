@@ -1033,6 +1033,42 @@ import SwiftUI
         return try JSONDecoder().decode(TCGBridgeEnvelope.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
+    func testBinderPageRequiresCurrentDocumentValidCropsAndSeparateReviews() throws {
+        let jpeg = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 28))
+            .image { $0.fill(CGRect(x: 0, y: 0, width: 20, height: 28)) }.jpegData(compressionQuality: 0.8))
+        let candidate: [String: Any] = ["ref": "p:123", "name": "Card", "set": "Set", "number": "1",
+            "printing": "Normal", "confidence": 98, "printings": [], "requiresPrintingSelection": false]
+        let pocket: [String: Any] = ["kind": "scan", "nonce": "test", "confidence": 98, "accepted": true,
+            "same": false, "candidates": [candidate], "capturedImageBase64": jpeg.base64EncodedString()]
+        func review(_ cards: [[String: Any]], nonce: String = "test") throws -> ScanResult? {
+            let page: [String: Any] = ["kind": "binderPage", "nonce": nonce, "cards": cards]
+            return try ScannerBinderPage.review(JSONSerialization.data(withJSONObject: page), nonce: "test", game: "tcgp:3")
+        }
+        let first = try XCTUnwrap(review([pocket, pocket]))
+        let second = try XCTUnwrap(first.binderRemainder.first)
+        XCTAssertEqual(first.binderIndex, 1)
+        XCTAssertEqual(second.binderIndex, 2)
+        XCTAssertEqual(first.binderCount, 2)
+        XCTAssertEqual(second.binderCount, 2)
+        XCTAssertEqual(first.candidates.first?.identity, second.candidates.first?.identity)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(second.capturedImageData, jpeg)
+        XCTAssertTrue(second.binderRemainder.isEmpty)
+        var gate = RecognitionGate()
+        gate.receive(first)
+        XCTAssertFalse(gate.consumeAutomatic(first))
+        XCTAssertNil(try review([]))
+        XCTAssertThrowsError(try review([pocket], nonce: "old"))
+        XCTAssertThrowsError(try review(Array(repeating: pocket, count: 21)))
+        let invalidRows: [[String: Any]] = [
+            ["nonce": "old"], ["kind": "hide"], ["comparisonID": 1], ["same": true], ["confidence": 49],
+            ["capturedImageBase64": "/9j/2Q=="], ["priceTagImageBase64": jpeg.base64EncodedString()]
+        ]
+        for invalid in invalidRows {
+            XCTAssertThrowsError(try review([pocket, pocket.merging(invalid) { _, new in new }]))
+        }
+    }
+
     func testComparisonRequiresTheOfferedPairAndCanNeverAutoAdd() throws {
         XCTAssertNil(ScannerComparisonOffer(try envelope(["kind": "manualSearchSuggested"])))
         XCTAssertNil(ScannerComparisonOffer(try envelope(["kind": "scan", "comparisonID": 7])))

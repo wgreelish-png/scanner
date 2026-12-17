@@ -49,6 +49,14 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
       await beforePackReady?.();
       return { game, refs: packRefs ?? Array.from({ length: 8 }, (_, index) => tuple(123 + index)) };
     } },
+    'app/desk-images.js': {
+      thumbUrl: thumbnail => thumbnail.jpeg,
+      quadJpeg: (source, quad, w, h, cap) => {
+        assert.equal(source.tag, 'canvas');
+        assert.equal(cap, 60_000);
+        return 'data:image/jpeg;base64,/9j/2Q==';
+      }
+    },
     'app/desk-results.js': { candidatesFrom(pack, result, max) {
       return (result.mockCands || result.top || [result.best]).slice(0, max).map(row => ({
         tuple: pack.refs[row.i], ref: pack.refs[row.i]?.[0], confidence: row.confidence ?? result.confidence,
@@ -477,12 +485,12 @@ test('stable ambiguous results remain selectable after a longer settling period'
 });
 
 function observeNearTie(h, indices, { score = 62, runnerScore = 32, distance = 7, gap = 0.65, hint, reset = false,
-  frame, thumbnail = () => '', extra = [] } = {}) {
+  frame, prepareReview, thumbnail = () => '', extra = [] } = {}) {
   const loop = h.scannerOptions;
   const [lead, runner] = indices;
   loop.onStats(borderStats());
   loop.onTentative({ confidence: score, hint, top: [{ i: lead, d: distance }, { i: runner, d: distance + gap }] }, {
-    reset, reviewFrame: frame, makeThumb: thumbnail,
+    reset, reviewFrame: frame, prepareReview, makeThumb: thumbnail,
     makeView: () => ({ ref: tuple(123 + lead), confidence: score, accepted: false,
       cands: [{ tuple: tuple(123 + runner), confidence: runnerScore }, ...extra] }),
   });
@@ -2589,4 +2597,112 @@ test('photo review uses the captured still and can only promote an existing cand
     assert.equal(scan.candidates.length, 5);
     assert.equal(scan.accepted, suggestion !== 'p:124');
   }
+});
+
+test('Live and close-match review wait for verified pixels and use that same frame for the tag', async t => {
+  for (const tentative of [false, true]) {
+    const h = harness({ canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==' });
+    t.after(() => h.bridge.stop());
+    await h.bridge.install({ nonce: 'fresh', game: 'tcgp:3', autoStart: true, priceTagCaptureEnabled: true });
+    const loop = h.scannerOptions, source = { width: 1200, height: 1200 };
+    const reviewFrame = { source, quad: [[300, 200], [870, 200], [870, 950], [300, 950]], w: 1200, h: 1200 };
+    assert.equal(loop.verifyLiveCapture, true);
+    let calls = 0;
+    const prepareReview = () => ++calls === 1 ? null : { thumb: 'data:image/jpeg;base64,ZnJlc2g=', reviewFrame };
+    const observe = () => tentative ? observeNearTie(h, [0, 1], { prepareReview, thumbnail: () => assert.fail('stale thumbnail') }) :
+      loop.onShow({ ref: tuple(), confidence: 96, accepted: true, thumb: 'data:image/jpeg;base64,b2xk' }, {}, prepareReview);
+    observe(); h.advance(450); observe();
+    assert.equal(calls, 0);
+    h.advance(450); observe();
+    assert.equal(calls, 1);
+    assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+    assert.equal(h.photoDraws.length, 0);
+    h.advance(300); observe();
+    const scan = h.messages.find(m => m.kind === 'scan');
+    assert.equal(scan.capturedImageBase64, 'ZnJlc2g=');
+    assert.equal(scan.priceTagImageBase64, '/9j/2Q==');
+    assert.equal(h.photoDraws[0].args[0], source);
+    assert.equal(h.activeLoops, 0);
+  }
+});
+
+test('a delayed backend absence cannot re-arm the same saved card', async t => {
+  const h = harness();
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce: 'delayed', game: 'tcgp:3', autoStart: true });
+  const card = { ref: tuple(), confidence: 96, accepted: true };
+  settle(h, card);
+  h.bridge.releaseReview('p:123');
+  for (let i = 0; i < 2; i++) {
+    h.advance(350);
+    h.scannerOptions.onStats({ evidenceCurrent: false, diagnostics: { solid: false } });
+  }
+  settle(h, card);
+  assert.equal(h.messages.filter(m => m.kind === 'scan').length, 1);
+  removeObservedCard(h);
+  settle(h, card);
+  assert.equal(h.messages.filter(m => m.kind === 'scan').length, 2);
+});
+
+function binderPocket(index, score = 96) {
+  const x = (index % 5) * 200, y = Math.floor(index / 5) * 250;
+  const card = photoResult({ score, accepted: score >= 90 }).cards[0];
+  return { ...card, quad: [[x, y], [x + 180, y], [x + 180, y + 240], [x, y + 240]] };
+}
+
+test('Binder Scan returns one ordered page, preserves identical cards and re-arms normal Photo Scan', async t => {
+  const nonce = 'binder';
+  const h = harness({ scanPhoto: (_, { maxCards }) => maxCards === 1 ? photoResult() :
+    { w: 1000, h: 1000, cards: [{ ...binderPocket(0), thumb: { jpeg: 'data:image/jpeg;base64,/9j/AA==' } },
+      binderPocket(1, 48), { ...binderPocket(2, 75), thumb: { jpeg: 'data:image/png;base64,abc=' } }, { ...binderPocket(3), quad: null }] } });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  assert.equal(await h.bridge.captureBinderPage('stale'), false);
+  const page = await h.bridge.captureBinderPage(nonce);
+  assert.equal(page.kind, 'binderPage');
+  assert.equal(page.nonce, nonce);
+  assert.equal(page.cards.length, 2);
+  assert.equal(page.cards[0].capturedImageBase64, '/9j/AA==');
+  assert.equal(page.cards[1].capturedImageBase64, '/9j/2Q==');
+  for (const card of page.cards) {
+    assert.equal(card.nonce, nonce);
+    assert.equal(card.candidates[0].ref, 'p:123');
+    assert.equal(card.candidates[0].requiresPrintingSelection, true);
+    assert.equal(card.candidates.length, 5);
+    assert.equal(card.priceTagImageBase64, undefined);
+  }
+  assert.equal(page.cards[1].accepted, false);
+  assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+  assert.equal(h.photoCalls[0].tracksStopped, true);
+  assert.equal(h.bitmaps[0].closed, true);
+  assert.equal(await h.bridge.captureBinderPage(nonce), false);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.deepEqual(h.photoCalls.map(c => c.options.maxCards), [20, 1]);
+  assert.equal(h.messages.filter(m => m.kind === 'scan').length, 1);
+});
+
+test('Binder Scan respects the tag switch, card cap and interrupted page ownership', async t => {
+  const nonce = 'page', pending = deferred();
+  const result = { w: 1000, h: 1000, cards: Array.from({ length: 22 }, (_, i) => binderPocket(i)) };
+  let call = 0;
+  const h = harness({ scanPhoto: () => [result, null, pending.promise][call++] });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', priceTagCaptureEnabled: true });
+  assert.equal(await h.bridge.captureBinderPage(nonce), false);
+  assert.equal(call, 0);
+  h.bridge.setPriceTagCapture(false, nonce);
+  assert.equal((await h.bridge.captureBinderPage(nonce)).cards.length, 20);
+  await h.bridge.retakePhoto(nonce);
+  assert.equal((await h.bridge.captureBinderPage(nonce)).cards.length, 0);
+  assert.equal(photoStates(h).includes('noMatch'), false);
+  await h.bridge.retakePhoto(nonce);
+  const inflight = h.bridge.captureBinderPage(nonce);
+  await finishCameraWork();
+  assert.equal(call, 3);
+  h.bridge.setResourceMode('cooling', nonce, true);
+  pending.resolve(result);
+  assert.equal(await inflight, false);
+  assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+  assert.equal(h.bitmaps.every(b => b.closed), true);
 });

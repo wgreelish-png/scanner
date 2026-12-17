@@ -114,7 +114,8 @@ export function createOverlay(canvas, { fit = 'cover', mirror = false } = {}) {
   function banner(text, color) {
     ctx.font = '600 15px system-ui, -apple-system, sans-serif';
     const w = ctx.measureText(text).width + 24, h = 32;
-    const x = (cssW - w) / 2, y = cssH - h - 24;
+    const x = (cssW - w) / 2;
+    const y = Math.max(insetTop + 8, cssH - insetBottom - h - 16);
     ctx.fillStyle = 'rgba(12,14,20,0.78)';
     roundRect(x, y, w, h, 16);
     ctx.fill();

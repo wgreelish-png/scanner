@@ -35,4 +35,8 @@ p{margin:24px 10px;text-align:center;color:#5b707a}
 #save:hover:enabled{background:#025848}
 #result{color:#006653;font-weight:600}
 #result:empty{display:none}
+#missing{font-size:12px;margin-top:10px;color:#4e636d}
+#missing summary{cursor:pointer;font-weight:600}
+#missing div{margin-top:7px}
+#missingURLs{white-space:pre-wrap;overflow-wrap:anywhere;max-height:95px;overflow:auto}
 footer{color:#62737d}

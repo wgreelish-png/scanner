@@ -203,7 +203,7 @@ test("background uses a checkpoint history without mutating prior-version storag
   assert.equal(audit.modules[0].name,name);
 });
 
-test("upgrade corrects a saved iOS mismatch in All tracked without reopening a reviewed alert", async () => {
+function popupHarness(getAudit, getSession = () => null) {
   class Element {
     children = [];
     listeners = {};
@@ -221,7 +221,16 @@ test("upgrade corrects a saved iOS mismatch in All tracked without reopening a r
   const review = new Element(), all = new Element();
   review.dataset = {view:"pending"}; all.dataset = {view:"all"};
   const context = load(vm.createContext({URL, document:{getElementById:element,querySelectorAll:()=>[review,all],createElement:()=>new Element()},
-    setInterval() {}, chrome:{tabs:{query:async()=>[]},runtime:{sendMessage:async()=>audit}}}));
+    setInterval() {}, chrome:{tabs:{query:async()=>[{id:7}], sendMessage:async()=>getSession()},runtime:{sendMessage:async()=>getAudit()}}}));
+  function start() {
+    vm.runInContext(fs.readFileSync(path.join(root,"popup.js"),"utf8"), context, {filename:"popup.js"});
+    return new Promise(resolve=>setImmediate(resolve));
+  }
+  return {context, element, all, start};
+}
+
+test("upgrade corrects a saved iOS mismatch in All tracked without reopening a reviewed alert", async () => {
+  const {context, element, all, start} = popupHarness(()=>audit);
   const name = "js/core/frame.js", sampled = context.ScanCheckpoint.files[name], rows = {};
   context.ScanBaseline.pins[name].hash = sampled.hash; // The new build has adopted these verified bytes.
   context.ScanCompare.update(rows,retrieved(url(name,sampled.versions[0]),sampled.hash),observed);
@@ -232,14 +241,41 @@ test("upgrade corrects a saved iOS mismatch in All tracked without reopening a r
   assert.equal(audit.modules[0].versusPin, "Same");
   assert.equal(audit.modules[0].appEdited, true);
   assert.equal(JSON.stringify(rows), before);
-  vm.runInContext(fs.readFileSync(path.join(root,"popup.js"),"utf8"), context, {filename:"popup.js"});
-  await new Promise(resolve=>setImmediate(resolve));
+  await start();
   assert.equal(element("count").textContent,"0");
   assert.equal(element("list").children[0].textContent,"No changes waiting for review.");
   all.listeners.click();
   const row = element("list").children[0];
   assert.equal(row.children[1].textContent,"Matches checkpoint");
   assert.ok(row.children[0].children.some(child=>child.textContent === "Matches iOS pin"));
+});
+
+test("popup lists declared public iOS scripts and prioritizes changed URL versions across worker capture gaps", async () => {
+  const script = "js/app/scan-engine.js", other = "js/app/mobile.js";
+  const {context, element, start} = popupHarness(()=>audit, ()=>session);
+  const known = context.ScanBaseline.pins[script];
+  const current = url(script, "1999999999");
+  const rows = {};
+  const session = {rows: [
+    {url:current,state:"listed"}, {url:url(script,known.version),state:"listed"},
+    {url:url(other,"1999999999"),state:"listed"}, {url:current+"&token=private",state:"listed"}
+  ]};
+  // This module was verified on a previous visit; its old hash is still available in history.
+  context.ScanCompare.update(rows,retrieved(url(script,known.version),known.hash),observed);
+  context.ScanCompare.update(rows,{url:current,state:"listed"},observed);
+  const audit = context.ScanCompare.audit(rows);
+  await start();
+  assert.equal(element("missing").hidden,false);
+  assert.equal(element("missingTitle").textContent,"2 declared iOS scripts awaiting capture");
+  assert.equal(element("missingURLs").textContent,current+"\n"+url(script,known.version));
+  assert.deepEqual(JSON.parse(JSON.stringify(context.unverifiedIOSVersions(audit,session.rows))),[
+    {name:script,version:"1999999999",url:current,versionDiffersFromPin:true},
+    {name:script,version:known.version,url:url(script,known.version),versionDiffersFromPin:false}
+  ]);
+  session.rows[0] = retrieved(current,hashA);
+  session.rows[1] = retrieved(url(script,known.version),known.hash);
+  await vm.runInContext("refresh()",context);
+  assert.equal(element("missing").hidden,true);
 });
 
 test("ZIP export stores UTF-8 names and bytes and rejects unsafe or duplicate paths", async () => {

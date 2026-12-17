@@ -112,6 +112,7 @@ struct StockCountPricing: MarketPricing {
     @State private var manualSearchReviewLocation: ShowInventoryLocation?
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
+    @State private var endingBinderReview: UUID?
     @State private var reopenPhotoPreview = false
     @State private var selectedRecentCard: InventoryCard?
     @State private var manualPromptPolicy = ScannerManualSearchPromptPolicy()
@@ -538,6 +539,7 @@ struct StockCountPricing: MarketPricing {
             if captureMode == .photo, let live = model.liveProvider {
                 ScannerPhotoCaptureControls(provider: live,
                     enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress,
+                    allowsBinderPage: rescanTagCheck?.checkPriceTags != true && rescanTagCheck?.isReadingTags != true,
                     onRetry: {
                         model.stop(); live.preparePhotoRetry(); model.paused = false; startIfReady()
                     })
@@ -828,13 +830,62 @@ struct StockCountPricing: MarketPricing {
         }.font(.subheadline)
     }
 
+    private var binderPosition: (id: UUID, index: Int, count: Int)? {
+        guard let result = model.result, let index = result.binderIndex, let count = result.binderCount else { return nil }
+        return (result.id, index, count)
+    }
+
+    private var reviewActionsBlocked: Bool {
+        model.selectionInProgress || model.saving || !session.isActive
+    }
+
+    private func binderReviewHeader(index: Int, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Card \(index) of \(count)")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("scanReview.binderProgress")
+            Text(index < count ? "Tap a match to add just this card, then review the next one."
+                 : "Tap a match to add just this card and finish the page.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            if let data = model.result?.capturedImageData, let image = UIImage(data: data) {
+                Image(uiImage: image).resizable().scaledToFit().frame(height: 148)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Captured binder card")
+                    .accessibilityIdentifier("scanReview.binderCapturedCard")
+            }
+        }
+    }
+
+    private func binderReviewActions(id: UUID, hasMoreCards: Bool) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 16))
+        return layout {
+            Button("Skip This Card") {
+                guard model.result?.id == id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
+                model.skipBinderCard()
+            }.frame(minHeight: 44)
+                .accessibilityIdentifier("scanReview.binderSkip")
+            if hasMoreCards {
+                Button("End Binder Scan", role: .destructive) {
+                    guard model.result?.id == id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
+                    endingBinderReview = id
+                }.frame(minHeight: 44)
+                    .accessibilityIdentifier("scanReview.binderEnd")
+            }
+        }.disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+    }
+
     private var confirmationReview: some View {
-        NavigationStack {
+        let binder = binderPosition
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let card = model.selected {
                         let matches = Array((model.result?.candidates ?? []).prefix(5))
                         let showsTopMatches = model.result?.source == .visual
+                        if let binder {
+                            binderReviewHeader(index: binder.index, count: binder.count)
+                        }
                         if showsTopMatches {
                             if model.result?.requestedComparison == true {
                                 Label("Both matches are uncertain. Check the set and card number before adding.",
@@ -849,7 +900,7 @@ struct StockCountPricing: MarketPricing {
                                 .font(.subheadline).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("scanReview.textSource")
                         }
-                        if let data = model.result?.capturedImageData, let image = UIImage(data: data) {
+                        if binder == nil, let data = model.result?.capturedImageData, let image = UIImage(data: data) {
                             Image(uiImage: image).resizable().scaledToFit().frame(height: 100)
                                 .accessibilityLabel("Captured card")
                         }
@@ -857,10 +908,12 @@ struct StockCountPricing: MarketPricing {
                             Text(metadata.summary).font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("scanReview.priceMetadata")
                         }
-                        Text(captureMode == .photo
-                             ? "Tap the correct match to add it. The camera reopens after review."
-                             : "Tap the correct match to add it, then scan the next card.")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                        if binder == nil {
+                            Text(captureMode == .photo
+                                 ? "Tap the correct match to add it. The camera reopens after review."
+                                 : "Tap the correct match to add it, then scan the next card.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
                         if let message = model.priceMessage {
                             Text(message).font(.caption).foregroundStyle(.secondary)
                             Button("Retry Market Price") {
@@ -885,7 +938,8 @@ struct StockCountPricing: MarketPricing {
                             .accessibilityIdentifier("scanReview.marketDetails")
                     }
                 }.padding().padding(.top, 8)
-            }.navigationTitle("Choose the Card").navigationBarTitleDisplayMode(.inline)
+            }.id(binder?.id)
+                .navigationTitle("Choose the Card").navigationBarTitleDisplayMode(.inline)
                 .onAppear { DiagnosticLog.shared.activity(.screen, screen: .scanReview, state: activityState) }
                 .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .scanReview, state: activityState) }
                 .toolbar(.visible, for: .navigationBar)
@@ -919,15 +973,31 @@ struct StockCountPricing: MarketPricing {
                         if model.selectionInProgress { ProgressView("Adding your card…") }
                         Button("Search Manually", systemImage: "magnifyingglass") { openManualSearchFromReview() }
                             .buttonStyle(.borderedProminent).frame(maxWidth: .infinity, minHeight: 44)
-                            .disabled(model.selectionInProgress || model.saving || !session.isActive)
+                            .disabled(reviewActionsBlocked || (binder != nil && model.quickActionCoolingDown))
                             .accessibilityIdentifier("scanReview.manualSearch")
-                        Button(captureMode == .photo ? "Discard Photo" : "Discard & Scan Again") {
-                            DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .resetRecognition, state: activityState)
-                            model.scanNextCard()
-                        }.frame(minHeight: 44)
-                            .disabled(model.selectionInProgress || model.saving || !session.isActive)
+                        if let binder {
+                            binderReviewActions(id: binder.id, hasMoreCards: binder.index < binder.count)
+                        } else {
+                            Button(captureMode == .photo ? "Discard Photo" : "Discard & Scan Again") {
+                                DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .resetRecognition, state: activityState)
+                                model.scanNextCard()
+                            }.frame(minHeight: 44)
+                                .disabled(reviewActionsBlocked)
+                        }
                     }.padding().frame(maxWidth: .infinity).background(.regularMaterial)
                 }
+                .confirmationDialog("End this binder scan?", isPresented: Binding(
+                    get: { endingBinderReview != nil },
+                    set: { if !$0 { endingBinderReview = nil } }),
+                    titleVisibility: .visible, presenting: endingBinderReview) { id in
+                        Button("End Binder Scan", role: .destructive) {
+                            guard model.result?.id == id, !reviewActionsBlocked else { return }
+                            model.scanNextCard()
+                        }.accessibilityIdentifier("scanReview.binderEndConfirm")
+                        Button("Keep Reviewing", role: .cancel) {}
+                    } message: { _ in
+                        Text("Cards already added stay in your list. The remaining cards will be skipped.")
+                    }
                 .failureAlert($model.error)
         }
     }
@@ -935,6 +1005,7 @@ struct StockCountPricing: MarketPricing {
     private func matchGrid(_ candidates: [CardCandidate], showsRank: Bool = false) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
             count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+        let reviewID = model.result?.id
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
             ForEach(candidates) { candidate in
                 let draft = model.reviewCandidate(candidate)
@@ -951,7 +1022,7 @@ struct StockCountPricing: MarketPricing {
                         })
                     Button {
                         DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
-                        model.selectAndAdd(candidate, list: list, context: context)
+                        model.selectAndAdd(candidate, list: list, context: context, reviewID: reviewID)
                     } label: {
                         CandidateMatchTile(card: draft, matchRank: matchRank, artwork: model.matchArtwork ?? .shared,
                             isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading)
@@ -1027,6 +1098,10 @@ struct StockCountPricing: MarketPricing {
     private func finishManualSearch() {
         manualSearchReviewCondition = nil
         manualSearchReviewLocation = nil
+        if model.resumeBinderAfterManualSearch() {
+            reopenPhotoPreview = false
+            return
+        }
         if visible { DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState) }
         if captureMode == .photo { reopenPhotoPreview = true }
         startIfReady()

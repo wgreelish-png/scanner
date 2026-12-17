@@ -129,7 +129,7 @@ function applyH(H, u, v) {
     return [(H[0] * u + H[1] * v + H[2]) / z, (H[3] * u + H[4] * v + H[5]) / z];
 }
 
-function estimatePitch(coords, sizes, minRatio = 1.01, maxRatio = 1.55) {
+function estimatePitch(coords, sizes, minRatio = 0.96, maxRatio = 1.55) {
     const medSize = median(sizes);
     if (medSize <= 1e-6) return null;
     const candidates = [];
@@ -137,7 +137,7 @@ function estimatePitch(coords, sizes, minRatio = 1.01, maxRatio = 1.55) {
         for (let j = i + 1; j < coords.length; j++) {
             const diff = Math.abs(coords[i] - coords[j]);
             if (diff < 0.75 * medSize) continue;
-            for (let k = 1; k <= 4; k++) {
+            for (let k = 1; k <= 6; k++) {
                 const p = diff / k;
                 if (p >= minRatio * medSize && p <= maxRatio * medSize) candidates.push(p);
             }
@@ -198,8 +198,8 @@ export function fitCardLattice(anchors, W, H) {
         it.Y = it.ctr[0] * ey[0] + it.ctr[1] * ey[1];
     }
 
-    const dx = estimatePitch(consistent.map((it) => it.X), consistent.map((it) => it.w), 1.01, 1.55);
-    const dy = estimatePitch(consistent.map((it) => it.Y), consistent.map((it) => it.h), 1.01, 1.55);
+    const dx = estimatePitch(consistent.map((it) => it.X), consistent.map((it) => it.w), 0.96, 1.55);
+    const dy = estimatePitch(consistent.map((it) => it.Y), consistent.map((it) => it.h), 0.96, 1.55);
     if (!dx || !dy) return null;
 
     consistent.sort((a, b) => (a.e.res?.best?.d ?? 99) - (b.e.res?.best?.d ?? 99));
@@ -241,8 +241,9 @@ export function fitCardLattice(anchors, W, H) {
     let px = pxSamples.length ? median(pxSamples) : dx / wMed;
     let py = pySamples.length ? median(pySamples) : dy / hMed;
 
-    const Wc = wMed <= hMed ? ASPECT : 1.0;
-    const Hc = wMed <= hMed ? 1.0 : ASPECT;
+    const arFit = Math.max(0.64, Math.min(0.76, arMed || ASPECT));
+    const Wc = wMed <= hMed ? arFit : 1.0;
+    const Hc = wMed <= hMed ? 1.0 : arFit;
     const slotCanonicalCorners = (r, c, pxv, pyv) => {
         const cx = c * pxv * Wc, cy = r * pyv * Hc;
         const hw = Wc / 2, hh = Hc / 2;
@@ -281,7 +282,7 @@ export function fitCardLattice(anchors, W, H) {
             improved = false;
             for (const [dpx, dpy] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
                 const npx = px + dpx, npy = py + dpy;
-                if (npx < 1.005 || npx > 1.6 || npy < 1.005 || npy > 1.6) continue;
+                if (npx < 0.96 || npx > 1.6 || npy < 0.96 || npy > 1.6) continue;
                 const cand = evalHomog(npx, npy, fitSet);
                 if (cand.rms < bestFit.rms - 1e-4) {
                     px = npx; py = npy; bestFit = cand; improved = true;
@@ -337,8 +338,8 @@ export function fitCardLattice(anchors, W, H) {
     };
 
     const slots = [];
-    for (let r = rMinObs - 2; r <= rMaxObs + 2; r++) {
-        for (let c = cMinObs - 2; c <= cMaxObs + 2; c++) {
+    for (let r = rMinObs - 4; r <= rMaxObs + 4; r++) {
+        for (let c = cMinObs - 4; c <= cMaxObs + 4; c++) {
             const q = predictQuad(r, c);
             if (!inBounds(q)) continue;
             const anchor = consistent.find((it) => it.r === r && it.c === c) || null;
@@ -382,7 +383,7 @@ export function clampedEdgefit(g, qPred, W, H, { search = 0.025, maxDrift = 0.06
     const r = refineEdgefit(g, qPred, { search, passes: 2, strict: true });
     if (!r) return null;
     const q = clockwise(r);
-    if (!gateQuad(q, W, H, { areaMin: 0.02, border: 4 }).ok) return null;
+    if (!gateQuad(q, W, H, { areaMin: 0.008, border: 4 }).ok) return null;
     if (cornerDrift(q, qPred) > maxDrift) return null;
     if (!shapeMatchesSlot(q, qPred)) return null;
     return q;

@@ -27,20 +27,26 @@ export function toWorkSurface(rgba, srcW = WORK_W, srcH = WORK_H) {
     const W = WORK_W;
     const H = WORK_H;
     const n = W * H;
-    const L = new Float32Array(n);
-    if (srcW === W && srcH === H) {
-        for (let i = 0, si = 0; i < n; i++, si += 4) {
-            L[i] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
-        }
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    let L;
+    if (srcW === W && srcH === H && ncv?.rgbaToLuma200) {
+        L = ncv.rgbaToLuma200(rgba);
     } else {
-        for (let y = 0; y < H; y++) {
-            const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
-            const rowOff = sy * srcW;
-            const dRow = y * W;
-            for (let x = 0; x < W; x++) {
-                const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
-                const si = (rowOff + sx) * 4;
-                L[dRow + x] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
+        L = new Float32Array(n);
+        if (srcW === W && srcH === H) {
+            for (let i = 0, si = 0; i < n; i++, si += 4) {
+                L[i] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
+            }
+        } else {
+            for (let y = 0; y < H; y++) {
+                const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
+                const rowOff = sy * srcW;
+                const dRow = y * W;
+                for (let x = 0; x < W; x++) {
+                    const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
+                    const si = (rowOff + sx) * 4;
+                    L[dRow + x] = 0.299 * rgba[si] + 0.587 * rgba[si + 1] + 0.114 * rgba[si + 2];
+                }
             }
         }
     }
@@ -52,31 +58,37 @@ export function toWorkSurface(rgba, srcW = WORK_W, srcH = WORK_H) {
     const fillRgb = () => {
         if (rgbDone) return;
         rgbDone = true;
-        const R = new Float32Array(n);
-        const G = new Float32Array(n);
-        const Bl = new Float32Array(n);
-        const A = new Float32Array(n);
-        const B = new Float32Array(n);
-        if (srcW === W && srcH === H) {
-            for (let i = 0, si = 0; i < n; i++, si += 4) {
-                const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
-                R[i] = r; G[i] = g; Bl[i] = b;
-                A[i] = r - g;
-                B[i] = 0.5 * (r + g) - b;
-            }
+        let R, G, Bl, A, B;
+        if (srcW === W && srcH === H && ncv?.rgbaToRgbAB200) {
+            const c = ncv.rgbaToRgbAB200(rgba);
+            R = c.R; G = c.G; Bl = c.Bl; A = c.A; B = c.B;
         } else {
-            for (let y = 0; y < H; y++) {
-                const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
-                const rowOff = sy * srcW;
-                const dRow = y * W;
-                for (let x = 0; x < W; x++) {
-                    const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
-                    const si = (rowOff + sx) * 4;
+            R = new Float32Array(n);
+            G = new Float32Array(n);
+            Bl = new Float32Array(n);
+            A = new Float32Array(n);
+            B = new Float32Array(n);
+            if (srcW === W && srcH === H) {
+                for (let i = 0, si = 0; i < n; i++, si += 4) {
                     const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
-                    const di = dRow + x;
-                    R[di] = r; G[di] = g; Bl[di] = b;
-                    A[di] = r - g;
-                    B[di] = 0.5 * (r + g) - b;
+                    R[i] = r; G[i] = g; Bl[i] = b;
+                    A[i] = r - g;
+                    B[i] = 0.5 * (r + g) - b;
+                }
+            } else {
+                for (let y = 0; y < H; y++) {
+                    const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) * srcH) / H));
+                    const rowOff = sy * srcW;
+                    const dRow = y * W;
+                    for (let x = 0; x < W; x++) {
+                        const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) * srcW) / W));
+                        const si = (rowOff + sx) * 4;
+                        const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
+                        const di = dRow + x;
+                        R[di] = r; G[di] = g; Bl[di] = b;
+                        A[di] = r - g;
+                        B[di] = 0.5 * (r + g) - b;
+                    }
                 }
             }
         }
@@ -269,6 +281,47 @@ export function percentile(arr, p) {
     const sorted = Float32Array.from(arr).sort();
     const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((p / 100) * sorted.length)));
     return sorted[idx];
+}
+
+/**
+ * Positive-only rainbow evidence on a 200x280 warp. Average opponent chroma over
+ * 10px squares before comparing to stock: speckle, lettering and small stamps
+ * should not vote. Require sustained bands of at least three different hues,
+ * including an opposing pair. A white-balance shift or a two-tone frame fails.
+ * Rectangles are [left, top, right, bottom] in work pixels.
+ */
+export function rainbowSweep(scan, ref, rects) {
+    const bands = [];
+    let total = 0;
+    for (const [left, top, right, bottom] of rects) {
+        for (let y = top; y + 10 <= bottom; y += 10) {
+            for (let x = left; x + 10 <= right; x += 10) {
+                total++;
+                let a = 0, b = 0, ra = 0, rb = 0;
+                for (let j = y; j < y + 10; j++) {
+                    for (let i = j * WORK_W + x; i < j * WORK_W + x + 10; i++) {
+                        a += scan.A[i];
+                        b += scan.B[i];
+                        if (ref) {
+                            ra += ref.A[i];
+                            rb += ref.B[i];
+                        }
+                    }
+                }
+                const c = Math.hypot(a, b) / 100;
+                if (c < 55 || c - Math.hypot(ra, rb) / 100 < 40) continue;
+                bands.push({ x, y, a: a / (100 * c), b: b / (100 * c) });
+            }
+        }
+    }
+    if (bands.length < total * 0.25) return false;
+    const dot = (p, q) => p.a * q.a + p.b * q.b;
+    // A hue needs a similarly colored adjacent tile (within ~32 degrees).
+    const supported = bands.filter(p => bands.some(q =>
+        p !== q && Math.abs(p.x - q.x) + Math.abs(p.y - q.y) === 10 && dot(p, q) > 0.85));
+    if (supported.length < total * 0.20) return false;
+    return supported.some(p => supported.some(q => dot(p, q) < -0.5 &&
+        supported.some(r => dot(p, r) < 0.65 && dot(q, r) < 0.65)));
 }
 
 /**
@@ -535,6 +588,8 @@ export function isCrossSetReprintName(name) {
 }
 
 function luma200(rgba) {
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.rgbaToLuma200) return ncv.rgbaToLuma200(rgba);
     const g = new Float32Array(CARD_W * CARD_H);
     for (let i = 0; i < CARD_W * CARD_H; i++) {
         const o = i * 4;
@@ -722,6 +777,10 @@ function zNormWindow(feat, ox, oy, cw, ch) {
 
 export function subhashDist(a, b) {
     const { w, h, sx, sy } = a;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.subhashDist && a.data && b.data) {
+        return ncv.subhashDist(a.data, b.data, w, h, sx, sy);
+    }
     const cw = w - 2 * sx;
     const ch = h - 2 * sy;
     const core = zNormWindow(b, sx, sy, cw, ch);
@@ -816,10 +875,12 @@ export function extractReprintFeatures(rgba, width = CARD_W, height = CARD_H, op
             const fillPlanes = () => {
                 const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
                 if (ncv?.highPassBox200) {
-                    const { hp1, hp3 } = ncv.highPassBox200(rgba);
+                    ncv.arenaPause?.();
+                    let hp;
+                    try { hp = ncv.highPassBox200(rgba); } finally { ncv.arenaResume?.(); }
                     Object.defineProperties(feat, {
-                        hp1: { value: hp1, enumerable: true },
-                        hp3: { value: hp3, enumerable: true },
+                        hp1: { value: hp.hp1, enumerable: true },
+                        hp3: { value: hp.hp3, enumerable: true },
                     });
                     return;
                 }
@@ -893,10 +954,12 @@ export function extractReprintFeatures(rgba, width = CARD_W, height = CARD_H, op
         hpDone = true;
         const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
         if (ncv?.highPassBox200) {
-            const { hp1, hp3 } = ncv.highPassBox200(rgba);
+            ncv.arenaPause?.();
+            let hp;
+            try { hp = ncv.highPassBox200(rgba); } finally { ncv.arenaResume?.(); }
             Object.defineProperties(feat, {
-                hp1: { value: hp1, enumerable: true },
-                hp3: { value: hp3, enumerable: true },
+                hp1: { value: hp.hp1, enumerable: true },
+                hp3: { value: hp.hp3, enumerable: true },
             });
             return;
         }
@@ -1225,6 +1288,13 @@ export function cornerVote(qFeat, aFeat, bFeat) {
     if (!am) { am = new WeakMap(); qm.set(aFeat, am); }
     const hit = am.get(bFeat);
     if (hit) return hit;
+
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.cornerVote200) {
+        const res = ncv.cornerVote200(qFeat.hp1, qFeat.hp3, aFeat.hp1, aFeat.hp3, bFeat.hp1, bFeat.hp3);
+        am.set(bFeat, res);
+        return res;
+    }
 
     // alignCornerRef only reads reference rectangle [10, 62) x [256, 270) — 728 floats instead of 56,000!
     const a1 = aFeat.hp1, b1 = bFeat.hp1, a3 = aFeat.hp3, b3 = bFeat.hp3;

@@ -1,12 +1,22 @@
 # Updating scanner recognition
 
-Build 137 integrates the December 15 Quick Scan capture. Of the 54 files used by the iPhone scanner, 36 changed, seven are new dependencies and 11 matched the previous bundle. Seven files contain iPhone adaptations. The manifest pins both the original and the adapted bytes for those files.
+Build 140 uses the December 17 Quick Scan Watch and supplementary module captures. Compared with Build 139, 23 pinned files changed, 30 were unchanged and the new dependency `core/card-watch.js` brings the bundle to 55 files. The capture did not include the body of `app/module-graph.js`. Its declared version still matches, so the previous pinned loader remains in place. Its contents could not be independently verified for December 17.
+
+Nineteen changed files use the captured bytes directly. The four hand merges cover `quickscan.js`, `quickscan-worker.js`, `scan-backends.js` and `scan-engine.js`. The manifest preserves both upstream and local hashes for all seven adapted files. The website's mobile UI and hosted image upload flow are separate from these dependencies.
 
 The scanner runs bundled JavaScript from the app's local server. Quick Scan Watch helps a developer review future updates. Changing recognition code still requires building the app. Game pack downloads continue to use the app's separate database updater. The hosted Scan API and website UI are outside this integration.
 
-## Build 139 review behavior
+## Build 140 capture and review
 
-The upstream capture remains pinned to December 15. The local adaptation of `quickscan.js` passes tentative results to the app bridge after motion checks. The bridge tracks the same two distinct catalog references in either order. A missing or unstable outline, tilt warning, movement, a different pair or a gap over one second restarts the count. The bridge requests a crop only when opening a review or offering a comparison.
+**Live Scan** freezes a frame before recognition. At the review gate, the app requires a fresh single-frame result, all corners in view, sufficient image detail and a check against the current preview. It rejects frames older than 750 ms and can request up to three quick retries before backing off. Crop retries can evaluate additional contours. A delayed absence cannot release duplicate protection. Review and optional sticker crops use the same verified frame.
+
+**Binder Scan** uses one stopped-camera still and the local image scanner with a 20-card limit. It preserves reading order and retains separate detections for identical products. Only detections with a usable crop and confidence of at least 50 enter review. The bridge returns one page to its original shutter command so per-card messages cannot overwrite one another. Swift presents each pocket separately and waits for confirmation. Skipping, ending review or leaving manual search does not automatically save anything. An unsuccessful save leaves the current selection in place. The pending queue is held in memory. It is lost if the app terminates.
+
+Binder review uses the base visual candidates. The additional single-card artwork and collector checks, automatic text fallback and sticker reading stay off for a page. No camera image goes to the hosted Scan API.
+
+### Close matches
+
+The local adaptation of `quickscan.js` passes tentative results to the app bridge after motion checks. The bridge tracks the same two distinct catalog references in either order. A missing or unstable outline, tilt warning, movement, a different pair or a gap over one second restarts the count. The bridge requests a crop only when opening a review or offering a comparison.
 
 | Live Scan outcome | Minimum observations and time | Evidence |
 | --- | --- | --- |
@@ -23,7 +33,7 @@ All paths below are relative to [ScannerRuntime](../CardShowScanner/Resources/Sc
 
 | Responsibility | Feature names | Entry points |
 | --- | --- | --- |
-| Camera frames, card boundaries and still images | `capture`, `geometry`, `photo`, `opencv` | `app/quickscan.js`, `core/detect.js`, `app/image-scan.js` in `newscanplus/assets/js/` |
+| Camera frames, card boundaries and still images | `capture`, `geometry`, `photo`, `opencv` | `app/quickscan.js`, `core/card-watch.js`, `core/detect.js`, `app/image-scan.js` in `newscanplus/assets/js/` |
 | Candidate generation, hashes and workers | `engine`, `matching` | `app/scan-engine.js`, `core/hash.js`, `core/localmatch.js` |
 | Pack data and printing groups | `database`, `results` | `core/pack.js`, `app/desk-results.js` |
 | Collector numbers | `ocr` | `features/collector.js`, `core/ocr/layouts.js`, `core/ocr/tiebreak.js` |
@@ -70,6 +80,9 @@ node --experimental-vm-modules --test Tests/JavaScript/*.cjs
 python3 -m unittest discover -s scripts -p 'test_scanner_update.py'
 ```
 
-Check both OpenCV builds against the unmodified capture before accepting a new decision fingerprint. The focused GitHub Actions scope `text_assist` runs the simulator checks for Vision, reference images, database updates, Photo and manual search.
+Check both OpenCV builds against the unmodified capture before accepting a new decision fingerprint. The GitHub Actions scope `photo_scan` runs the native scanner checks and a two-card binder review with a simulated camera. The scope `text_assist` runs the simulator checks for Vision, reference images, database updates, Photo and manual search.
 
 On an iPhone, try a regular and a Pokémon Center stamped copy of the same card in Live and Photo modes. Check the suggested product, confirm printing, remove the card and scan the next one. Repeat offline, then retake a photo and open manual search during review. Check focus, camera size, price-tag capture and recovery from interruptions on the device.
+
+
+For a physical binder test, include two identical cards and an empty pocket. Check reading order and the number of detected cards. Add one copy, skip the next, try manual search and finish the page. Verify the saved count, condition, location, Undo and the return to a focused full-screen camera. Try a page with glare, then a blank page. Enable sticker reading during a show rescan and confirm that only the single-card shutter appears.

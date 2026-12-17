@@ -30,7 +30,9 @@ A saved scan list can contain cards for multiple locations. Choose **Scan locati
 
 ## Scan and confirm
 
-In Build 139, Live Scan can bring up closely matched cards earlier when it sees the same two repeatedly. For weaker pairs, choose **Compare Matches**, **Search Manually**, or **Keep Scanning**. Opening a comparison never saves a card. Check the set and number before tapping a match.
+Build 140 checks the captured card for motion, blur and clipped edges before Live Scan opens review. Hold the card steady with all four corners visible. For show rescans with tag reading enabled, the app takes the sticker and the review image from the same frame.
+
+Live Scan can bring up closely matched cards earlier when it sees the same two repeatedly. For weaker pairs, choose **Compare Matches**, **Search Manually**, or **Keep Scanning**. Opening a comparison never saves a card. Check the set and number before tapping a match.
 
 **Settings → Diagnostics → Recent visual scan choices** shows how often you saved the first displayed match or an alternate in Live or Photo Scan. The counts cover the retained diagnostic files. A recorded Undo reverses a choice. Manual search, text recognition, failed saves and extra copies are excluded.
 
@@ -52,6 +54,9 @@ framing until the next live picture arrives. On return the app requests the same
 and gives the preview time to refocus before enabling the shutter. If there is
 no match, choose **Take Another Photo** or search manually. The capture-mode
 preference is remembered.
+
+**Scan Binder Page** is a second shutter in Photo Scan. Choose the game, condition and scan location, then frame the whole page. The app looks for up to 20 cards in one photo. Compare the count with your page and check each crop, printing and condition before tapping a match. Two copies in separate pockets can both be added. **Skip This Card** moves to the next detection. **Search Manually** lets you correct a card and advances when you close search. **End Binder Scan** keeps saved cards and discards the remaining suggestions. Use **Take Photo** for any missing pockets. Price-tag reading uses single-card scans, so turn it off to see the binder shutter. The shutter uses the location you chose, regardless of its name.
+
 See [Photo Scan and phone checks](docs/PhotoScan112.md).
 
 Live scanning uses an edge-to-edge camera with floating controls. Matches use a two-column grid with large full-card artwork (one column at accessibility text sizes). A short consistency check filters early guesses before opening a full-height list of possible matches. Tap the correct match to save it and return to the camera; Discard stays pinned. Tentative names and cached prices never flash over the camera. The camera is no longer confined to a small embedded window.
@@ -78,7 +83,7 @@ Build 28 combines Market and Graded Research in [one card page](docs/CombinedCar
 
 [Install Quick Scan Watch](tools/quick-scan-watch/) to flag new or changed JavaScript during visits to TCGTracking Quick Scan. The desktop extension keeps comparisons local and runs separately from the iPhone app.
 
-Build 137 separates collector-number review and per-game artwork checks from the camera loop. The [scanner update guide](docs/ScannerRecognition.md) explains how to compare an authorized capture, update one feature and verify Live and Photo scanning.
+Quick Scan Watch 1.3.0 compares captures against the 55 Build 140 pins. It lists the exact URLs of modules that were declared but whose contents still need verification. The [scanner update guide](docs/ScannerRecognition.md) explains how to compare an authorized capture, update one feature and verify Live and Photo scanning.
 
 ## Build and tests
 

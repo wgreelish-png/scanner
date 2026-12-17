@@ -521,11 +521,126 @@ export function matchFrames(pack, frames, opts = {}) {
 
 function matchFramesScored(pack, frames, { k = 5, prefilter = 400, glare = 0, allow = null, grayOnly = false, noWiden = false } = {}) {
     allow = normalizeAllow(allow, pack.n);
+    const wantWide = !noWiden && prefilter === 400;
+    const native = getNativeMatcher();
+    // Fused single-frame single/dual-orientation native fast path: union + AVX-512 VPOPCNTDQ scoring + summary in ONE call!
+    if (native?.scorePairAndSummarize && frames.length === 1 && (frames[0].length === 1 || frames[0].length === 2) && pack?.lo && pack?.hi && pack?.cl) {
+        const singleOri = frames[0].length === 1;
+        const q0 = frames[0][0], q1 = singleOri ? q0 : frames[0][1];
+        const c0 = q0.pool, c1 = q1.pool;
+        let p0 = (c0 && c0.lo === pack.lo && c0.allow === allow)
+            ? (c0.m === prefilter ? c0.ids : (c0.wideIds && c0.wideM === prefilter ? c0.wideIds : null))
+            : null;
+        let p1 = singleOri ? p0 : ((c1 && c1.lo === pack.lo && c1.allow === allow)
+            ? (c1.m === prefilter ? c1.ids : (c1.wideIds && c1.wideM === prefilter ? c1.wideIds : null))
+            : null);
+        const handle = nativePackHandle(pack, native);
+        if (!p0 || !p1) {
+            if (singleOri && native.topByGray) {
+                const pr0 = native.topByGray(handle, q0.lo, q0.hi, prefilter, allow, Boolean(wantWide));
+                q0.pool = { lo: pack.lo, m: prefilter, allow, ids: pr0.ids, wideIds: pr0.wideIds, wideM: pr0.wideM };
+                p0 = pr0.ids;
+                p1 = pr0.ids;
+            } else if (!p0 && p1 && native.topByGray) {
+                const pr0 = native.topByGray(handle, q0.lo, q0.hi, prefilter, allow, Boolean(wantWide));
+                q0.pool = { lo: pack.lo, m: prefilter, allow, ids: pr0.ids, wideIds: pr0.wideIds, wideM: pr0.wideM };
+                p0 = pr0.ids;
+            } else if (p0 && !p1 && native.topByGray) {
+                const pr1 = native.topByGray(handle, q1.lo, q1.hi, prefilter, allow, Boolean(wantWide));
+                q1.pool = { lo: pack.lo, m: prefilter, allow, ids: pr1.ids, wideIds: pr1.wideIds, wideM: pr1.wideM };
+                p1 = pr1.ids;
+            } else {
+                const pr = native.topByGrayPair(handle, q0.lo, q0.hi, q1.lo, q1.hi, prefilter, allow, wantWide);
+                q0.pool = { lo: pack.lo, m: prefilter, allow, ids: pr.ids0, wideIds: pr.wideIds0, wideM: pr.wideM };
+                if (!singleOri) {
+                    q1.pool = { lo: pack.lo, m: prefilter, allow, ids: pr.ids1, wideIds: pr.wideIds1, wideM: pr.wideM };
+                }
+                p0 = pr.ids0;
+                p1 = singleOri ? pr.ids0 : pr.ids1;
+            }
+        }
+        const sm = native.scorePairAndSummarize(handle, q0.lo, q0.hi, q1.lo, q1.hi, p0, p1, Boolean(grayOnly), pack.cl, k, PRINT_WIN, PRINT_MAX);
+        if (!sm || !sm.topI?.length) return { accepted: false, gap: 0, hint: 'retry', confidence: 0, best: null, top: [] };
+        const top1 = { i: sm.topI[0], d: sm.topD[0], c: sm.topC[0] };
+        // Exact early return before rankPrintings / topArr when matchFrames will unconditionally widen!
+        if (wantWide && pack.n > prefilter && top1.d > 11.5) {
+            return { accepted: false, gap: 0, hint: 'retry', confidence: 0, best: null, top: [{ i: top1.i, d: top1.d }] };
+        }
+        const cluster = pack.cl[top1.i];
+        const group = pack.cl.length >= 2 * pack.n ? pack.cl[pack.n + top1.i] : -1;
+        const isArt = (i) => cluster >= 0 && pack.cl[i] === cluster;
+        const isSib = (i) => isArt(i) || (group >= 0 && pack.cl[pack.n + i] === group);
+        const gap = sm.rivalD >= 0 ? sm.rivalD - top1.d : RANDOM_D;
+        const artGap = sm.artRivalD >= 0 ? sm.artRivalD - top1.d : RANDOM_D;
+        const topFlags = pack.flags ? pack.flags[top1.i] : -1;
+        const topRef = topFlags < 0 ? pack.refs?.[top1.i] : null;
+        const mtgWeakSink = pack.game === 'tcgp:1' && (
+            topFlags >= 0
+                ? ((top1.d >= 8.5 && (topFlags & 4) !== 0) || (top1.d >= 9.5 && (topFlags & 8) !== 0))
+                : Boolean(topRef && (
+                    (top1.d >= 8.5 && (/\b(?:art card|art series|unknown event)\b/i.test(`${topRef[1] || ''} ${topRef[4] || ''}`) || /^UNK$/i.test(String(topRef[3] || ''))))
+                    || (top1.d >= 9.5 && /^SLD$/i.test(String(topRef[3] || '')))
+                ))
+        );
+        const accepted = !mtgWeakSink && gap >= GAP_MIN && (artGap >= GAP_MIN || top1.d <= 10.5);
+        const pOut = Array.from(sm.printCands);
+        const seen = new Set(pOut);
+        if (cluster >= 0 && pOut.length < PRINT_MAX) {
+            const members = clusterMap(pack)?.get(cluster);
+            if (members) {
+                for (let mi = 0; mi < members.length && pOut.length < PRINT_MAX; mi++) {
+                    const id = members[mi];
+                    if (seen.has(id) || (allow && !allow[id])) continue;
+                    pOut.push(id);
+                    seen.add(id);
+                }
+            }
+        }
+        const ranked = rankPrintings(pack, frames, pOut);
+        if (ranked.state === 'likely' && accepted && artGap < GAP_MIN) ranked.state = 'ambiguous';
+        if (ranked.state !== 'likely' && ranked.cands[0] !== top1.i) {
+            ranked.cands = [top1.i, ...ranked.cands.filter((i) => i !== top1.i)];
+        }
+        const bestI = ranked.cands[0];
+        let bestD = top1.d;
+        let bestC = top1.c;
+        if (bestI !== top1.i) {
+            const d0 = grayOnly ? grayDist(pack, q0, bestI) / 12 : fullDist(pack, q0, bestI);
+            const d1 = grayOnly ? grayDist(pack, q1, bestI) / 12 : fullDist(pack, q1, bestI);
+            bestC = d1 < d0 ? 1 : 0;
+            bestD = bestC ? d1 : d0;
+        }
+        const conf = confidence(top1.d, accepted ? gap : Math.min(gap, artGap));
+        const topArr = [];
+        for (let ti = 0; ti < sm.topI.length; ti++) {
+            const oi = sm.topI[ti], od = sm.topD[ti];
+            topArr.push({
+                i: oi, d: od, match_pct: pct(od),
+                confidence: isArt(oi) || oi === top1.i || (isSib(oi) && od - top1.d <= PRINT_WIN) ? conf : rivalConfidence(conf, top1.d, od),
+            });
+        }
+        return {
+            accepted,
+            gap,
+            hint: accepted ? null : (glare > 0.2 ? 'tilt' : 'retry'),
+            confidence: conf,
+            best: {
+                i: bestI,
+                d: bestD,
+                match_pct: pct(bestD),
+                confidence: conf,
+                cand: bestC,
+                frame: 0,
+                siblings: ranked.cands.slice(1, 7),
+                printing: ranked,
+            },
+            top: topArr,
+        };
+    }
+
     if (scratchMark.length < pack.n) scratchMark = new Uint8Array(pack.n);
     const mark = scratchMark;
     const ids = [];
-    const wantWide = !noWiden && prefilter === 400;
-    const native = getNativeMatcher();
     if (native?.topByGrayPair && frames.length === 1 && frames[0].length === 2 && pack?.lo && pack?.hi) {
         const q0 = frames[0][0], q1 = frames[0][1];
         const c0 = q0.pool, c1 = q1.pool;
@@ -547,6 +662,28 @@ function matchFramesScored(pack, frames, { k = 5, prefilter = 400, glare = 0, al
             for (let x = 0; x < pr.ids1.length; x++) { const i = pr.ids1[x]; if (!mark[i]) { mark[i] = 1; ids.push(i); } }
         }
     } else {
+        // Batch-prewarm all uncached queries across multi-orientation / multi-frame calls in ONE 4-core AVX-512 pass!
+        if (native?.topByGrayBatch && pack?.lo && pack?.hi) {
+            const missQ = [], missLo = [], missHi = [];
+            for (const cands of frames) {
+                for (const q of cands) {
+                    const c = q.pool;
+                    const hit = (c && c.lo === pack.lo && c.allow === allow)
+                        && (c.m === prefilter || (c.wideIds && c.wideM === prefilter));
+                    if (!hit) { missQ.push(q); missLo.push(q.lo); missHi.push(q.hi); }
+                }
+            }
+            if (missQ.length >= 2) {
+                const handle = nativePackHandle(pack, native);
+                const raw = native.topByGrayBatch(handle, missLo, missHi, allow, prefilter, Boolean(wantWide));
+                if (Array.isArray(raw) && raw.length === missQ.length) {
+                    for (let mi = 0; mi < missQ.length; mi++) {
+                        const r = raw[mi];
+                        missQ[mi].pool = { lo: pack.lo, m: prefilter, allow, ids: r.ids, wideIds: r.wideIds, wideM: r.wideM };
+                    }
+                }
+            }
+        }
         for (const cands of frames) {
             for (const q of cands) {
                 for (const i of poolOf(pack, q, prefilter, allow, wantWide)) {

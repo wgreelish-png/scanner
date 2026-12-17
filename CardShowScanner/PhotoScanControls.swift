@@ -23,11 +23,14 @@ struct ScannerCaptureModeMenu: View {
 struct ScannerPhotoCaptureControls: View {
     @ObservedObject var provider: TCGTrackingScannerProvider
     let enabled: Bool
+    var allowsBinderPage = false
     let onRetry: () -> Void
     var body: some View {
         PhotoScanActionPanel(state: provider.photoState, enabled: enabled,
             canCapture: provider.canCapturePhoto, canRetake: provider.canRetakePhoto,
-            onCapture: provider.capturePhoto, onRetake: provider.retakePhoto, onRetry: onRetry)
+            onCapture: provider.capturePhoto, onRetake: provider.retakePhoto, onRetry: onRetry,
+            canCaptureBinderPage: provider.canCaptureBinderPage,
+            onCaptureBinderPage: allowsBinderPage && !provider.priceTagCaptureEnabled ? { provider.captureBinderPage() } : nil)
     }
 }
 
@@ -60,6 +63,7 @@ struct ScannerTextRecognitionControls: View {
 /// Presentation is shared with a synthetic UI fixture; camera/recognition state
 /// and command availability come from the nonce-fenced provider in production.
 struct PhotoScanActionPanel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let state: PhotoScanState
     let enabled: Bool
     let canCapture: Bool
@@ -67,6 +71,8 @@ struct PhotoScanActionPanel: View {
     let onCapture: () -> Void
     let onRetake: () -> Void
     var onRetry: (() -> Void)? = nil
+    var canCaptureBinderPage = false
+    var onCaptureBinderPage: (() -> Void)? = nil
 
     private var isRetake: Bool { state == .ready || state == .noMatch || state == .failed }
     private var needsRetry: Bool { state == .failed && !canRetake && onRetry != nil }
@@ -79,7 +85,8 @@ struct PhotoScanActionPanel: View {
     private var message: String {
         switch state {
         case .off: return "Preparing Photo Scan…"
-        case .framing: return "Frame one card, then take a photo."
+        case .framing:
+            return onCaptureBinderPage == nil ? "Frame one card, then take a photo." : "Frame one card or a binder page."
         case .processing: return "Scanning photo · Camera is off"
         case .ready: return "Photo scanned · Camera is off"
         case .noMatch: return "No confident match. Retake or search manually."
@@ -94,15 +101,32 @@ struct PhotoScanActionPanel: View {
             if state == .processing {
                 ProgressView().tint(.white).accessibilityLabel("Scanning photo")
                     .accessibilityIdentifier("photoScan.processing")
+            } else if state == .framing, let onCaptureBinderPage {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    photoButton
+                    Button(action: onCaptureBinderPage) {
+                        Label("Scan Binder Page", systemImage: "rectangle.grid.3x2")
+                            .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.bordered)
+                        .disabled(!enabled || !canCaptureBinderPage)
+                        .accessibilityIdentifier("photoScan.captureBinderPage")
+                }
             } else {
-                Button(action: needsRetry ? (onRetry ?? {}) : isRetake ? onRetake : onCapture) {
-                    Label(photoActionTitle, systemImage: isRetake ? "camera.rotate" : "camera.fill")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent)
-                    .disabled(!enabled || (!needsRetry && (isRetake ? !canRetake : !canCapture)))
-                    .accessibilityIdentifier(needsRetry ? "photoScan.retry" : isRetake ? "photoScan.retake" : "photoScan.capture")
+                photoButton
             }
         }
+    }
+
+    private var photoButton: some View {
+        Button(action: needsRetry ? (onRetry ?? {}) : isRetake ? onRetake : onCapture) {
+            Label(photoActionTitle, systemImage: isRetake ? "camera.rotate" : "camera.fill")
+                .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(.borderedProminent)
+            .disabled(!enabled || (!needsRetry && (isRetake ? !canRetake : !canCapture)))
+            .accessibilityIdentifier(needsRetry ? "photoScan.retry" : isRetake ? "photoScan.retake" : "photoScan.capture")
     }
 }
 

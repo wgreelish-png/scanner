@@ -10,6 +10,7 @@ import { BODY_ZONE } from './variants/pokemon.js';
 import { numbersMatch } from '../core/ocr/layouts.js';
 
 const BW_ABBR = new Set(['BLK', 'WHT']);
+const JP_TILED_BALL_ABBR = new Set(['S11A', 'SV11W', 'SV11B']);
 
 const BOX_X0 = 50;
 const BOX_Y0 = 142;
@@ -1241,7 +1242,7 @@ async function detectS8bMirrorRef(row, thumb) {
  * Resolve which Pokemon (%Ball%) / (Energy Symbol Pattern) / (Team Rocket) sibling matches the scanned card's
  * text-box watermark best. Returns the winning candidate `ref` when a pattern sibling wins, else `null`.
  */
-export async function detectPokemonVariantRef(row, thumb = null) {
+export async function detectPokemonVariantRef(row, thumb = null, { gameKey = '' } = {}) {
     const inp = await watermarkInputs(row, thumb);
     if (!inp) return await detectS8bMirrorRef(row, thumb);
     const res = decidePokemonWatermarkFromFeatures(inp.qWm, row.cands, row.details, inp.realRefWms);
@@ -1262,6 +1263,41 @@ export async function detectPokemonVariantRef(row, thumb = null) {
             if (tiled >= minTiled) {
                 wmTrace(famAbbr === 'SV2A' ? 'sv2a-tiled-ball' : 'bw-tiled-ball', { ref: pokeBall.ref, lead: inp.fam.lead.ref, tiled: +tiled.toFixed(4) });
                 return pokeBall.ref;
+            }
+        }
+    }
+    // Japanese S11a (Incandescent Arcana) and SV11W/SV11B (White Flare / Black Bolt) tiled Poké Ball /
+    // Master Ball fallback after standard watermark abstention. Require an actual aligned plain reference
+    // image (`pRgba`) so missing refs cannot trigger unsubtracted false positives.
+    const gk = gameKey || row?.game || '';
+    if (gk === 'tcgp:85' && JP_TILED_BALL_ABBR.has(famAbbr) && !inp.fam.leadPat && inp.qRgba) {
+        const plainCand = inp.fam.famCands.find((c) => !patternNameOf(c?.tuple?.[1], row.details?.[c.ref]));
+        const pSrc = plainCand ? refImageSrc(plainCand, row.details) : '';
+        const pRgba = pSrc ? await loadRgba200(pSrc).catch(() => null) : null;
+        if (pRgba) {
+            const tiled = tiledBallScore200(inp.qRgba, pRgba);
+            if (tiled >= 0.21) {
+                const pokeBall = inp.fam.patCands.find((c) => /^Pok[eé]\s*Ball(?: Pattern)?$/i.test(patternNameOf(c?.tuple?.[1], row.details?.[c?.ref])));
+                const masterBall = inp.fam.patCands.find((c) => /^Master\s*Ball(?: Pattern)?$/i.test(patternNameOf(c?.tuple?.[1], row.details?.[c?.ref])));
+                if (famAbbr === 'S11A') {
+                    if (!masterBall && pokeBall) {
+                        wmTrace('jp-s11a-tiled-ball', { ref: pokeBall.ref, lead: inp.fam.lead.ref, tiled: +tiled.toFixed(4) });
+                        return pokeBall.ref;
+                    }
+                } else {
+                    const bw = bwTiledMasterBallScore200(inp.qRgba, pRgba);
+                    if (bw && Number.isFinite(bw.cMB) && Number.isFinite(bw.cPB)) {
+                        const diff = bw.cMB - bw.cPB;
+                        if (bw.cMB >= 0.75 && diff >= 0.12 && masterBall) {
+                            wmTrace('jp-sv11-tiled-masterball', { ref: masterBall.ref, lead: inp.fam.lead.ref, tiled: +tiled.toFixed(4), cMB: +bw.cMB.toFixed(3), cPB: +bw.cPB.toFixed(3) });
+                            return masterBall.ref;
+                        }
+                        if (bw.cMB < 0.60 && (diff <= -0.17 || Math.max(bw.cMB, bw.cPB) < 0.45) && pokeBall) {
+                            wmTrace('jp-sv11-tiled-pokeball', { ref: pokeBall.ref, lead: inp.fam.lead.ref, tiled: +tiled.toFixed(4), cMB: +bw.cMB.toFixed(3), cPB: +bw.cPB.toFixed(3) });
+                            return pokeBall.ref;
+                        }
+                    }
+                }
             }
         }
     }

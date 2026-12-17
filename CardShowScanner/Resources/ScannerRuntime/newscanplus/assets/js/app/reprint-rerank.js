@@ -42,7 +42,7 @@ import { decidePokemonReprintStage3 } from './variants/pokemon.js';
 import { decideYugiohReprintFromFeatures, ygoBaseCardName, ygoVerifiedFullCode } from './variants/yugioh.js';
 import { decideLorcanaIcon, decideLorcanaFoilProduct } from './variants/lorcana.js';
 import { detectRiftboundOpPromo } from './variants/riftbound.js';
-import { extractOnePieceFeatures, resolveOnePieceReprint, catalogWholeMad, OP_PROMO_STAMP_RE } from './variants/onepiece.js';
+import { extractOnePieceFeatures, resolveOnePieceReprint, catalogWholeMad, OP_PROMO_STAMP_RE, comparePaddedIllustrationBox } from './variants/onepiece.js';
 import { scoreSorceryAlphaBeta200 } from './variants/sorcery.js';
 import { decideGundamReprintFromFeatures } from './variants/gundam.js';
 import { resolveVariantForGame, GAME_RESOLVERS } from './variants/index.js';
@@ -60,7 +60,7 @@ export {
     resizeArea200,
 };
 
-export const SPECIAL_PRINTING_RE = /(?:\b(?:stamp(?:ed)?|30th celebration|holiday calendar|countdown calendar|pokemon day|eb\s*games|gamestop|best buy|pokemon center|battle academy|pre-?release|promo pack|prize pack|trick or trade|the list|league & championship|professor program|southeast asia|regional championships?|international championships?|staff)\b|\(gym\))/i;
+export const SPECIAL_PRINTING_RE = /(?:\b(?:stamp(?:ed)?|30th celebration|holiday calendar|countdown calendar|pokemon day|eb\s*games|gamestop|best buy|pokemon center|battle academy|pre-?release|promo pack|prize pack|trick or trade|the list|league & championship|professor program|southeast asia|regional championships?|international championships?|staff|summer magic|introductory two-player)\b|\(gym\))/i;
 
 /**
  * Phone-ingest acceptance filter for a reprint decision (offline-soaked, improvement-only).
@@ -425,19 +425,29 @@ export function decideReprintFromFeatures(qFeat, cands, refFeats, details = {}, 
             const inktM = sc0.inkt - scX.inkt;
             const inkbM = sc0.inkb - scX.inkb;
             const rfX = refFeats.get(c.ref);
-            if (!mtgTextFlipOk(c.ref)) continue;
+            // Exact non-DG necessary-condition gates before calling mtgTextFlipOk / dgVote(30) / dgVote(ID_BANDS).
+            const bhSum = bhtM + bhbM;
+            const inkSum = inktM + inkbM;
             const rrSum = subhashDist(rfX.bht, rf0.bht) + subhashDist(rfX.bhb, rf0.bhb);
+            const pre1 = bhSum >= 0.45 * rrSum && rrSum >= 0.12 && inkSum > 0.05;
+            const pre2 = bhSum >= 0.34 * Math.min(rrSum, 1.0) && rrSum >= 0.45 && inkSum >= 0.15;
+            const pre3 = bhtM >= 0.45 && inktM >= 0.30 && inkbM >= 0.0;
+            const pre4 = bhSum >= 0.45 * rrSum && rrSum >= 0.25 && inkSum >= 0.08;
+            const pre5 = bhtM >= 0.11 && bhbM >= 0.11 && inktM >= 0.11 && inkbM >= 0.11 && (bhSum + inkSum) >= 0.54 && rrSum >= 0.35;
+            const pre6 = gameKey === 'tcgp:1' && MTG_WB_ANY_RE.test(curGroup) && MTG_WB_NOSYM_RE.test(cGroup)
+                && bhtM >= 0.04 && inktM >= 0.04 && (bhtM + inktM) >= 0.14;
+            if (!(pre1 || pre2 || pre3 || pre4 || pre5 || pre6)) continue;
+            if (!mtgTextFlipOk(c.ref)) continue;
             const v3 = dgVote(qFeat.dg, rf0.dg, rfX.dg, 30);
-            const v4 = dgVote(qFeat.dg, rf0.dg, rfX.dg, 15, ID_BANDS);
-            const ok1 = (bhtM + bhbM >= 0.45 * rrSum && rrSum >= 0.12 && inktM + inkbM > 0.05 && v3.v3 >= 0.45 && v3.frac >= 0.75 && v4.v3 >= 0.35);
-            const ok2 = (bhtM + bhbM >= 0.34 * Math.min(rrSum, 1.0) && rrSum >= 0.45 && inktM + inkbM >= 0.15 && v3.v3 >= 0.08 && v3.frac >= 0.50 && v4.v3 >= 0.30 && v4.frac >= 0.65);
-            const ok3 = (bhtM >= 0.45 && inktM >= 0.30 && inkbM >= 0.0 && v4.v3 >= 0.50 && v4.frac >= 0.75 && v3.v3 >= 0.0);
-            const ok4 = (bhtM + bhbM >= 0.45 * rrSum && rrSum >= 0.25 && inktM + inkbM >= 0.08 && v3.v3 >= 0.58 && v3.frac >= 0.80 && v3.d >= 1.1 && v4.v3 >= 0.04);
-            const ok5 = (bhtM >= 0.11 && bhbM >= 0.11 && inktM >= 0.11 && inkbM >= 0.11 && (bhtM + bhbM + inktM + inkbM) >= 0.54 && rrSum >= 0.35 && v3.v3 > 0 && v3.frac >= 0.60);
-            const vCopy = (gameKey === 'tcgp:1' && MTG_WB_ANY_RE.test(curGroup) && MTG_WB_NOSYM_RE.test(cGroup))
-                ? dgVote(qFeat.dg, rf0.dg, rfX.dg, 15, [[0.915, 0.99]])
-                : null;
-            const ok6 = !!(vCopy && bhtM >= 0.04 && inktM >= 0.04 && (bhtM + inktM) >= 0.14 && (v3.v3 >= -0.25 || vCopy.v3 >= 0.15));
+            const needV4 = pre1 || pre2 || pre3 || pre4 || pre5;
+            const v4 = needV4 ? dgVote(qFeat.dg, rf0.dg, rfX.dg, 15, ID_BANDS) : null;
+            const ok1 = pre1 && v3.v3 >= 0.45 && v3.frac >= 0.75 && v4.v3 >= 0.35;
+            const ok2 = pre2 && v3.v3 >= 0.08 && v3.frac >= 0.50 && v4.v3 >= 0.30 && v4.frac >= 0.65;
+            const ok3 = pre3 && v4.v3 >= 0.50 && v4.frac >= 0.75 && v3.v3 >= 0.0;
+            const ok4 = pre4 && v3.v3 >= 0.58 && v3.frac >= 0.80 && v3.d >= 1.1 && v4.v3 >= 0.04;
+            const ok5 = pre5 && v3.v3 > 0 && v3.frac >= 0.60;
+            const vCopy = pre6 ? dgVote(qFeat.dg, rf0.dg, rfX.dg, 15, [[0.915, 0.99]]) : null;
+            const ok6 = !!(vCopy && (v3.v3 >= -0.25 || vCopy.v3 >= 0.15));
             if (ok1 || ok2 || ok3 || ok4 || ok5 || ok6) {
                 const sc = ok6 && !(ok1 || ok2 || ok3 || ok4 || ok5)
                     ? (bhtM + inktM + Math.max(0, v3.v3) + Math.max(0, vCopy.v3))
@@ -597,10 +607,12 @@ export function decideReprintFromFeatures(qFeat, cands, refFeats, details = {}, 
 const featCache = new Map();
 const rgba200Cache = new Map();
 const refRgba200Cache = new Map();
+const opRefFeatCache = new Map();
 const IS_NODE = typeof process !== 'undefined' && Boolean(process.versions?.node);
 const FEAT_CACHE_LIMIT = IS_NODE ? 350 : 128;
 const RGBA200_CACHE_LIMIT = IS_NODE ? 1024 : 256;
 const RGBA_HI_CACHE_LIMIT = IS_NODE ? 64 : 32;
+const OP_REF_CACHE_LIMIT = IS_NODE ? 256 : 64;
 
 let cachedStore;
 function checkRefStoreGeneration() {
@@ -609,6 +621,7 @@ function checkRefStoreGeneration() {
         cachedStore = store;
         featCache.clear();
         refRgba200Cache.clear();
+        opRefFeatCache.clear();
     }
 }
 
@@ -734,6 +747,19 @@ async function loadMtgSymbolRef(src) {
     return loadCatalogHiRes(src);
 }
 
+async function loadScanMtgSymHi(row) {
+    const src = String(row?.photo || row?.shot || '');
+    if (src && typeof globalThis.nspScanWarpView === 'function') {
+        try {
+            const view = globalThis.nspScanWarpView(src);
+            if (view && typeof view.warpRoi600 === 'function') {
+                return { width: 600, height: 840, warpRoi600: view.warpRoi600 };
+            }
+        } catch { /* fall through */ }
+    }
+    return loadScanHiRes(row);
+}
+
 async function loadScanHiRes(row) {
     const src = String(row?.photo || row?.shot || '');
     if (!src) return null;
@@ -778,7 +804,12 @@ async function getRefFeat(ref, src, mtg = true) {
         if (featCache.size >= FEAT_CACHE_LIMIT) featCache.delete(featCache.keys().next().value);
         const rgbaP = refRgba200Cache.has(ref) ? refRgba200Cache.get(ref) : loadRgba200(src);
         const p = Promise.resolve(rgbaP)
-            .then((rgba) => (rgba ? extractReprintFeatures(rgba, CARD_W, CARD_H, { mtg }) : null))
+            .then((rgba) => {
+                if (!rgba) return null;
+                const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+                ncv?.arenaPause?.();
+                try { return extractReprintFeatures(rgba, CARD_W, CARD_H, { mtg }); } finally { ncv?.arenaResume?.(); }
+            })
             .catch(() => null)
             .then((res) => {
                 if (!res && featCache.get(ref) === p) featCache.delete(ref);
@@ -898,6 +929,7 @@ function getPackReprintIndex(pack) {
  * Returns the winning `ref` string if a reprint flip is confirmed, else `null`.
  */
 export async function detectReprintRef(row, thumb = null, pack = null, { restricted = false, allow = null } = {}) {
+    if (row) delete row._mtgListVerifiedRef;
     const cands = row?.cands;
     const details = row?.details || {};
     if (!Array.isArray(cands) || !cands.length) return null;
@@ -941,13 +973,26 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
         const cl = i0 >= 0 ? pack.cl[i0] : -1;
         const pg = i0 >= 0 && pack.cl.length >= 2 * pack.n ? pack.cl[pack.n + i0] : -1;
         const num0 = i0 >= 0 ? pack.refs[i0][2] : '';
+        const rowOcrNum = (!ocrDecided && gameKey === 'tcgp:1') ? String(row?.ocrNumber || '').trim() : '';
+        const ocrNotLead = Boolean(rowOcrNum && (!num0 || !listOrCollectorNumbersMatch(num0, rowOcrNum)));
         const seen = new Set(sameNameCands.map((c) => c.ref));
         const extra = [];
+        // Priority 1: when OCR read a collector number different from the lead, always pull matching
+        // same-cluster / same-name MTG printings first so >24 printing cards (Counterspell) never drop them.
+        if (ocrNotLead && pg >= 0 && pIdx) {
+            for (const j of pIdx.byPg.get(pg) || []) {
+                if (allowedIdx(j) && listOrCollectorNumbersMatch(pack.refs[j][2], rowOcrNum) && !seen.has(pack.refs[j][0])) {
+                    seen.add(pack.refs[j][0]);
+                    extra.push({ j, sameCl: cl >= 0 && pack.cl[j] === cl, ocrHit: true });
+                }
+            }
+        }
         if (cl >= 0 && pIdx) {
             for (const j of pIdx.byCl.get(cl) || []) {
                 if (allowedIdx(j) && !seen.has(pack.refs[j][0])) {
                     seen.add(pack.refs[j][0]);
-                    extra.push(j);
+                    const ocrHit = ocrNotLead && Boolean(pack.refs[j][2] && listOrCollectorNumbersMatch(pack.refs[j][2], rowOcrNum));
+                    extra.push({ j, sameCl: true, ocrHit });
                 }
             }
         }
@@ -955,7 +1000,7 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
             for (const j of pIdx.byPg.get(pg) || []) {
                 if (allowedIdx(j) && listOrCollectorNumbersMatch(pack.refs[j][2], num0) && !seen.has(pack.refs[j][0])) {
                     seen.add(pack.refs[j][0]);
-                    extra.push(j);
+                    extra.push({ j, sameCl: cl >= 0 && pack.cl[j] === cl, ocrHit: false });
                 }
             }
         }
@@ -965,25 +1010,46 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
                 for (const j of pgList) {
                     if (allowedIdx(j) && (cl < 0 || pack.cl[j] === cl) && isPlainReprintName(pack.refs[j]?.[1]) && !seen.has(pack.refs[j][0])) {
                         seen.add(pack.refs[j][0]);
-                        extra.push(j);
+                        extra.push({ j, sameCl: cl >= 0 && pack.cl[j] === cl, ocrHit: false });
                     }
                 }
             }
         }
-        if (extra.length && extra.length + sameNameCands.length <= 24) {
-            for (const j of extra) {
-                const t = pack.refs[j];
+        const slotsLeft = Math.max(0, 24 - sameNameCands.length);
+        if (extra.length && slotsLeft > 0) {
+            const hasQuery = Boolean(row?.query?.lo && pack?.lo);
+            const enriched = extra.map((e) => {
+                const realD = hasQuery ? refDistance(pack, row.query, e.j) : NaN;
+                return { ...e, realD };
+            });
+            // Keep existing all-or-nothing cap for non-MTG or when everything fits; for MTG with >24
+            // siblings, keep OCR hits + closest same-art-cluster siblings up to slotsLeft.
+            const chosen = (enriched.length <= slotsLeft)
+                ? enriched
+                : (gameKey === 'tcgp:1'
+                    ? enriched
+                        .filter((e) => e.ocrHit || e.sameCl)
+                        .sort((a, b) => (b.ocrHit - a.ocrHit) || (b.sameCl - a.sameCl)
+                            || ((Number.isFinite(a.realD) ? a.realD : 999) - (Number.isFinite(b.realD) ? b.realD : 999)))
+                        .slice(0, slotsLeft)
+                    : []);
+            for (const e of chosen) {
+                const t = pack.refs[e.j];
+                const hasRealD = Number.isFinite(e.realD);
                 sameNameCands.push({
                     ref: t[0],
                     tuple: t,
-                    d: cands[0].d,
+                    d: hasRealD ? e.realD : cands[0].d,
+                    hasRealD,
                     match_pct: cands[0].match_pct,
                     confidence: cands[0].confidence,
                     printingState: null,
-                    ocr: '',
+                    ocr: e.ocrHit ? rowOcrNum : '',
                     siblings: [],
                     fromPack: true,
                     packInjected: true,
+                    sameClusterPack: e.sameCl,
+                    ocrMatchedPack: e.ocrHit,
                 });
             }
         }
@@ -1028,7 +1094,57 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
     // Pirate Foil keeps the set code in the name ("Sabo - OP09-027"), so cardBaseName misses a
     // sibling that is already in the hash top 5. Same collector number is the relation.
     if (gameKey === 'tcgp:68') {
+        delete row._opIllustrationBoxRef;
         const num0 = details[cands[0].ref]?.number || cands[0].tuple?.[2] || '';
+        // White-padded Illustration Box Vol.9/10 promo artwork: retrieve unique same-number + base-name
+        // sibling via pack byNum before early candidate rejection and compare trimmed artwork luma.
+        const leadIbText = `${details[cands[0].ref]?.name || cands[0].tuple?.[1] || ''} ${details[cands[0].ref]?.group_name || cands[0].tuple?.[4] || ''}`;
+        if (pack?.refs && num0 && base0 && !/\bIllustration Box Vol\.?\s*(?:9|10)\b/i.test(leadIbText)) {
+            const pIdx = getPackReprintIndex(pack);
+            const numList = pIdx?.byNum?.get(canonNumber(num0)) || [];
+            const ibMatches = [];
+            for (let k = 0; k < numList.length; k++) {
+                const j = numList[k];
+                if (!allowedIdx(j)) continue;
+                const t = pack.refs[j];
+                if (!t?.[0] || t[0] === cands[0].ref) continue;
+                if (!/\bIllustration Box Vol\.?\s*(?:9|10)\b/i.test(`${t[1] || ''} ${t[4] || ''}`)) continue;
+                const tb = cardBaseName(t[1] || '');
+                if (!tb || tb !== base0) continue;
+                const tn = String(t[2] || '').trim();
+                if (!tn || (tn !== String(num0).trim() && !numbersMatch(tn, String(num0)))) continue;
+                ibMatches.push(t);
+            }
+            if (ibMatches.length === 1) {
+                const ibTuple = ibMatches[0];
+                const ibRef = ibTuple[0];
+                const leadRef = cands[0].ref;
+                const leadSrc = details[leadRef]?.image || cands[0].tuple?.[6]
+                    || (leadRef.startsWith('p:') ? `https://cdn.tcgtracking.com/product/${leadRef.slice(2)}_400w.jpg` : '');
+                const ibSrc = details[ibRef]?.image || ibTuple[6]
+                    || (ibRef.startsWith('p:') ? `https://cdn.tcgtracking.com/product/${ibRef.slice(2)}_400w.jpg` : '');
+                const [scanHi, leadHi, ibHi] = await Promise.all([
+                    loadScanHiRes(row),
+                    loadCatalogHiRes(leadSrc),
+                    loadCatalogHiRes(ibSrc),
+                ]);
+                let scanImg = (scanHi?.data && scanHi.width >= 40 && scanHi.height >= 40) ? scanHi : null;
+                if (!scanImg) {
+                    const q200 = (thumb?.data && thumb.width === CARD_W && thumb.height === CARD_H)
+                        ? thumb.data
+                        : ((row.photo || row.shot) ? await loadRgba200(row.photo || row.shot).catch(() => null) : null);
+                    if (q200) scanImg = { data: q200, width: CARD_W, height: CARD_H };
+                }
+                const ibRes = (scanImg && leadHi?.data && ibHi?.data)
+                    ? comparePaddedIllustrationBox(scanImg, leadHi, ibHi)
+                    : null;
+                if (ibRes?.match) {
+                    row._opIllustrationBoxRef = ibRef;
+                    row._opReprintRef = ibRef;
+                    return ibRef;
+                }
+            }
+        }
         const seenPir = new Set(sameNameCands.map((c) => c.ref));
         for (const c of cands.slice(0, 5)) {
             if (!c?.ref || seenPir.has(c.ref)) continue;
@@ -1273,25 +1389,48 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
         if (opPool.length >= 2) {
             const opMap = new Map();
             const opMetaMap = new Map();
+            const opPackIdx = pack ? getPackReprintIndex(pack) : null;
             // Load _400w / native pixels FIRST and only fall back to 200px features when hi-res is unavailable.
             const [scanHi] = await Promise.all([
                 loadScanHiRes(row),
                 ...opPool.map(async (c) => {
                     const ref = c.ref;
                     const d = details[ref];
+                    const candD = Number.isFinite(Number(c.d))
+                        ? Number(c.d)
+                        : (row?.query && opPackIdx?.byRef?.has(ref) ? refDistance(pack, row.query, opPackIdx.byRef.get(ref)) : NaN);
                     opMetaMap.set(ref, {
                         name: d?.name || c.tuple?.[1] || '',
                         group_name: d?.group_name || c.tuple?.[4] || '',
                         group_abbr: d?.group_abbr || c.tuple?.[3] || '',
+                        number: d?.number || c.tuple?.[2] || '',
+                        d: candD,
                     });
                     const src = d?.image || c?.tuple?.[6] || (ref.startsWith('p:') ? `https://cdn.tcgtracking.com/product/${ref.slice(2)}_400w.jpg` : '');
-                    const hi = await loadCatalogHiRes(src);
-                    if (hi?.data && (hi.width > CARD_W || hi.height > CARD_H)) {
-                        opMap.set(ref, extractOnePieceFeatures(hi));
+                    let opFeat = opRefFeatCache.get(ref);
+                    if (opFeat) {
+                        opRefFeatCache.delete(ref);
+                        opRefFeatCache.set(ref, opFeat);
                     } else {
-                        const rf = refFeats.get(ref);
-                        if (rf?.rgba) opMap.set(ref, extractOnePieceFeatures({ data: rf.rgba, width: CARD_W, height: CARD_H, channels: 4 }));
+                        const hi = await loadCatalogHiRes(src);
+                        const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+                        ncv?.arenaPause?.();
+                        try {
+                            if (hi?.data && (hi.width > CARD_W || hi.height > CARD_H)) {
+                                opFeat = extractOnePieceFeatures(hi);
+                            } else {
+                                const rf = refFeats.get(ref);
+                                if (rf?.rgba) opFeat = extractOnePieceFeatures({ data: rf.rgba, width: CARD_W, height: CARD_H, channels: 4 });
+                            }
+                        } finally {
+                            ncv?.arenaResume?.();
+                        }
+                        if (opFeat) {
+                            if (opRefFeatCache.size >= OP_REF_CACHE_LIMIT) opRefFeatCache.delete(opRefFeatCache.keys().next().value);
+                            opRefFeatCache.set(ref, opFeat);
+                        }
                     }
+                    if (opFeat) opMap.set(ref, opFeat);
                 }),
             ]);
             const qOp = (scanHi?.data && (scanHi.width > CARD_W || scanHi.height > CARD_H))
@@ -1309,11 +1448,12 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
             );
             if (opRes.switched) {
                 const tgt = opMetaMap.get(opRes.chosen);
-                const leadReprint = /\breprint\b|PRB-\d/i.test(c0StampText);
-                const tgtReprint = /\breprint\b|PRB-\d/i.test(`${tgt?.name || ''} ${tgt?.group_name || ''}`);
+                const leadReprint = /\breprint\b|PRB-?\d/i.test(c0StampText);
+                const tgtReprint = /\breprint\b|PRB-?\d/i.test(`${tgt?.name || ''} ${tgt?.group_name || ''} ${tgt?.group_abbr || ''}`);
+                const isPirateFoilBorder = opRes.comp?.dedicatedSignal === 'R7_top_map_border' && (opRes.comp?.topEdge || 0) >= 3.5;
                 const live = row?.source === 'phone' || row?.source === 'webcam';
-                // A phone crop of a PRB reprint was losing to the base printing.
-                if (live && leadReprint && !tgtReprint) return null;
+                // A phone crop of a PRB reprint was losing to the base printing (PRB02 Reprint -> PRB02 Pirate Foil is still PRB02).
+                if (live && leadReprint && !tgtReprint && !isPirateFoilBorder) return null;
                 const tgtText = `${tgt?.name || ''} ${tgt?.group_name || ''} ${tgt?.group_abbr || ''}`;
                 if (OP_PROMO_STAMP_RE.test(c0StampText) && OP_PROMO_STAMP_RE.test(tgtText)) row._opDualPromo = true;
                 if (/\bmisprint\b/i.test(c0StampText) || /\bmisprint\b/i.test(tgtText)) row._opMisprintRef = opRes.chosen;
@@ -1338,18 +1478,34 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
     const allowSymHiRes = !res || res.stage === 'mtg_sym_corner' || res.stage === 'corner'
         || (isMtgBasicLand && (res.stage === 's1a' || res.stage === 's1b' || res.stage === 's1c' || res.stage === 'dg'));
     if (gameKey === 'tcgp:1' && mtgSymPool.length >= 2 && allowSymHiRes && hasMtgSymTie200(qFeat, mtgSymPool, refFeats, details)) {
-        const scanHi = await loadScanHiRes(row).catch(() => null);
-        if (scanHi?.data && (scanHi.width > CARD_W || scanHi.height > CARD_H)) {
+        const scanHi = await loadScanMtgSymHi(row).catch(() => null);
+        if ((scanHi?.data || typeof scanHi?.warpRoi600 === 'function') && (scanHi.width > CARD_W || scanHi.height > CARD_H)) {
             const refHiMap = new Map();
             const d0 = Number(mtgSymPool[0]?.d ?? 0);
+            const rf0 = refFeats.get(mtgSymPool[0].ref);
+            const sym0 = rf0 ? mtgSymCorr(qFeat, rf0) : 1;
             const needRefs = mtgSymPool.filter((c, i) => i === 0 || ((!c.fromPack && !c.packInjected) && (!Number.isFinite(Number(c.d)) || Number(c.d) - d0 <= 1.55)));
+            if (!isMtgBasicLand) {
+                const packRescue = mtgSymPool.slice(1)
+                    .filter((c) => (c.fromPack || c.packInjected) && (c.ocrMatchedPack || (c.sameClusterPack && sym0 < 0.70)))
+                    .map((c) => {
+                        const rfX = refFeats.get(c.ref);
+                        return { c, sym: rfX ? mtgSymCorr(qFeat, rfX) : -2 };
+                    })
+                    .filter(({ c, sym }) => (c.ocrMatchedPack && sym >= 0.65) || sym >= 0.78)
+                    .sort((a, b) => (Boolean(b.c.ocrMatchedPack) - Boolean(a.c.ocrMatchedPack)) || (b.sym - a.sym))
+                    .slice(0, 4);
+                for (const { c } of packRescue) {
+                    if (!needRefs.includes(c)) needRefs.push(c);
+                }
+            }
             await Promise.all(needRefs.map(async (c) => {
                 const d = details[c.ref];
                 const src = d?.image || c.tuple?.[6] || (c.ref.startsWith('p:') ? `https://cdn.tcgtracking.com/product/${c.ref.slice(2)}_400w.jpg` : '');
                 const hi = await loadMtgSymbolRef(src).catch(() => null);
                 if (hi?.data || hi?.mtgLumaHi) refHiMap.set(c.ref, hi);
             }));
-            const hiDec = decideMtgSymHiRes(scanHi, mtgSymPool, refHiMap, details);
+            const hiDec = decideMtgSymHiRes(scanHi, mtgSymPool, refHiMap, details, qFeat, refFeats);
             if (hiDec) {
                 const hiNum = details[hiDec.ref]?.number || mtgSymPool.find((c) => c.ref === hiDec.ref)?.tuple?.[2] || '';
                 const sameNumAsLead = Boolean(c0Num && hiNum && listOrCollectorNumbersMatch(c0Num, hiNum));
@@ -1415,8 +1571,9 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
         row._mtgStampDecidedRef = res.ref;
         if (res.dateBoxConfirmed) row._mtgDateBoxVerifiedRef = res.ref;
     }
-    if (gameKey === 'tcgp:1' && res.stage === 'the_list' && res.sub === 'icon') {
-        row._mtgListDecidedRef = res.ref;
+    if (gameKey === 'tcgp:1' && res.stage === 'the_list') {
+        if (res.sub === 'icon') row._mtgListDecidedRef = res.ref;
+        if (res.verifiedGlyph) row._mtgListVerifiedRef = res.ref;
     }
     if (gameKey === 'tcgp:3' && res.stage === 'stamp30') {
         row._poke30DecidedRef = res.ref;
@@ -1613,6 +1770,9 @@ export async function detectGameVariant(row, thumb, pack = null, { allowGenericS
         const variants = packVars.length
             ? packVars.map((v) => ({ id: v.id ?? null, label: v.label || 'Default', primary: !!v.primary }))
             : (d.printings || []).map((p, i) => ({ id: p.sku_id ?? null, label: p.label || p.key || 'Default', primary: i === 0 }));
+        const num = d.number || c.tuple?.[2] || '';
+        const rowOcrNum = String(row?.ocrNumber || '').trim();
+        const ocr = c.ocr || (rowOcrNum && num && listOrCollectorNumbersMatch(rowOcrNum, num) ? rowOcrNum : '');
         return {
             ref: c.ref,
             d: c.d,
@@ -1620,9 +1780,9 @@ export async function detectGameVariant(row, thumb, pack = null, { allowGenericS
             name: d.name || c.tuple?.[1] || c.ref,
             set_name: d.group_name || c.tuple?.[4] || '',
             abbr: d.group_abbr || c.tuple?.[3] || '',
-            num: d.number || c.tuple?.[2] || '',
+            num,
             rarity: d.rarity || c.tuple?.[5] || '',
-            ocr: c.ocr || '',
+            ocr,
             variants,
         };
     });
@@ -1683,7 +1843,8 @@ export async function detectGameVariant(row, thumb, pack = null, { allowGenericS
                     }
                 }
             } else if (gameKey === 'tcgp:3') {
-                const needTop = topVars.some((v) => v.label === 'Reverse Holofoil' || String(v.label).startsWith('1st Edition') || String(v.label).startsWith('Unlimited'));
+                const needTop = topVars.some((v) => v.label === 'Reverse Holofoil' || String(v.label).startsWith('1st Edition') || String(v.label).startsWith('Unlimited'))
+                    || (topVars.some(v => v.label === 'Normal') && topVars.some(v => v.label === 'Holofoil'));
                 if (needTop) neededRefs.add(top.ref);
                 for (const c of candidates.slice(1)) {
                     if (c.set_name === top.set_name && cardBaseName(c.name) === topBase) {
@@ -1694,9 +1855,9 @@ export async function detectGameVariant(row, thumb, pack = null, { allowGenericS
             } else if (gameKey === 'tcgp:1') {
                 const hasFoilNormal = topVars.some((v) => v.label === 'Foil') && topVars.some((v) => v.label === 'Normal');
                 if (hasFoilNormal && (row?.photo || row?.shot)) mtgNeedsCollectorStar = true;
-                if (allowGenericSameRefFoil && hasFoilNormal) {
-                    neededRefs.add(top.ref);
-                }
+                // The high-specificity frame / shooting-star checks need stock
+                // even when generic finish inference is disabled and k === 1.
+                if (hasFoilNormal) neededRefs.add(top.ref);
                 const MTG_VARIANT_RE = /\b(?:Surge Foil|Rainbow Foil|Foil Etched|Galaxy Foil|Textured Foil|Gilded Foil|Halo Foil|Confetti Foil|Step-and-Compleat Foil|Mana Foil|Prerelease|Retro\s+Frame|Old\s+Border)\b/i;
                 const MTG_HI_RE = /\b(?:Surge Foil|Rainbow Foil|Foil Etched|Galaxy Foil|Textured Foil|Gilded Foil|Halo Foil|Confetti Foil|Step-and-Compleat Foil|Mana Foil|Prerelease)\b/i;
                 const topSpecialOrRetro = MTG_VARIANT_RE.test(`${top.name} ${top.set_name}`)

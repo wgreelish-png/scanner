@@ -20,6 +20,7 @@ import {
     toWorkSurface,
     alignReference,
     zoneFlatFoilMetrics,
+    rainbowSweep,
     findVariant,
     baseCardName,
     dgVote,
@@ -542,7 +543,8 @@ export function resolvePokemonVariant({
     const canSpecialPattern = vars.some((v) => /Pok[eé]\s*Ball|Master\s*Ball|Energy\s*Symbol|Cosmos/i.test(String(v.label || '')));
     const canSwsh = varLabels.has('Reverse Holofoil') && isSwshMainSet(top.abbr, top.set_name);
     const canGeneric = allowGenericSameRefFoil && varLabels.has('Reverse Holofoil');
-    if (!canWotc && !canEdition && !canSpecialPattern && !canSwsh && !canGeneric) {
+    const canRainbow = varLabels.has('Normal') && (varLabels.has('Holofoil') || varLabels.has('Reverse Holofoil'));
+    if (!canWotc && !canEdition && !canSpecialPattern && !canSwsh && !canGeneric && !canRainbow) {
         return null;
     }
 
@@ -703,6 +705,21 @@ export function resolvePokemonVariant({
                     metrics: { swshCol },
                 };
             }
+        }
+    }
+
+    // Require a broad, stock-relative sweep in exactly one region. A 1st
+    // Edition stamp or Prize Pack logo is not a finish marker.
+    if (canRainbow && topRefSurf) {
+        const body = rainbowSweep(scanSurf, topRefSurf, [[20, 160, 180, 240]]);
+        const art = rainbowSweep(scanSurf, topRefSurf, [[30, 40, 170, 120]]);
+        const v = body !== art && findVariant(vars, body ? 'Reverse Holofoil' : 'Holofoil');
+        if (v) {
+            return {
+                game: GAME_KEY, ref: top.ref, variantId: v.id, printing: v.label,
+                changedRef: false, reason: body ? 'pokemon_body_rainbow' : 'pokemon_art_rainbow',
+                confidence: 0.94,
+            };
         }
     }
 
@@ -871,6 +888,11 @@ export const PIKACHU_EXISTS_MAX = 0.72;
 // lower-left of the artwork box on 200×280 warps.
 export const SET_STAMP_RECT = [116, 98, 182, 132];
 export const SET_STAMP_LEFT_RECT = [18, 98, 84, 132];
+// Twilight Masquerade Stamp sits in the lower-left (e.g. Ogerpon ex) or lower-right (e.g. Blissey ex).
+export const TWILIGHT_MASQUERADE_RECTS = [
+    [6, 115, 72, 150],
+    [116, 98, 194, 148],
+];
 // The Pokémon Center logo is not one corner. Older stamps sit in the lower-left art; SV promos
 // sit in the lower-right art or just above the weakness line. The check uses the window where
 // the exclusive catalog image actually differs from the plain twin.
@@ -1345,6 +1367,118 @@ export function pokemonDeckFinishChoice(qRgba, deckRgba, deckName, deckTuple, de
         return { ref: deckRef, sc: 0.4, finish: 'Normal' };
     }
     return null;
+}
+
+/**
+ * Temporal Forces (TEF) Normal-only Deck Exclusives have a flat matte silver-grey border
+ * (zero rainbow chroma across 10-row vertical bands), whereas the main-set Holofoil rare
+ * shows chromatic rainbow/metallic spread along the side borders.
+ */
+export function pokemonTefMatteDeckBorderCheck(rgba) {
+    if (!rgba || rgba.length < 200 * 280 * 4) return null;
+    const xs = [3, 4, 5, 194, 195, 196];
+    const nRows = 240;
+    const lumas = new Float32Array(nRows * xs.length);
+    const rR = new Float64Array(nRows);
+    const rG = new Float64Array(nRows);
+    const rB = new Float64Array(nRows);
+    let sL = 0;
+    let idx = 0;
+    for (let y = 20; y <= 259; y++) {
+        let r = 0, g = 0, b = 0;
+        for (let k = 0; k < xs.length; k++) {
+            const p = (y * 200 + xs[k]) * 4;
+            r += rgba[p]; g += rgba[p + 1]; b += rgba[p + 2];
+            const l = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+            lumas[idx++] = l;
+            sL += l;
+        }
+        rR[y - 20] = r / 6;
+        rG[y - 20] = g / 6;
+        rB[y - 20] = b / 6;
+    }
+    const mean = sL / lumas.length;
+    let v = 0;
+    for (let i = 0; i < lumas.length; i++) {
+        const d = lumas[i] - mean;
+        v += d * d;
+    }
+    const sd = Math.sqrt(v / lumas.length);
+    let maxSp10 = 0;
+    for (let i = 0; i <= 230; i += 10) {
+        let r = 0, g = 0, b = 0;
+        for (let k = 0; k < 10; k++) {
+            r += rR[i + k]; g += rG[i + k]; b += rB[i + k];
+        }
+        r /= 10; g /= 10; b /= 10;
+        const sp = Math.max(r, g, b) - Math.min(r, g, b);
+        if (sp > maxSp10) maxSp10 = sp;
+    }
+    const hit = mean >= 175 && mean <= 228 && sd >= 20 && sd <= 40 && maxSp10 < 4;
+    return { mean: +mean.toFixed(1), sd: +sd.toFixed(1), maxSp10: +maxSp10.toFixed(2), hit };
+}
+
+/**
+ * Webcam localized green reverse-foil reflection detector for Normal + Reverse Holofoil cards.
+ * Compares 12x12 local RGB means against surrounding 60x60 means: a sharp localized green
+ * foil reflection in the lower card body (>= 40) with no corresponding green peak in the
+ * upper art (< 20) indicates Reverse Holofoil without tripping on Grass-type Normal cards.
+ */
+export function pokemonWebcamGreenReverseCheck(rgba) {
+    if (!rgba || rgba.length < 200 * 280 * 4) return null;
+    const W = 200, H = 280;
+    const stride = W + 1;
+    const iR = new Float64Array(stride * (H + 1));
+    const iG = new Float64Array(stride * (H + 1));
+    const iB = new Float64Array(stride * (H + 1));
+    for (let y = 0; y < H; y++) {
+        let sR = 0, sG = 0, sB = 0;
+        const row = (y + 1) * stride;
+        const prev = y * stride;
+        for (let x = 0; x < W; x++) {
+            const p = (y * W + x) * 4;
+            sR += rgba[p]; sG += rgba[p + 1]; sB += rgba[p + 2];
+            iR[row + x + 1] = iR[prev + x + 1] + sR;
+            iG[row + x + 1] = iG[prev + x + 1] + sG;
+            iB[row + x + 1] = iB[prev + x + 1] + sB;
+        }
+    }
+    const boxMean = (I, x0, y0, x1, y1) => {
+        const xa = Math.max(0, x0), ya = Math.max(0, y0);
+        const xb = Math.min(W, x1), yb = Math.min(H, y1);
+        const n = (xb - xa) * (yb - ya);
+        return n > 0 ? (I[yb * stride + xb] - I[ya * stride + xb] - I[yb * stride + xa] + I[ya * stride + xa]) / n : 0;
+    };
+    const scoreAt = (cx, cy) => {
+        const r12 = boxMean(iR, cx - 6, cy - 6, cx + 6, cy + 6);
+        const g12 = boxMean(iG, cx - 6, cy - 6, cx + 6, cy + 6);
+        const b12 = boxMean(iB, cx - 6, cy - 6, cx + 6, cy + 6);
+        const r60 = boxMean(iR, cx - 30, cy - 30, cx + 30, cy + 30);
+        const g60 = boxMean(iG, cx - 30, cy - 30, cx + 30, cy + 30);
+        const b60 = boxMean(iB, cx - 30, cy - 30, cx + 30, cy + 30);
+        return Math.min(
+            g12 - g60,
+            g12 - r12,
+            2 * (g12 - b12),
+            (g12 - r12) - (g60 - r60),
+            2 * ((g12 - b12) - (g60 - b60)),
+        );
+    };
+    let body = -999;
+    let art = -999;
+    for (let y = 162; y <= 238; y += 4) {
+        for (let x = 30; x <= 166; x += 4) {
+            const s = scoreAt(x, y);
+            if (s > body) body = s;
+        }
+    }
+    for (let y = 30; y <= 130; y += 4) {
+        for (let x = 30; x <= 166; x += 4) {
+            const s = scoreAt(x, y);
+            if (s > art) art = s;
+        }
+    }
+    return { body: +body.toFixed(1), art: +art.toFixed(1), hit: body >= 40 && art < 20 };
 }
 
 function zoneSpecRatio(surf, zone) {
@@ -2903,6 +3037,22 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
             const stampRgba = curHasStamp ? rf0.rgba : rfX.rgba;
             const stampSide = curHasStamp ? curStampText : cStampText;
             const pcPair = /\bpokemon center\b/i.test(stampSide);
+            const twmDemote = curHasStamp && !cHasStamp && cDemoteOk && !pcPair
+                && /\btwilight\s+masquerade\s+stamp(?:ed)?\b/i.test(curStampText)
+                && (String(details[c.ref]?.group_abbr || c.tuple?.[3] || '').toUpperCase() === 'TWM'
+                    || /twilight\s+masquerade/i.test(cGroup));
+            if (twmDemote) {
+                let pk = null;
+                for (const rect of TWILIGHT_MASQUERADE_RECTS) {
+                    const hit = pokemonLocalPeakStampCheck(qFeat.rgba, plainRgba, stampRgba, rect);
+                    if (hit && (!pk || hit.maxSm > pk.maxSm)) pk = hit;
+                }
+                if (pk && pk.cP >= 0.65 && pk.gain <= -0.50) {
+                    const sc = Math.max(0.21, -pk.gain);
+                    if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: c.ref, stage: 'stamp' };
+                }
+                continue;
+            }
             const locRect = pcPair ? POKEMON_CENTER_RECTS[0] : localizedStampRect(stampSide);
             if (locRect) {
                 const rects = pcPair ? POKEMON_CENTER_RECTS : [locRect];

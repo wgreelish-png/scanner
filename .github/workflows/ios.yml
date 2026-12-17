@@ -242,6 +242,7 @@ jobs:
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ScannerDiagnosticsTests \
+              CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/PhotoScanStateTests \
               CardShowScannerTests/PhotoScanProviderPreferenceTests \
               CardShowScannerTests/ScannerPageRecoveryTests \
@@ -477,7 +478,8 @@ jobs:
           elif [ "$SCANNER_TEST_SCOPE" = photo_scan ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
-              CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch
+              CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch \
+              CardShowScannerUITests/PhotoScanUITests/testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview
           elif [ "$SCANNER_TEST_SCOPE" = leftover_stock ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory \

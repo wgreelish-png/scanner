@@ -426,11 +426,12 @@ class UIRunnerFlowTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         expected = {
             "native": tuple("CardShowScannerTests/" + name for name in (
-                "ScannerDiagnosticsTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests",
+                "ScannerDiagnosticsTests", "ScannerQuickActionTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests",
                 "ScannerPageRecoveryTests", "ScannerManualSearchLifecycleTests")),
             "ui": (
                 "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",
                 "CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch",
+                "CardShowScannerUITests/PhotoScanUITests/testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview",
             )
         }
         for name, block in jobs.items():

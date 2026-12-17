@@ -193,9 +193,12 @@ export function detectYugiohEdition(scanSurf) {
         bCopy >= 10.0 &&
         bMod >= bBg * 1.85 &&
         (bPass >= 10.0 || (bMod >= 25.0 && bMod >= bGap1 * 2.5));
+    // Reject modern false-1st reads where bMod is weak relative to passcode and gap1 has ink.
+    const isFalseModern1st = isModern1st && bMod < 0.65 * bPass && bMod < 1.4 * bGap1 && bGap1 >= 10.0 && uNet < 4.0;
+    const modern1stOk = isModern1st && !isFalseModern1st;
 
     const classicEmpty = isPendulum || uRatio < 0.25 || uNet < 3.0;
-    const modernEmpty = !isLimitedBot && (bModRatio < 0.30 || bModNet < 4.5 || bMod < bBg * 1.45);
+    const modernEmpty = !isLimitedBot && (isFalseModern1st || bModRatio < 0.30 || bModNet < 4.5 || bMod < bBg * 1.45);
     const cleanBlankBothZones = classicEmpty && modernEmpty && bPass >= 11.0 && bCopy >= 10.0;
 
     const metrics = {
@@ -213,13 +216,36 @@ export function detectYugiohEdition(scanSurf) {
         };
     }
 
-    if (isClassic1st || isModern1st) {
+    if (isClassic1st || modern1stOk) {
         return {
             edition: '1st Edition',
             confidence: (uRatio >= 0.6 || bModRatio >= 0.6) ? 0.94 : 0.88,
             reason: isClassic1st ? 'under_art_1st_edition_text' : 'modern_bottom_1st_edition_text',
             metrics,
         };
+    }
+
+    // Pendulum bottom-bar 1st Edition recovery when tight crop shifts copyright out of the default band (bCopy < 8).
+    if (isPendulum && bCopy < 8.0) {
+        let bestS = -1, bestY = -1, bestG1 = 999, bestP = 0, bestC = 0;
+        for (let y = 258; y <= 276; y++) {
+            const s = hStrokeBand(L, y, 4, 36, 70);
+            if (s > bestS) {
+                bestS = s;
+                bestY = y;
+                bestG1 = hStrokeBand(L, y, 4, 72, 85);
+                bestP = hStrokeBand(L, y, 4, 8, 34);
+                bestC = hStrokeBand(L, y, 4, 112, 174);
+            }
+        }
+        if (bestY >= 262 && bestY <= 265 && bestS >= Math.max(20.0, 3.0 * bestG1) && bestP >= 15.0 && bestC >= 12.0) {
+            return {
+                edition: '1st Edition',
+                confidence: 0.90,
+                reason: 'pendulum_bottom_1st_edition_text',
+                metrics,
+            };
+        }
     }
 
     if (cleanBlankBothZones || (classicEmpty && modernEmpty && eyeB < 8.0 && (tSc >= 6.0 || uRight >= 6.0 || bPass >= 8.0 || bCopy >= 8.0))) {
@@ -1597,7 +1623,7 @@ const YGO_OTHER_COLOR_FOIL_RE = /\((?:Blue|Green|Purple|Red|Bronze|Gold|UR|PCR|Q
  * Background-subtracted name-bar classifier for BLC1 / DL (Silver) vs Base (Gold/Ultra) letter pairs.
  * Separates achromatic Silver lettering from warm Gold lettering across Effect, Xyz/Synchro, Spell, and Link frames.
  */
-export function decideYugiohSilverName(qRgba) {
+export function decideYugiohSilverName(qRgba, { blc1 = false } = {}) {
     if (!qRgba || qRgba.length < CARD_W * CARD_H * 4) return null;
     const pix = [];
     for (let y = 10; y <= 29; y++) {
@@ -1661,6 +1687,11 @@ export function decideYugiohSilverName(qRgba) {
         if (hiYb <= -51.5) side = 'silver';
         else if (hiYb >= -50.0) side = 'base';
     }
+    // BLC1 cyan Spell / dark-blue Link Silver lettering sits slightly above the generic silver cutoff
+    // while staying cleanly separated from warm Gold Ultra Rare lettering.
+    if (blc1 && ((bgYb <= -72 && dYb <= 30 && hiYb <= -42) || (bgYb > -58 && bgYb < -20 && dYb <= 17 && hiYb <= -24))) {
+        side = 'silver';
+    }
     return { side, bgYb: +bgYb.toFixed(1), dSat: +dSat.toFixed(4), dYb: +dYb.toFixed(2), hiYb: +hiYb.toFixed(2) };
 }
 
@@ -1715,7 +1746,10 @@ export function decideYugiohFinishFromFeatures(qFeat, lead, other, rf0, rfX, det
     const leadSilver = YGO_SILVER_TAG_RE.test(nameA);
     const otherSilver = YGO_SILVER_TAG_RE.test(nameB);
     if (leadSilver !== otherSilver && !YGO_OTHER_COLOR_FOIL_RE.test(nameA) && !YGO_OTHER_COLOR_FOIL_RE.test(nameB)) {
-        const sil = decideYugiohSilverName(qRgba);
+        const numA = ygoCandNumber(lead, details);
+        const numB = ygoCandNumber(other, details);
+        const blc1 = /^BLC1-/i.test(numA) && ygoSameCanon(numA, numB);
+        const sil = decideYugiohSilverName(qRgba, { blc1 });
         if (!sil?.side) return null;
         const wantOther = (sil.side === 'silver') ? otherSilver : !otherSilver;
         return wantOther ? { ref: other.ref, stage: 'ygo_finish', sc: 1, metrics: { kind: 'silver_name', ...sil } } : null;
@@ -1796,6 +1830,28 @@ export function decideYugiohReprintFromFeatures(qFeat, pool, refFeats, details =
         return pool.filter((c) => canonNumber(ygoCandNumber(c, details)) === canon && ygoIsQcsr(c, details));
     };
     const curHasQcsr = curIsQcsr || (curCanon ? qcsrOfCanon(curCanon).length > 0 : false);
+
+    // Prioritize BLC1 Silver vs Gold finish decision before cross-code glyph selection when the first
+    // two candidates share an identical BLC1 number, identical matching OCR, and identical names after removing (Silver).
+    if (/^BLC1-/i.test(curNum) && pool.length >= 2) {
+        const c1 = pool[1];
+        const c1Num = ygoCandNumber(c1, details);
+        const c1F = refFeats.get(c1.ref);
+        if (c1F && ygoSameCanon(curNum, c1Num) && curCand.ocr && c1.ocr
+            && ygoSameCanon(curCand.ocr, curNum) && ygoSameCanon(c1.ocr, curNum)) {
+            const n0 = ygoCandName(curCand, details);
+            const n1 = ygoCandName(c1, details);
+            const s0 = YGO_SILVER_TAG_RE.test(n0);
+            const s1 = YGO_SILVER_TAG_RE.test(n1);
+            const stripSilver = (s) => s.replace(/\s*\(Silver\)\s*/gi, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (s0 !== s1 && stripSilver(n0) === stripSilver(n1)) {
+                const fin = decideYugiohFinishFromFeatures(qFeat, curCand, c1, c0F, c1F, details);
+                if (fin) return fin;
+                const sil = qFeat.rgba ? decideYugiohSilverName(qFeat.rgba, { blc1: true }) : null;
+                if (sil?.side) return null;
+            }
+        }
+    }
 
     // Precompute under-art set-code glyph correlation when cross-set resolution is allowed so
     // an unmistakable different set code is not trapped inside the wrong set's same-number finish loop.

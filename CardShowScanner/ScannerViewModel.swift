@@ -59,6 +59,8 @@ struct ScannerManualSearchPromptPolicy {
     private var savedRecognitionRef: String?
     private var savedRecognitionEpisode: UUID?
     private var reviewCaptureMode: ScannerCaptureMode?
+    private var pendingBinderCards: [ScanResult] = []
+    private var lastBinderCaptureID: UUID?
     private var actionList: CardList?
     private struct SavedAddition {
         let receipt: ScannerAddReceipt
@@ -93,7 +95,7 @@ struct ScannerManualSearchPromptPolicy {
     @ObservationIgnored var onPriceTagCapture: (@MainActor (UUID, Data) -> Void)?
     var lastAddedCard: CardCandidate? { currentAddition?.receipt.card }
     var canUndoLastAdd: Bool {
-        selected == nil && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
+        selected == nil && !manualSearchSuspended && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
     }
     var canAddAnotherCopy: Bool { canUndoLastAdd }
     var scanInventoryLocation: ShowInventoryLocation? {
@@ -181,7 +183,11 @@ struct ScannerManualSearchPromptPolicy {
         }
         if !scan.visible { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; return }
         guard !scan.same, let first = scan.candidates.first else { return }
-        if waitingForRemoval {
+        if scan.binderIndex != nil {
+            guard onPriceTagCapture == nil, scan.id != lastBinderCaptureID else { return }
+            lastBinderCaptureID = scan.id
+            waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
+        } else if waitingForRemoval {
             // The bridge has already settled these full results. A different
             // card uses the normal accepted/tentative gates. After real absence,
             // the normalizer also assigns a new episode even for the same art;
@@ -192,12 +198,20 @@ struct ScannerManualSearchPromptPolicy {
             waitingForRemoval = false; self.savedRecognitionRef = nil; savedRecognitionEpisode = nil
             diagnostics.record("recognition.next_card", ["reason": changedCard ? "different_match" : "new_episode"])
         }
-        matchArtwork?.prefetch(scan.candidates, quality: CardImageQuality.current())
+        var firstReview = scan
+        pendingBinderCards = scan.binderIndex == nil ? [] : scan.binderRemainder
+        firstReview.binderRemainder = []
         reviewCaptureMode = liveProvider?.captureMode
+        presentReview(firstReview, first: first)
+    }
+
+    private func presentReview(_ scan: ScanResult, first: CardCandidate) {
+        matchArtwork?.prefetch(scan.candidates, quality: CardImageQuality.current())
         result = scan; candidatePrintings = [:]; chosenPrintings = [:]; restoredInventoryLocation = nil
         let card = first.withCondition(scanCondition)
         selected = card
         confirmed = !card.requiresPrintingSelection.orFalse
+        error = nil
         refreshPrice(forceRefresh: false)
         diagnostics.record("recognition.result", ["episode": scan.id.uuidString, "candidates": String(scan.candidates.count), "accepted": String(scan.accepted), "confidence": String(Int(first.confidence)), "source": scan.source.rawValue])
     }
@@ -220,11 +234,18 @@ struct ScannerManualSearchPromptPolicy {
             waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
             priceMessage = nil; priceConnectionRequired = false; error = nil
         }
-        provider.suspendForManualSearch()
+        // A binder photo already holds the preview. Catalog entry between its
+        // pockets can leave that still held through the entire handoff.
+        if pendingBinderCards.isEmpty { provider.suspendForManualSearch() }
         return true
     }
+    @discardableResult func resumeBinderAfterManualSearch() -> Bool {
+        guard manualSearchSuspended, !pendingBinderCards.isEmpty else { return false }
+        manualSearchSuspended = false
+        return advanceBinderReview()
+    }
     func resumeAfterManualSearch() {
-        guard manualSearchSuspended else { return }
+        guard manualSearchSuspended, pendingBinderCards.isEmpty else { return }
         manualSearchSuspended = false
         // A background stop requires start's session validation and a new
         // stream; dismissing catalog entry alone cannot resurrect capture.
@@ -258,8 +279,9 @@ struct ScannerManualSearchPromptPolicy {
         return card
     }
 
-    func selectAndAdd(_ candidate: CardCandidate, list: CardList, context: ModelContext) {
+    func selectAndAdd(_ candidate: CardCandidate, list: CardList, context: ModelContext, reviewID: UUID? = nil) {
         guard !selectionInProgress, !saving, (scanDraft?.session ?? session)?.isActive == true,
+              reviewID == nil || reviewID == result?.id,
               let candidates = result?.candidates,
               let index = candidates.firstIndex(where: { $0.identity.productID == candidate.identity.productID }) else { return }
         // Printing and a returned SKU change the draft's Identifiable ID. Match
@@ -367,7 +389,7 @@ struct ScannerManualSearchPromptPolicy {
                     "source": details.metadata?.source.rawValue ?? "unspecified"])
                 self.priceMessage = quote?.marketPrice == nil ? "Market value unavailable for this printing and condition." : nil
                 self.finishPendingConfirmation()
-                if details.metadata?.source == .openAPI {
+                if self.priceRequestID == requestID, details.metadata?.source == .openAPI {
                     self.prefetchPrintingOptions(for: frozenCandidates, requestID: requestID)
                 }
             } catch {
@@ -447,14 +469,16 @@ struct ScannerManualSearchPromptPolicy {
             let choiceID = recordVisualChoice(in: review, selected: selected)
             rememberAddition(previousIDs: previousIDs, previousRef: previousRef, list: savedList,
                              session: savedSession, review: review, printings: printingChoices, choiceID: choiceID)
-            // Only a committed transaction releases the review snapshot.
-            priceTask?.cancel(); priceRequestID = UUID()
-            result = nil; candidatePrintings = [:]; chosenPrintings = [:]
-            restoredInventoryLocation = nil
-            self.selected = nil; confirmed = false; priceMessage = nil; priceConnectionRequired = false
-            waitingForRemoval = true; savedRecognitionRef = recognitionRef; savedRecognitionEpisode = episode; error = nil
-            if let liveProvider, liveProvider.captureMode == .live {
-                liveProvider.releaseReview(recognitionRef: recognitionRef)
+            if !advanceBinderReview() {
+                // Only a committed transaction releases the review snapshot.
+                priceTask?.cancel(); priceRequestID = UUID()
+                result = nil; candidatePrintings = [:]; chosenPrintings = [:]
+                restoredInventoryLocation = nil
+                self.selected = nil; confirmed = false; priceMessage = nil; priceConnectionRequired = false
+                waitingForRemoval = true; savedRecognitionRef = recognitionRef; savedRecognitionEpisode = episode; error = nil
+                if let liveProvider, liveProvider.captureMode == .live {
+                    liveProvider.releaseReview(recognitionRef: recognitionRef)
+                }
             }
             coolDownQuickActions()
             diagnostics.record("add.saved", ["priced": String(selected.marketPrice != nil)])
@@ -501,7 +525,10 @@ struct ScannerManualSearchPromptPolicy {
             try undoCard(last.receipt, session, list, context)
             additions.removeLast()
             error = nil; coolDownQuickActions()
-            if let review = last.review {
+            if var review = last.review {
+                // Undo restores one saved card. Its original page is already closed.
+                review.binderIndex = nil
+                review.binderCount = nil
                 if let choiceID = last.choiceID {
                     diagnostics.record("recognition.choice_undone", ["choice_id": choiceID.uuidString, "episode": review.id.uuidString])
                 }
@@ -596,7 +623,25 @@ struct ScannerManualSearchPromptPolicy {
             self.quickActionCoolingDown = false; self.quickActionTask = nil
         }
     }
+    private func advanceBinderReview() -> Bool {
+        guard !pendingBinderCards.isEmpty else { return false }
+        let next = pendingBinderCards.removeFirst()
+        guard let first = next.candidates.first else {
+            pendingBinderCards.removeAll()
+            return false
+        }
+        presentReview(next, first: first)
+        return true
+    }
+
+    func skipBinderCard() {
+        guard result?.binderIndex != nil, !selectionInProgress, !saving, !quickActionCoolingDown else { return }
+        if advanceBinderReview() { coolDownQuickActions() }
+        else { scanNextCard() }
+    }
+
     func scanNextCard() {
+        pendingBinderCards.removeAll()
         confirmationDeadline?.cancel(); confirmationDeadline = nil
         pendingConfirmation = nil; selectionInProgress = false
         // Intentional re-arm allows a second identical physical copy without identity merging.

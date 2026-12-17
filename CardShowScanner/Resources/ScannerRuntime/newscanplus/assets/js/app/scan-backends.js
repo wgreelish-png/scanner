@@ -2,7 +2,7 @@
  * scan-backends.js - where quick-scan frames are processed.
  *
  * createBackend() -> Promise<Backend>   module worker when possible, else the main thread
- * Backend: {kind: 'worker' | 'main', quadEveryMs, setPack(pack), scan(source, {reset, retainAcceptedBorder=false}) -> Promise<Scan | null>,
+ * Backend: {kind: 'worker' | 'main', quadEveryMs, setPack(pack), scan(source, {reset, bestCrop=false, retainAcceptedBorder=false, retainFrame=false}) -> Promise<Scan | null>,
  *           quad({data, width, height}) -> Promise<{quad, w, h} | null>, reset(), dispose()}
  *   Scan: scan-engine.js Scan plus ms.capture (main-thread frame capture) and, in the worker, ms.read.
  *   null = no video frame yet, backend switching, or a per-frame failure (logged).
@@ -141,7 +141,7 @@ function workerBackend() {
                 const buf = a ? a.slice().buffer : null;
                 w.postMessage({ type: 'allow', allow: buf }, buf ? [buf] : []);
             },
-            async scan(source, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
+            async scan(source, { reset = false, bestCrop = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
                 const size = readFrameSize(source);
                 if (dead || !size) return null;
                 const t0 = performance.now();
@@ -151,14 +151,14 @@ function workerBackend() {
                     const bitmap = await frameBitmap(source, size);
                     if (dead) { bitmap.close(); return null; }
                     if (retainFrame) frameSource = copyScanFrame(bitmap);
-                    msg = { type: 'scan', bitmap, longSide: LONG, reset, retainAcceptedBorder };
+                    msg = { type: 'scan', bitmap, longSide: LONG, reset, bestCrop, retainAcceptedBorder };
                     transfer = [bitmap];
                 } else {
                     const frame = reader.read(source, LONG, retainFrame);
                     if (!frame) return null;
                     const { frameSource: retained, ...image } = frame;
                     frameSource = retained;
-                    msg = { type: 'scan', image, reset, retainAcceptedBorder };
+                    msg = { type: 'scan', image, reset, bestCrop, retainAcceptedBorder };
                     transfer = [image.data.buffer];
                 }
                 const capture = performance.now() - t0;
@@ -237,7 +237,7 @@ async function mainBackend() {
                 return null;
             }
         },
-        async scan(source, { reset = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
+        async scan(source, { reset = false, bestCrop = false, retainAcceptedBorder = false, retainFrame = false } = {}) {
             if (!readFrameSize(source)) return null;
             if (grabSource !== source) {
                 grabber?.dispose();
@@ -250,7 +250,7 @@ async function mainBackend() {
             if (!f) return null;
             const capture = performance.now() - t0;
             try {
-                const out = engine.scanMat(f.mat, { reset, retainAcceptedBorder });
+                const out = engine.scanMat(f.mat, { reset, bestCrop, retainAcceptedBorder });
                 out.ms.capture = capture;
                 if (f.frameSource) out.frameSource = f.frameSource;
                 return out;

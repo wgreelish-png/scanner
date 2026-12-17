@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 let scalarHash;
 for (const build of ['opencv-nsp-412.js', 'opencv-nsp-412-simd.js']) {
-  test(`bundled ${build} preserves December decisions and pixels while reporting scalar diagnostics`, () => {
+  test(`bundled ${build} matches December 17 decisions and preserves source pixels`, () => {
     const run = spawnSync(process.execPath, [path.resolve(__dirname, '../../scripts/scanner_runtime_smoke.cjs'), build], { encoding: 'utf8', timeout: 30000 });
     assert.equal(run.status, 0, run.stderr || String(run.error));
     const result = JSON.parse(run.stdout);
@@ -14,7 +14,8 @@ for (const build of ['opencv-nsp-412.js', 'opencv-nsp-412-simd.js']) {
     assert.equal(result.metadataVerified, true);
     assert.equal(result.sourcePixelsUnchanged, true);
     assert.equal(result.retainedBorderVerified, true);
-    assert.equal(result.decisionFingerprint, '9da4b60b80ac04784a49588dfed8324d505cbd8c321ec397f5ab92ba4fb54f81');
+    assert.equal(result.binderPageVerified, true);
+    assert.equal(result.decisionFingerprint, '9185b2597dcc4869d72ca6a39fd2eaefe8aa4c64eb0e7edbf8a0eb5e386079b9');
     if (scalarHash) assert.equal(result.hash, scalarHash); else scalarHash = result.hash;
   });
 }

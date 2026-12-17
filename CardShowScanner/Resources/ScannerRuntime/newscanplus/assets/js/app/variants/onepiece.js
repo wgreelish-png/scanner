@@ -597,7 +597,8 @@ export function roiDiffVote600(qFeat, aFeat, bFeat, roiNorm, anchorNorm = null, 
     const fitB = fitBSum / 3;
     const fitDiff = fitB - fitA;
     const diffStrength = diffSum / 3 + stdDiffAB / 40;
-    const presenceBox = allowPresence && stdDiffAB > 4.0 && Math.min(rawA.std, rawB.std) < 14.0 && maxStdAB >= minMaxStd;
+    const presenceWouldThrow = Boolean(allowPresence && stdDiffAB > 4.0);
+    const presenceBox = presenceWouldThrow && Math.min(rawAStd, rawBStd) < 14.0 && maxStdAB >= minMaxStd;
     const combinedVote = presenceBox
         ? 0.50 * Math.max(-1, Math.min(1, inkVote)) + 0.35 * fitDiff + 0.15 * (voteSum / weightSum)
         : 0.50 * (voteSum / weightSum) + 0.35 * fitDiff + 0.15 * Math.max(-1, Math.min(1, inkVote));
@@ -609,6 +610,7 @@ export function roiDiffVote600(qFeat, aFeat, bFeat, roiNorm, anchorNorm = null, 
         fitB,
         inkVote,
         presenceBox,
+        presenceWouldThrow,
         maxStdAB,
         diffStrength,
         alA,
@@ -1080,7 +1082,7 @@ function detectLocalizedPromoStamp(qFeat, aFeat, bFeat, bIsPromo) {
  *   2. Gold-foil material: SAMPLE-filtered relative warmth gain `dW` on the aligned stamp mask
  *      vs immediate vertical background ring.
  */
-function detectGoldFoilStamp(qFeat, aFeat, bFeat, bIsRe) {
+function detectGoldFoilStamp(qFeat, aFeat, bFeat, bIsRe, catalogHasStampDiff = false) {
     const W = 600, H = 840;
     const uFeat = bIsRe ? aFeat : bFeat;
     const sFeat = bIsRe ? bFeat : aFeat;
@@ -1282,12 +1284,18 @@ function detectGoldFoilStamp(qFeat, aFeat, bFeat, bIsRe) {
     if (nIn <= 30 || nOut <= 30) return null;
     const dW = (wQIn / nIn - wQOut / nOut) - (wUIn / nIn - wUOut / nOut);
     const dL = (gQIn / nIn - gQOut / nOut) - (gUIn / nIn - gUOut / nOut);
-    const goldPass = dW >= 14.0;
+    const minGl = catalogHasStampDiff ? 0.28 : 0.20;
+    if (glCorr < minGl) return null;
+    const minHalf = Math.min(h1.abs, h2.abs);
+    const goldPass = full.signed >= 0.20 && avgHalf >= 0.26 && minHalf >= 0.15 && dW >= 16.0;
     // Metallic gold foil stamps (Release Event / 3rd Anniversary) reflect dark black under flatbed
-    // or diffuse overhead illumination (dW <= 0, dL <= -18), while preserving strong signed letter strokes.
-    const darkOrStrongStrokePass = full.abs >= 0.22 && avgHalf >= 0.28 && Math.min(h1.abs, h2.abs) >= 0.16
-        && (dW >= 10.0 || dL <= -18.0 || (full.abs >= 0.26 && avgHalf >= 0.33));
-    if (!goldPass && !darkOrStrongStrokePass) return null;
+    // or diffuse overhead illumination (dW <= 0, dL <= -22), while preserving strong letter strokes.
+    // Guard against anti-correlated unstamped art (full.signed < 0) and low global alignment.
+    const darkFoilPass = glCorr >= 0.34 && dL <= -22.0 && full.abs >= 0.28 && avgHalf >= 0.34 && minHalf >= 0.20
+        && (full.signed >= -0.10 || (dL <= -25.0 && avgHalf >= 0.36));
+    const strongSignedPass = glCorr >= 0.30 && full.signed >= 0.30 && avgHalf >= 0.35 && minHalf >= 0.20
+        && (dW >= 8.0 || dL <= -18.0);
+    if (!goldPass && !darkFoilPass && !strongSignedPass) return null;
 
     const vote = bIsRe ? 0.45 : -0.45;
     return {
@@ -1581,6 +1589,7 @@ function detectSuperPreGoldStamp(qFeat, aFeat, bFeat, bIsRe) {
             vote,
             rawScore: vote * 2.0,
             totalWeight: 2.0,
+            dedicatedSignal: 'R4e_super_pre',
             activeSignals: [`R4e_super_pre_gold:${vote >= 0 ? '+' : ''}${vote.toFixed(2)}(cQ=${contrastQ.toFixed(1)},gf=${maxGoldFrac.toFixed(2)},sNet=${bestQNet.toFixed(1)},unNet=${unNet.toFixed(1)})`],
         };
     }
@@ -1593,6 +1602,7 @@ function detectSuperPreGoldStamp(qFeat, aFeat, bFeat, bIsRe) {
             vote,
             rawScore: vote * 2.0,
             totalWeight: 2.0,
+            dedicatedSignal: 'R4e_super_pre',
             activeSignals: [`R4e_super_pre_absent:${vote >= 0 ? '+' : ''}${vote.toFixed(2)}(cQ=${contrastQ.toFixed(1)},gf=${maxGoldFrac.toFixed(2)},sNet=${bestQNet.toFixed(1)})`],
         };
     }
@@ -1646,11 +1656,18 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
     const anchorText      = [0.060, 0.580, 0.880, 0.240];
 
     let _r1, _r1Brush, _r2a, _r2bDemo, _r2Cpy, _r3b, _r6a, _r6b, _dg200, _bhtDiff;
+    let presenceTriggered = false;
     const getR1 = () => (_r1 !== undefined ? _r1 : (_r1 = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R1_ARTIST, anchorTopRight, 12, 14)));
-    const getR1Brush = () => (_r1Brush !== undefined ? _r1Brush : (_r1Brush = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R1_PAINTBRUSH, anchorTopRight, 12, 14, { allowPresence: true, minMaxStd: 16.0 })));
+    const getR1Brush = () => {
+        if (_r1Brush !== undefined) return _r1Brush;
+        const r = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R1_PAINTBRUSH, anchorTopRight, 12, 14, { allowPresence: true, minMaxStd: 16.0 });
+        if (r.presenceWouldThrow) presenceTriggered = true;
+        return (_r1Brush = r);
+    };
     const getR2a = () => {
         if (_r2a !== undefined) return _r2a;
         const r2a = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R2A_EN_ICON, anchorBotRight, 12, 8, { allowPresence: true, minMaxStd: 13.5 });
+        if (r2a.presenceWouldThrow) presenceTriggered = true;
         if (r2a.presenceBox) {
             const eA = measureEnAboveBandai(aFeat);
             const eB = measureEnAboveBandai(bFeat);
@@ -1680,7 +1697,12 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
         }
         return (_r2a = r2a);
     };
-    const getR2bDemo = () => (_r2bDemo !== undefined ? _r2bDemo : (_r2bDemo = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R2B_DEMO_TEXT, anchorBotRight, 12, 10, { allowPresence: true, minMaxStd: 12.0 })));
+    const getR2bDemo = () => {
+        if (_r2bDemo !== undefined) return _r2bDemo;
+        const r = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R2B_DEMO_TEXT, anchorBotRight, 12, 10, { allowPresence: true, minMaxStd: 12.0 });
+        if (r.presenceWouldThrow) presenceTriggered = true;
+        return (_r2bDemo = r);
+    };
     const getR2Cpy = () => (_r2Cpy !== undefined ? _r2Cpy : (_r2Cpy = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R2_COPYRIGHT, anchorBotRight, 12, 8)));
     const getR3b = () => (_r3b !== undefined ? _r3b : (_r3b = roiDiffVote600(qFeat, aFeat, bFeat, ONEPIECE_ROIS.R3B_BLOCK_NUM, anchorCardId, 10, 8)));
     let _r3Id, _r4Hat, _r4Deck, _r4Pre, _r4cRe, _r4dReLow, _r4eLeft;
@@ -1711,6 +1733,7 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
         get r1Brush() { return getR1Brush(); },
         get r2a() { return getR2a(); },
         get r2bDemo() { return getR2bDemo(); },
+        get presenceTriggered() { return presenceTriggered; },
         get r2Cpy() { return getR2Cpy(); },
         get r3b() { return getR3b(); },
         get r3Id() { return getR3Id(); },
@@ -1785,10 +1808,17 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
         // On identical-artwork Release Event / Anniversary catalog pairs (wholeMad < 3.0), check
         // the SAMPLE-immune physical gold-foil stamp detector in BOTH directions (promotes genuine
         // stamped scans even when foil reflections or left/right slot placement weaken R4c/R4e,
-        // and protects stamped leads from false demotion; never false-fires on unstamped scans).
-        if (!isSuperPre && catalogWholeMad(aFeat, bFeat) < 3.0
+        // and protects stamped leads from false demotion). Skip short-circuiting when bestStamp
+        // has a clear catalog stamp difference and strongly fits the unstamped base printing.
+        const bestStampHasDiff = bestStamp.res.diffStrength >= 0.22;
+        const bestStampStronglyUnstamped = bestStamp.res.diffStrength >= 0.40 && (bIsRe
+            ? ((bestStamp.res.fitA >= 0.50 && bestStamp.res.fitDiff <= -0.08)
+                || (bestStamp.res.fitB < 0.38 && bestStamp.res.fitDiff <= -0.05))
+            : ((bestStamp.res.fitB >= 0.50 && bestStamp.res.fitDiff >= 0.08)
+                || (bestStamp.res.fitA < 0.38 && bestStamp.res.fitDiff >= 0.05)));
+        if (!isSuperPre && !bestStampStronglyUnstamped && catalogWholeMad(aFeat, bFeat) < 3.0
             && (qFeat.rawW || 0) >= 300 && (aFeat.rawW || 0) >= 300 && (bFeat.rawW || 0) >= 300) {
-            const foilHit = detectGoldFoilStamp(qFeat, aFeat, bFeat, bIsRe);
+            const foilHit = detectGoldFoilStamp(qFeat, aFeat, bFeat, bIsRe, bestStampHasDiff);
             if (foilHit) {
                 return { ...foilHit, regions: pairRegions };
             }
@@ -2035,6 +2065,8 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
                         vote: topVote,
                         rawScore: topVote * 2.0,
                         totalWeight: 2.0,
+                        dedicatedSignal: 'R7_top_map_border',
+                        topEdge: topQ.edge,
                         activeSignals: [`R7_top_map_border:${topVote >= 0 ? '+' : ''}${topVote.toFixed(2)}(sdQ=${topQ.sd.toFixed(1)},edQ=${topQ.edge.toFixed(2)})`],
                         regions: pairRegions,
                     };
@@ -2130,6 +2162,8 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
                     vote: brushVote,
                     rawScore: brushVote * 2.0,
                     totalWeight: 2.0,
+                    dedicatedSignal: 'R1_paintbrush_2run',
+                    queryHasBrush: pQ.hasBrush,
                     activeSignals: [`R1_paintbrush_2run:${brushVote >= 0 ? '+' : ''}${brushVote.toFixed(2)}(xQ=${pQ.bestX},q=${pQ.hasBrush ? 'brush' : 'plain'},a=${pA.hasBrush ? 'brush' : 'plain'},b=${pB.hasBrush ? 'brush' : 'plain'})`],
                     regions: pairRegions,
                 };
@@ -2231,6 +2265,7 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
     let bestRef = c0Ref;
     let bestVote = 0;
     let bestComp = null;
+    let anyPresenceTriggered = false;
 
     for (const candRef of candidateRefs) {
         if (candRef === c0Ref) continue;
@@ -2238,11 +2273,13 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
         if (!candFeat) continue;
         const candMeta = getRefMetaFn(candRef);
         const comp = compareOnePiecePair(qFeat, c0Feat, candFeat, c0Meta, candMeta);
+        if (comp?.regions?.presenceTriggered) anyPresenceTriggered = true;
         if (comp && comp.totalWeight >= 0.10 && comp.vote >= threshold) {
             if (bestRef !== c0Ref) {
                 const leaderFeat = getRefFeatFn(bestRef);
                 const leaderMeta = getRefMetaFn(bestRef);
                 const headToHead = compareOnePiecePair(qFeat, leaderFeat, candFeat, leaderMeta, candMeta);
+                if (headToHead?.regions?.presenceTriggered) anyPresenceTriggered = true;
                 if (headToHead && (headToHead.vote >= 0.12 || (comp.vote > bestVote && headToHead.vote > 0.05))) {
                     bestRef = candRef;
                     bestVote = Math.max(bestVote, comp.vote);
@@ -2256,6 +2293,29 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
         }
     }
 
+    if (bestRef !== c0Ref && anyPresenceTriggered) {
+        const r1 = bestComp?.regions?.r1;
+        const r1Brush = bestComp?.regions?.r1Brush;
+        const r1Ok = Boolean(r1 && r1Brush && r1.vote >= 0.10 && r1.diffStrength >= 0.50 && r1Brush.vote >= 0.10 && r1Brush.diffStrength >= 0.50);
+        const bestFeat = getRefFeatFn(bestRef);
+        const bestMeta = getRefMetaFn(bestRef);
+        const c0Num = String(c0Meta?.number || '').trim().toUpperCase();
+        const bestNum = String(bestMeta?.number || '').trim().toUpperCase();
+        const sameNum = Boolean(c0Num && bestNum && c0Num === bestNum);
+        const hiResOk = (qFeat?.rawW || 0) >= 400 && (c0Feat?.rawW || 0) >= 300 && (bestFeat?.rawW || 0) >= 300;
+        const c0D = Number(c0Meta?.d);
+        const bestD = Number(bestMeta?.d);
+        const pirateEdgeOk = bestComp?.dedicatedSignal === 'R7_top_map_border'
+            && (bestComp.topEdge || 0) >= 3.5
+            && (!Number.isFinite(c0D) || !Number.isFinite(bestD) || bestD <= c0D + 0.5);
+        const brushOk = bestComp?.dedicatedSignal === 'R1_paintbrush_2run' && bestComp.queryHasBrush === true;
+        const superPreOk = bestComp?.dedicatedSignal === 'R4e_super_pre';
+        const dedicatedOk = sameNum && hiResOk && (pirateEdgeOk || brushOk || superPreOk);
+        if (!r1Ok && !dedicatedOk) {
+            return { chosen: c0Ref, switched: false, score: 0, signals: [], comp: null };
+        }
+    }
+
     return {
         chosen: bestRef,
         switched: bestRef !== c0Ref,
@@ -2263,6 +2323,125 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
         signals: bestComp ? bestComp.activeSignals : [],
         comp: bestComp,
     };
+}
+
+/**
+ * Compare a scan against a lead catalog image and a white-padded Illustration Box Vol.9/10
+ * promo catalog image after trimming white padding edges (>15% pixels with min(R,G,B) < 220).
+ * Auto-sunsets (returns null) once catalog artwork is no longer heavily padded (`padFrac < 0.20`).
+ */
+export function comparePaddedIllustrationBox(scanImg, leadRefImg, promoRefImg) {
+    if (!scanImg?.data || !leadRefImg?.data || !promoRefImg?.data) return null;
+    const { width: W, height: H, data: d } = promoRefImg;
+    if (W < 40 || H < 40) return null;
+    const rowDarkFrac = (y) => {
+        let k = 0;
+        const row = y * W;
+        for (let x = 0; x < W; x++) {
+            const i = (row + x) * 4;
+            if (Math.min(d[i], d[i + 1], d[i + 2]) < 220) k++;
+        }
+        return k / W;
+    };
+    const colDarkFrac = (x, y0, y1) => {
+        let k = 0;
+        for (let y = y0; y < y1; y++) {
+            const i = (y * W + x) * 4;
+            if (Math.min(d[i], d[i + 1], d[i + 2]) < 220) k++;
+        }
+        return k / Math.max(1, y1 - y0);
+    };
+    let y0 = 0, y1 = H, x0 = 0, x1 = W;
+    while (y0 < H - 10 && rowDarkFrac(y0) <= 0.15) y0++;
+    while (y1 > y0 + 10 && rowDarkFrac(y1 - 1) <= 0.15) y1--;
+    while (x0 < W - 10 && colDarkFrac(x0, y0, y1) <= 0.15) x0++;
+    while (x1 > x0 + 10 && colDarkFrac(x1 - 1, y0, y1) <= 0.15) x1--;
+    const cw = x1 - x0;
+    const ch = y1 - y0;
+    if (cw < 20 || ch < 20) return null;
+    const padFrac = 1 - (cw * ch) / (W * H);
+    if (padFrac < 0.20) return null;
+
+    const artGrid = (img, crop = null) => {
+        const ix0 = crop ? crop.x0 : 0;
+        const iy0 = crop ? crop.y0 : 0;
+        const icw = crop ? crop.w : img.width;
+        const ich = crop ? crop.h : img.height;
+        const iw = img.width;
+        const id = img.data;
+        const out = new Float32Array(22 * 12);
+        let idx = 0;
+        for (let gy = 4; gy <= 15; gy++) {
+            const sy0 = iy0 + Math.floor((gy * ich) / 40);
+            const sy1 = Math.max(sy0 + 1, iy0 + Math.floor(((gy + 1) * ich) / 40));
+            for (let gx = 3; gx <= 24; gx++) {
+                const sx0 = ix0 + Math.floor((gx * icw) / 28);
+                const sx1 = Math.max(sx0 + 1, ix0 + Math.floor(((gx + 1) * icw) / 28));
+                let s = 0, n = 0;
+                for (let y = sy0; y < sy1; y++) {
+                    const row = y * iw;
+                    for (let x = sx0; x < sx1; x++) {
+                        const i = (row + x) * 4;
+                        s += 0.299 * id[i] + 0.587 * id[i + 1] + 0.114 * id[i + 2];
+                        n++;
+                    }
+                }
+                out[idx++] = s / Math.max(1, n);
+            }
+        }
+        return out;
+    };
+    const gridNcc = (a, b) => {
+        let ma = 0, mb = 0;
+        for (let i = 0; i < a.length; i++) { ma += a[i]; mb += b[i]; }
+        ma /= a.length; mb /= b.length;
+        let dot = 0, va = 0, vb = 0;
+        for (let i = 0; i < a.length; i++) {
+            const da = a[i] - ma, db = b[i] - mb;
+            dot += da * db; va += da * da; vb += db * db;
+        }
+        return dot / (Math.sqrt(va * vb) + 1e-6);
+    };
+    const qGrid = artGrid(scanImg);
+    const cLead = gridNcc(qGrid, artGrid(leadRefImg));
+    const cPromo = gridNcc(qGrid, artGrid(promoRefImg, { x0, y0, w: cw, h: ch }));
+    return {
+        cLead: +cLead.toFixed(4),
+        cPromo: +cPromo.toFixed(4),
+        padFrac: +padFrac.toFixed(3),
+        match: cPromo > 0.80 && Math.abs(cLead) < 0.10,
+    };
+}
+
+const opRefFeatCache600 = new Map();
+const OP_REF_FEAT_CACHE_MAX = 512;
+
+function getCachedRefOnePieceFeatures(refKey, img) {
+    const d = img.data;
+    const n = d?.byteLength || 0;
+    const sig = n > 0
+        ? `${refKey}|${img.width}x${img.height}|${n}|${d[0]}|${d[n >> 2]}|${d[n >> 1]}|${d[(n * 3) >> 2]}|${d[n - 1]}`
+        : '';
+    if (sig) {
+        const hit = opRefFeatCache600.get(sig);
+        if (hit) return hit;
+    }
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    ncv?.arenaPause?.();
+    let feat;
+    try {
+        feat = extractOnePieceFeatures(img);
+    } finally {
+        ncv?.arenaResume?.();
+    }
+    if (sig && feat) {
+        if (opRefFeatCache600.size >= OP_REF_FEAT_CACHE_MAX) {
+            const firstKey = opRefFeatCache600.keys().next().value;
+            opRefFeatCache600.delete(firstKey);
+        }
+        opRefFeatCache600.set(sig, feat);
+    }
+    return feat;
 }
 
 /**
@@ -2301,7 +2480,7 @@ export function resolveOnePieceVariant({
     const metaMap = new Map();
     for (const c of samePool) {
         const img = getImg(c.ref);
-        if (img) featMap.set(c.ref, extractOnePieceFeatures(img));
+        if (img) featMap.set(c.ref, getCachedRefOnePieceFeatures(c.ref, img));
         metaMap.set(c.ref, { name: c.name || '', group_name: c.set_name || '', group_abbr: c.abbr || '' });
     }
     if (featMap.size < 2 || !featMap.has(top.ref)) return null;

@@ -50,7 +50,7 @@ import { numbersMatch, canonNumber, cropPixels, layoutFor, parseNumber, fraction
 import { detectReprintRef, detectGameVariant, isPlainReprintName, loadRgba200, extractReprintFeatures } from './reprint-rerank.js';
 import { detectPokemonVariantRef, detectPokemonPillVariant, detectCosmosRef, hasPokemonPillFamily, COSMOS_RE, patternNameOf, ASC_PATTERN_MAX_NO, ASC_WHITE_PAT_LIM, PILL_WHITE_PAT_LIM, POKEMON_PATTERN_PAT_LIM } from './pokemon-watermark.js';
 import { detectPokemonSetPillPolarity, isPokemonSvMePillSet, decidePokemonPillPrinting, PILL_PRINTING_CONF, collectorNo } from './pokemon-pill.js';
-import { isPokemonFalsePosPromoGroup } from './variants/pokemon.js';
+import { isPokemonFalsePosPromoGroup, pokemonTefMatteDeckBorderCheck, pokemonWebcamGreenReverseCheck } from './variants/pokemon.js';
 import { OP_DASH_PACK_RE, OP_DECK_STAMP_RE, OP_PROMO_STAMP_RE } from './variants/onepiece.js';
 import { judgeMtgCollectorOcr, judgeMtgCollectorReads, listOrCollectorNumbersMatch, mtgListIconCheck, mtgWcdSignatureCheck } from './variants/mtg.js';
 import { rarityLabel } from './rarity-label.js';
@@ -543,10 +543,25 @@ export function printingKey(label) {
  * printing detected from the image (service /v1/printing, desktop.js autoPick) when offered; else preselect().
  */
 export function defaultPrinting(options, details = {}, prefer = '', detected = '') {
-    const want = printingKey(prefer) || printingKey(detected);
+    const preferKey = printingKey(prefer);
+    const want = preferKey || printingKey(detected);
     if (want) {
         const i = options.findIndex((o) => printingKey(o.printing?.label || o.label) === want);
         if (i >= 0) return i;
+        // Narrow FAB-style fallback: explicit generic 'Normal' / 'Rainbow Foil' preference matches a
+        // unique '1st Edition ...' option only when every own-product option is 1st-Edition-qualified.
+        if (preferKey === 'normal' || preferKey === 'rainbowfoil') {
+            const own = options.filter((o) => !o.sibling);
+            if (own.length && own.every((o) => /^1st\s+edition\s+/i.test(String(o.printing?.label || o.label || '').trim()))) {
+                const matches = [];
+                options.forEach((o, idx) => {
+                    if (o.sibling) return;
+                    const stripped = String(o.printing?.label || o.label || '').trim().replace(/^1st\s+edition\s+/i, '');
+                    if (printingKey(stripped) === preferKey) matches.push(idx);
+                });
+                if (matches.length === 1) return matches[0];
+            }
+        }
     }
     return preselect(options, details);
 }
@@ -1095,7 +1110,7 @@ async function upscaleRgba(img, scale) {
 
 async function ocrMtgCrop(card, region, scale) {
     let img = cropPixels(card, region);
-    if (scale > 1) img = await upscaleRgba(img, scale);
+    if (scale > 1 && img && (img.width < 288 || img.height < 64)) img = await upscaleRgba(img, scale);
     const { recognizeCorner } = await import('../core/ocr/engine.js');
     const ocr = await recognizeCorner(img, 'tcgp:1');
     return { text: ocr?.text || '', number: ocr?.number || '', conf: ocr?.conf || 0 };
@@ -1292,9 +1307,14 @@ export async function readMtgCollectorOcr(row, { exhaustive = false } = {}) {
         const pick = String(row?.photo || '').match(/(\d+)\.jpg/);
         if (pick) globalThis.nspOcrPickId = pick[1];
     }
+    const priorFullRes = ranPriorOcr && (
+        (card.width || 0) >= 600
+        || typeof card.warpRoi === 'function'
+        || /^nsp-(?:scan|lane):\/\//.test(String(row?.photo || ''))
+    );
     const steps = ranPriorOcr
         ? [
-            [MTG_TIGHT_COLLECTOR, 'tight2x', 2],
+            ...(!priorFullRes ? [[MTG_TIGHT_COLLECTOR, 'tight2x', 2]] : []),
             ...(!row?.ocrLegacyChecked ? [[MTG_LEGACY_REGION, 'legacy2x', 2]] : []),
         ]
         : [
@@ -1303,14 +1323,21 @@ export async function readMtgCollectorOcr(row, { exhaustive = false } = {}) {
             [MTG_TIGHT_COLLECTOR, 'tight2x', 2],
             [MTG_LEGACY_REGION, 'legacy2x', 2],
         ];
+    const leadMetaNum = String(meta.find((m) => m.ref === leadRef)?.number || '');
+    const rivalHasFracOnLeadNum = Boolean(leadMetaNum && meta.some((m) => m.ref !== leadRef && String(m.number || '').includes('/') && listOrCollectorNumbersMatch(leadMetaNum, m.number)));
     try {
         for (const [region, tag, scale] of steps) {
             if (!exhaustive && judged.sure) break;
             if (!exhaustive && tag === 'legacy2x' && (
                 parts.some((p) => p.number && p.number !== '0' && (p.conf || 0) >= 0.75)
+                || (!rivalHasFracOnLeadNum && leadMetaNum && parts.some((p) => p.number && p.number !== '0' && listOrCollectorNumbersMatch(leadMetaNum, p.number)))
                 || fractionsIn(parts.map((p) => p.text || '').join('\n')).length > 0
             )) break;
-            const ocr = await ocrMtgCrop(card, region, scale);
+            const ocr = (!exhaustive && tag === 'tight2x' && row?._preMtgTight)
+                ? row._preMtgTight
+                : ((!exhaustive && tag === 'legacy2x' && row?._preMtgLegacy)
+                    ? row._preMtgLegacy
+                    : await ocrMtgCrop(card, region, scale));
             parts.push({ tag, ...ocr });
             judged = judgeMtgCollectorReads(meta, parts, leadRef);
         }
@@ -1322,10 +1349,11 @@ export async function readMtgCollectorOcr(row, { exhaustive = false } = {}) {
     }
 }
 
-async function mtgSetCodeOcrRef(row, thumb = null) {
-    // Fast skip when the only same-name rival(s) are Prerelease/Promo Pack or The List vs base with the
-    // same collector number: those print the base set's code on the collector line, so OCR can never flip
-    // away from the base lead (Stage 3 / List icon handles them).
+const MTG_PRE_EXODUS_NO_NUM_RE = /^(?:LEA|LEB|2ED|3ED|4ED|5ED|SUM|CHR|2PS|ARN|ATQ|LEG|DRK|FEM|ICE|HML|ALL|MIR|VIS|WTH|TMP|STH|ITP|REN|FBB|4BB)$/i;
+
+async function mtgSetCodeOcrRef(row, thumb = null, pack = null) {
+    // Fast skip when no non-far same-name rival can be separated by collector OCR (Prerelease/Promo Pack
+    // or The List sharing the lead's number, or all candidates in 1993-1997 pre-Exodus sets without numbers).
     const lead0 = row.cands?.[0];
     if (lead0 && Array.isArray(row.cands) && row.cands.length >= 2) {
         const metaName = (c) => row.details?.[c.ref]?.name || c.tuple?.[1] || '';
@@ -1334,11 +1362,17 @@ async function mtgSetCodeOcrRef(row, thumb = null) {
         const metaGroup = (c) => row.details?.[c.ref]?.group_name || c.tuple?.[4] || '';
         const isStamped = (c) => /\b(?:pre-?release|promo pack)\b/i.test(`${metaName(c)} ${metaGroup(c)}`);
         const isListCand = (c) => /^the list/i.test(metaGroup(c)) || metaAbbr(c) === 'LIST' || metaAbbr(c) === 'PLST';
+        const isRetroCand = (c) => /\((?:retro\s+frame|old\s+border)\)/i.test(metaName(c));
         const leadBase = baseName(metaName(lead0));
         const leadNum = metaNum(lead0);
         const leadCode = metaAbbr(lead0);
-        const sameNameRivals = row.cands.slice(1).filter((c) => baseName(metaName(c)) === leadBase);
-        if (sameNameRivals.length && !isListCand(lead0) && !isStamped(lead0)) {
+        const sameNameRivals = row.cands.slice(1).filter((c) => baseName(metaName(c)) === leadBase && (!pack || !farFromScan(row, pack, c.ref)));
+        if (!sameNameRivals.length) return null;
+        if (MTG_PRE_EXODUS_NO_NUM_RE.test(leadCode) && !isRetroCand(lead0)
+            && sameNameRivals.every((c) => MTG_PRE_EXODUS_NO_NUM_RE.test(metaAbbr(c)) && !isRetroCand(c))) {
+            return null;
+        }
+        if (!isListCand(lead0) && !isStamped(lead0)) {
             const anyOcrSeparable = sameNameRivals.some((c) => {
                 const rNum = metaNum(c);
                 const rCode = metaAbbr(c);
@@ -1496,8 +1530,9 @@ async function collectorOcrRef(row) {
     }
     const layout = layoutFor(row.game);
     if (!layout?.region) return null;
-    const card = await loadScanPhoto(row);
-    if (!card?.data) return null;
+    const card = (typeof globalThis.nspScanWarpView === 'function' && row?.photo ? globalThis.nspScanWarpView(row.photo) : null)
+        || await loadScanPhoto(row);
+    if (!card?.data && typeof card?.warpRoi !== 'function') return null;
     try {
         const { cv } = await import('../core/cv.js');
         if (!cv) return null;
@@ -1620,8 +1655,9 @@ async function readYugiohSetCode(row, pack = null, mask = null) {
     const cache = await ygoOcrCacheMap();
     const cached = id ? cache[id] : null;
     if (cached && typeof cached === 'object' && cached.v === YGO_OCR_CACHE_V) return cached.text || '';
-    const card = await loadScanPhoto(row);
-    if (!card?.data) return '';
+    const card = (typeof globalThis.nspScanWarpView === 'function' && row?.photo ? globalThis.nspScanWarpView(row.photo) : null)
+        || await loadScanPhoto(row);
+    if (!card?.data && typeof card?.warpRoi !== 'function') return '';
     const { recognizeCorner } = await import('../core/ocr/engine.js');
     const prevPick = globalThis.nspOcrPickId;
     if (!prevPick && id) globalThis.nspOcrPickId = id;
@@ -1830,24 +1866,21 @@ async function readYugiohEditionOcr(row) {
         let bot = '', classic = '', classicLow = '';
         let ranAllThree = false;
         if (ncv?.prepDetBatch) {
-            // Check modern bottom-left strip first (1 crop = ~2.5ms); only batch classic strips if bot misses.
-            const botRaw = cropPixels(card, [0.05, 0.90, 0.55, 0.10]);
-            const botCrop = (await upscaleRgba(botRaw, 2)) || botRaw;
-            const r0 = await recognizeCorner(botCrop, 'tcgp:2');
+            const regs = [
+                [0.05, 0.90, 0.55, 0.10],
+                [0.06, 0.695, 0.34, 0.090],
+            ];
+            const crops = await Promise.all(regs.map(async (reg) => {
+                const c = cropPixels(card, reg);
+                if (c && c.width >= 200 && c.height >= 56) return c;
+                return (await upscaleRgba(c, 2)) || c;
+            }));
+            const [r0, r1] = await recognizeCornersBatch(crops, 'tcgp:2');
             bot = String(r0?.text || '');
             const botEd0 = detectEdText(bot);
             if (botEd0) return { edition: botEd0, reason: 'ygo_edition_ocr', conf: 0.96 };
-            const classicRegs = [
-                [0.06, 0.695, 0.34, 0.070],
-                [0.06, 0.715, 0.34, 0.070],
-            ];
-            const classicCrops = await Promise.all(classicRegs.map(async (reg) => {
-                const c = cropPixels(card, reg);
-                return (await upscaleRgba(c, 2)) || c;
-            }));
-            const [r1, r2] = await recognizeCornersBatch(classicCrops, 'tcgp:2');
             classic = String(r1?.text || '');
-            classicLow = String(r2?.text || '');
+            classicLow = '';
             ranAllThree = true;
         } else if (spawnOcr) {
             const regs = [
@@ -1943,8 +1976,9 @@ async function readYugiohEditionOcr(row) {
 }
 
 async function readYugiohCopyrightYearOcr(row) {
-    const card = await loadScanPhoto(row);
-    if (!card?.data) return '';
+    const card = (typeof globalThis.nspScanWarpView === 'function' && row?.photo ? globalThis.nspScanWarpView(row.photo) : null)
+        || await loadScanPhoto(row);
+    if (!card?.data && typeof card?.warpRoi !== 'function') return '';
     const { recognizeCorner } = await import('../core/ocr/engine.js');
     const prevPick = globalThis.nspOcrPickId;
     const id = ygoPickId(row);
@@ -2020,6 +2054,8 @@ const borderClass = (l) => (l == null ? 0 : l >= 170 ? 1 : l <= 60 ? -1 : 0);
 
 function isInnerCroppedWarp(px) {
     if (!px || px.length < 200 * 280 * 4) return false;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.isInnerCropped200) return Boolean(ncv.isInnerCropped200(px));
     let innerSides = 0, darkRuleSides = 0, whiteSides = 0;
     for (const side of [0, 1, 2, 3]) {
         const oL = [], oC = [], iL = [];
@@ -2140,6 +2176,8 @@ function isGoldBorderRing(s) {
 
 export function isGoldBorder200(px) {
     if (!px || px.length < 200 * 280 * 4) return false;
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.isGoldBorder200) return ncv.isGoldBorder200(px);
     if (isGoldBorderRing(goldRingMetrics200(px, 2, 7, 2, 7))) return true;
     // Slightly inset ring handles thin 2-3px flatbed white margins & corner drop-shadows.
     if (isGoldBorderRing(goldRingMetrics200(px, 4, 8, 4, 8))) return true;
@@ -2334,15 +2372,15 @@ async function mtgOldFrameLead(row, thumb, pack = null) {
     const nameOf = (c) => baseName(row.details?.[c.ref]?.name || c.tuple?.[1] || '');
     const setOf = (c) => row.details?.[c.ref]?.group_abbr || row.details?.[c.ref]?.group_name || c.tuple?.[3] || c.tuple?.[4] || '';
     const lead = row.cands[0];
-    if (row._mtgStrongTextRef === lead?.ref) return null;
     const curSet = setOf(lead);
+    const leadIsRareWb = /^(?:SUM|2PS|Summer Magic|Introductory Two-Player Set)$/i.test(curSet);
+    if (row._mtgStrongTextRef === lead?.ref && !leadIsRareWb) return null;
     if (!MTG_EARLY_WB_RE.test(curSet) || /\(retro\s+frame\)/i.test(row.details?.[lead.ref]?.name || lead.tuple?.[1] || '')) return null;
     const base0 = nameOf(lead);
     const innerCropped = isInnerCroppedWarp(thumb.data);
     const workData = innerCropped ? padInnerCropToWhite200(thumb.data) : thumb.data;
-    const leadIsSum = /^(?:SUM|Summer Magic)$/i.test(curSet);
     const leadDNum = Number(lead?.d ?? row?.d);
-    if ((innerCropped || leadIsSum) && pack?.refs) {
+    if ((innerCropped || leadIsRareWb) && pack?.refs) {
         const pIdx = getPackIndex(pack);
         const sameIds = pIdx?.byBase?.get(base0) || [];
         const leadIdx = pIdx?.byRef?.get(lead.ref) ?? -1;
@@ -2378,7 +2416,7 @@ async function mtgOldFrameLead(row, thumb, pack = null) {
     const scored = [];
     for (let i = 0; i < pool.length; i++) {
         const c = pool[i];
-        const isSum = /^(?:SUM|Summer Magic)$/i.test(setOf(c));
+        const isRareWb = /^(?:SUM|2PS|Summer Magic|Introductory Two-Player Set)$/i.test(setOf(c));
         const rgba = c.ref === lead.ref ? leadRgba : poolRgbas[i];
         if (!rgba) continue;
         if (c.ref !== lead.ref) {
@@ -2392,21 +2430,30 @@ async function mtgOldFrameLead(row, thumb, pack = null) {
         const sc = ofc.score;
         scored.push({ c, sc, ofc });
         if (c.ref === lead.ref) leadSc = sc;
-        if (!isSum && (!best || sc > best.sc)) best = { ref: c.ref, c, sc, ofc };
+        if (!isRareWb && (!best || sc > best.sc)) best = { ref: c.ref, c, sc, ofc };
     }
     if (!best) return null;
     const leadEntry = scored.find((s) => s.c.ref === lead.ref);
     const bestSet0 = setOf(best.c);
     const troughVal = best?.ofc?.troughScan ?? leadEntry?.ofc?.troughScan ?? null;
-    const scanHasCopyright = leadEntry?.ofc?.troughScan != null && leadEntry.ofc.troughScan < -10;
-    const leadHasCopyright = /^(?:4ED|5ED|CHR|Fourth Edition|Fifth Edition|Chronicles)$/i.test(curSet);
-    const bestNoCopyright = /^(?:2ED|3ED|2PS|Unlimited Edition|Revised Edition|Introductory Two-Player Set)$/i.test(bestSet0);
-    if (leadHasCopyright && bestNoCopyright && scanHasCopyright) return null;
+    const leadTrough = leadEntry?.ofc?.troughScan;
+    const scanHasCopyright = leadTrough != null && (
+        leadTrough < -10
+        || (leadTrough < -6 && (leadEntry?.ofc?.dipScan ?? 0) >= 0.55 && (best?.ofc?.dipCat ?? 1) <= 0.40)
+    );
+    const leadHasCopyright = /^(?:4ED|5ED|CHR|2PS|Fourth Edition|Fifth Edition|Chronicles|Introductory Two-Player Set)$/i.test(curSet);
+    const bestNoCopyright = /^(?:2ED|3ED|Unlimited Edition|Revised Edition)$/i.test(bestSet0);
+    if (leadHasCopyright && bestNoCopyright && scanHasCopyright) {
+        if (!leadIsRareWb) return null;
+        const copyBest = scored.filter((s) => /^(?:4ED|5ED|CHR|Fourth Edition|Fifth Edition|Chronicles)$/i.test(setOf(s.c))).sort((a, b) => b.sc - a.sc)[0];
+        if (!copyBest) return null;
+        best = { ref: copyBest.c.ref, c: copyBest.c, sc: copyBest.sc, ofc: copyBest.ofc };
+    }
     const scanNoCopyright = troughVal != null && troughVal > -8;
-    const leadNoCopyright = /^(?:2ED|3ED|2PS|Unlimited Edition|Revised Edition|Introductory Two-Player Set)$/i.test(curSet);
-    const bestHasCopyright = /^(?:4ED|5ED|CHR|Fourth Edition|Fifth Edition|Chronicles)$/i.test(bestSet0);
+    const leadNoCopyright = /^(?:2ED|3ED|Unlimited Edition|Revised Edition)$/i.test(curSet);
+    const bestHasCopyright = /^(?:4ED|5ED|CHR|2PS|Fourth Edition|Fifth Edition|Chronicles|Introductory Two-Player Set)$/i.test(bestSet0);
     if (leadNoCopyright && bestHasCopyright && scanNoCopyright) {
-        best = scored.filter((s) => /^(?:2ED|3ED|2PS|Unlimited Edition|Revised Edition|Introductory Two-Player Set)$/i.test(setOf(s.c))).sort((a, b) => b.sc - a.sc)[0] || null;
+        best = scored.filter((s) => /^(?:2ED|3ED|Unlimited Edition|Revised Edition)$/i.test(setOf(s.c))).sort((a, b) => b.sc - a.sc)[0] || null;
         if (!best) return null;
     }
     if (leadNoCopyright && bestNoCopyright && troughVal != null && troughVal < -15) {
@@ -2419,11 +2466,12 @@ async function mtgOldFrameLead(row, thumb, pack = null) {
     const leadD = dOf(lead);
     const bestD = dOf(best.c);
     if (lead45 && best45 && Number.isFinite(leadD) && Number.isFinite(bestD) && bestD - leadD >= 0.5) return null;
+    if (!innerCropped && !leadIsRareWb && Number.isFinite(leadD) && Number.isFinite(bestD) && bestD - leadD >= 1.5) return null;
     const lead2edTo3ed = /^(?:2ED|Unlimited Edition)$/i.test(curSet)
         && scored.some((s) => /^(?:3ED|Revised Edition)$/i.test(setOf(s.c)))
         && (leadEntry?.ofc?.ruleScan > 0 && artistHeightRatio(workData, leadEntry.ofc.ruleScan) < -0.25);
     if (!lead2edTo3ed) {
-        if ((best.ref === lead.ref && !leadIsSum) || (best.sc - leadSc < 0.08 && !leadIsSum)) return null;
+        if ((best.ref === lead.ref && !leadIsRareWb) || (best.sc - leadSc < 0.08 && !leadIsRareWb)) return null;
         // Same-set art variants (Chronicles Urza's Tower) stay with art_ncc rather than white-border strip ties.
         if (setOf(best.c) === curSet) return null;
     }
@@ -2506,8 +2554,8 @@ function pillWhitePatternSibling(row, ref) {
 function sv2aBallSibling(row, ref) {
     if (!pokeSameSetAndNumber(row, ref)) return false;
     const b = pokeRowCard(row, ref);
-    if (!/^SV2a$/i.test(b.abbr)) return false;
-    return /^(?:Master Ball|Poke Ball)(?: Pattern)?$/i.test(patternNameOf(b.name, b.detail));
+    if (!/^(?:SV2a|S11A|SV11W|SV11B)$/i.test(b.abbr)) return false;
+    return /^(?:Master Ball|Pok[eé] Ball)(?: Pattern)?$/i.test(patternNameOf(b.name, b.detail));
 }
 
 function farFromScan(row, pack, ref, pokeGate = null) {
@@ -2537,7 +2585,8 @@ function farFromScan(row, pack, ref, pokeGate = null) {
         const donGoldTarget = row?._opReprintRef === ref
             && /^DON!!/i.test(leadText) && /\(Gold\)/i.test(leadText);
         const misprintTarget = row?._opMisprintRef === ref;
-        const reprintCap = (dualPromoStamp || donGoldTarget) ? 3.0 : ((prbReprintTarget || misprintTarget) ? 2.8 : (row?._opReprintRef === ref ? 1.2 : 0.65));
+        const ibTarget = row?._opIllustrationBoxRef === ref;
+        const reprintCap = ibTarget ? 99 : ((dualPromoStamp || donGoldTarget) ? 3.0 : ((prbReprintTarget || misprintTarget) ? 2.8 : (row?._opReprintRef === ref ? 1.2 : 0.65)));
         // 3.0 covers a penalized PRB DON!! lead whose demo-deck photo is 2.6–2.9 bits back.
         maxCandGap = (leadPen >= 4 && candPen < leadPen) ? (deckOrDash ? 5.5 : 3.0) : reprintCap;
     } else if (gk === 'tcgp:89') {
@@ -2546,7 +2595,10 @@ function farFromScan(row, pack, ref, pokeGate = null) {
         if (/organized play promotional/i.test(cSet) || /organized play promotional/i.test(leadSet)) maxCandGap = 4.5;
     } else if (gk === 'tcgp:1') {
         const cSet = row?.details?.[ref]?.group_name || cand?.tuple?.[4] || '';
-        if (/^the list/i.test(cSet)) maxCandGap = 1.8;
+        if (/^the list/i.test(cSet)) {
+            const candD = cand ? Number(cand.d) : NaN;
+            maxCandGap = (row?._mtgListVerifiedRef === ref && Number.isFinite(candD)) ? 2.6 : 1.8;
+        }
     } else if (gk === 'tcgp:3' && (row?._poke30DecidedRef === ref || row?._pokeStampDemoteRef === ref)) {
         maxCandGap = 7.0;
     } else if (gk === 'tcgp:2' && row?._ygoQcsrGridRef === ref) {
@@ -3191,7 +3243,8 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
         }
         const leadGroupName = row.details?.[row.cands[0]?.ref]?.group_name || row.cands[0]?.tuple?.[4] || '';
         const isPreOrPpLead = gameKey === 'tcgp:1' && /\b(?:prerelease|promo pack)\b/i.test(leadGroupName);
-        const injectedBlind = repRef && isLiveCapture && !isPreOrPpLead && !row.cands.some((c) => c.ref === repRef) && !row.details?.[repRef]?.name;
+        const isVerifiedIb = gameKey === 'tcgp:68' && row?._opIllustrationBoxRef === repRef;
+        const injectedBlind = repRef && isLiveCapture && !isPreOrPpLead && !isVerifiedIb && !row.cands.some((c) => c.ref === repRef) && !row.details?.[repRef]?.name;
         const leadCanon = canonNumber(row.details?.[row.cands[0]?.ref]?.number || row.cands[0]?.tuple?.[2] || '');
         const repCanon = canonNumber(row.details?.[repRef]?.number || '');
         const samePrintedCode = gameKey === 'tcgp:2' && leadCanon && repCanon && leadCanon === repCanon;
@@ -3221,7 +3274,7 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
         if (!repDecided && gameKey === 'tcgp:1' && !row.touched) {
             const hasViableOcrRival = Array.isArray(row.cands) && row.cands.length >= 2
                 && row.cands.slice(1, 5).some((c) => c && c.ref !== row.cands[0]?.ref && !farFromScan(row, pack, c.ref));
-            const ocrRef = hasViableOcrRival ? await mtgSetCodeOcrRef(row, thumb).catch(() => null) : null;
+            const ocrRef = hasViableOcrRival ? await mtgSetCodeOcrRef(row, thumb, pack).catch(() => null) : null;
             if (ocrRef) globalThis.nspTraceReprint?.({ stage: 'mtg_setcode', lead: row.cands[0]?.ref, got: ocrRef });
             if (ocrRef && row.cands[0]?.ref !== ocrRef && !farFromScan(row, pack, ocrRef)) {
                 if (fetchDetails && !row.details?.[ocrRef]) {
@@ -3270,7 +3323,7 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
         const pillVar = polarity
             ? await detectPokemonPillVariant(row, thumb, { polarity, pillSB: pillInfo?.sB ?? null, pillSL: pillInfo?.sL ?? null, live: isLiveCapture }).catch(() => null)
             : null;
-        const wmRef = pillVar?.ref || (isPokemonGame ? await detectPokemonVariantRef(row, thumb).catch(() => null) : null);
+        const wmRef = pillVar?.ref || (isPokemonGame ? await detectPokemonVariantRef(row, thumb, { gameKey }).catch(() => null) : null);
         if (wmRef) globalThis.nspTraceReprint?.({ stage: pillVar ? `poke_pill:${pillVar.reason}` : 'poke_watermark', lead: row.cands[0]?.ref, got: wmRef });
         // ASC / PRE / BLK / WHT / SV / ME Cosmos Holo twins print the same black pill as the base, so that call cannot rule Cosmos out.
         const wmBlocksCosmos = pillVar ? !/^(?:asc|pill)_black_base$|^sv_me_black_set_pill$|^asc_other_set_abstain$/.test(pillVar.reason || '') : !!wmRef;
@@ -3427,6 +3480,87 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
                 if ('choice' in row) row.choice = 0;
             }
             if (row.cands[0]?.ref === pp.ref) row.autoPrinting = pillPrintingOf(pp.ref, pp.printing, pp.reason);
+        }
+        // Temporal Forces (TEF) matte Normal-only Deck Exclusives vs main-set Holofoil + Reverse Holofoil.
+        if (gameKey === 'tcgp:3' && !printingKey(prefer) && pi?.polarity === 'black' && row.cands.length >= 1) {
+            const lead = row.cands[0];
+            const leadDet = row.details?.[lead.ref] || {};
+            const leadAbbr = String(leadDet.group_abbr || lead.tuple?.[3] || '').toUpperCase();
+            if (leadAbbr === 'TEF') {
+                const leadVars = leadDet.printings?.length ? leadDet.printings : (lead.tuple?.[7] || []);
+                const leadKeys = new Set(leadVars.map((v) => printingKey(v?.label || v?.key || '')).filter(Boolean));
+                if (leadKeys.size === 2 && leadKeys.has('holofoil') && leadKeys.has('reverseholo')) {
+                    const leadBase = String(leadDet.name || lead.tuple?.[1] || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+                    const leadNum = String(leadDet.number || lead.tuple?.[2] || '');
+                    const leadD = Number(lead.d ?? row.d);
+                    const deckMatches = [];
+                    const seenRefs = new Set([lead.ref]);
+                    const checkCand = (ref, tuple, d) => {
+                        if (!ref || seenRefs.has(ref)) return;
+                        seenRefs.add(ref);
+                        const det = row.details?.[ref] || {};
+                        const grp = String(det.group_name || tuple?.[4] || '');
+                        if (!/deck exclusives/i.test(grp)) return;
+                        const nm = String(det.name || tuple?.[1] || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+                        const num = String(det.number || tuple?.[2] || '');
+                        if (!leadBase || nm !== leadBase || !numbersMatch(leadNum, num)) return;
+                        const vars = det.printings?.length ? det.printings : (tuple?.[7] || []);
+                        const keys = new Set(vars.map((v) => printingKey(v?.label || v?.key || '')).filter(Boolean));
+                        if (!(keys.size === 1 && keys.has('normal'))) return;
+                        if (Number.isFinite(leadD) && Number.isFinite(d) && d - leadD > 3.0) return;
+                        if (farFromScan(row, pack, ref)) return;
+                        deckMatches.push(ref);
+                    };
+                    for (const c of row.cands.slice(1)) checkCand(c.ref, c.tuple, Number(c.d));
+                    if (pack?.refs?.length && !deckMatches.length) {
+                        for (let i = 0; i < pack.refs.length; i++) {
+                            if (mask && !mask[i]) continue;
+                            const t = pack.refs[i];
+                            if (!/deck exclusives/i.test(t?.[4] || '')) continue;
+                            const pd = row.query ? refDistance(pack, row.query, i) : NaN;
+                            checkCand(t[0], t, Number.isFinite(pd) ? pd : NaN);
+                        }
+                    }
+                    if (deckMatches.length === 1) {
+                        const qRgba = (thumb?.data && thumb.width === 200 && thumb.height === 280)
+                            ? thumb.data
+                            : ((row.photo || row.shot) ? await loadRgba200(row.photo || row.shot).catch(() => null) : null);
+                        const tefCheck = pokemonTefMatteDeckBorderCheck(qRgba);
+                        if (tefCheck?.hit) {
+                            const deckRef = deckMatches[0];
+                            if (fetchDetails && !row.details?.[deckRef]) {
+                                const more = await fetchDetails([deckRef]).catch(() => ({}));
+                                row.details = { ...(row.details || {}), ...more };
+                            }
+                            row.cands = expandVariantCandidates(row.cands, row.details || {}, maxCands, deckRef, pack, mask);
+                            if ('choice' in row) row.choice = 0;
+                            if (row.cands[0]?.ref === deckRef) {
+                                row.autoPrinting = pillPrintingOf(deckRef, 'Normal', 'tef_matte_deck_exclusive');
+                                globalThis.nspTraceReprint?.({ stage: 'poke_tef_matte_deck', lead: lead.ref, got: deckRef, ...tefCheck });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Webcam localized green reverse-foil reflection on unchanged Normal + Reverse Holofoil cards.
+        if (gameKey === 'tcgp:3' && row.source === 'webcam' && !printingKey(prefer) && !row.autoPrinting
+            && row.cands[0]?.ref === initialLeadRef) {
+            const lead = row.cands[0];
+            const leadDet = row.details?.[lead.ref] || {};
+            const leadVars = leadDet.printings?.length ? leadDet.printings : (lead.tuple?.[7] || []);
+            const leadKeys = new Set(leadVars.map((v) => printingKey(v?.label || v?.key || '')).filter(Boolean));
+            if (leadKeys.size === 2 && leadKeys.has('normal') && leadKeys.has('reverseholo')) {
+                const qRgba = (thumb?.data && thumb.width === 200 && thumb.height === 280)
+                    ? thumb.data
+                    : ((row.photo || row.shot) ? await loadRgba200(row.photo || row.shot).catch(() => null) : null);
+                const grn = pokemonWebcamGreenReverseCheck(qRgba);
+                if (grn?.hit) {
+                    const rhOpt = leadVars.find((v) => printingKey(v?.label || v?.key || '') === 'reverseholo');
+                    row.autoPrinting = pillPrintingOf(lead.ref, rhOpt?.label || 'Reverse Holofoil', 'webcam_green_reverse_holo');
+                    globalThis.nspTraceReprint?.({ stage: 'poke_webcam_green_rh', lead: lead.ref, ...grn });
+                }
+            }
         }
     }
     if (!row.touched && gameKey === 'tcgp:1' && row.cands.length >= 1) {

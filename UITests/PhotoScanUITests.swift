@@ -1,18 +1,65 @@
 import XCTest
 
 @MainActor final class PhotoScanUITests: XCTestCase {
+    func testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview() {
+        continueAfterFailure = false
+        let app = launchPhotoLayoutFixture()
+        defer { app.terminate() }
+
+        let binderShutter = app.buttons["photoScan.captureBinderPage"]
+        let review = app.navigationBars["Choose the Card"]
+        let progress = app.staticTexts["scanReview.binderProgress"]
+        let skip = app.buttons["scanReview.binderSkip"]
+        let capturedCard = app.images["scanReview.binderCapturedCard"]
+        func expectCard(_ index: Int) {
+            let expectedPosition = NSPredicate(format: "exists == true AND label == %@", "Card \(index) of 2")
+            let position = XCTNSPredicateExpectation(predicate: expectedPosition, object: progress)
+            XCTAssertEqual(XCTWaiter.wait(for: [position], timeout: 5), .completed)
+            XCTAssertTrue(review.exists)
+            XCTAssertTrue(capturedCard.waitForExistence(timeout: 5))
+            let visibleImage = capturedCard.frame.intersection(app.windows.firstMatch.frame)
+            XCTAssertGreaterThan(visibleImage.height, 100, "Each card opens at its captured image")
+        }
+        func captureBinderPage() {
+            assertFullPhotoPreview(in: app)
+            XCTAssertTrue(binderShutter.waitForExistence(timeout: 5) && binderShutter.isEnabled)
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(binderShutter.frame))
+            tapShutter(binderShutter)
+            expectCard(1)
+        }
+
+        captureBinderPage()
+        let firstMatch = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
+        UITestInteraction.tap(firstMatch, in: app)
+        expectCard(2)
+        UITestInteraction.tap(skip, in: app)
+        waitToClose(review)
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+
+        captureBinderPage()
+        UITestInteraction.tap(app.buttons["scanReview.manualSearch"], in: app)
+        let search = app.navigationBars["Search & Add"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        UITestInteraction.tapToolbar(search.buttons["Done"], in: app)
+        waitToClose(search)
+        expectCard(2)
+        UITestInteraction.tap(skip, in: app)
+        waitToClose(review)
+
+        captureBinderPage()
+        UITestInteraction.tap(app.buttons["scanReview.binderEnd"], in: app)
+        let confirmEnd = app.buttons["scanReview.binderEndConfirm"]
+        UITestInteraction.tap(confirmEnd.waitForExistence(timeout: 2) ? confirmEnd : app.sheets.buttons["End Binder Scan"].firstMatch,
+                              in: app)
+        waitToClose(review)
+        assertFullPhotoPreview(in: app)
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "Skipping and ending a page add no copies")
+    }
+
     func testPhotoPreviewFillsWindowAfterMatchAndManualSearch() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
-            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
-        }
-        app.launchArguments = ["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
-                               "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
-                               "-scannerTextRecognitionEnabled", "NO",
-                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
-                               "-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
-        app.launch(); defer { app.terminate() }
+        let app = launchPhotoLayoutFixture()
+        defer { app.terminate() }
 
         let capture = app.buttons["photoScan.capture"]
         let review = app.navigationBars["Choose the Card"]
@@ -65,6 +112,20 @@ import XCTest
         app.terminate(); app.launchArguments = args; app.launch()
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertTrue(picker.buttons["Photo Scan"].isSelected, "Photo mode preference survives reopening")
+    }
+
+    private func launchPhotoLayoutFixture() -> XCUIApplication {
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
+                               "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
+                               "-scannerTextRecognitionEnabled", "NO",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
+                               "-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+        app.launch()
+        return app
     }
 
     private func assertFullPhotoPreview(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

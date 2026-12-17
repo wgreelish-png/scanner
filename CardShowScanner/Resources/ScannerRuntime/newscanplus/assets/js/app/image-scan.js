@@ -39,7 +39,7 @@ import { detectCandidates, SOLID } from '../core/detect.js';
 import { warpCard } from '../core/warp.js';
 import { bh1Query, bh1PairQueries, bh1PairFromRgba } from '../core/hash.js';
 import { glareScore } from '../core/quality.js';
-import { orientVariants, roll, polyArea, clockwise, cornerDrift } from '../core/geom.js';
+import { orientVariants, roll, polyArea, clockwise, cornerDrift, quadAspect } from '../core/geom.js';
 import { grayImage, interiorContrast, edgeSupport } from '../core/edgefit.js';
 import { fitCardLattice, shapeMatchesSlot, clampedEdgefit, quadAxes } from '../core/lattice.js';
 import { matchFrames, rivalConfidence, prewarmGrayPools } from '../core/localmatch.js';
@@ -209,24 +209,27 @@ function expandQuadOutward(q0, fl, fr, ft, fb, W, H) {
 }
 
 function isInnerCroppedFromBuf(s, w, h) {
-    const sideMed = (x0, y0, x1, y1) => {
-        const arr = [];
+    // Upper median sorted[n >> 1] >= T is exact-equivalent to count(v < T) <= (n >> 1) (zero alloc, zero sort).
+    const sideGe = (x0, y0, x1, y1, thr) => {
+        const n = (y1 - y0) * (x1 - x0);
+        if (n <= 0) return 0 >= thr;
+        const maxBelow = n >> 1;
+        let below = 0;
         for (let y = y0; y < y1; y++) {
             const row = y * w;
             for (let x = x0; x < x1; x++) {
                 const p = (row + x) * 3;
-                arr.push(0.299 * s[p] + 0.587 * s[p + 1] + 0.114 * s[p + 2]);
+                if (0.299 * s[p] + 0.587 * s[p + 1] + 0.114 * s[p + 2] < thr) {
+                    if (++below > maxBelow) return false;
+                }
             }
         }
-        arr.sort((a, b) => a - b);
-        return arr.length ? arr[arr.length >> 1] : 0;
+        return true;
     };
-    const t = sideMed(20, 0, w - 20, 6);
-    const b = sideMed(20, h - 6, w - 20, h);
-    const l = sideMed(0, 20, 6, h - 20);
-    const r = sideMed(w - 6, 20, w, h - 20);
     // Inner-frame lock cuts off the dark outer border, exposing the bright title bar at top AND bright text box at bottom.
-    return t >= 120 && b >= 140 && (l < 165 || r < 165);
+    return sideGe(20, 0, w - 20, 6, 120)
+        && sideGe(20, h - 6, w - 20, h, 140)
+        && (!sideGe(0, 20, 6, h - 20, 165) || !sideGe(w - 6, 20, w, h - 20, 165));
 }
 
 function isInnerCroppedQuad(mat, quad, rgb = null) {
@@ -674,10 +677,11 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
             const batchIdx = [];
             const batchQuads = [];
             const seenPre = [];
+            const hasCardSized = quads.some((x) => !x.full && polyArea(x.q) <= 0.42 * frameArea);
             for (let qi = 0; qi < quads.length; qi++) {
                 const { q, full, portraitForce } = quads[qi];
                 const area = polyArea(q);
-                if (!full && seenPre.length >= 1 && area > 0.42 * frameArea) continue;
+                if (!full && (seenPre.length >= 1 || hasCardSized) && area > 0.42 * frameArea) continue;
                 if (!full && gray && interiorContrast(gray, clockwise(q)) < 8) continue;
                 if (seenPre.some((d) => overlaps(d, q))) continue;
                 const vars = portraitForce ? [q, roll(q, 2)] : orientVariants(q);
@@ -696,7 +700,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                     qBuf[o + 4] = v[2][0]; qBuf[o + 5] = v[2][1];
                     qBuf[o + 6] = v[3][0]; qBuf[o + 7] = v[3][1];
                 }
-                const batch = nh.warpAndHashBatch(mat.data, mat.cols, mat.rows, mat.channels(), qBuf, batchQuads.length, true, wantRgb);
+                const batch = nh.warpAndHashBatch(mat.data, mat.cols, mat.rows, mat.channels(), qBuf, batchQuads.length, true, wantRgb || batchQuads.length <= 8);
                 ms.hash += now() - a;
                 prewarmNatBatch(batch, ms);
                 preNatMap = new Map();
@@ -726,7 +730,12 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
             // the first four quads, too.
             const weakDone = entries.some((e) => e.res.accepted && e.res.best.d > weakCut);
             const strongDeskDone = full && entries.some((e) => !e.full && e.res.accepted && e.res.best.d <= 8.0 && ((!multi && polyArea(e.q) < 0.72 * frameArea) || polyArea(e.q) >= 0.55 * frameArea));
-            const encloses = !strongDeskDone && done.some((d) => area > (weakDone ? 1.02 : 1.1) * polyArea(d) && overlaps(d, q));
+            const isOpGame = String(pack?.game || '') === 'tcgp:68';
+            const encloses = !strongDeskDone && entries.some((e) => {
+                if (!e.res.accepted) return false;
+                if (!isOpGame && multi && e.res.best.d <= 6.5 && e.res.gap >= 3.0) return false;
+                return area > (weakDone ? 1.02 : 1.1) * polyArea(e.q) && overlaps(e.q, q);
+            });
             const topSlot = qi < 4 && weakDone;
             if (!encloses && !topSlot && done.length && (done.some((d) => overlaps(d, q)) || !roomForMore(done.map((d) => ({ q: d })), mat.cols, mat.rows))) {
                 ms.skipped = (ms.skipped || 0) + 1;
@@ -738,7 +747,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                 singleBatchDone = true;
                 const bIdx = [];
                 const bQuads = [];
-                for (let k = qi; k < quads.length && bQuads.length < 8; k++) {
+                for (let k = qi; k < quads.length; k++) {
                     const qk = quads[k];
                     const vk = qk.portraitForce ? [qk.q, roll(qk.q, 2)] : orientVariants(qk.q);
                     if (vk.length === 2 && isRot180Pair(vk[0], vk[1])) {
@@ -781,7 +790,10 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
             // and d <= 12.5) before spending extra warps/matches on 90°/270° sideways orientations.
             // SWU Leader/Base cards are printed landscape, so portrait scans that only land on a high-d sink
             // (d >= 10.0, e.g. Palpatine) still check 90°/270°.
-            const strongPortrait = !swuWeak && best0 && best0.res.accepted && best0.res.best.d <= 12.5 && best0.res.gap >= 3.0;
+            const strongPortrait = !swuWeak && best0 && best0.res.best.d <= 12.5 && (
+                (best0.res.accepted && best0.res.gap >= 3.0)
+                || (best0.res.best.d <= 8.5 && best0.res.confidence >= 80)
+            );
             if (!strongPortrait) {
                 const frameLandscape = mat.cols > mat.rows;
                 const sideJobs = [];
@@ -840,11 +852,12 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
         return entries;
     }
 
-    function detectQuads(mat, ms, { multi = false, lsd = 'auto', grayMat = null } = {}) {
+    function detectQuads(mat, ms, { multi = false, lsd = 'auto', grayMat = null, maxCards = 9 } = {}) {
         const a = now();
-        const limit = multi ? Math.max(maxQuads, 24) : maxQuads;
+        const limit = multi ? Math.max(maxQuads, maxCards * 3, 30) : maxQuads;
+        const detSize = maxCards > 9 ? 960 : 640;
         const det = multi
-            ? detectCandidates(mat, { det: 640, maxCands: 2 * limit, multi: true, lsd, grayMat })
+            ? detectCandidates(mat, { det: detSize, maxCands: 2 * limit, multi: true, lsd, grayMat })
             : detectCandidates(mat, { maxCands: 2 * maxQuads, lsd, grayMat });
         ms.detect += now() - a;
         const mapDet = (d) => d.quads.slice(0, limit).map((q, i) => ({ q, full: false, support: d.support?.[i] ?? 0 }));
@@ -858,10 +871,10 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
         return { quads, withLSD };
     }
 
-    // Tightly-packed binder pages (3x3, 2x2, 2x3, 2x4, 3x2) fuse adjacent cards into one outer page contour or
+    // Tightly-packed binder pages (2x2 through 4x5/5x4) fuse adjacent cards into one outer page contour or
     // leave pockets uncovered. Probe bilinear grid cells inside outer page quads (or full frame) with raw bh1
     // first, then refine each uncovered cell in a padded ROI tile so crops snap tightly to card edges.
-    function scanGridFallback(mat, W, H, quads, maxCards, ms, existing = []) {
+    function scanGridFallback(mat, W, H, quads, maxCards, ms, existing = [], gray = null) {
         const clampPt = ([x, y]) => [Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(H - 1, y))];
         const fullQ = [[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]];
         const outerRegions = [];
@@ -907,21 +920,41 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
         };
 
         const acceptedExisting = existing.filter((p) => p.res?.accepted && !p.full);
+        const existingAreas = acceptedExisting.map((p) => polyArea(p.q)).sort((a, b) => a - b);
+        const medExistingArea = existingAreas.length ? existingAreas[existingAreas.length >> 1] : 0;
         let bestGrid = [];
         for (const region of regions) {
             const [rx0, ry0, rx1, ry1] = bbox(region);
             const rw = rx1 - rx0, rh = ry1 - ry0;
             if (rw < 120 || rh < 120) continue;
-            const shapes = rw <= rh
-                ? (maxCards >= 6 ? [[3, 3], [3, 2], [2, 2]] : [[2, 2]])
-                : (maxCards >= 8 ? [[2, 4], [2, 3], [3, 3], [2, 2], [1, 3]]
-                    : (maxCards >= 6 ? [[2, 3], [3, 3], [2, 2], [1, 3]] : [[2, 2], [1, 3]]));
+            const shapes = [];
+            if (rw <= rh) {
+                if (maxCards >= 16) shapes.push([5, 4]);
+                if (maxCards >= 12) shapes.push([4, 4], [5, 3]);
+                if (maxCards >= 10) shapes.push([4, 3], [3, 4]);
+                if (maxCards >= 8) shapes.push([4, 2]);
+                if (maxCards >= 6) shapes.push([3, 3], [3, 2], [2, 3]);
+                shapes.push([2, 2]);
+            } else {
+                if (maxCards >= 16) shapes.push([4, 5]);
+                if (maxCards >= 12) shapes.push([3, 5], [4, 4]);
+                if (maxCards >= 10) shapes.push([3, 4], [2, 5]);
+                if (maxCards >= 8) shapes.push([2, 4]);
+                if (maxCards >= 6) shapes.push([2, 3], [3, 3]);
+                if (maxCards >= 4) shapes.push([1, 4]);
+                shapes.push([2, 2], [1, 3]);
+            }
 
+            const regArea = polyArea(region);
             for (const [rows, cols] of shapes) {
                 if (rows * cols <= acceptedExisting.length) continue;
                 const expAspect = (cols * 0.716) / rows;
                 const regAspect = rw / rh;
                 if (regAspect < expAspect * 0.52 || regAspect > expAspect * 1.95) continue;
+                if (medExistingArea > 0) {
+                    const cellArea = regArea / (rows * cols);
+                    if (cellArea < 0.45 * medExistingArea || cellArea > 2.4 * medExistingArea) continue;
+                }
                 const probeHits = [];
                 let accCount = 0;
                 let strongCount = 0;
@@ -937,6 +970,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                             strongCount++;
                             continue;
                         }
+                        if (gray && interiorContrast(gray, clockwise(cellQ)) < 8) continue;
                         const hit = evalSingleQuad(mat, cellQ, 0.5);
                         probeHits.push({ r, c, cellQ, hit, fromExisting: false });
                         if (hit?.res?.accepted) {
@@ -969,7 +1003,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                     const tw = tx1 - tx0, th = ty1 - ty0;
                     if (tw >= 48 && th >= 48) {
                         const roi = mat.roi(new cv.Rect(tx0, ty0, tw, th));
-                        const tile = roi.clone();
+                        const tile = cloneMat(roi);
                         roi.delete();
                         try {
                             const evalDet = (det) => {
@@ -1027,9 +1061,27 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
     // a 2D homography H to all anchor corners, directly probe every missing or distorted slot with
     // shape-clamped edgefit (+ targeted ROI contour detection / cardinal nudges only for stubborn slots),
     // and skip redundant paint-out rounds. Returns null if anchors do not form a regular grid.
-    function scanLattice(mat, g, W, H, anchors, maxCards, ms) {
+    function scanLattice(mat, g, W, H, anchors, maxCards, ms, slotFilter = null) {
         const lattice = fitCardLattice(anchors, W, H);
-        if (!lattice || lattice.slots.length < 4 || lattice.slots.length > maxCards + 3) return null;
+        if (!lattice || lattice.slots.length < 4 || lattice.slots.length > Math.max(maxCards * 2 + 8, 48)) return null;
+
+        // Filter out blank table-margin slots before applying slot caps so wide margins around a grid
+        // never abort lattice recovery.
+        let activeSlots = lattice.slots.filter((s) => (!slotFilter || slotFilter(s.qPred)) && (s.anchor || interiorContrast(g, s.qPred) >= 10));
+        if (activeSlots.length < 4) return null;
+        if (activeSlots.length > maxCards + 6) {
+            const anchorCtrs = activeSlots.filter((s) => s.anchor).map((s) => centroid(s.qPred));
+            const ax = anchorCtrs.reduce((acc, p) => acc + p[0], 0) / Math.max(1, anchorCtrs.length);
+            const ay = anchorCtrs.reduce((acc, p) => acc + p[1], 0) / Math.max(1, anchorCtrs.length);
+            activeSlots = activeSlots
+                .slice()
+                .sort((a, b) => {
+                    if (Boolean(b.anchor) !== Boolean(a.anchor)) return b.anchor ? 1 : -1;
+                    const ca = centroid(a.qPred), cb = centroid(b.qPred);
+                    return Math.hypot(ca[0] - ax, ca[1] - ay) - Math.hypot(cb[0] - ax, cb[1] - ay);
+                })
+                .slice(0, maxCards + 6);
+        }
 
         const betterHit = (cand, cur) => {
             if (!cand) return false;
@@ -1076,23 +1128,54 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
             if (tw < 48 || th < 48) return null;
 
             const roi = mat.roi(new cv.Rect(tx0, ty0, tw, th));
-            const tile = roi.clone();
+            const tile = cloneMat(roi);
             roi.delete();
             let best = null;
             let probes = 0;
+            const aPred = quadAxes(qPred);
+            const angDiffRad = (a, b) => {
+                let d = a - b;
+                while (d > Math.PI) d -= 2 * Math.PI;
+                while (d < -Math.PI) d += 2 * Math.PI;
+                return d;
+            };
+            const tryCandQuad = (qCand) => {
+                probes++;
+                const hit = evalLatticeQuad(mat, qCand, ms, cc);
+                if (hit && betterHit(hit, best)) {
+                    best = { ...hit, support: edgeSupport(g, clockwise(qCand)) };
+                    if (best.res.accepted && best.res.best.d <= 6.5) return true;
+                }
+                return false;
+            };
             try {
                 const td = now();
                 const det = detectCandidates(tile, { det: 320, maxCands: 8, lsd: 'auto', expand: true });
                 ms.detect += now() - td;
                 const evalDet = (dObj) => {
-                    for (let i = 0; i < dObj.quads.length && probes < 4; i++) {
+                    for (let i = 0; i < dObj.quads.length && probes < 5; i++) {
                         const qFull = dObj.quads[i].map(([x, y]) => [x + tx0, y + ty0]);
-                        if (!shapeMatchesSlot(qFull, qPred, { sizeTol: 0.09, arTol: 0.045, angDeg: 8, maxCenterFrac: 0.15 })) continue;
-                        probes++;
-                        const hit = evalLatticeQuad(mat, qFull, ms, cc);
-                        if (hit && betterHit(hit, best)) {
-                            best = { ...hit, support: edgeSupport(g, clockwise(qFull)) };
-                            if (best.res.accepted && best.res.best.d <= 6.5) return true;
+                        if (shapeMatchesSlot(qFull, qPred, { sizeTol: 0.09, arTol: 0.045, angDeg: 8, maxCenterFrac: 0.15 })) {
+                            if (tryCandQuad(qFull)) return true;
+                            continue;
+                        }
+                        // Inner-frame contour on dark-bordered cards: resize to slot dimensions around its own centroid & tilt
+                        const a1 = quadAxes(qFull);
+                        const rw = a1.w / aPred.w, rh = a1.h / aPred.h;
+                        if (rw >= 0.72 && rw <= 0.95 && rh >= 0.72 && rh <= 0.95
+                            && Math.abs(a1.ar - aPred.ar) <= 0.06
+                            && Math.abs(angDiffRad(a1.angle, aPred.angle)) <= (10 * Math.PI) / 180
+                            && Math.hypot(a1.ctr[0] - aPred.ctr[0], a1.ctr[1] - aPred.ctr[1]) <= 0.18 * Math.min(aPred.w, aPred.h)) {
+                            const ux = Math.cos(a1.angle) * (aPred.w / 2), uy = Math.sin(a1.angle) * (aPred.w / 2);
+                            const vx = -Math.sin(a1.angle) * (aPred.h / 2), vy = Math.cos(a1.angle) * (aPred.h / 2);
+                            const [cx, cy] = a1.ctr;
+                            const qScaled = clockwise([
+                                [cx - ux - vx, cy - uy - vy],
+                                [cx + ux - vx, cy + uy - vy],
+                                [cx + ux + vx, cy + uy + vy],
+                                [cx - ux + vx, cy - uy + vy],
+                            ]);
+                            if (tryCandQuad(qScaled)) return true;
                         }
                     }
                     return false;
@@ -1110,7 +1193,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
         };
 
         // Pass 1: keep crisp anchors, repair weak/distorted anchors, and directly probe missing slots
-        for (const slot of lattice.slots) {
+        for (const slot of activeSlots) {
             const key = `${slot.r},${slot.c}`;
             if (slot.anchor) {
                 nonBlankSlots++;
@@ -1140,7 +1223,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
 
         // Pass 2 (stubborn slots only): refit H with all accepted cards + shape-clamped ROI + cardinal nudges
         const stubborn = [];
-        for (const slot of lattice.slots) {
+        for (const slot of activeSlots) {
             const r = slotResults.get(`${slot.r},${slot.c}`);
             if (r && (!r.res.accepted || r.res.best.d > 9.5)) stubborn.push(slot);
         }
@@ -1169,15 +1252,85 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                         best = { ...hit, _r: slot.r, _c: slot.c, _ic: best._ic, _qPred: qPred2 };
                     }
                 }
-                if (!best.res.accepted) {
-                    const { w, h } = quadAxes(qPred2);
-                    for (const [dx, dy] of [[0, -0.04 * h], [0, 0.04 * h], [-0.04 * w, 0], [0.04 * w, 0]]) {
-                        const qs = qPred2.map(([x, y]) => [x + dx, y + dy]);
-                        const qsr = clampedEdgefit(g, qs, W, H, { search: 0.025, maxDrift: 0.05 }) || qs;
-                        const hn = evalLatticeQuad(mat, qsr, ms, cc);
-                        if (hn && betterHit(hn, best)) {
-                            best = { ...hn, support: edgeSupport(g, qsr), _r: slot.r, _c: slot.c, _ic: best._ic, _qPred: qPred2 };
-                            if (best.res.accepted) break;
+                if (!best.res.accepted || best.res.best.d > 10.0) {
+                    const wasAccepted = !!best.res.accepted;
+                    const aP = quadAxes(qPred2);
+                    const poseQuad = (dxf, dyf, angDeg, sc) => {
+                        const ang = aP.angle + (angDeg * Math.PI) / 180;
+                        const cx = aP.ctr[0] + dxf * aP.w;
+                        const cy = aP.ctr[1] + dyf * aP.h;
+                        const ux = Math.cos(ang) * (aP.w * sc * 0.5), uy = Math.sin(ang) * (aP.w * sc * 0.5);
+                        const vx = -Math.sin(ang) * (aP.h * sc * 0.5), vy = Math.cos(ang) * (aP.h * sc * 0.5);
+                        return clockwise([
+                            [cx - ux - vx, cy - uy - vy],
+                            [cx + ux - vx, cy + uy - vy],
+                            [cx + ux + vx, cy + uy + vy],
+                            [cx - ux + vx, cy - uy + vy],
+                        ]);
+                    };
+                    let bDx = 0, bDy = 0, bAng = 0, bSc = 1;
+                    let bD = best.res.best.d;
+                    const tryPose = (dxf, dyf, angDeg, sc) => {
+                        const qp = poseQuad(dxf, dyf, angDeg, sc);
+                        const hn = evalLatticeQuad(mat, qp, ms, cc);
+                        if (!hn) return false;
+                        if (hn.res.best.d < bD) {
+                            bD = hn.res.best.d;
+                            bDx = dxf; bDy = dyf; bAng = angDeg; bSc = sc;
+                        }
+                        if (betterHit(hn, best)) {
+                            best = { ...hn, support: edgeSupport(g, qp), _r: slot.r, _c: slot.c, _ic: best._ic, _qPred: qPred2 };
+                        }
+                        return wasAccepted ? (best.res.accepted && best.res.best.d <= 8.5) : !!best.res.accepted;
+                    };
+                    // If homography extrapolated the slot past the image edge, try shifting it flush inside the frame first
+                    const xsP = qPred2.map((p) => p[0]), ysP = qPred2.map((p) => p[1]);
+                    const minX = Math.min(...xsP), maxX = Math.max(...xsP);
+                    const minY = Math.min(...ysP), maxY = Math.max(...ysP);
+                    const clampDx = minX < 0 ? -minX + 2 : (maxX > W - 1 ? (W - 3) - maxX : 0);
+                    const clampDy = minY < 0 ? -minY + 2 : (maxY > H - 1 ? (H - 3) - maxY : 0);
+                    let donePose = false;
+                    if ((clampDx !== 0 || clampDy !== 0)
+                        && Math.abs(clampDx) <= 0.16 * aP.w && Math.abs(clampDy) <= 0.16 * aP.h) {
+                        donePose = tryPose(clampDx / aP.w, clampDy / aP.h, 0, 1);
+                    }
+                    // Stage 1: cardinal + diagonal shifts (+/-3.8%)
+                    if (!donePose) {
+                        const baseDx0 = bDx, baseDy0 = bDy;
+                        const shifts = [
+                            [0, -0.038], [0, 0.038], [-0.038, 0], [0.038, 0],
+                            [-0.038, -0.038], [0.038, -0.038], [-0.038, 0.038], [0.038, 0.038],
+                        ];
+                        for (const [dxf, dyf] of shifts) {
+                            if (tryPose(baseDx0 + dxf, baseDy0 + dyf, 0, 1)) break;
+                        }
+                    }
+                    // Stage 2: rotation (+/-2.5deg, +/-5deg) & scale (+4%, -4%) from best shifted pose (unaccepted slots only)
+                    if (!best.res.accepted) {
+                        const baseDx = bDx, baseDy = bDy;
+                        for (const angDeg of [-2.5, 2.5, -5, 5]) {
+                            if (tryPose(baseDx, baseDy, angDeg, 1)) break;
+                        }
+                    }
+                    if (!best.res.accepted) {
+                        const baseDx = bDx, baseDy = bDy, baseAng = bAng;
+                        for (const sc of [1.04, 0.96]) {
+                            if (tryPose(baseDx, baseDy, baseAng, sc)) break;
+                        }
+                    }
+                    // Stage 3: fine step around best (dx, dy, ang, sc) when close to a match
+                    if (!best.res.accepted && best.res.best.d <= 12.8) {
+                        const baseDx = bDx, baseDy = bDy, baseAng = bAng, baseSc = bSc;
+                        const fine = [
+                            [baseDx + 0.03, baseDy, baseAng, baseSc],
+                            [baseDx - 0.03, baseDy, baseAng, baseSc],
+                            [baseDx, baseDy + 0.03, baseAng, baseSc],
+                            [baseDx, baseDy - 0.03, baseAng, baseSc],
+                            [baseDx, baseDy, baseAng - 2.5, baseSc],
+                            [baseDx, baseDy, baseAng + 2.5, baseSc],
+                        ];
+                        for (const [dxf, dyf, angDeg, sc] of fine) {
+                            if (tryPose(dxf, dyf, angDeg, sc)) break;
                         }
                     }
                 }
@@ -1191,6 +1344,386 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
         }
         cards.sort((a, b) => (a._r - b._r) || (a._c - b._c));
         return { cards: cards.slice(0, maxCards), nonBlankSlots };
+    }
+
+    // Two-page open-binder lattice solver: splits anchors along the spine gap on the photo's long axis
+    // and solves each binder page with its own planar homography (handling spine gaps + page tilt).
+    function scanSplitLattice(mat, g, W, H, anchors, maxCards, ms) {
+        if (anchors.length < 6 || maxCards < 12) return null;
+        const splitX = W >= H;
+        const L = splitX ? W : H;
+        const items = anchors.map((e) => {
+            const c = centroid(e.q);
+            const ax = quadAxes(e.q);
+            return { e, pos: splitX ? c[0] : c[1], span: splitX ? ax.w : ax.h };
+        }).sort((a, b) => a.pos - b.pos);
+        const spans = items.map((it) => it.span).sort((a, b) => a - b);
+        const medSpan = spans[spans.length >> 1] || 0;
+        if (medSpan <= 0 || L / medSpan < 4.2) return null;
+
+        // Pick largest center-to-center gap whose midpoint falls in the middle [0.32..0.68] of the frame
+        let splitCoord = L * 0.5;
+        let bestGap = 0;
+        for (let i = 0; i + 1 < items.length; i++) {
+            const mid = (items[i].pos + items[i + 1].pos) * 0.5;
+            if (mid < L * 0.32 || mid > L * 0.68) continue;
+            const gap = items[i + 1].pos - items[i].pos;
+            if (gap > bestGap) { bestGap = gap; splitCoord = mid; }
+        }
+        const sideA = items.filter((it) => it.pos < splitCoord).map((it) => it.e);
+        const sideB = items.filter((it) => it.pos >= splitCoord).map((it) => it.e);
+        if (sideA.length < 3 && sideB.length < 3) return null;
+
+        const pad = 0.15 * medSpan;
+        const filterA = (q) => (splitX ? centroid(q)[0] : centroid(q)[1]) < splitCoord + pad;
+        const filterB = (q) => (splitX ? centroid(q)[0] : centroid(q)[1]) >= splitCoord - pad;
+        const resA = sideA.length >= 3 ? scanLattice(mat, g, W, H, sideA, maxCards, ms, filterA) : null;
+        const resB = sideB.length >= 3 ? scanLattice(mat, g, W, H, sideB, maxCards, ms, filterB) : null;
+        if (!resA && !resB) return null;
+
+        const merged = [];
+        const addCard = (c) => {
+            const oi = merged.findIndex((m) => overlaps(m.q, c.q));
+            if (oi >= 0) {
+                const cur = merged[oi];
+                if ((c.res.accepted && !cur.res.accepted) || (c.res.accepted === cur.res.accepted && c.res.best.d < cur.res.best.d)) {
+                    merged[oi] = c;
+                }
+                return;
+            }
+            merged.push(c);
+        };
+        if (resA) for (const c of resA.cards) addCard(c);
+        if (resB) for (const c of resB.cards) addCard(c);
+        for (const a of anchors) addCard(a);
+        const nonBlankSlots = (resA?.nonBlankSlots || 0) + (resB?.nonBlankSlots || 0);
+        return { cards: merged.slice(0, maxCards), nonBlankSlots, bothHalves: Boolean(resA && resB) };
+    }
+
+    // Neighbor-scale unexplained-blob recovery (multi-card mode): once >= 2 accepted cards establish the
+    // scene's median card size (medW, medH) and orientation angle, recover missed dark-bordered / low-contrast
+    // cards (such as black-bordered cards on a black playmat in a staggered layout where lattice fitting rejects)
+    // by: (A) resizing unaccepted inner-frame quads from `pool` to (medW, medH), and (B) scanning the unpainted
+    // residual image at <=320px for unexplained foreground/edge blobs via 2D integral-image windowing. Every
+    // proposed quad goes through matchFrames and is accepted ONLY on a strict catalog match (`res.accepted`).
+    function recoverUnexplainedBlobs(mat, g, W, H, picked, pool, maxCards, ms) {
+        const accCards = picked.filter((p) => p.res.accepted && !p.full);
+        if (accCards.length < 2 || picked.length >= maxCards || !g?.data || !mat?.data) return 0;
+
+        const med = (arr) => {
+            const s = arr.slice().sort((a, b) => a - b);
+            const m = s.length >> 1;
+            return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+        };
+        const angDiff = (a, b) => {
+            let d = a - b;
+            while (d > Math.PI) d -= 2 * Math.PI;
+            while (d < -Math.PI) d += 2 * Math.PI;
+            return d;
+        };
+
+        const axes = accCards.map((p) => {
+            const v0 = orientVariants(p.q)[0];
+            return quadAxes(v0);
+        });
+        const medW = med(axes.map((a) => a.w));
+        const medH = med(axes.map((a) => a.h));
+        const medArea = medW * medH;
+        if (!(medW >= 32 && medH >= 44 && medArea >= 0.008 * W * H && medArea <= 0.35 * W * H)) return 0;
+
+        const refAng = axes[0].angle;
+        const medAng = refAng + med(axes.map((a) => angDiff(a.angle, refAng)));
+
+        const makeCardQuad = (cx, cy, w, h, ang) => {
+            const ux = Math.cos(ang) * (w / 2), uy = Math.sin(ang) * (w / 2);
+            const vx = -Math.sin(ang) * (h / 2), vy = Math.cos(ang) * (h / 2);
+            return clockwise([
+                [cx - ux - vx, cy - uy - vy],
+                [cx + ux - vx, cy + uy - vy],
+                [cx + ux + vx, cy + uy + vy],
+                [cx - ux + vx, cy - uy + vy],
+            ]);
+        };
+
+        const tDet0 = now();
+        const seeds = [];
+        const addSeed = (cx, cy, ang) => {
+            const q = makeCardQuad(cx, cy, medW, medH, ang);
+            // Keep candidates mostly within frame
+            if (cx < medW * 0.32 || cx > W - medW * 0.32 || cy < medH * 0.32 || cy > H - medH * 0.32) return;
+            if (picked.some((p) => overlaps(p.q, q))) return;
+            if (seeds.some((s) => Math.hypot(s.cx - cx, s.cy - cy) < 0.30 * Math.min(medW, medH))) return;
+            if (interiorContrast(g, q) < 10) return;
+            seeds.push({ cx, cy, ang, q });
+        };
+
+        // Stage A: fast downsampled (<=320px) unexplained foreground/edge blob scan via 2D integral image.
+        // Runs before inner-frame pool seeds so full-card foreground extent centers (art + text box together)
+        // take priority over partial sub-box contours (e.g. a text-box-only quad).
+        const scale = Math.min(1, 320 / Math.max(W, H));
+        const sw = Math.max(32, Math.round(W * scale));
+        const sh = Math.max(32, Math.round(H * scale));
+        const src = mat.data;
+        const ch = typeof mat.channels === 'function' ? mat.channels() : 4;
+        const rgbS = new Uint8Array(sw * sh * 3);
+        const lumS = new Uint8Array(sw * sh);
+        const sxRatio = W / sw, syRatio = H / sh;
+        for (let y = 0; y < sh; y++) {
+            const sy = Math.min(H - 1, Math.floor((y + 0.5) * syRatio));
+            const srcRow = sy * W;
+            const dstRow = y * sw;
+            for (let x = 0; x < sw; x++) {
+                const sx = Math.min(W - 1, Math.floor((x + 0.5) * sxRatio));
+                const so = (srcRow + sx) * ch;
+                const di = dstRow + x;
+                const r = src[so], gr = src[so + 1], b = src[so + 2];
+                rgbS[di * 3] = r; rgbS[di * 3 + 1] = gr; rgbS[di * 3 + 2] = b;
+                lumS[di] = (0.299 * r + 0.587 * gr + 0.114 * b + 0.5) | 0;
+            }
+        }
+
+        // Rasterize already-picked cards (grown by 1.04x) into mask
+        const masked = new Uint8Array(sw * sh);
+        for (const p of picked) {
+            if (p.full) continue;
+            const [pcx, pcy] = centroid(p.q);
+            const q = p.q.map(([x, y]) => [(pcx + (x - pcx) * 1.04) * scale, (pcy + (y - pcy) * 1.04) * scale]);
+            const ys = q.map((pt) => pt[1]);
+            const y0 = Math.max(0, Math.ceil(Math.min(...ys)));
+            const y1 = Math.min(sh - 1, Math.floor(Math.max(...ys)));
+            for (let y = y0; y <= y1; y++) {
+                let xl = Infinity, xr = -Infinity;
+                for (let i = 0, j = 3; i < 4; j = i++) {
+                    const [xi, yi] = q[i], [xj, yj] = q[j];
+                    if ((yi > y) === (yj > y)) continue;
+                    const x = xi + ((y - yi) * (xj - xi)) / (yj - yi);
+                    if (x < xl) xl = x;
+                    if (x > xr) xr = x;
+                }
+                if (xl > xr) continue;
+                const a = Math.max(0, Math.ceil(xl)), b = Math.min(sw - 1, Math.floor(xr));
+                masked.fill(1, y * sw + a, y * sw + b + 1);
+            }
+        }
+
+        // Border median RGB + border noise level
+        const rB = [], gB = [], bB = [];
+        const bStep = Math.max(1, Math.floor((sw + sh) / 160));
+        const pushB = (x, y) => { const o = (y * sw + x) * 3; rB.push(rgbS[o]); gB.push(rgbS[o + 1]); bB.push(rgbS[o + 2]); };
+        for (let x = 0; x < sw; x += bStep) { pushB(x, 1); pushB(x, sh - 2); }
+        for (let y = 0; y < sh; y += bStep) { pushB(1, y); pushB(sw - 2, y); }
+        const nB = rB.length;
+        const bgR = rB.slice().sort((a, b) => a - b)[nB >> 1] || 0;
+        const bgG = gB.slice().sort((a, b) => a - b)[nB >> 1] || 0;
+        const bgB = bB.slice().sort((a, b) => a - b)[nB >> 1] || 0;
+        const bgChroma = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
+        const bFg = new Uint8Array(nB);
+        for (let i = 0; i < nB; i++) {
+            const r = rB[i], gr = gB[i], b = bB[i];
+            const dInf = Math.max(Math.abs(r - bgR), Math.abs(gr - bgG), Math.abs(b - bgB));
+            const chr = Math.max(r, gr, b) - Math.min(r, gr, b);
+            const exChr = chr > bgChroma ? chr - bgChroma : 0;
+            bFg[i] = dInf > exChr ? dInf : exChr;
+        }
+        bFg.sort();
+        const bgP90 = bFg[Math.floor(nB * 0.9)] || 0;
+        const useColor = bgP90 <= 70;
+        const colorThr = Math.max(24, Math.min(48, bgP90 * 1.15));
+
+        const fg = new Uint8Array(sw * sh);
+        for (let y = 1; y < sh - 1; y++) {
+            const row = y * sw;
+            for (let x = 1; x < sw - 1; x++) {
+                const idx = row + x;
+                if (masked[idx]) continue;
+                let active = false;
+                if (useColor) {
+                    const o = idx * 3;
+                    const r = rgbS[o], gr = rgbS[o + 1], b = rgbS[o + 2];
+                    const dr = r > bgR ? r - bgR : bgR - r;
+                    const dg = gr > bgG ? gr - bgG : bgG - gr;
+                    const db = b > bgB ? b - bgB : bgB - b;
+                    const dInf = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+                    const mx = r > gr ? (r > b ? r : b) : (gr > b ? gr : b);
+                    const mn = r < gr ? (r < b ? r : b) : (gr < b ? gr : b);
+                    const exChr = mx - mn > bgChroma ? mx - mn - bgChroma : 0;
+                    if ((dInf > exChr ? dInf : exChr) >= colorThr) active = true;
+                }
+                if (!active) {
+                    const gx = Math.abs(lumS[idx + 1] - lumS[idx - 1]);
+                    const gy = Math.abs(lumS[idx + sw] - lumS[idx - sw]);
+                    if (gx + gy >= (useColor ? 36 : 44)) active = true;
+                }
+                if (active) fg[idx] = 1;
+            }
+        }
+
+        // 2D integral images for O(1) window sums
+        const iw = sw + 1;
+        const iiFg = new Int32Array(iw * (sh + 1));
+        const iiMask = new Int32Array(iw * (sh + 1));
+        for (let y = 0; y < sh; y++) {
+            let sF = 0, sM = 0;
+            const rSrc = y * sw;
+            const rPrev = y * iw;
+            const rCur = (y + 1) * iw;
+            for (let x = 0; x < sw; x++) {
+                sF += fg[rSrc + x];
+                sM += masked[rSrc + x];
+                iiFg[rCur + x + 1] = iiFg[rPrev + x + 1] + sF;
+                iiMask[rCur + x + 1] = iiMask[rPrev + x + 1] + sM;
+            }
+        }
+        const rectSum = (ii, x0, y0, x1, y1) =>
+            ii[y1 * iw + x1] - ii[y0 * iw + x1] - ii[y1 * iw + x0] + ii[y0 * iw + x0];
+
+        const ca = Math.abs(Math.cos(medAng)), sa = Math.abs(Math.sin(medAng));
+        const winW = Math.max(8, Math.min(sw - 2, Math.round((ca * medW + sa * medH) * scale)));
+        const winH = Math.max(8, Math.min(sh - 2, Math.round((sa * medW + ca * medH) * scale)));
+        const winArea = winW * winH;
+        const stride = Math.max(2, Math.round(Math.min(winW, winH) * 0.08));
+        const peaks = [];
+        for (let y = 0; y + winH <= sh; y += stride) {
+            for (let x = 0; x + winW <= sw; x += stride) {
+                const mSum = rectSum(iiMask, x, y, x + winW, y + winH);
+                if (mSum > winArea * 0.15) continue;
+                const fSum = rectSum(iiFg, x, y, x + winW, y + winH);
+                const frac = fSum / winArea;
+                if (frac < 0.20) continue;
+                peaks.push({ x: x + winW / 2, y: y + winH / 2, frac });
+            }
+        }
+        peaks.sort((a, b) => b.frac - a.frac);
+        const keptPeaks = [];
+        const nmsR = 0.65 * Math.min(winW, winH);
+        const maxPeaks = Math.min(Math.max(maxCards - picked.length + 4, 6), 10);
+        for (const pk of peaks) {
+            if (keptPeaks.length >= maxPeaks) break;
+            if (keptPeaks.some((k) => Math.hypot(k.x - pk.x, k.y - pk.y) < nmsR)) continue;
+            keptPeaks.push(pk);
+        }
+
+        // Refine each peak's center to the (p02 + p98)/2 foreground extent along card axes
+        const exX = Math.cos(medAng), exY = Math.sin(medAng);
+        const eyX = -Math.sin(medAng), eyY = Math.cos(medAng);
+        const medWs = medW * scale, medHs = medH * scale;
+        for (const pk of keptPeaks) {
+            const rx0 = Math.max(0, Math.floor(pk.x - winW * 0.56));
+            const ry0 = Math.max(0, Math.floor(pk.y - winH * 0.56));
+            const rx1 = Math.min(sw, Math.ceil(pk.x + winW * 0.56));
+            const ry1 = Math.min(sh, Math.ceil(pk.y + winH * 0.56));
+            const us = [], vs = [];
+            for (let y = ry0; y < ry1; y++) {
+                const row = y * sw;
+                for (let x = rx0; x < rx1; x++) {
+                    if (!fg[row + x] || masked[row + x]) continue;
+                    const dx = x - pk.x, dy = y - pk.y;
+                    us.push(dx * exX + dy * exY);
+                    vs.push(dx * eyX + dy * eyY);
+                }
+            }
+            if (us.length < 16) continue;
+            us.sort((a, b) => a - b);
+            vs.sort((a, b) => a - b);
+            const loI = Math.floor(us.length * 0.02);
+            const hiI = Math.min(us.length - 1, Math.floor(us.length * 0.98));
+            const uSpan = us[hiI] - us[loI];
+            const vSpan = vs[hiI] - vs[loI];
+            if (uSpan < 0.45 * medWs || vSpan < 0.45 * medHs) continue;
+            const du = (us[loI] + us[hiI]) / 2;
+            const dv = (vs[loI] + vs[hiI]) / 2;
+            const cx = (pk.x + du * exX + dv * eyX) / scale;
+            const cy = (pk.y + du * exY + dv * eyY) / scale;
+            addSeed(cx, cy, medAng);
+        }
+
+        // Stage B: also resize unaccepted card-sized inner-frame quads from `pool` around their centroid
+        for (const e of pool) {
+            if (!e || e.full || e.res?.accepted) continue;
+            const area = polyArea(e.q);
+            if (area < 0.58 * medArea || area > 0.95 * medArea) continue;
+            const ar = quadAspect(e.q);
+            if (ar < 0.58 || ar > 0.85) continue;
+            const ax = quadAxes(orientVariants(e.q)[0]);
+            const ang = Math.abs(angDiff(ax.angle, medAng)) <= (20 * Math.PI) / 180 ? ax.angle : medAng;
+            addSeed(ax.ctr[0], ax.ctr[1], ang);
+        }
+        ms.detect += now() - tDet0;
+        if (!seeds.length) return 0;
+
+        // Prepare primary probe quad per seed (clamped edgefit if available, else raw neighbor-scale seed)
+        const probes = seeds.map((s) => {
+            const qRef = clampedEdgefit(g, s.q, W, H, { search: 0.035, maxDrift: 0.06 });
+            return { ...s, qRef, qTry: qRef || s.q };
+        });
+
+        // Batch native warp+hash across all primary probes when available
+        const nh = globalThis.nspNativeHash;
+        const wantRgb = !nh?.warpRgb200Only;
+        let preMap = null;
+        if (probes.length >= 2 && nh?.warpAndHashBatch) {
+            const a = now();
+            const qBuf = new Float64Array(probes.length * 8);
+            for (let k = 0; k < probes.length; k++) {
+                const v = orientVariants(probes[k].qTry)[0], o = k * 8;
+                qBuf[o] = v[0][0]; qBuf[o + 1] = v[0][1];
+                qBuf[o + 2] = v[1][0]; qBuf[o + 3] = v[1][1];
+                qBuf[o + 4] = v[2][0]; qBuf[o + 5] = v[2][1];
+                qBuf[o + 6] = v[3][0]; qBuf[o + 7] = v[3][1];
+            }
+            const batch = nh.warpAndHashBatch(mat.data, mat.cols, mat.rows, mat.channels(), qBuf, probes.length, true, wantRgb);
+            ms.hash += now() - a;
+            prewarmNatBatch(batch, ms);
+            preMap = batch;
+        }
+
+        const evalOne = (q, preNat = null) => {
+            const vars = orientVariants(q);
+            const chosen = evalVariantSet(mat, vars, ms, preNat);
+            if (!chosen.res?.best) return null;
+            return {
+                q,
+                full: false,
+                support: edgeSupport(g, q),
+                baseVars: vars,
+                quad: chosen.variants[chosen.res.best.cand],
+                query: chosen.queries[chosen.res.best.cand],
+                res: chosen.res,
+                glare: chosen.glare,
+                _rgb: chosen.rgb,
+            };
+        };
+
+        let added = 0;
+        for (let i = 0; i < probes.length && picked.length < maxCards; i++) {
+            const pr = probes[i];
+            if (picked.some((p) => overlaps(p.q, pr.qTry))) continue;
+            let best = evalOne(pr.qTry, preMap ? preMap[i] || null : null);
+            if ((!best || !best.res.accepted) && pr.qRef && cornerDrift(pr.qRef, pr.q) > 0.008) {
+                const hitRaw = evalOne(pr.q);
+                if (hitRaw && (!best || (hitRaw.res.accepted && !best.res.accepted) || hitRaw.res.best.d < best.res.best.d)) {
+                    best = hitRaw;
+                }
+            }
+            // Only try small cardinal nudges if the candidate already resembles a real catalog card
+            // (skips face-down card backs, coins, dice, and background clutter where d > 12.2).
+            if (best && !best.res.accepted && best.res.best.d <= 12.2) {
+                const stepX = 0.03 * medW, stepY = 0.03 * medH;
+                for (const [dx, dy] of [[stepX, 0], [-stepX, 0], [0, stepY], [0, -stepY]]) {
+                    const qs = pr.q.map(([x, y]) => [x + dx, y + dy]);
+                    const hn = evalOne(qs);
+                    if (hn && ((hn.res.accepted && !best.res.accepted) || (hn.res.accepted === best.res.accepted && hn.res.best.d < best.res.best.d))) {
+                        best = hn;
+                        if (best.res.accepted) break;
+                    }
+                }
+            }
+            if (best?.res?.accepted && !picked.some((p) => overlaps(p.q, best.q))) {
+                picked.push(best);
+                added++;
+            }
+        }
+        return added;
     }
 
     // Tier 2 Phase-0: Zero-OpenCV full-frame fast path for clean portrait full-frame cards.
@@ -1310,7 +1843,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                 cv.cvtColor(mat, gm, cv.COLOR_RGBA2GRAY);
                 g = multi ? grayImage(gm) : null;
             }
-            const det0 = detectQuads(mat, ms, { multi, lsd: 'auto', grayMat: useNativeMat ? g : gm });
+            const det0 = detectQuads(mat, ms, { multi, lsd: 'auto', grayMat: useNativeMat ? g : gm, maxCards });
             const quads = det0.quads;
             const aspect = Math.min(W, H) / Math.max(W, H);
             if (aspect >= FULL_ASPECT[0] && aspect <= FULL_ASPECT[1]) {
@@ -1328,6 +1861,11 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                 let added = 0;
                 for (const e of entries) {
                     if (picked.length >= maxCards) break;
+                    // Never let an unaccepted outer-page or full-frame placeholder block newly accepted cards
+                    // discovered by deferred LSD or paint-out rounds.
+                    if (e.res.accepted && picked.length === 1 && !picked[0].res.accepted) {
+                        picked.length = 0;
+                    }
                     if (picked.length && !ok(e)) continue;
                     if (e.full && picked.length) continue;
                     if (picked.some((p) => p.full || overlaps(p.q, e.q))) continue;
@@ -1364,8 +1902,9 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
             take(first, accepted);
 
             // Deferred LSD fallback for single-card mode: run LSD only when contour quads did not
-            // yield a strong accept (unaccepted or weak accept d > 10.5). Only hashes newly added LSD quads.
-            if (!multi && det0.withLSD && (!picked.some(accepted) || (picked[0]?.res?.best?.d ?? Infinity) > 10.5)) {
+            // yield a strong accept or strong high-confidence review (d <= 8.5, conf >= 80).
+            const strongContour = (picked[0]?.res?.best?.d ?? Infinity) <= 8.5 && (picked[0]?.res?.confidence ?? 0) >= 80;
+            if (!multi && det0.withLSD && !strongContour && (!picked.some(accepted) || (picked[0]?.res?.best?.d ?? Infinity) > 10.5)) {
                 const lsdAll = det0.withLSD();
                 const fresh = lsdAll.filter((c) => !quads.some((o) => !o.full && cornerDrift(c.q, o.q) <= 0.01));
                 if (fresh.length) {
@@ -1505,7 +2044,10 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                 const bestOf = (list) => {
                     let best = null;
                     for (const hit of evalIndependentList(list)) {
-                        if (accepted(hit) && (!best || hit.res.best.d < best.res.best.d)) best = hit;
+                        if (accepted(hit) && (!best || hit.res.best.d < best.res.best.d)) {
+                            best = hit;
+                            if (best.res.best.d <= 7.0) break;
+                        }
                     }
                     return best;
                 };
@@ -1552,8 +2094,53 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                     }
                 } else {
                     alt = bestOf(oneOffQuads(W, H, matched));
-                    if (!alt && !strongReview) alt = bestOf(oneOffHorizontalQuads(W, H, matched));
-                    if (!alt && !strongReview) alt = evalPads();
+                    if (!alt && !strongReview) {
+                        const horizList = oneOffHorizontalQuads(W, H, matched);
+                        if (horizList.length && padList.length) {
+                            // Fuse horiz + pads into ONE warpAndHashBatch + ONE topByGrayBatch stream of pack.grayTiles
+                            // while preserving exact horiz-before-pads precedence.
+                            const combined = horizList.concat(padList);
+                            const horizQs = new Set(horizList.map((x) => x.q));
+                            const hits = evalIndependentList(combined);
+                            let bestH = null;
+                            for (const hit of hits) {
+                                if (!horizQs.has(hit.q)) continue;
+                                if (accepted(hit) && (!bestH || hit.res.best.d < bestH.res.best.d)) {
+                                    bestH = hit;
+                                    if (bestH.res.best.d <= 7.0) break;
+                                }
+                            }
+                            if (bestH) {
+                                alt = bestH;
+                            } else {
+                                let bestAcc = null;
+                                const failedHits = !hasAcc ? [] : null;
+                                for (const hit of hits) {
+                                    if (horizQs.has(hit.q)) continue;
+                                    if (hit.res.accepted) {
+                                        if (!bestAcc || hit.res.best.d < bestAcc.res.best.d) bestAcc = hit;
+                                    } else if (failedHits) {
+                                        failedHits.push(hit);
+                                    }
+                                }
+                                if (bestAcc) {
+                                    alt = bestAcc;
+                                } else if (!hasAcc && failedHits?.length && isMonochromeMat(mat)) {
+                                    let bestMono = null;
+                                    for (const hit of failedHits) {
+                                        if (hit.res.gap >= 1.0 && hit.res.best.d <= (cur?.res?.best?.d ?? Infinity) - 2.5
+                                            && (!bestMono || hit.res.best.d < bestMono.res.best.d)) {
+                                            bestMono = hit;
+                                        }
+                                    }
+                                    alt = bestMono;
+                                }
+                            }
+                        } else {
+                            if (horizList.length) alt = bestOf(horizList);
+                            if (!alt) alt = evalPads();
+                        }
+                    }
                 }
                 const sameFull = alt && cur && alt.full && !cur.full && alt.res.best.i === cur.res.best.i;
                 const margin = bedFullAccept ? 0.8 : (cur?.res.accepted && !sameFull ? 2.0 : 0);
@@ -1639,14 +2226,34 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                 if (!multi || !g || maxCards < 4 || hasLargeSingleAccept0()) return false;
                 const accList = picked.filter((p) => p.res.accepted && !p.full);
                 if (accList.length < 3) return false;
-                const latRes = scanLattice(mat, g, W, H, accList, maxCards, ms);
+                let latRes = scanLattice(mat, g, W, H, accList, maxCards, ms);
+                let latAcc = latRes ? latRes.cards.filter(accepted).length : 0;
+                let fromSplit = false;
+                // Two-page open binder fallback: when a single homography fails across a center spine gap or
+                // leaves >= 3 non-blank slots unaccepted on a large spread, try fitting each page independently.
+                if (maxCards >= 12 && accList.length >= 6 && (!latRes || latAcc < Math.max(accList.length, latRes.nonBlankSlots - 2))) {
+                    const splitRes = scanSplitLattice(mat, g, W, H, accList, maxCards, ms);
+                    const splitAcc = splitRes ? splitRes.cards.filter(accepted).length : 0;
+                    if (splitRes && (splitAcc > latAcc || (splitAcc === latAcc && splitRes.cards.length > (latRes?.cards.length || 0)))) {
+                        latRes = splitRes;
+                        latAcc = splitAcc;
+                        fromSplit = true;
+                    }
+                }
                 if (!latRes || !latRes.cards.length) return false;
-                const latAcc = latRes.cards.filter(accepted).length;
                 if (latAcc >= accList.length) {
+                    const extras = accList.filter((p) => !latRes.cards.some((c) => overlaps(c.q, p.q)));
                     picked.length = 0;
                     picked.push(...latRes.cards);
-                    latticeResolved = true;
-                    return true;
+                    for (const ex of extras) {
+                        if (picked.length >= maxCards) break;
+                        picked.push(ex);
+                    }
+                    // If split-binder only solved one half so far, allow paint-out to discover anchors on the other half
+                    if (!fromSplit || latRes.bothHalves) {
+                        latticeResolved = true;
+                        return true;
+                    }
                 }
                 return false;
             };
@@ -1669,7 +2276,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
             // Several cards: detection keeps only the strongest contours per source, so on a busy page some cards
             // are missed. Paint found cards out and look again until nothing new. In multi-card mode also mask
             // solid card-sized unaccepted quads already in `pool` so one ambiguous/reprint card cannot stall discovery.
-            const maxRounds = multi ? Math.max(MAX_ROUNDS, 7) : MAX_ROUNDS;
+            const maxRounds = multi ? Math.max(MAX_ROUNDS, maxCards > 9 ? 12 : 7) : MAX_ROUNDS;
             const paintScale = multi ? 1.015 : 1.04;
             const maskedQuads = [];
             const addMaskQuads = (entries) => {
@@ -1697,13 +2304,13 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                 && (picked.some((p) => p.res.accepted && !p.full) || (multi && maskedQuads.length > 0))
                 && out.rounds < maxRounds
                 && (roomForMore(picked, W, H) || (multi && roomForMore(maskedQuads.map((q) => ({ q })), W, H)))) {
-                work ||= mat.clone();
+                work ||= cloneMat(mat);
                 paintOut(work, maskedQuads, paintScale);
-                const detMore = detectQuads(work, ms, { multi, lsd: 'auto' });
+                const detMore = detectQuads(work, ms, { multi, lsd: 'auto', maxCards });
                 let more = detMore.quads.filter((c) => !maskedQuads.some((m) => overlaps(m, c.q)));
                 out.rounds++;
                 out.quads += more.length;
-                let found = more.length ? matchQuads(work, more, ms, { multi, gray: g }) : [];
+                let found = more.length ? matchQuads(mat, more, ms, { multi, gray: g }) : [];
                 pool.push(...found);
                 let gotAcc = take(found, accepted);
                 let gotMask = addMaskQuads(found);
@@ -1714,7 +2321,7 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                     );
                     if (lsdMore.length) {
                         out.quads += lsdMore.length;
-                        const foundL = matchQuads(work, lsdMore, ms, { multi, gray: g });
+                        const foundL = matchQuads(mat, lsdMore, ms, { multi, gray: g });
                         pool.push(...foundL);
                         gotAcc += take(foundL, accepted);
                         gotMask += addMaskQuads(foundL);
@@ -1729,14 +2336,14 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                     if (!multi || gotMask === 0 || dryRounds >= 2) break;
                 }
             }
-            // Tightly-packed binder pages (3x3, 2x2, 2x3, 2x4, 3x2) often merge into an outer page contour or
+            // Tightly-packed binder pages (2x2 through 4x5/5x4) often merge into an outer page contour or
             // miss remaining pockets: whenever multi-card scanning still has room and slots left (without a large
             // single-card accept), probe a grid and merge any newly found or better-refined cards.
             const hasLargeSingleAccept = hasLargeSingleAccept0();
             const accSoFar = picked.filter(accepted).length;
             if (!latticeResolved && maxCards >= 4 && !hasLargeSingleAccept && picked.length < maxCards
                 && (accSoFar < 2 || roomForMore(picked, W, H))) {
-                const gridHits = scanGridFallback(mat, W, H, quads, maxCards, ms, picked);
+                const gridHits = scanGridFallback(mat, W, H, quads, maxCards, ms, picked, g);
                 if (gridHits.length >= 2) {
                     const merged = picked.filter((p) => p.res.accepted && !p.full);
                     for (const gHit of gridHits) {
@@ -1754,6 +2361,15 @@ export function createImageScanner({ maxQuads = 16 } = {}) {
                         picked.push(...merged);
                         out.rounds++;
                     }
+                }
+            }
+            // Neighbor-scale unexplained-blob recovery: when >= 2 accepted cards establish card size and
+            // room remains (e.g. a staggered spread with a dark-bordered card on a black playmat), probe
+            // unexplained foreground/inner-frame blobs at the neighbor card scale and accept only true matches.
+            if (multi && !latticeResolved && !hasLargeSingleAccept && picked.length < maxCards
+                && picked.filter(accepted).length >= 2 && roomForMore(picked, W, H)) {
+                if (recoverUnexplainedBlobs(mat, g, W, H, picked, pool, maxCards, ms) > 0) {
+                    out.rounds++;
                 }
             }
             // On a page that clearly holds several cards, a solid card-shaped quad whose match is merely ambiguous
@@ -1860,19 +2476,47 @@ export function scanImagePasses(scanner, img, { first = 1280, second = 2048, max
     // Pass-1 recrop uses reviewOnly (which always forces accepted:false), so when canRetryBig is true
     // Pass-1 recrop can never prevent Pass-2. Skip Pass-1 recrop up front; Pass-2 runs full recrop on img.
     let best = { ...scanner.scan(small, { maxCards, skipPhase0: true, recrop: !canRetryBig }), pass: 1 };
-    const f = img.width / small.width;
-    if (f !== 1) {
-        for (const c of best.cards) c.quad = c.quad.map(([x, y]) => [x * f, y * f]);
-        if (best.fallbackCard?.quad) best.fallbackCard.quad = best.fallbackCard.quad.map(([x, y]) => [x * f, y * f]);
+    const fx = img.width / small.width;
+    const fy = img.height / small.height;
+    if (fx !== 1 || fy !== 1) {
+        for (const c of best.cards) c.quad = c.quad.map(([x, y]) => [x * fx, y * fy]);
+        if (best.fallbackCard?.quad) best.fallbackCard.quad = best.fallbackCard.quad.map(([x, y]) => [x * fx, y * fy]);
     }
-    if (canRetryBig && !best.cards.some((c) => c.result.accepted)) {
+    const imgArea = img.width * img.height;
+    const accCount1 = best.cards.filter((c) => c.result.accepted).length;
+    let shouldRetryBig = canRetryBig && accCount1 === 0;
+    if (!shouldRetryBig && canRetryBig && maxCards > 1 && imgArea > 0) {
+        const hasLargeSingle = best.cards.some((c) => c.result.accepted && (c.full || polyArea(c.quad) >= 0.28 * imgArea));
+        if (!hasLargeSingle) {
+            const hasUnaccepted = best.cards.some((c) => !c.result.accepted);
+            const nonFullAreas = best.cards.filter((c) => !c.full).map((c) => polyArea(c.quad));
+            const usedArea = nonFullAreas.reduce((s, a) => s + a, 0);
+            const avgArea = nonFullAreas.length ? usedArea / nonFullAreas.length : 0;
+            const denseWithRoom = best.cards.length < maxCards && avgArea > 0 && avgArea < 0.065 * imgArea && usedArea < 0.65 * imgArea;
+            if (hasUnaccepted || denseWithRoom) shouldRetryBig = true;
+        }
+    }
+    if (shouldRetryBig) {
         const big = { ...scanner.scan(img, { maxCards, skipPhase0: true }), pass: 2 };
         const acc = (s) => s.cards.filter((c) => c.result.accepted).length;
         const d0 = (s) => (s.cards[0] ? s.cards[0].result.best.d : Infinity);
-        if (acc(big) > acc(best) || (acc(big) === acc(best) && d0(big) < d0(best))) best = big;
+        const aBig = acc(big), aBest = acc(best);
+        if (aBig > aBest || (aBig === aBest && (big.cards.length > best.cards.length || (big.cards.length === best.cards.length && d0(big) < d0(best))))) {
+            best = big;
+        }
     }
     best.ms = { ...best.ms, total: now() - t0 };
     return { ...best, w: img.width, h: img.height, src: [img.width, img.height] };
+}
+
+// Deep-copy a Mat/ROI (opencv.js's Mat.clone() returns a shallow header sharing byteOffset + stride).
+function cloneMat(m) {
+    if (typeof m?.copyTo === 'function') {
+        const d = new cv.Mat();
+        m.copyTo(d);
+        return d;
+    }
+    return m.clone();
 }
 
 function resizeRGBA(img, s) {
@@ -1889,6 +2533,8 @@ function resizeRGBA(img, s) {
 }
 
 function snapRgbBytes(s, cols, rows) {
+    const fn = typeof globalThis !== 'undefined' && (globalThis.nspNativeCv?.rgbToRgba200 || globalThis.nspNativeKernels?.rgbToRgba200);
+    if (fn) return { data: fn(s, cols, rows), width: cols, height: rows };
     const n = cols * rows, data = new Uint8ClampedArray(n * 4);
     for (let i = 0, j = 0; i < n; i++, j += 3) {
         data[i * 4] = s[j];
@@ -1985,7 +2631,7 @@ function roomForMore(picked, W, H) {
     const areas = picked.filter((p) => !p.full).map((p) => polyArea(p.q));
     if (!areas.length) return false;
     const used = areas.reduce((s, a) => s + a, 0);
-    return W * H - used >= 0.9 * Math.min(...areas);
+    return W * H - used >= 0.65 * Math.min(...areas);
 }
 
 const centroid = (q) => [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
@@ -2004,22 +2650,77 @@ function bbox(q) {
     return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
-// Same card (duplicate/inner quad) or containing quad: either centroid lies inside the other, or the boxes mostly coincide.
+// Exact convex-quad intersection area (Sutherland-Hodgman) so rotated adjacent cards whose axis-aligned
+// bounding boxes touch are never falsely merged as overlapping.
+function polyInterArea(a, b) {
+    let poly = clockwise(a);
+    const clip = clockwise(b);
+    for (let i = 0; i < 4; i++) {
+        if (!poly.length) return 0;
+        const p1 = clip[i], p2 = clip[(i + 1) % 4];
+        const ex = p2[0] - p1[0], ey = p2[1] - p1[1];
+        // In screen coordinates (y down), clockwise polygon interior has cross(edge, p - p1) >= 0.
+        const isIn = (p) => ex * (p[1] - p1[1]) - ey * (p[0] - p1[0]) >= -1e-9;
+        const next = [];
+        for (let j = 0; j < poly.length; j++) {
+            const s = poly[(j + poly.length - 1) % poly.length];
+            const e = poly[j];
+            const sIn = isIn(s), eIn = isIn(e);
+            if (eIn) {
+                if (!sIn) {
+                    const ds = ex * (s[1] - p1[1]) - ey * (s[0] - p1[0]);
+                    const de = ex * (e[1] - p1[1]) - ey * (e[0] - p1[0]);
+                    const t = Math.abs(ds - de) > 1e-12 ? ds / (ds - de) : 0;
+                    next.push([s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1])]);
+                }
+                next.push(e);
+            } else if (sIn) {
+                const ds = ex * (s[1] - p1[1]) - ey * (s[0] - p1[0]);
+                const de = ex * (e[1] - p1[1]) - ey * (e[0] - p1[0]);
+                const t = Math.abs(ds - de) > 1e-12 ? ds / (ds - de) : 0;
+                next.push([s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1])]);
+            }
+        }
+        poly = next;
+    }
+    return poly.length >= 3 ? polyArea(poly) : 0;
+}
+
+// Same card (duplicate/inner quad) or containing quad: either centroid lies inside the other, or actual polygon
+// intersection covers > 35% of the smaller quad (or IoU > 0.25).
 function overlaps(a, b) {
     if (inside(a, centroid(b)) || inside(b, centroid(a))) return true;
     const A = bbox(a), B = bbox(b);
     const iw = Math.min(A[2], B[2]) - Math.max(A[0], B[0]);
     const ih = Math.min(A[3], B[3]) - Math.max(A[1], B[1]);
     if (iw <= 0 || ih <= 0) return false;
-    return (iw * ih) / Math.min(polyArea(a), polyArea(b)) > 0.5;
+    const inter = polyInterArea(a, b);
+    if (inter <= 0) return false;
+    const aa = polyArea(a), ab = polyArea(b);
+    const minA = Math.min(aa, ab);
+    if (minA <= 0) return false;
+    return (inter / minA) > 0.35 || (inter / Math.max(1e-6, aa + ab - inter)) > 0.25;
 }
 
 function readingOrder(entries) {
     if (entries.length < 2) return entries;
     const hs = entries.map((e) => bbox(e.q)).map((b) => b[3] - b[1]).sort((x, y) => x - y);
     const band = hs[hs.length >> 1] * 0.5;
-    return entries
-        .map((e) => ({ e, c: centroid(e.q) }))
-        .sort((x, y) => (Math.abs(x.c[1] - y.c[1]) > band ? x.c[1] - y.c[1] : x.c[0] - y.c[0]))
-        .map((x) => x.e);
+    const items = entries.map((e) => ({ e, c: centroid(e.q) })).sort((x, y) => x.c[1] - y.c[1]);
+    const rows = [];
+    for (const it of items) {
+        const cur = rows[rows.length - 1];
+        if (!cur || it.c[1] - cur.y > band) {
+            rows.push({ y: it.c[1], items: [it] });
+        } else {
+            cur.items.push(it);
+            cur.y = (cur.y * (cur.items.length - 1) + it.c[1]) / cur.items.length;
+        }
+    }
+    const out = [];
+    for (const row of rows) {
+        row.items.sort((x, y) => x.c[0] - y.c[0]);
+        for (const it of row.items) out.push(it.e);
+    }
+    return out;
 }

@@ -278,8 +278,8 @@ function drop(mats) {
 }
 
 function detSize(w, h) {
-    const minLimit = 96;
-    const maxSide = 384;
+    const minLimit = 64;
+    const maxSide = 288;
     let ratio = 1;
     if (Math.min(h, w) < minLimit) ratio = (h < w ? minLimit / h : minLimit / w);
     if (Math.max(w, h) * ratio > maxSide) ratio = maxSide / Math.max(w, h);
@@ -287,6 +287,11 @@ function detSize(w, h) {
     let rh = Math.round((h * ratio) / 32) * 32;
     if (rw < 32) rw = 32;
     if (rh < 32) rh = 32;
+    // Unify horizontal text strips onto 2 precompiled static OpenVINO shapes (288x64 or 288x96)
+    // so multi-crop batches never split across aspect buckets or fall back to dynamic compilation.
+    if (w > h && rw === 288) {
+        rh = (w / h >= 2.6) ? 64 : 96;
+    }
     return { rw, rh };
 }
 
@@ -677,7 +682,48 @@ async function recognizeLinesOnce(lines) {
 }
 
 async function recognizeLines(lines) {
-    return recognizeLinesOnce(lines);
+    if (!lines || !lines.length) return [];
+    const maxChunk = 12;
+    const runChunked = async (arr) => {
+        if (arr.length <= maxChunk) return recognizeLinesOnce(arr);
+        const res = [];
+        for (let i = 0; i < arr.length; i += maxChunk) {
+            const sub = await recognizeLinesOnce(arr.slice(i, i + maxChunk));
+            for (const x of sub) res.push(x);
+        }
+        return res;
+    };
+    // Native prepRecBatch clamps max width to 320px; keeping all lines together preserves
+    // right-edge CTC padding on dense multi-line crops (e.g. WOTC Pokemon bottom-right).
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    if (ncv?.prepRecBatch) return runChunked(lines);
+    if (lines.length < 4) return recognizeLinesOnce(lines);
+    // Prevent one wide copyright/fallback line from padding 10+ short collector lines up to W=576/1280.
+    let minW = Infinity, maxW = 0;
+    const estW = new Int32Array(lines.length);
+    for (let i = 0; i < lines.length; i++) {
+        const l = lines[i];
+        const h = Math.max(1, l?.height | 0);
+        const w = Math.max(1, l?.width | 0);
+        const rw = Math.max(4, Math.round((w * 48) / h));
+        estW[i] = rw;
+        if (rw < minW) minW = rw;
+        if (rw > maxW) maxW = rw;
+    }
+    if (maxW < 384 || minW > 224) return runChunked(lines);
+    const narrow = [], narrowIdx = [];
+    const wide = [], wideIdx = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (estW[i] <= 288) { narrow.push(lines[i]); narrowIdx.push(i); }
+        else { wide.push(lines[i]); wideIdx.push(i); }
+    }
+    if (!narrow.length || !wide.length) return runChunked(lines);
+    const out = new Array(lines.length);
+    const rN = await runChunked(narrow);
+    for (let i = 0; i < narrowIdx.length; i++) out[narrowIdx[i]] = rN[i];
+    const rW = await runChunked(wide);
+    for (let i = 0; i < wideIdx.length; i++) out[wideIdx[i]] = rW[i];
+    return out;
 }
 
 /** FNV-1a of the crop pixels. Same pick + same pixels replay without Paddle. */
@@ -772,6 +818,45 @@ export async function recognizeCorner(image, game) {
     return result;
 }
 
+// Direct-to-REC fast path for tight single-line strips (YGO set codes, OP corner, YGO edition):
+// skips DBNet detection completely (DET = 0ms) and feeds crops directly into batched REC.
+// Callers verify candidate/edition hit and fall back to recognizeCorner(sBatch) on miss.
+export async function recognizeDirectBatch(images, game) {
+    if (!Array.isArray(images) || !images.length) return [];
+    const layout = layoutFor(game);
+    if (!layout || !layout.ocr) {
+        return images.map(() => ({ text: '', number: '', conf: 0, ms: 0, nDet: 0, skipped: true }));
+    }
+    await loadOcr();
+    const t0 = performance.now();
+    const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+    const lines = [];
+    const lineIdx = [];
+    for (let i = 0; i < images.length; i++) {
+        const im = images[i];
+        if (!im?.data || im.width < 2 || im.height < 2) continue;
+        const ch = channelsOf(im);
+        if (ncv?.prepRecBatch && (ch === 3 || ch === 4)) {
+            lines.push({ data: im.data, width: im.width, height: im.height, channels: ch, rgb: true });
+        } else {
+            lines.push({ data: toBGR(im), width: im.width, height: im.height });
+        }
+        lineIdx.push(i);
+    }
+    const results = images.map(() => ({ text: '', number: '', conf: 0, ms: 0, nDet: 0, skipped: false }));
+    if (!lines.length) return results;
+    const recs = await recognizeLines(lines);
+    const msPer = (performance.now() - t0) / Math.max(1, images.length);
+    for (let k = 0; k < lineIdx.length; k++) {
+        const r = recs[k];
+        const text = String(r?.text || '').trim();
+        const number = parseNumber(text, typeof game === 'string' ? game : layout);
+        const conf = number ? (r?.conf || 0) : 0;
+        results[lineIdx[k]] = { text, number, conf, ms: msPer, nDet: 0, skipped: false };
+    }
+    return results;
+}
+
 export async function recognizeCornersBatch(images, game) {
     if (!Array.isArray(images) || !images.length) return [];
     if (images.length === 1) return [await recognizeCorner(images[0], game)];
@@ -824,23 +909,36 @@ export async function recognizeCornersBatch(images, game) {
         const pred = out[det.outputNames[0]];
         const mh = pred.dims[pred.dims.length - 2];
         const mw = pred.dims[pred.dims.length - 1];
-        const mapPlane = mh * mw;
-        for (let b = 0; b < B; b++) {
-            const idx = g.idxs[b];
-            const img = images[idx];
-            const bgr = pd.bgrs[b];
-            const slice = pred.data.subarray(b * mapPlane, (b + 1) * mapPlane);
-            const boxes = await boxesFromMap(slice, mw, mh, img.width, img.height);
-            const prepObj = { bgr, w: img.width, h: img.height };
-            const start = allLines.length;
-            for (const bx of boxes) {
-                const crop = warpBox(prepObj, bx.box);
-                if (crop && crop.width >= 2 && crop.height >= 2) allLines.push(crop);
+        if (typeof ncv.ocrDetToRecLines === 'function') {
+            const ws = gImgs.map((im) => im.width);
+            const hs = gImgs.map((im) => im.height);
+            const fused = ncv.ocrDetToRecLines(pred.data, B, mh, mw, pd.bgrs, ws, hs);
+            let off = 0;
+            for (let b = 0; b < B; b++) {
+                const start = allLines.length;
+                const cnt = fused.counts[b];
+                for (let k = 0; k < cnt; k++) allLines.push(fused.lines[off++]);
+                itemMeta.push({ idx: g.idxs[b], start, count: cnt, nDet: fused.nDets[b] });
             }
-            if (allLines.length === start) {
-                allLines.push({ data: bgr, width: img.width, height: img.height });
+        } else {
+            const mapPlane = mh * mw;
+            for (let b = 0; b < B; b++) {
+                const idx = g.idxs[b];
+                const img = images[idx];
+                const bgr = pd.bgrs[b];
+                const slice = pred.data.subarray(b * mapPlane, (b + 1) * mapPlane);
+                const boxes = await boxesFromMap(slice, mw, mh, img.width, img.height);
+                const prepObj = { bgr, w: img.width, h: img.height };
+                const start = allLines.length;
+                for (const bx of boxes) {
+                    const crop = warpBox(prepObj, bx.box);
+                    if (crop && crop.width >= 2 && crop.height >= 2) allLines.push(crop);
+                }
+                if (allLines.length === start) {
+                    allLines.push({ data: bgr, width: img.width, height: img.height });
+                }
+                itemMeta.push({ idx, start, count: allLines.length - start, nDet: boxes.length });
             }
-            itemMeta.push({ idx, start, count: allLines.length - start, nDet: boxes.length });
         }
     }
 

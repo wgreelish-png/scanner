@@ -55,6 +55,10 @@ struct ScanResult: Identifiable {
     var source: ScannerRecognitionSource = .visual
     // A weak pair can be reviewed only in response to the user's Compare tap.
     var requestedComparison = false
+    // A binder photo delivers its recognized pockets together, in reading order.
+    var binderIndex: Int? = nil
+    var binderCount: Int? = nil
+    var binderRemainder: [ScanResult] = []
 }
 
 /// Tracks recognition episodes, independently of inventory identity and quantity.
@@ -73,7 +77,7 @@ struct RecognitionGate {
     }
     mutating func markAdded() { consumed = true }
     mutating func consumeAutomatic(_ result: ScanResult) -> Bool {
-        guard !consumed, result.source == .visual, !result.requestedComparison, result.visible, !result.same, result.accepted,
+        guard !consumed, result.binderIndex == nil, result.source == .visual, !result.requestedComparison, result.visible, !result.same, result.accepted,
               let first = result.candidates.first, first.confidence >= 90, first.requiresPrintingSelection != true else { return false }
         consumed = true
         return true

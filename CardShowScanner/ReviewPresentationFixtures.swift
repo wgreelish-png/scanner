@@ -239,6 +239,26 @@ private struct ManualAddFixturePricing: MarketPricing {
         </body></html>
         """
 
+    static func binderPage(game: String) -> ScanResult {
+        func pocket(_ index: Int) -> ScanResult {
+            let candidate = CardCandidate(identity: .init(game: game, productID: "p:\(88000 + index)", printing: "Normal"),
+                name: "Binder card \(index)", set: "Photo test set", number: "\(index)",
+                marketPrice: nil, confidence: 98, printings: ["Normal"])
+            var result = ScanResult(id: UUID(), candidates: [candidate], accepted: true, same: false)
+            result.binderIndex = index
+            result.binderCount = 2
+            let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 84)).image { context in
+                (index == 1 ? UIColor.systemBlue : UIColor.systemOrange).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 60, height: 84))
+            }
+            result.capturedImageData = thumbnail.jpegData(compressionQuality: 0.8)
+            return result
+        }
+        var first = pocket(1)
+        first.binderRemainder = [pocket(2)]
+        return first
+    }
+
     static func match(game: String) -> ScanResult {
         let card = CardCandidate(identity: .init(game: game, productID: "mock:photo-layout", printing: "Normal"),
             name: "Photo test card", set: "Photo test set", number: "1", marketPrice: nil,

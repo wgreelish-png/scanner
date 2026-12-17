@@ -38,7 +38,7 @@
  * All Mats are freed before return; the frame is not modified.
  */
 import { cv, features } from './cv.js';
-import { clockwise, cornerDrift, gateQuad, lineIntersect, orientVariants, plausible, polyArea, quadScore, scaleQuad } from './geom.js';
+import { clockwise, cornerDrift, gateQuad, lineIntersect, orientVariants, plausible, polyArea, quadScore, roll, scaleQuad } from './geom.js';
 import { edgeSupport, grayImage, hasThickDarkBorder, includeWhiteBorder, interiorContrast, refineEdgefit } from './edgefit.js';
 import { linesToQuads, lsdSegments } from './lines.js';
 
@@ -46,6 +46,8 @@ export const SOLID = 0.5;
 const CAND_MIN = 0.3;
 const CONTRAST_MIN = 8;
 const EXPAND = 0.095;
+const MULTI_AREA_MIN = 0.008;
+const MULTI_CONTOUR_MIN = 0.007;
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 class Scope {
@@ -145,9 +147,20 @@ function contourCandidates(binary, W, H, k, mode, { minArea = 0.04, maxInspect =
   }
 }
 
+// Cyclic-rotation-invariant corner drift for deduplicating unoriented clockwise quads
+// (near-45-deg tilted cards can pick adjacent corners as min(x+y) across contour passes).
+function quadDrift(a, b) {
+  let best = cornerDrift(a, b);
+  for (let k = 1; k < 4; k++) {
+    const d = cornerDrift(a, roll(b, k));
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 function dedupe(qs, thr = 0.02) {
   const out = [];
-  for (const q of qs) if (out.every((o) => cornerDrift(q, o) > thr)) out.push(q);
+  for (const q of qs) if (out.every((o) => quadDrift(q, o) > thr)) out.push(q);
   return out;
 }
 
@@ -184,19 +197,19 @@ export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true, m
     else cv.resize(frame, small, new cv.Size(W, H), 0, 0, cv.INTER_LINEAR);
     const k3 = S.add(cv.Mat.ones(3, 3, cv.CV_8U));
     const k5 = S.add(cv.Mat.ones(5, 5, cv.CV_8U));
-    const cOpts = multi ? { minArea: 0.018, maxInspect: 90, plausibleMin: 0.02 } : undefined;
+    const cOpts = multi ? { minArea: MULTI_CONTOUR_MIN, maxInspect: 180, plausibleMin: MULTI_AREA_MIN } : undefined;
     let cands = [];
 
     const e = edges(S, gray);
     if (multi) {
-      // Unclosed Canny contours preserve narrow 6-14px gaps between adjacent/tilted cards on multi-card pages.
+      // Unclosed Canny contours preserve narrow gaps between adjacent/tilted cards on multi-card pages.
       const eLight = S.mat();
       e.copyTo(eLight);
-      cands = cands.concat(contourCandidates(eLight, W, H, 18, cv.RETR_LIST, cOpts));
+      cands = cands.concat(contourCandidates(eLight, W, H, 32, cv.RETR_LIST, cOpts));
     }
     cv.dilate(e, e, k3);
     cv.morphologyEx(e, e, cv.MORPH_CLOSE, k5);
-    cands = cands.concat(contourCandidates(e, W, H, multi ? 12 : 6, cv.RETR_LIST, cOpts));
+    cands = cands.concat(contourCandidates(e, W, H, multi ? 24 : 6, cv.RETR_LIST, cOpts));
 
     const rgb = S.mat(), hsv = S.mat(), sat = S.mat();
     if (small.channels() === 4) cv.cvtColor(small, rgb, cv.COLOR_RGBA2RGB); else small.copyTo(rgb);
@@ -211,10 +224,10 @@ export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true, m
     if (multi) {
       const sLight = S.mat();
       sat.copyTo(sLight);
-      cands = cands.concat(contourCandidates(sLight, W, H, 10, cv.RETR_LIST, cOpts));
+      cands = cands.concat(contourCandidates(sLight, W, H, 20, cv.RETR_LIST, cOpts));
     }
     cv.dilate(sat, sat, k3);
-    cands = cands.concat(contourCandidates(sat, W, H, multi ? 8 : 3, cv.RETR_LIST, cOpts));
+    cands = cands.concat(contourCandidates(sat, W, H, multi ? 16 : 3, cv.RETR_LIST, cOpts));
 
     const b = S.mat(), otsu = S.mat(), inv = S.mat();
     cv.GaussianBlur(gray, b, new cv.Size(5, 5), 0);
@@ -222,12 +235,73 @@ export function rawCandidates(frame, det = 480, grayFull = null, { lsd = true, m
     cv.bitwise_not(otsu, inv);
     for (const th of [otsu, inv]) {
       cv.morphologyEx(th, th, cv.MORPH_OPEN, k3);
-      cands = cands.concat(contourCandidates(th, W, H, multi ? 10 : 2, multi ? cv.RETR_LIST : cv.RETR_EXTERNAL, cOpts));
+      cands = cands.concat(contourCandidates(th, W, H, multi ? 20 : 2, multi ? cv.RETR_LIST : cv.RETR_EXTERNAL, cOpts));
+    }
+
+    // Border-relative color-distance + excess-chroma foreground pass: finds dark-bordered cards on dark
+    // playmats (and dark/light cards on colored mats) whose outer border luminance blends into the background
+    // while their interior artwork/text box stands out in RGB distance or chroma.
+    const sc = small.channels();
+    if (sc >= 3 && W >= 8 && H >= 8) {
+      const sd = small.data;
+      const step = Math.max(1, Math.floor((W + H) / 200));
+      const rS = [], gS = [], bS = [];
+      const addB = (x, y) => { const o = (y * W + x) * sc; rS.push(sd[o]); gS.push(sd[o + 1]); bS.push(sd[o + 2]); };
+      for (let x = 0; x < W; x += step) { addB(x, 2); addB(x, H - 3); }
+      for (let y = 0; y < H; y += step) { addB(2, y); addB(W - 3, y); }
+      const nB = rS.length;
+      if (nB >= 8) {
+        const rSorted = rS.slice().sort((a, b) => a - b);
+        const gSorted = gS.slice().sort((a, b) => a - b);
+        const bSorted = bS.slice().sort((a, b) => a - b);
+        const bgR = rSorted[nB >> 1], bgG = gSorted[nB >> 1], bgB = bSorted[nB >> 1];
+        const bgMax = bgR > bgG ? (bgR > bgB ? bgR : bgB) : (bgG > bgB ? bgG : bgB);
+        const bgMin = bgR < bgG ? (bgR < bgB ? bgR : bgB) : (bgG < bgB ? bgG : bgB);
+        const bgChroma = bgMax - bgMin;
+        const bFg = new Uint8Array(nB);
+        for (let i = 0; i < nB; i++) {
+          const r = rS[i], g = gS[i], bl = bS[i];
+          const dr = r > bgR ? r - bgR : bgR - r;
+          const dg = g > bgG ? g - bgG : bgG - g;
+          const db = bl > bgB ? bl - bgB : bgB - bl;
+          const dInf = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+          const mx = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
+          const mn = r < g ? (r < bl ? r : bl) : (g < bl ? g : bl);
+          const exChr = mx - mn > bgChroma ? mx - mn - bgChroma : 0;
+          bFg[i] = dInf > exChr ? dInf : exChr;
+        }
+        bFg.sort();
+        const bgP90 = bFg[Math.floor(nB * 0.9)];
+        if (bgP90 <= 70) {
+          const fg = S.add(new cv.Mat(H, W, cv.CV_8UC1));
+          const fd = fg.data;
+          const total = W * H;
+          for (let i = 0, p = 0; i < total; i++, p += sc) {
+            const r = sd[p], g = sd[p + 1], bl = sd[p + 2];
+            const dr = r > bgR ? r - bgR : bgR - r;
+            const dg = g > bgG ? g - bgG : bgG - g;
+            const db = bl > bgB ? bl - bgB : bgB - bl;
+            const dInf = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+            const mx = r > g ? (r > bl ? r : bl) : (g > bl ? g : bl);
+            const mn = r < g ? (r < bl ? r : bl) : (g < bl ? g : bl);
+            const exChr = mx - mn > bgChroma ? mx - mn - bgChroma : 0;
+            fd[i] = dInf > exChr ? dInf : exChr;
+          }
+          const fgBlur = S.mat(), fgBin = S.mat();
+          cv.GaussianBlur(fg, fgBlur, new cv.Size(5, 5), 0);
+          const otsuThr = cv.threshold(fgBlur, fgBin, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+          const thr = Math.max(24, Math.min(44, Math.max(bgP90 * 1.05, otsuThr * 0.52)));
+          cv.threshold(fgBlur, fgBin, thr, 255, cv.THRESH_BINARY);
+          cv.morphologyEx(fgBin, fgBin, cv.MORPH_CLOSE, k5);
+          cv.morphologyEx(fgBin, fgBin, cv.MORPH_OPEN, k3);
+          cands = cands.concat(contourCandidates(fgBin, W, H, multi ? 20 : 3, multi ? cv.RETR_LIST : cv.RETR_EXTERNAL, cOpts));
+        }
+      }
     }
 
     cands = cands.map((q) => scaleQuad(q, 1 / s));
     if (lsd && features.hasLSD) {
-      const lsdOpts = multi ? { maxLines: 36, topk: 14, minArea: 0.02, minSep: 0.08, minLenFrac: 0.035 } : undefined;
+      const lsdOpts = multi ? { maxLines: 48, topk: 28, minArea: MULTI_AREA_MIN, minSep: 0.055, minLenFrac: 0.028 } : undefined;
       cands = cands.concat(lsdQuads(gray, s, lsdOpts));
     }
     return dedupe(cands);
@@ -288,7 +362,8 @@ export function isTrayPair(g, outer, inner) {
   return n > 0 && sum / n >= 135 && bright / n >= 0.65;
 }
 
-export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true, expand = true, lsd = true, multi = false, grayMat = null } = {}) {
+export function detectCandidates(frame, { det = null, maxCands = 8, refine = true, expand = true, lsd = true, multi = false, grayMat = null } = {}) {
+  if (det == null) det = 384;
   const t0 = now();
   const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
   const useNativeRaw = Boolean(ncv?.detectRaw && !(lsd === true && features.hasLSD));
@@ -296,13 +371,20 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
   const gm = useNativeRaw ? null : (grayMat || new cv.Mat());
   const W = frame.cols, H = frame.rows;
   const items = [];
-  const gateOpts = multi ? { areaMin: 0.02 } : undefined;
+  const gateOpts = multi ? { areaMin: MULTI_AREA_MIN } : undefined;
   let rejected = 0, nraw = 0, lsdMs = 0, refineMs = 0, lsdRan = false, centeredRan = false;
   let g;
-  const add = (q) => {
+  const add = (q, minSup = 0) => {
     if (!q || !gateQuad(q, W, H, gateOpts).ok) return false;
-    if (items.some((it) => cornerDrift(q, it.q) <= 0.02)) return true;
     const support = edgeSupport(g, q);
+    if (support < minSup) return false;
+    const dupIdx = items.findIndex((it) => quadDrift(q, it.q) <= 0.02);
+    if (dupIdx >= 0) {
+      if (support > items[dupIdx].support + 0.05) {
+        items[dupIdx] = { q, support, score: support * Math.sqrt(0.6 + (0.4 * quadScore(q, W, H)) / 0.9) };
+      }
+      return true;
+    }
     items.push({ q, support, score: support * Math.sqrt(0.6 + (0.4 * quadScore(q, W, H)) / 0.9) });
     return true;
   };
@@ -327,12 +409,14 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
           const o = i * 8;
           r = [[out[o], out[o + 1]], [out[o + 2], out[o + 3]], [out[o + 4], out[o + 5]], [out[o + 6], out[o + 7]]];
         }
-        if (!add(r && clockwise(r)) && !add(qs[i])) rejected++;
+        const rCw = r && clockwise(r);
+        if (!add(rCw, CAND_MIN) && !add(qs[i], CAND_MIN) && !add(rCw, 0) && !add(qs[i], 0)) rejected++;
       }
     } else {
       for (const q of qs) {
         const r = refine ? refineEdgefit(g, q) : null;
-        if (!add(r && clockwise(r)) && !add(q)) rejected++;
+        const rCw = r && clockwise(r);
+        if (!add(rCw, CAND_MIN) && !add(q, CAND_MIN) && !add(rCw, 0) && !add(q, 0)) rejected++;
       }
     }
     refineMs += now() - a;
@@ -340,15 +424,46 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
   const addCenteredSeeds = () => {
     if (centeredRan || !refine) return;
     centeredRan = true;
+    if (multi && items.filter((it) => it.support >= SOLID).length >= 2) return;
     if (!items.some((it) => it.support >= SOLID) || Math.min(W, H) / Math.max(W, H) > 0.75) {
       const a = now();
+      const seeds = [];
       for (const my of [0.025, 0.06]) {
         const y0 = Math.round(my * H), y1 = Math.round((1 - my) * H) - 1;
         const ch = y1 - y0 + 1;
         const cw = Math.round(ch * (200 / 280));
         if (cw > 20 && cw <= W * 0.98) {
           const x0 = Math.round((W - cw) / 2), x1 = x0 + cw - 1;
-          const seed = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+          seeds.push([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+        }
+      }
+      if (seeds.length >= 2 && ncv?.refineEdgefitBatch && g?.data) {
+        const qBuf = new Float64Array(seeds.length * 8);
+        for (let i = 0; i < seeds.length; i++) {
+          const s = seeds[i], o = i * 8;
+          qBuf[o] = s[0][0]; qBuf[o + 1] = s[0][1];
+          qBuf[o + 2] = s[1][0]; qBuf[o + 3] = s[1][1];
+          qBuf[o + 4] = s[2][0]; qBuf[o + 5] = s[2][1];
+          qBuf[o + 6] = s[3][0]; qBuf[o + 7] = s[3][1];
+        }
+        const res = ncv.refineEdgefitBatch(g.data, g.w, g.h, qBuf, seeds.length, 0.04, 1);
+        for (let i = 0; i < seeds.length; i++) {
+          nraw++;
+          let r = null;
+          if (res.ok[i]) {
+            const o = i * 8;
+            r = [[res.out[o], res.out[o + 1]], [res.out[o + 2], res.out[o + 3]], [res.out[o + 4], res.out[o + 5]], [res.out[o + 6], res.out[o + 7]]];
+          }
+          const q = r && clockwise(r);
+          if (q && gateQuad(q, W, H).ok && edgeSupport(g, q) >= SOLID && interiorContrast(g, q) >= CONTRAST_MIN) {
+            add(q);
+            break;
+          } else {
+            rejected++;
+          }
+        }
+      } else {
+        for (const seed of seeds) {
           nraw++;
           const r = refineEdgefit(g, seed, { search: 0.04, strict: true });
           const q = r && clockwise(r);
@@ -373,7 +488,7 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
       g = existingGray ? grayMat : { data: nat.grayFull, w: W, h: H };
       const s = nat.scale;
       const dW = nat.W, dH = nat.H;
-      const pMin = nat.plausibleMin;
+      const pMin = multi ? Math.min(nat.plausibleMin, MULTI_AREA_MIN) : nat.plausibleMin;
       let cands = [];
       for (const pass of nat.passes) {
         const out = [];
@@ -381,14 +496,14 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
         const nq = af.length;
         for (let i = 0; i < nq; i++) {
           const o = i * 8;
-          const q = [[qf[o], qf[o + 1]], [qf[o + 2], qf[o + 3]], [qf[o + 4], qf[o + 5]], [qf[o + 6], qf[o + 7]]];
+          const q = clockwise([[qf[o], qf[o + 1]], [qf[o + 2], qf[o + 3]], [qf[o + 4], qf[o + 5]], [qf[o + 6], qf[o + 7]]]);
           if (plausible(q, dW, dH, { amin: pMin })) {
             const sol = af[i] / Math.max(hf[i], 1);
             out.push([quadScore(q, dW, dH) * (0.5 + 0.5 * sol), q]);
           }
         }
         out.sort((x, y) => y[0] - x[0]);
-        const lim = Math.min(out.length, pass.k);
+        const lim = Math.min(out.length, multi ? Math.max(pass.k, 24) : pass.k);
         for (let i = 0; i < lim; i++) cands.push(scaleQuad(out[i][1], 1 / s));
       }
       addAll(dedupe(cands));
@@ -412,7 +527,30 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
         && !items.some((it) => it !== topByScore && it.support >= SOLID && isTrayPair(g, topByScore.q, it.q))) {
         const a = now();
         const seed = expandQuad(topByScore.q, -0.16);
-        if (seed) {
+        let maybeBrightTray = false;
+        if (seed && g?.data) {
+          const { data, w: gw, h: gh } = g;
+          let sum = 0, bright = 0, n = 0;
+          for (let side = 0; side < 4; side++) {
+            const oA = topByScore.q[side], oB = topByScore.q[(side + 1) % 4];
+            const iA = seed[side], iB = seed[(side + 1) % 4];
+            for (let k = 1; k <= 7; k++) {
+              const sf = k / 8;
+              const ox = oA[0] + (oB[0] - oA[0]) * sf, oy = oA[1] + (oB[1] - oA[1]) * sf;
+              const ix = iA[0] + (iB[0] - iA[0]) * sf, iy = iA[1] + (iB[1] - iA[1]) * sf;
+              for (const f of [0.25, 0.5, 0.75]) {
+                const px = Math.max(0, Math.min(gw - 1, Math.round(ox + (ix - ox) * f)));
+                const py = Math.max(0, Math.min(gh - 1, Math.round(oy + (iy - oy) * f)));
+                const v = data[py * gw + px];
+                sum += v;
+                if (v >= 120) bright++;
+                n++;
+              }
+            }
+          }
+          maybeBrightTray = n > 0 && (sum / n >= 105) && (bright / n >= 0.40);
+        }
+        if (seed && maybeBrightTray) {
           nraw++;
           const r = refineEdgefit(g, seed, { search: 0.06, strict: true });
           const q = r && clockwise(r);
@@ -469,25 +607,70 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
       // the inner frame of multiple cards, while voted[0] may be the outer binder page itself.
       // Expand every solid card-sized quad so dark borders are recovered across the whole page.
       const baseVoted = voted.slice();
+      const candBase = [];
       for (const v of baseVoted) {
         if (v.support < SOLID) continue;
         const areaFrac = polyArea(v.q) / (W * H);
-        if (areaFrac > 0.35 || areaFrac < 0.02) continue;
+        if (areaFrac > 0.35 || areaFrac < MULTI_AREA_MIN) continue;
         const grown = includeWhiteBorder(g, v.q);
-        let wq = grown && clockwise(grown);
-        const wfit = wq && refineEdgefit(g, wq, { search: 0.012, strict: true });
+        const wq = grown && clockwise(grown);
+        candBase.push({ v, wq });
+      }
+      const ncv = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+      const runBatchStrict = (qList) => {
+        if (!qList.length) return [];
+        if (qList.length >= 2 && ncv?.refineEdgefitBatch) {
+          const qBuf = new Float64Array(qList.length * 8);
+          for (let i = 0; i < qList.length; i++) {
+            const q = qList[i], o = i * 8;
+            qBuf[o] = q[0][0]; qBuf[o + 1] = q[0][1];
+            qBuf[o + 2] = q[1][0]; qBuf[o + 3] = q[1][1];
+            qBuf[o + 4] = q[2][0]; qBuf[o + 5] = q[2][1];
+            qBuf[o + 6] = q[3][0]; qBuf[o + 7] = q[3][1];
+          }
+          const res = ncv.refineEdgefitBatch(g.data, g.w, g.h, qBuf, qList.length, 0.012, 1);
+          const out = new Array(qList.length);
+          for (let i = 0; i < qList.length; i++) {
+            if (!res.ok[i]) { out[i] = null; continue; }
+            const o = i * 8;
+            out[i] = [
+              [res.out[o], res.out[o + 1]], [res.out[o + 2], res.out[o + 3]],
+              [res.out[o + 4], res.out[o + 5]], [res.out[o + 6], res.out[o + 7]],
+            ];
+          }
+          return out;
+        }
+        return qList.map((q) => refineEdgefit(g, q, { search: 0.012, strict: true }));
+      };
+      const wqIdx = [], wqList = [];
+      for (let i = 0; i < candBase.length; i++) {
+        if (candBase[i].wq) { wqIdx.push(i); wqList.push(candBase[i].wq); }
+      }
+      const wfits = runBatchStrict(wqList);
+      const wfitMap = new Map();
+      for (let i = 0; i < wqIdx.length; i++) wfitMap.set(wqIdx[i], wfits[i]);
+
+      const expPending = [];
+      for (let i = 0; i < candBase.length; i++) {
+        const { v } = candBase[i];
+        let wq = candBase[i].wq;
+        const wfit = wfitMap.get(i) || null;
         if (wfit && cornerDrift(wfit, wq) < 0.02) wq = clockwise(wfit);
-        if (wq && gateQuad(wq, W, H, { areaMin: 0.02, border: 4, areaMax: 1.08 }).ok && cornerDrift(wq, v.q) > 0.012) {
-          if (voted.every((x) => cornerDrift(wq, x.q) > 0.012)) {
+        if (wq && gateQuad(wq, W, H, { areaMin: MULTI_AREA_MIN, border: 4, areaMax: 1.08 }).ok && quadDrift(wq, v.q) > 0.012) {
+          if (voted.every((x) => quadDrift(wq, x.q) > 0.012)) {
             voted.push({ q: wq, support: Math.max(v.support, edgeSupport(g, wq)), derived: true });
           }
           continue;
         }
         const e = expandQuad(v.q, EXPAND);
-        const r = e && (refineEdgefit(g, e, { search: 0.012, strict: true }) || e);
+        if (e) expPending.push(e);
+      }
+      const efits = runBatchStrict(expPending);
+      for (let i = 0; i < expPending.length; i++) {
+        const r = efits[i] || expPending[i];
         const q = r && clockwise(r);
-        if (q && gateQuad(q, W, H, { areaMin: 0.02, border: 4, areaMax: 1.08 }).ok
-          && voted.every((x) => cornerDrift(q, x.q) > 0.012)) {
+        if (q && gateQuad(q, W, H, { areaMin: MULTI_AREA_MIN, border: 4, areaMax: 1.08 }).ok
+          && voted.every((x) => quadDrift(q, x.q) > 0.012)) {
           voted.push({ q, support: edgeSupport(g, q), derived: true });
         }
       }
@@ -528,7 +711,7 @@ export function detectCandidates(frame, { det = 480, maxCands = 8, refine = true
     let extra;
     try {
       if (!useShared) toGray(frame, gl);
-      const lsdOpts = multi ? { maxLines: 36, topk: 14, minArea: 0.02, minSep: 0.08, minLenFrac: 0.035 } : undefined;
+      const lsdOpts = multi ? { maxLines: 48, topk: 28, minArea: MULTI_AREA_MIN, minSep: 0.055, minLenFrac: 0.028 } : undefined;
       extra = lsdCandidates(gl, det, lsdOpts);
     } finally {
       if (!useShared) gl.delete();

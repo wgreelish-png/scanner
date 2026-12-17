@@ -84,12 +84,41 @@ function isFlatBlankImage(image) {
     return (maxY - minY) < 10;
 }
 
+// Pre-Exodus (1993-1997) MTG sets that never printed collector numbers or footer set codes.
+// Excludes EXO (1998+), POR/PTK (printed collector numbers), WCD (player numbers), and UGL.
+const MTG_PRE_EXODUS_NO_NUM_RE = /^(?:LEA|LEB|2ED|3ED|4ED|5ED|SUM|CHR|2PS|ARN|ATQ|LEG|DRK|FEM|ICE|HML|ALL|MIR|VIS|WTH|TMP|STH|ITP|REN|FBB|4BB)$/i;
+
 function filterOcrJobs(cards, meta, pack, validAllow) {
     return (cards || [])
         .map((card) => ({ card, cands: candidatesOf(card.result, meta, validAllow) }))
         .filter((j) => {
             if (!j.card.quad || !shouldTieBreak(j.cands)) return false;
             const r = j.card.result;
+            // Accepted pre-Exodus MTG cards whose viable same-name candidates all predate collector
+            // numbers (1993-1997) have no printed number or set code in the footer; skip OCR.
+            if (r?.accepted && meta?.game === 'tcgp:1') {
+                const bestI = r.best?.i ?? r.top?.[0]?.i;
+                const nameId = bestI != null && meta.names ? meta.names[bestI] : -1;
+                if (bestI != null && nameId >= 0 && MTG_PRE_EXODUS_NO_NUM_RE.test(meta.abbr?.[bestI] || '') && !(meta.retro && meta.retro[bestI])) {
+                    const refIdx = getMetaLookup(meta)?.refIdx;
+                    const bestD = Number(r.best?.d ?? r.top?.[0]?.d ?? NaN);
+                    const sameName = j.cands.filter((c) => c.name_id === nameId);
+                    let anyModern = false;
+                    for (const c of sameName) {
+                        const idx = refIdx ? refIdx.get(c.ref) : meta.refs.indexOf(c.ref);
+                        if (idx == null || idx < 0 || idx === bestI) continue;
+                        if (pack?.lo && r.query?.lo && Number.isFinite(bestD)) {
+                            const dJ = refDistance(pack, r.query, idx);
+                            if (Number.isFinite(dJ) && dJ - bestD > 3.5) continue;
+                        }
+                        if (!MTG_PRE_EXODUS_NO_NUM_RE.test(c.set_abbr || '') || (meta.retro && meta.retro[idx])) {
+                            anyModern = true;
+                            break;
+                        }
+                    }
+                    if (!anyModern) return false;
+                }
+            }
             // When the hash accepted with no same-art siblings and no other same-name printing in the
             // hash top-K, applyBoosts can never move best.i; skip OCR unless a distinct-number same-name
             // printing in the pack is actually within the 3.5-bit maxGap window where OCR can decide.
@@ -122,10 +151,81 @@ function filterOcrJobs(cards, meta, pack, validAllow) {
         });
 }
 
-// Cross-card batched primary corner OCR for multi-card grids: warps ONLY each card's primary corner
-// ROI and runs ONE batched static-shape det+rec inference on the coordinator (e.g. 6x3x96x352 = ~16ms
-// total vs ~61ms across 6 contending t=1 lane workers). Attaches card._prePrimaryOcr for refineWithOcr.
-export async function batchPrePrimaryOcr(cards, image, meta, pack = null, allow = null) {
+function isMtgModernComplete(text) {
+    const s = String(text || '');
+    if (!s) return false;
+    // Modern M15+ bottom-left footer already captured BOTH rarity+collector number (e.g. "R 1926", "M 0375")
+    // AND set-code + language marker (e.g. "SLD *EN", "DMU · EN"): neither alt0 (same corner), nor pre-M15
+    // bottom-right legacy strip, nor retro-frame copyright fraction can add anything missing.
+    return /\b[A-Z0-9]{2,4}\s*[·•*.,:-]\s*(?:EN|DE|FR|IT|ES|PT|JA|KO|RU)\b/i.test(s)
+        && /\b[MRULC]\s*0*[0-9]{3,4}\b/i.test(s);
+}
+
+function collectMtgWave2Crops(job, lazyCard, meta, validAllow, ncv) {
+    const { card, cands } = job;
+    const bestI = card.result.best?.i ?? card.result.top?.[0]?.i;
+    const nameId = bestI != null && meta.names ? meta.names[bestI] : -1;
+    const lk = nameId >= 0 ? getMetaLookup(meta) : null;
+    const sameNameCnt = nameId >= 0 ? (lk?.nameCounts?.get(nameId) || 0) : 0;
+    if (sameNameCnt < 2 || bestI == null) return null;
+    const mtgLay = layoutFor('tcgp:1');
+    const pixels = warpToPixels(lazyCard);
+    const dByI = new Map((card.result.top || []).map((t) => [t.i, t.d]));
+    const leadD = card.result.best?.d ?? dByI.get(bestI);
+    const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: leadD }];
+    let hasViableAlt = false;
+    let hasViableRetroAlt = false;
+    const nameList = lk?.byName.get(nameId) || [];
+    for (const i of nameList) {
+        if (i === bestI || (validAllow && !validAllow[i])) continue;
+        const d = dByI.get(i);
+        pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d });
+        if (Number.isFinite(d) && Number.isFinite(leadD) && d - leadD <= PHONE_OCR_MAX_DD && meta.numbers[i]) {
+            hasViableAlt = true;
+            if (meta.retro && meta.retro[i]) hasViableRetroAlt = true;
+        }
+    }
+    const wantLeg = hasViableAlt && shouldTieBreak(pool);
+    const wantRet = Boolean(hasViableRetroAlt && meta.retro && lk?.retroNames?.has(nameId) && shouldTieBreak(pool));
+    const alts = Array.isArray(mtgLay.altRegions) ? mtgLay.altRegions : [];
+    const prepStrip = (region, minScale = 1) => {
+        const strip = cropPixels(pixels, region);
+        if (!strip?.data) return null;
+        if (minScale <= 1 && strip.width >= 288 && strip.height >= 64) return strip;
+        const sc = Math.max(minScale, (strip.width < 288 || strip.height < 64) ? 2 : 1);
+        if (sc <= 1) return strip;
+        const tw = strip.width * sc, th = strip.height * sc;
+        if (ncv?.resizeImage) {
+            const upData = ncv.resizeImage(strip.data, strip.width, strip.height, strip.channels, tw, th, 0);
+            if (upData) return { data: upData, width: tw, height: th, channels: strip.channels };
+        }
+        return strip;
+    };
+    const crops = [];
+    for (const r of alts) crops.push(cropPixels(pixels, r));
+    const legIdx = wantLeg ? crops.length : -1;
+    if (wantLeg) {
+        const cLeg = prepStrip(LEGACY_REGION, 1);
+        if (cLeg) crops.push(cLeg);
+    }
+    const retIdx = wantRet ? crops.length : -1;
+    if (wantRet) {
+        const cRet = prepStrip(RETRO_FRACTION_REGION, 1);
+        if (cRet) crops.push(cRet);
+    }
+    return {
+        crops,
+        altCount: alts.length,
+        tightIdx: -1,
+        legIdx: legIdx >= 0 && legIdx < crops.length ? legIdx : -1,
+        retIdx: retIdx >= 0 && retIdx < crops.length ? retIdx : -1,
+    };
+}
+
+// Cross-card batched primary (+ MTG Wave-2 fallback) corner OCR for multi-card grids: warps ONLY each
+// card's corner ROIs and runs batched static-shape det+rec on the coordinator (e.g. 6x3x96x352 = ~11ms
+// + 1 fallback batch = ~18ms total vs ~61ms across contending t=1 lane workers).
+export async function batchPrePrimaryOcr(cards, image, meta, pack = null, allow = null, onWave1Ready = null) {
     if (!Array.isArray(cards) || cards.length < 2 || !meta?.refs?.length || !image?.data) return 0;
     const layout = layoutFor(meta.game);
     if (!layout?.ocr || !layout.region) return 0;
@@ -135,10 +235,10 @@ export async function batchPrePrimaryOcr(cards, image, meta, pack = null, allow 
     const jobs = filterOcrJobs(cards, meta, pack, validAllow);
     if (jobs.length < 2) return 0;
     const srcCh = image.channels || ((image.data.length / (image.width * image.height)) | 0) || 4;
-    const crops = jobs.map(({ card }) => {
+    const lazies = jobs.map(({ card }) => {
         const q = card.full ? ocrQuad(card.quad, image.width, image.height) : card.quad;
         const qf = new Float64Array([q[0][0], q[0][1], q[1][0], q[1][1], q[2][0], q[2][1], q[3][0], q[3][1]]);
-        const lazy = {
+        return {
             width: OCR_W,
             height: OCR_H,
             channels: 3,
@@ -146,11 +246,65 @@ export async function batchPrePrimaryOcr(cards, image, meta, pack = null, allow 
                 return ncv.warpPerspective(image.data, image.width, image.height, srcCh, qf, OCR_W, OCR_H, 3, 0, x0, y0, rw, rh);
             },
         };
-        return cropPixels(lazy, layout.region);
     });
+    const crops = lazies.map((lazy) => cropPixels(lazy, layout.region));
     const results = await recognizeCornersBatch(crops, meta.game);
     for (let i = 0; i < jobs.length; i++) {
         if (results[i]) jobs[i].card._prePrimaryOcr = results[i];
+    }
+    // Wave 2 for MTG grids: batch ALL missed cards' [alt, legacy, retro] crops in ONE coordinator call
+    // so lanes run ZERO OpenVINO inference and dedicate 100% of CPU cores to parallel variant/reprint resolve!
+    // (Skip duplicate MTG_TIGHT_REG since Wave 1 already ran full-res primary [0.01, 0.90, 0.55, 0.095].)
+    if (meta.game === 'tcgp:1') {
+        const w2Crops = [];
+        const w2Plans = [];
+        const w2Cards = new Set();
+        for (let i = 0; i < jobs.length; i++) {
+            const p = results[i];
+            const hits = Boolean(p?.number && jobs[i].cands.some((c) => c.number && numbersMatch(c.number, p.number)));
+            if (hits) continue;
+            if (isMtgModernComplete(p?.text)) {
+                jobs[i].card._preMtgModernDone = true;
+                continue;
+            }
+            const plan = collectMtgWave2Crops(jobs[i], lazies[i], meta, validAllow, ncv);
+            if (!plan || !plan.crops.length) continue;
+            const base = w2Crops.length;
+            for (const c of plan.crops) w2Crops.push(c);
+            w2Plans.push({ card: jobs[i].card, base, ...plan });
+            w2Cards.add(jobs[i].card);
+        }
+        // Pipeline ready cards (cards needing no Wave-2 OCR) onto worker lanes CONCURRENTLY with Wave-2 OCR!
+        if (typeof onWave1Ready === 'function' && w2Crops.length > 0) {
+            const readyIdx = [];
+            for (let ci = 0; ci < cards.length; ci++) {
+                if (!w2Cards.has(cards[ci])) readyIdx.push(ci);
+            }
+            if (readyIdx.length > 0) onWave1Ready(readyIdx);
+        }
+        if (w2Crops.length >= 2) {
+            const w2Res = await recognizeCornersBatch(w2Crops, meta.game);
+            for (const pl of w2Plans) {
+                if (pl.altCount > 0) pl.card._preAltOcr = w2Res.slice(pl.base, pl.base + pl.altCount);
+                if (pl.legIdx >= 0) {
+                    const lr = w2Res[pl.base + pl.legIdx] || null;
+                    pl.card._preLegacyOcr = lr;
+                    if (lr) pl.card._preMtgLegacy = { text: lr.text || '', number: lr.number || '', conf: lr.conf || 0 };
+                }
+                if (pl.retIdx >= 0) pl.card._preRetroOcr = w2Res[pl.base + pl.retIdx] || null;
+            }
+        } else if (w2Crops.length === 1) {
+            const r0 = await recognizeCorner(w2Crops[0], meta.game);
+            if (w2Plans.length) {
+                const pl = w2Plans[0];
+                if (pl.altCount > 0) pl.card._preAltOcr = [r0];
+                else if (pl.legIdx >= 0) {
+                    pl.card._preLegacyOcr = r0;
+                    if (r0) pl.card._preMtgLegacy = { text: r0.text || '', number: r0.number || '', conf: r0.conf || 0 };
+                }
+                else if (pl.retIdx >= 0) pl.card._preRetroOcr = r0;
+            }
+        }
     }
     return jobs.length;
 }
@@ -228,71 +382,63 @@ export async function refineWithOcr(out, image, meta, pack = null, allow = null)
             // Only when primary fails to match a candidate do we fan out [alt, legacy 4x, retro 4x] in ONE parallel wave!
             let prePrimary = card._prePrimaryOcr || null;
             if (card._prePrimaryOcr) delete card._prePrimaryOcr;
-            let preAltSpawn = null;
-            let preLegacy = null;
-            let preRetro = null;
-            if (spawnOcr && meta.game === 'tcgp:1' && sameNameCnt >= 2 && bestI != null) {
+            let preAltSpawn = card._preAltOcr ? { promises: card._preAltOcr.map((r) => Promise.resolve(r)) } : null;
+            if (card._preAltOcr) delete card._preAltOcr;
+            let mtgModernDone = Boolean(card._preMtgModernDone);
+            if (card._preMtgModernDone) delete card._preMtgModernDone;
+            let preTightCorner = card._preTightCornerOcr || null;
+            if (card._preTightCornerOcr) delete card._preTightCornerOcr;
+            let preLegacy = card._preLegacyOcr || null;
+            if (card._preLegacyOcr) delete card._preLegacyOcr;
+            let preRetro = card._preRetroOcr || null;
+            if (card._preRetroOcr) delete card._preRetroOcr;
+
+            const ncvLoc = typeof globalThis !== 'undefined' ? globalThis.nspNativeCv : null;
+            if (!preAltSpawn && !mtgModernDone && meta.game === 'tcgp:1' && sameNameCnt >= 2 && bestI != null && (ncvLoc?.prepDetBatch || spawnOcr)) {
                 const mtgLay = layoutFor('tcgp:1');
                 const pixels = warpToPixels(warp);
                 if (!prePrimary) prePrimary = await recognizeCorner(cropPixels(pixels, mtgLay.region), meta.game);
                 const primaryHits = Boolean(prePrimary?.number && cands.some((c) => c.number && numbersMatch(c.number, prePrimary.number)));
-                if (!primaryHits) {
-                    const dByI = new Map((card.result.top || []).map((t) => [t.i, t.d]));
-                    const leadD = card.result.best?.d ?? dByI.get(bestI);
-                    const pool = [{ ref: meta.refs[bestI], number: meta.numbers[bestI] || '', set_abbr: meta.abbr[bestI] || '', d: leadD }];
-                    let hasViableAlt = false;
-                    let hasViableRetroAlt = false;
-                    const nameList = lk?.byName.get(nameId) || [];
-                    for (const i of nameList) {
-                        if (i === bestI || (validAllow && !validAllow[i])) continue;
-                        const d = dByI.get(i);
-                        pool.push({ ref: meta.refs[i], number: meta.numbers[i] || '', set_abbr: meta.abbr[i] || '', d });
-                        if (Number.isFinite(d) && Number.isFinite(leadD) && d - leadD <= PHONE_OCR_MAX_DD && meta.numbers[i]) {
-                            hasViableAlt = true;
-                            if (meta.retro && meta.retro[i]) hasViableRetroAlt = true;
-                        }
-                    }
-                    const wantLeg = hasViableAlt && shouldTieBreak(pool);
-                    const wantRet = Boolean(hasViableRetroAlt && meta.retro && lk?.retroNames?.has(nameId) && shouldTieBreak(pool));
-                    const alts = Array.isArray(mtgLay.altRegions) ? mtgLay.altRegions : [];
-                    const waveCrops = [];
-                    for (const r of alts) waveCrops.push(cropPixels(pixels, r));
-                    const legIdx = wantLeg ? waveCrops.length : -1;
-                    if (wantLeg) {
-                        const cLeg = prepLegacy4x(warp, LEGACY_REGION);
-                        if (cLeg) waveCrops.push(cLeg);
-                    }
-                    const retIdx = wantRet ? waveCrops.length : -1;
-                    if (wantRet) {
-                        const cRet = prepLegacy4x(warp, RETRO_FRACTION_REGION);
-                        if (cRet) waveCrops.push(cRet);
-                    }
-                    if (waveCrops.length >= 2) {
-                        mtgWave = spawnOcr(waveCrops, meta.game);
-                        if (mtgWave) {
-                            preAltSpawn = { promises: mtgWave.promises.slice(0, alts.length) };
-                            if (legIdx >= 0 && legIdx < mtgWave.promises.length) preLegacy = mtgWave.promises[legIdx];
-                            if (retIdx >= 0 && retIdx < mtgWave.promises.length) preRetro = mtgWave.promises[retIdx];
+                if (!primaryHits && isMtgModernComplete(prePrimary?.text)) {
+                    mtgModernDone = true;
+                } else if (!primaryHits) {
+                    const plan = collectMtgWave2Crops({ card, cands }, warp, meta, validAllow, ncvLoc);
+                    if (plan && plan.crops.length >= 2) {
+                        if (ncvLoc?.prepDetBatch) {
+                            const w2Res = await recognizeCornersBatch(plan.crops, meta.game);
+                            if (plan.altCount > 0) preAltSpawn = { promises: w2Res.slice(0, plan.altCount).map((r) => Promise.resolve(r)) };
+                            if (plan.tightIdx >= 0) preTightCorner = w2Res[plan.tightIdx] || null;
+                            if (plan.legIdx >= 0) preLegacy = w2Res[plan.legIdx] || null;
+                            if (plan.retIdx >= 0) preRetro = w2Res[plan.retIdx] || null;
+                        } else if (spawnOcr) {
+                            mtgWave = spawnOcr(plan.crops, meta.game);
+                            if (mtgWave) {
+                                preAltSpawn = { promises: mtgWave.promises.slice(0, plan.altCount) };
+                                if (plan.tightIdx >= 0 && plan.tightIdx < mtgWave.promises.length) preTightCorner = mtgWave.promises[plan.tightIdx];
+                                if (plan.legIdx >= 0 && plan.legIdx < mtgWave.promises.length) preLegacy = mtgWave.promises[plan.legIdx];
+                                if (plan.retIdx >= 0 && plan.retIdx < mtgWave.promises.length) preRetro = mtgWave.promises[plan.retIdx];
+                            }
                         }
                     }
                 }
             }
+            if (mtgModernDone && !preAltSpawn) preAltSpawn = { promises: [], skip: true };
 
-            let tb = await tieBreak({ card: warp, game: meta.game, cands, prePrimary, preAltSpawn });
+            let tb = await tieBreak({ card: warp, game: meta.game, cands, prePrimary, preAltSpawn, preTightCorner: preTightCorner ? await preTightCorner : null });
             // Additive only, MTG still-image scans where the corner OCR read nothing at all:
             // the pre-M15 copyright-line number (legacy strip) may still decide, under the
             // same improvement-only gate as phone ingest (gatedOcrTarget). Existing reads,
             // decided or not, are never re-litigated here.
             const tbMatchesAny = Boolean(tb.number && cands.some((c) => c.number && numbersMatch(c.number, tb.number)));
-            let legacyChecked = false;
-            if ((!tb.number || (!tb.decided_ref && !tbMatchesAny)) && meta.game === 'tcgp:1' && sameNameCnt >= 2) {
+            let legacyChecked = mtgModernDone;
+            if (!mtgModernDone && (!tb.number || (!tb.decided_ref && !tbMatchesAny)) && meta.game === 'tcgp:1' && sameNameCnt >= 2) {
                 const legacy = await legacyStripTarget(card.result, warp, meta, validAllow, () => { legacyChecked = true; }, preLegacy);
                 if (legacy) tb = legacy;
             }
             // Retro-frame collector numbers sit mid copyright line ("20/38"), outside the
             // bottom-left corner and the pre-M15 right-hand strip. Only a real fraction
             // may decide, and only onto a retro / old-border printing.
-            if (!tb.number && meta.game === 'tcgp:1' && meta.retro && sameNameCnt >= 2 && lk?.retroNames?.has(nameId)) {
+            if (!mtgModernDone && !tb.number && meta.game === 'tcgp:1' && meta.retro && sameNameCnt >= 2 && lk?.retroNames?.has(nameId)) {
                 const retro = await retroFractionStripTarget(card.result, warp, meta, validAllow, preRetro);
                 if (retro) tb = retro;
             }
@@ -512,6 +658,10 @@ function getMetaLookup(meta) {
     lk = { refIdx, byName, byFracCanon, setAbbrs, bySetNum, nameCounts, retroNames };
     metaLookupCache.set(meta, lk);
     return lk;
+}
+
+export function warmOcrMeta(meta) {
+    return getMetaLookup(meta);
 }
 
 /**
@@ -993,11 +1143,90 @@ export async function refinePhoneRowWithOcr(row, pack, meta, allow = null) {
         if (ocrConf != null) row.ocrConf = ocrConf;
         if (!number) return;
         row.ocrNumber = number;
+        const lead0 = row.cands[0];
+        const lead0Num = lead0 ? (row.details?.[lead0.ref]?.number || lead0.tuple?.[2] || '') : '';
+        if (lead0 && !lead0.ocr && lead0Num && numbersMatch(lead0Num, number)) {
+            lead0.ocr = number;
+        }
 
         let targetRef = (pack.game === 'tcgp:2' && tb.decided_ref)
             ? tb.decided_ref
             : phoneOcrTarget(row, number, meta);
         let synthTarget = null;
+        // MTG (tcgp:1): when OCR read a collector number not matching the lead and the matching
+        // printing fell outside the phone's top-N hash candidates (e.g. Counterspell DMR #45
+        // outside [FDC, MH2, A25, GN3]), rescue same-art-cluster / same-name pack siblings.
+        if (!targetRef && pack.game === 'tcgp:1' && /^\d{1,4}(?:\/\d{1,4})?$/.test(String(number).trim()) && pack?.refs?.length) {
+            const lead = row.cands[0];
+            const lk = getMetaLookup(meta);
+            const leadIdx = lead ? (lk ? (lk.refIdx.get(lead.ref) ?? -1) : meta.refs.indexOf(lead.ref)) : -1;
+            const leadNameId = leadIdx >= 0 ? meta.names[leadIdx] : -1;
+            const leadNum = leadIdx >= 0 ? (meta.numbers[leadIdx] || '') : '';
+            const leadCl = leadIdx >= 0 && pack.cl ? pack.cl[leadIdx] : -1;
+            if (leadNameId >= 0 && (!leadNum || !numbersMatch(leadNum, number))) {
+                const nameList = lk?.byName.get(leadNameId) || [];
+                const allHits = [];
+                for (const i of nameList) {
+                    if (meta.refs[i] === lead.ref) continue;
+                    if (allow && allow.length >= pack.n && !allow[i]) continue;
+                    if (!numbersMatch(meta.numbers[i] || '', number)) continue;
+                    allHits.push(i);
+                }
+                if (allHits.length) {
+                    const clHits = leadCl >= 0 ? allHits.filter((i) => pack.cl[i] === leadCl) : [];
+                    let hits = clHits.length ? clHits : allHits;
+                    const regHits = hits.filter((i) => setPenalty(pack.refs[i]) < 4);
+                    if (regHits.length) hits = regHits;
+                    const leadD = Number(lead?.d);
+                    const hasQuery = Boolean(row.query?.lo && pack.lo);
+                    const distOf = (i) => (hasQuery ? refDistance(pack, row.query, i) : leadD);
+                    if (hits.length === 1) {
+                        const hi = hits[0];
+                        const sameCl = leadCl >= 0 && pack.cl[hi] === leadCl;
+                        const dHi = distOf(hi);
+                        const distOk = sameCl || !Number.isFinite(leadD) || !Number.isFinite(dHi) || (dHi - leadD <= PHONE_OCR_MAX_DD);
+                        if (distOk) {
+                            targetRef = meta.refs[hi];
+                            if (!row.cands.some((c) => c.ref === targetRef) && pack.refs[hi]) {
+                                synthTarget = {
+                                    ref: targetRef,
+                                    tuple: pack.refs[hi],
+                                    confidence: lead.confidence ?? 95,
+                                    match_pct: lead.match_pct ?? 95,
+                                    d: Number.isFinite(dHi) ? dHi : (lead.d ?? null),
+                                    hasRealD: hasQuery && Number.isFinite(dHi),
+                                    fromPack: true,
+                                    sameClusterPack: sameCl,
+                                    ocrMatchedPack: true,
+                                };
+                            }
+                        }
+                    } else if (clHits.length) {
+                        // Multiple sets share this collector number in the same art cluster:
+                        // append them so downstream set-symbol matching (Stage 4b / Hi-Res) picks the exact set.
+                        const existing = new Set(row.cands.map((c) => c.ref));
+                        for (const hi of hits.slice(0, 4)) {
+                            const rKey = meta.refs[hi];
+                            if (!rKey || existing.has(rKey) || !pack.refs[hi]) continue;
+                            const dHi = distOf(hi);
+                            existing.add(rKey);
+                            row.cands.push({
+                                ref: rKey,
+                                tuple: pack.refs[hi],
+                                confidence: lead.confidence ?? 95,
+                                match_pct: lead.match_pct ?? 95,
+                                d: Number.isFinite(dHi) ? dHi : (lead.d ?? null),
+                                hasRealD: hasQuery && Number.isFinite(dHi),
+                                fromPack: true,
+                                sameClusterPack: true,
+                                ocrMatchedPack: true,
+                                ocr: number,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         if (!targetRef && pack.game === 'tcgp:79' && /^\d{3}$/.test(String(number).trim()) && pack?.refs?.length) {
             const lead = row.cands[0];
             const lk = getMetaLookup(meta);

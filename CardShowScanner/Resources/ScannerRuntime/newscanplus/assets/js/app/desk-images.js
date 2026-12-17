@@ -204,6 +204,39 @@ export function quadJpeg(video, quad, frameW, frameH, maxBytes = 262144) {
     return cropJpeg(video, x0, y0, x1 - x0, y1 - y0, PREVIEW_LONG, maxBytes);
 }
 
+/**
+ * Warp a card quad from a frozen source into a rectified dw x dh RGBA buffer.
+ * Used by Shipper-1 instant mode for rectified sharpness measurement and variant resolution.
+ * Fails closed (returns null) if strictBounds is true and any corner falls outside the source.
+ */
+export function quadWarpRgba(source, quad, frameW, frameH, dw = 200, dh = 280, strictBounds = true) {
+    const vw = (source?.videoWidth || source?.width) | 0;
+    const vh = (source?.videoHeight || source?.height) | 0;
+    if (!vw || !vh || !(frameW > 0) || !(frameH > 0) || quad?.length !== 4 || typeof document === 'undefined') return null;
+    const fx = vw / frameW;
+    const fy = vh / frameH;
+    const src = quad.map(([x, y]) => [x * fx, y * fy]);
+    if (strictBounds) {
+        for (const [x, y] of src) {
+            if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > vw || y > vh) return null;
+        }
+    }
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = dw;
+        canvas.height = dh;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx || typeof ctx.drawImage !== 'function' || typeof ctx.getImageData !== 'function') return null;
+        ctx.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+        if (!paintWarp(ctx, source, src, dw, dh)) return null;
+        const img = ctx.getImageData(0, 0, dw, dh);
+        return img?.data ? { data: img.data, width: dw, height: dh } : null;
+    } catch {
+        return null;
+    }
+}
+
 // One draw of the camera frame (or ImageBitmap), then a mesh warp of that still. The live video is not sampled per triangle.
 function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
     const vw = (video?.videoWidth || video?.width) | 0;

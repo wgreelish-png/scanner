@@ -7,7 +7,7 @@
  * rankTies(pack, ids) -> ids    stable sort by (penalty, lowest NM price, input order)
  */
 const RARE_SET = new RegExp([
-    'promos?', 'promotion(al)?', 'misc', 'miscellaneous', 'summer magic', 'edgar', 'pre-?release', 'release event',
+    'promos?', 'promotion(al)?', 'misc', 'miscellaneous', 'summer magic', 'edgar', 'introductory two-player', 'pre-?release', 'release event',
     'event pack', 'tournament', 'winner', 'demo deck', 'revision pack', 'dash pack', 'welcome pack',
     'judge', 'arena', 'the list',
     'list reprints', 'mystery booster', 'secret lair', 'world championship', 'collector\'?s edition',

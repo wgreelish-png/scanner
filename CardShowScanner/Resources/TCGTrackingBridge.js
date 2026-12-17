@@ -829,7 +829,39 @@
       }
       return true;
     };
-    capturePhoto = async expectedNonce => {
+    const photoMatch = (sourcePack, detected) => {
+      const match = detected?.result;
+      const cands = match?.best ? imageCandidates(sourcePack, match, 5) : [];
+      const winner = cands[0];
+      const update = winner ? normalizeView({ ref: winner.tuple, cands,
+        confidence: winner.confidence ?? match.confidence ?? match.best.confidence,
+        accepted: match.accepted === true, printing: { state: winner.printingState ?? match.best.printing?.state } }) : null;
+      return { match, cands, winner, update };
+    };
+
+    // The image scanner suppresses overlapping quads and returns reading order.
+    // Preserve distinct pockets, even when they contain the same product.
+    const binderCards = (result, sourcePack, images) => {
+      const cards = [], prefix = 'data:image/jpeg;base64,';
+      const usable = jpeg => typeof jpeg === 'string' && jpeg.startsWith(prefix) &&
+        jpeg.length > prefix.length && jpeg.length <= prefix.length + 80_000;
+      if (!Array.isArray(result?.cards) || ![result.w, result.h].every(n => Number.isFinite(n) && n > 0)) return cards;
+      for (const detected of result.cards.slice(0, 20)) {
+        const q = detected?.quad;
+        if (!Array.isArray(q) || q.length !== 4 || !q.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) continue;
+        const { update } = photoMatch(sourcePack, detected);
+        if (!update?.candidates?.length || update.confidence < 50) continue;
+        // A worker thumbnail can be missing or fall back to PNG in WebKit.
+        // Re-crop that pocket from this frozen page if a JPEG is unavailable.
+        let jpeg = detected.thumb && images.thumbUrl(detected.thumb, 0.82);
+        if (!usable(jpeg)) jpeg = images.quadJpeg(still, q, result.w, result.h, 60_000);
+        if (!usable(jpeg)) continue;
+        cards.push({ ...update, nonce: config.nonce, capturedImageBase64: jpeg.slice(prefix.length) });
+      }
+      return cards;
+    };
+    capturePhoto = async (expectedNonce, binder = false) => {
+      if (binder && priceTagCaptureEnabled) return false;
       if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || !eligible() || starting ||
           photoOperation || !photoFramingRequested || !stream || photoState !== 'framing' || !backend || !imageCandidates) return false;
       const token = ++photoGeneration, sourcePack = pack, owner = { backend, cancelled: false }; photoOperation = owner;
@@ -846,20 +878,25 @@
         const context = still.getContext('2d', { alpha: false });
         if (!context) throw new Error('No canvas');
         context.drawImage(video, 0, 0, still.width, still.height); still.hidden = false; still.style.display = 'block';
-        stopCamera(true); emitPhotoState('processing'); report('Scanning photo…');
+        stopCamera(true); emitPhotoState('processing'); report(binder ? 'Finding cards on this page…' : 'Scanning photo…');
         bitmap = await createImageBitmap(still);
         if (!photoCurrent(token, sourcePack)) return false;
-        const result = await owner.backend.scanImage(bitmap, { maxCards: 1 });
+        const result = await owner.backend.scanImage(bitmap, { maxCards: binder ? 20 : 1 });
         // The backend owns/closes the submitted bitmap. close() below is also
         // safe on a detached bitmap and covers a backend throwing before transfer.
         if (!photoCurrent(token, sourcePack)) return false;
+        if (binder) {
+          const images = await import('/newscanplus/assets/js/app/desk-images.js');
+          if (!photoCurrent(token, sourcePack) || priceTagCaptureEnabled) return false;
+          const cards = binderCards(result, sourcePack, images);
+          // Consecutive scan events can coalesce. Return one page directly to
+          // the current shutter command and let native review own the queue.
+          held = cards.length > 0; heldRef = null;
+          photoState = photoRestState = held ? 'ready' : 'noMatch';
+          return { kind: 'binderPage', nonce: config.nonce, cards };
+        }
         const detected = result?.cards?.[0];
-        const match = detected?.result;
-        const cands = match?.best ? imageCandidates(sourcePack, match, 5) : [];
-        const winner = cands[0];
-        const update = winner ? normalizeView({ ref: winner.tuple, cands,
-          confidence: winner.confidence ?? match.confidence ?? match.best.confidence,
-          accepted: match.accepted === true, printing: { state: winner.printingState ?? match.best.printing?.state } }) : null;
+        const { match, cands, winner, update } = photoMatch(sourcePack, detected);
         if (!update?.candidates?.length || update.confidence < 50) {
           emitPhotoState('noMatch'); report('No clear match. Take another photo or search manually.'); return true;
         }
@@ -878,6 +915,10 @@
         emitPhotoState('ready'); post(update); report('Photo ready for review.'); return true;
       } catch (_) {
         if (!photoCurrent(token, sourcePack)) return false;
+        if (binder) {
+          stopCamera(true); photoState = photoRestState = 'failed';
+          return false;
+        }
         stopCamera(true); emitPhotoState('failed'); report('Photo could not be scanned. Take another photo or search manually.'); return true;
       } finally {
         try { bitmap?.close(); } catch (_) { /* Detached/closed bitmaps own no pixels. */ }
@@ -1160,7 +1201,7 @@
             clear: () => { if (current()) scanOverlay.clear(); },
             draw: options => { if (current()) scanOverlay.draw(options); }
           };
-          return quick.startQuickScan({ video, overlay: liveOverlay, backend, pack, fetchDetails: null, resolveCandidates: false, retainAcceptedBorder: steadyCardBorder,
+          return quick.startQuickScan({ verifyLiveCapture: true, video, overlay: liveOverlay, backend, pack, fetchDetails: null, resolveCandidates: false, retainAcceptedBorder: steadyCardBorder,
           ...(resourceMode === 'reduced' ? { frame: reducedFrame } : {}),
           // Retain camera pixels only once registration is close to settling.
           // The JPEG is made only for the frame that actually opens review.
@@ -1201,22 +1242,25 @@
             if (result.same || result.accepted || !refs.includes(ref)) return;
             const pair = result.candidates.filter(row => refs.includes(row.ref));
             if (pair.length !== 2) return;
-            const jpeg = capture.makeThumb();
+            const prepared = capture.prepareReview?.();
+            if (capture.prepareReview && !prepared) return;
+            const frame = prepared ? prepared.reviewFrame : capture.reviewFrame;
+            const jpeg = prepared ? prepared.thumb : capture.makeThumb();
             const thumb = typeof jpeg === 'string' && jpeg.startsWith('data:image/jpeg;base64,') && jpeg.length <= 1_000_000
               ? jpeg : undefined;
             if (weak) {
               result.candidates = pair;
               if (thumb) result.capturedImageBase64 = thumb.slice('data:image/jpeg;base64,'.length);
               if (priceTagCaptureEnabled) {
-                const tag = priceTagImage(capture.reviewFrame);
+                const tag = priceTagImage(frame);
                 if (tag) result.priceTagImageBase64 = tag;
               }
               offerManualSearch(manualAttempt, { refs, result });
               return;
             }
-            publishReview({ ref, result, view, thumb, since: tentative.since, observations: tentative.observations }, capture.reviewFrame, refs);
+            publishReview({ ref, result, view, thumb, since: tentative.since, observations: tentative.observations }, frame, refs);
           },
-          onShow: (view, reviewFrame) => {
+          onShow: (view, reviewFrame, prepareReview) => {
             if (!current() || held || manualPromptPending) return;
             const update = normalizeView(view);
             if (!update.same && !update.candidates?.length) return;
@@ -1251,6 +1295,12 @@
             // Another card can replace the saved one without an empty frame.
             // Use the normal accepted/guess settling gates for this different
             // full reference; saving must not disable tentative-card review.
+            if (prepareReview) {
+              const prepared = prepareReview();
+              if (!prepared) return;
+              pending.thumb = prepared.thumb;
+              reviewFrame = prepared.reviewFrame;
+            }
             publishReview(pending, reviewFrame);
           }, onHide: () => {
             if (!current()) return;
@@ -1266,13 +1316,13 @@
             if (!current()) return;
             const now = clock();
             const fields = scanStats(stats);
-            if (awaitingRemoval) {
+            if (stats?.evidenceCurrent !== false && awaitingRemoval) {
               if (fields.solid === false) {
                 if (removalAbsentSince === null) removalAbsentSince = now;
                 else if (now - removalAbsentSince >= 300) endRemovalWait(true);
               } else if (fields.solid === true) removalAbsentSince = null;
             }
-            if (fields.solid === true) observeCard();
+            if (stats?.evidenceCurrent !== false && fields.solid === true) observeCard();
             if (!Object.keys(fields).length) return;
             latestScan = { at: now, fields };
             if (fields.borderRetry === true) diagnostic('border_retry', fields);
@@ -1331,7 +1381,7 @@
         thermalResumePending = false;
         diagnostic('scanner_ready');
         if (captureMode === 'photo') emitPhotoState('framing');
-        button.hidden = true; report(cacheWarning ? 'Camera ready. Database could not be saved; it may download again next time.' : captureMode === 'photo' ? 'Frame one card, then take a photo.' : 'Live camera ready — hold a card steady.'); hint.hidden = true;
+        button.hidden = true; report(cacheWarning ? 'Camera ready. Database could not be saved; it may download again next time.' : captureMode === 'photo' ? 'Photo Scan ready.' : 'Live camera ready — hold a card steady.'); hint.hidden = true;
       } catch (error) {
         if (!running || (acquisitionGeneration !== undefined && acquisitionGeneration !== cameraGeneration)) return;
         startupFailed = true; resumeRequested = false;
@@ -1363,5 +1413,5 @@
     if (captureMode === 'photo') emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
     if (config.autoStart) await button.onclick();
   }
-  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
+  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: nonce => capturePhoto(nonce), captureBinderPage: nonce => capturePhoto(nonce, true), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
 })();

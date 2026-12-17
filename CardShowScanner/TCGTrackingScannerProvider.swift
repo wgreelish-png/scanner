@@ -2,6 +2,7 @@ import Foundation
 import WebKit
 import SwiftUI
 import AVFoundation
+import ImageIO
 
 /// Versioned app-owned wire format. Raw website payloads never enter persistence.
 struct TCGBridgeEnvelope: Decodable {
@@ -328,6 +329,45 @@ struct ScannerComparisonOffer: Equatable {
     }
 }
 
+/// A single still, delivered as the reply to the active Binder Scan shutter.
+/// No page, queue or crop is written to disk by the scanner.
+struct ScannerBinderPage: Decodable {
+    let nonce: String
+    let kind: String
+    let cards: [TCGBridgeEnvelope]
+
+    static func review(_ data: Data, nonce: String, game: String) throws -> ScanResult? {
+        guard data.count <= 2_500_000 else { throw BridgeFailure.invalidPayload }
+        let page = try JSONDecoder().decode(Self.self, from: data)
+        guard page.kind == "binderPage", page.nonce == nonce, page.cards.count <= 20 else {
+            throw BridgeFailure.invalidPayload
+        }
+        let reviews = try page.cards.enumerated().map { offset, card -> ScanResult in
+            // A live episode can span several observations. Each binder pocket
+            // gets its own episode even when two adjacent products are identical.
+            var normalizer = TCGBridgeNormalizer()
+            guard card.kind == "scan", card.nonce == nonce, card.same == false,
+                  card.comparisonID == nil, card.priceTagImageBase64 == nil,
+                  let score = card.confidence, score >= 50,
+                  let encoded = card.capturedImageBase64, encoded.utf8.count <= 80_000,
+                  var result = try normalizer.receive(card, game: game),
+                  let jpeg = result.capturedImageData, jpeg.starts(with: [0xff, 0xd8]),
+                  let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+                  CGImageSourceGetCount(source) == 1, CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+                  let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = info[kCGImagePropertyPixelWidth] as? Int, (1...1200).contains(width),
+                  let height = info[kCGImagePropertyPixelHeight] as? Int, (1...1200).contains(height)
+            else { throw BridgeFailure.invalidPayload }
+            result.binderIndex = offset + 1
+            result.binderCount = page.cards.count
+            return result
+        }
+        guard var first = reviews.first else { return nil }
+        first.binderRemainder = Array(reviews.dropFirst())
+        return first
+    }
+}
+
 struct TCGBridgeNormalizer {
     private var current: ScanResult?
     mutating func receive(_ envelope: TCGBridgeEnvelope, game: String, priceTagCaptureEnabled: Bool = false) throws -> ScanResult? {
@@ -546,7 +586,7 @@ enum ScannerResourceMode: String, Equatable {
     private var resourceMode = ScannerResourceMode.normal
     private var resourceForeground = true
     private var deliveryDiagnosticsEnabled = true
-    private var priceTagCaptureEnabled = false
+    @Published private(set) var priceTagCaptureEnabled = false
     private var resourceObservers: [NSObjectProtocol] = []
     private var resourceRequestID = UUID()
     private var resourcePauseDeadline: Task<Void, Never>?
@@ -887,6 +927,7 @@ enum ScannerResourceMode: String, Equatable {
         webView.evaluateJavaScript("window.CardShowBridge?.setSteadyCardBorder(\(enabled ? "true" : "false")); null;", completionHandler: nil)
     }
     var canCapturePhoto: Bool { !textRecognitionBusy && allowsPhotoCommand(retake: false) }
+    var canCaptureBinderPage: Bool { canCapturePhoto && !priceTagCaptureEnabled }
     var canRetakePhoto: Bool { !textRecognitionBusy && allowsPhotoCommand(retake: true) }
 
     var canReadCardText: Bool {
@@ -1053,14 +1094,17 @@ enum ScannerResourceMode: String, Equatable {
         return true
     }
 
-    func capturePhoto() {
-        guard canCapturePhoto, !textRecognitionBusy else { return }
+    func capturePhoto() { beginPhoto(binder: false) }
+    func captureBinderPage() { beginPhoto(binder: true) }
+
+    private func beginPhoto(binder: Bool) {
+        guard canCapturePhoto, !binder || !priceTagCaptureEnabled else { return }
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         photoAwaitingRetake = true; photoRestingState = .failed
         normalizer = TCGBridgeNormalizer(); reviewRelease.discardPending()
         updatePhotoState(.processing)
-        status = "Capturing photo…"
-        dispatchPhotoCommand("capturePhoto")
+        status = binder ? "Finding cards on this page…" : "Capturing photo…"
+        dispatchPhotoCommand(binder ? "captureBinderPage" : "capturePhoto")
     }
 
     func retakePhoto() {
@@ -1140,6 +1184,8 @@ enum ScannerResourceMode: String, Equatable {
             case "capturePhoto":
                 synchronizePhotoState(.ready)
                 continuation.yield(ScannerPhotoLayoutFixture.match(game: game))
+            case "captureBinderPage":
+                finishBinderCapture(ScannerPhotoLayoutFixture.binderPage(game: game))
             case "retakePhoto": synchronizePhotoState(.framing)
             default: break
             }
@@ -1147,7 +1193,7 @@ enum ScannerResourceMode: String, Equatable {
         }
         #endif
         guard active, bridgeInstalled, !documentFailed, Self.allowed(webView.url),
-              ["setCaptureMode", "capturePhoto", "retakePhoto", "holdPhotoReview"].contains(operation) else { return }
+              ["setCaptureMode", "capturePhoto", "captureBinderPage", "retakePhoto", "holdPhotoReview"].contains(operation) else { return }
         invalidatePhotoCommand()
         let id = photoCommandID, requestNonce = nonce
         let timeout: Duration = operation == "holdPhotoReview" ? .seconds(1) : .seconds(30)
@@ -1164,10 +1210,40 @@ enum ScannerResourceMode: String, Equatable {
         webView.callAsyncJavaScript(code, arguments: arguments, in: nil, in: .page) { [weak self] result in
             guard let self, self.active, self.nonce == requestNonce, self.photoCommandID == id else { return }
             self.photoCommandDeadline?.cancel(); self.photoCommandDeadline = nil
+            if operation == "captureBinderPage" {
+                guard self.captureMode == .photo, self.photoAwaitingRetake, self.resourceForeground,
+                      self.resourceMode != .cooling, !self.documentFailed, !self.manualSearchSuspended else { return }
+                guard !self.priceTagCaptureEnabled,
+                      case .success(let reply) = result, let page = reply as? [String: Any] else {
+                    self.synchronizePhotoState(.failed)
+                    return
+                }
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: page)
+                    let first = try ScannerBinderPage.review(data, nonce: requestNonce, game: self.game)
+                    self.finishBinderCapture(first)
+                } catch {
+                    self.synchronizePhotoState(.failed)
+                }
+                return
+            }
             guard case .success(let accepted) = result, accepted as? Bool == true else {
                 self.failPhotoCommand(); return
             }
         }
+    }
+
+    private func finishBinderCapture(_ first: ScanResult?) {
+        guard let first else {
+            // A page with several titles must never trigger single-card OCR.
+            photoTextAttempted = true
+            synchronizePhotoState(.noMatch)
+            status = "No clear cards on this page. Retake the photo with the whole page in focus."
+            return
+        }
+        synchronizePhotoState(.ready)
+        recognitionReviewHeld = true
+        continuation.yield(first)
     }
 
     private func failPhotoCommand() {
@@ -1521,7 +1597,7 @@ enum ScannerResourceMode: String, Equatable {
         case .off: break
         case .framing:
             photoTextAttempted = false; textRecognitionMessage = nil
-            status = "Frame one card, then tap Take Photo."
+            status = "Photo Scan ready."
         case .processing: status = "Scanning photo… Camera is off."
         case .ready: status = "Photo scanned. Review the card or take another photo."
         case .noMatch: status = "No card found in this photo. Retake it or search manually."

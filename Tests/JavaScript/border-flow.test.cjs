@@ -16,23 +16,31 @@ function result({ quad = inner, accepted = true, index = 0, solid = true, w = 32
 }
 
 async function flow({ enabled = true, sameArt = false, document, quadJpeg = () => '',
-  scanFrame, shouldRetainFrame, onTentative } = {}) {
+  scanFrame, shouldRetainFrame, onTentative, verifyLiveCapture = false, verificationReader,
+  quadWarpRgba = () => null, proof = () => 'ok', prepare = false } = {}) {
   let clock = 0, motion = 'stable', scheduled, nextScan = result(), lastPaint = null;
   let nextOutline = { quad: clone(holder), w: 320, h: 448 };
-  const scans = [], draws = [], shows = [], clears = [], reviewFrames = [];
+  const scans = [], draws = [], shows = [], clears = [], reviewFrames = [], reviews = [], hints = [], finalizers = [];
   const video = { videoWidth: 1280, videoHeight: 1792 };
   const context = vm.createContext({ console, document, performance: { now: () => clock } });
   const pack = { cl: new Int32Array(sameArt ? [7, 7] : [-1, -1]), refs: [0, 1].map(i => [`p:${i + 1}`, `Card ${i}`, '1/2', 'T', 'Test', '', '', [{ primary: true, nm: 1 }]]) };
   const stubs = {
     '/core/motion.js': { createMotionGate: () => ({ update: () => ({ state: motion }) }), thumbFromImageData: image => image },
     '/core/overlay.js': { STATES: { SEARCHING: 'searching', MATCHED: 'matched', LOW: 'low', RETRY: 'retry' } },
+    '/core/card-watch.js': {
+      WATCH_SIZE: 96, lumaFromImageData: image => image,
+      createCardWatcher() {
+        let live;
+        return { update(image) { live = image; }, validate(captured) { return proof(captured, live); } };
+      },
+    },
     '/app/video-frames.js': { createFrameReader: () => { throw new Error('The test must supply its frame reader'); } },
     '/core/setrank.js': { rankTies: (_pack, indices) => indices, setPenalty: () => 0 },
     '/app/desk-results.js': {
       candidatesFrom: (p, r) => [{ ref: p.refs[r.best.i][0], tuple: p.refs[r.best.i], confidence: 96 }],
       resolveScanCands: () => { throw new Error('The native scan opted out of upstream reranking'); }, applyResolvedToView() {}
     },
-    '/app/desk-images.js': { quadJpeg }
+    '/app/desk-images.js': { quadJpeg, quadWarpRgba }
   };
   const modules = new Map();
   async function load(file) {
@@ -48,6 +56,7 @@ async function flow({ enabled = true, sameArt = false, document, quadJpeg = () =
   const module = await load(path.join(runtime, 'app/quickscan.js')); await module.evaluate();
   const options = {
     video, pack, retainAcceptedBorder: enabled, resolveCandidates: false, shouldRetainFrame, onTentative,
+    verifyLiveCapture, verificationReader, onHint: hint => hints.push(hint),
     overlay: { setSource() {}, clear() { clears.push(clock); lastPaint = null; }, draw(value) { lastPaint = clone(value); draws.push(lastPaint); } },
     backend: { kind: 'worker', quadEveryMs: 80, reset() {},
       async scan(source, options) {
@@ -58,16 +67,123 @@ async function flow({ enabled = true, sameArt = false, document, quadJpeg = () =
     },
     reader: { read: () => ({ data: new Uint8ClampedArray(16), width: 2, height: 2 }) },
     frame(_video, callback) { scheduled = callback; return () => {}; }, now: () => clock,
-    onShow(value, reviewFrame) { shows.push(clone(value)); reviewFrames.push(reviewFrame); }
+    onShow(value, reviewFrame, finalize) {
+      shows.push(clone(value)); reviewFrames.push(reviewFrame); finalizers.push(finalize);
+      if (prepare) {
+        const review = finalize();
+        reviews.push(review ? { thumb: review.thumb, frame: review.reviewFrame.source.card } : null);
+      }
+    }
   };
   let stop = module.namespace.startQuickScan(options);
-  return { scans, draws, shows, clears, reviewFrames, video, stop: () => stop(),
+  return { scans, draws, shows, clears, reviewFrames, reviews, hints, finalizers, video, stop: () => stop(),
     restart() { stop(); stop = module.namespace.startQuickScan(options); },
     set scan(value) { nextScan = value; }, set outline(value) { nextOutline = value; },
     async step(t, state = motion) { clock = t; motion = state; scheduled(); for (let i = 0; i < 5; i++) await Promise.resolve(); },
     get draw() { return lastPaint; }
   };
 }
+
+function captureChecks(overrides = {}) {
+  const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };
+  // The test uses small deterministic readbacks. The real crop is 200 × 280.
+  const portrait = ({ sharp = true, clipped = false } = {}) => {
+    const width = 20, height = 20, data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      data.fill(sharp && (x % 2) && (y % 3) ? 240 : 0, i, i + 3);
+      data[i + 3] = clipped && x === 0 ? 0 : 255;
+    }
+    return { width, height, data };
+  };
+  return {
+    verifyLiveCapture: true, prepare: true,
+    document: { createElement: () => frozen },
+    verificationReader: { read: source => ({ width: 96, height: 80, card: source.card }) },
+    proof: (captured, live) => captured.card === live.card ? 'ok' : 'departed',
+    quadWarpRgba: () => portrait(), quadJpeg: source => source.card,
+    portrait, ...overrides,
+  };
+}
+
+test('verified Live fails closed when it cannot freeze the frame', async () => {
+  const h = await flow(captureChecks({ document: { createElement: () => ({ getContext: () => null }) } }));
+  try {
+    await h.step(0);
+    assert.deepEqual(h.scans, []);
+    assert.deepEqual(h.shows, []);
+  } finally { h.stop(); }
+});
+
+test('verified Live fences slow completion and rejects replacement while the matcher is blocked', async () => {
+  for (const scenario of ['age', 'replacement']) {
+    let release;
+    const h = await flow(captureChecks({ async scanFrame(_source, _options, match) {
+      await new Promise(resolve => { release = resolve; });
+      return match;
+    } }));
+    try {
+      h.video.card = 'old frame';
+      await h.step(0);
+      if (scenario === 'replacement') h.video.card = 'different frame';
+      await h.step(scenario === 'age' ? 751 : 420);
+      release();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      assert.deepEqual(h.reviews, scenario === 'age' ? [] : [null], scenario);
+      assert.ok(h.finalizers.every(finalize => finalize() === null), 'a deferred client cannot reuse the frame');
+    } finally { h.stop(); }
+  }
+});
+
+test('verified Live checks the current card even after synchronous crop and JPEG work', async () => {
+  const h = await flow(captureChecks({ quadJpeg(source) {
+    h.video.card = 'card swapped while JPEG encoded';
+    return source.card;
+  } }));
+  try {
+    h.video.card = 'initial frame';
+    await h.step(0);
+    assert.deepEqual(h.reviews, [null]);
+  } finally { h.stop(); }
+});
+
+test('verified Live never crops fused geometry and retries with a fresh full crop', async () => {
+  const h = await flow(captureChecks());
+  try {
+    h.video.card = 'initial fused frame';
+    h.scan = { ...result(), frames: 3 };
+    await h.step(0);
+    assert.deepEqual(h.reviews, [null]);
+    assert.equal(h.scans[0].bestCrop, undefined);
+    h.video.card = 'current verified frame';
+    h.scan = result();
+    await h.step(180);
+    assert.deepEqual(h.scans[1], { reset: true, bestCrop: true, retainAcceptedBorder: false });
+    assert.deepEqual(h.reviews, [null, { thumb: 'current verified frame', frame: 'current verified frame' }]);
+    assert.equal(h.finalizers[0](), null);
+  } finally { h.stop(); }
+});
+
+test('verified Live bounds crop retries, keeps manual fallback available and recovers with a sharp frame', async () => {
+  const checks = captureChecks();
+  let state = 'clipped';
+  const h = await flow({ ...checks, quadWarpRgba: () => checks.portrait({ clipped: state === 'clipped', sharp: state !== 'blur' }) });
+  try {
+    h.video.card = 'same card in frame';
+    for (const at of [0, 180, 360, 540, 990]) await h.step(at);
+    assert.deepEqual(h.scans.map(s => s.bestCrop === true), [false, true, true, true, false]);
+    assert.deepEqual(h.reviews, [null, null, null, null, null]);
+    assert.ok(h.hints.includes('Center the full card in the frame'));
+    state = 'blur';
+    await h.step(1440);
+    assert.equal(h.reviews.at(-1), null);
+    await h.step(1640);
+    assert.ok(h.hints.includes('Hold steady while the camera focuses'));
+    state = 'sharp';
+    await h.step(1890);
+    assert.deepEqual(h.reviews.at(-1), { thumb: h.video.card, frame: h.video.card });
+  } finally { h.stop(); }
+});
 
 test('the clean tentative hook sees flipping leads before onShow and crops only its own selected still', async () => {
   const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };
@@ -377,7 +493,7 @@ test('main-thread fallback forwards the border-retry flag and defaults it off', 
   try {
     await h.backend.scan(h.video, { reset: true, retainAcceptedBorder: true });
     await h.backend.scan(h.video, { reset: true });
-    assert.deepEqual(h.engineOptions, [{ reset: true, retainAcceptedBorder: true }, { reset: true, retainAcceptedBorder: false }]);
+    assert.deepEqual(h.engineOptions, [{ reset: true, bestCrop: false, retainAcceptedBorder: true }, { reset: true, bestCrop: false, retainAcceptedBorder: false }]);
   } finally { h.backend.dispose(); }
 });
 
@@ -421,7 +537,7 @@ test('the worker sends the explicit retry flag to the engine for both frame form
   await send({ type: 'scan', seq: 1, reset: true, retainAcceptedBorder: true, image: { data: new Uint8ClampedArray(4), width: 1, height: 1 } });
   await send({ type: 'scan', seq: 2, reset: true, retainAcceptedBorder: true, bitmap: { width: 1, height: 1, close() {} } });
   await send({ type: 'scan', seq: 3, reset: true, image: { data: new Uint8ClampedArray(4), width: 1, height: 1 } });
-  assert.deepEqual(engineOptions, [{ reset: true, retainAcceptedBorder: true }, { reset: true, retainAcceptedBorder: true }, { reset: true, retainAcceptedBorder: false }]);
+  assert.deepEqual(engineOptions, [{ reset: true, bestCrop: false, retainAcceptedBorder: true }, { reset: true, bestCrop: false, retainAcceptedBorder: true }, { reset: true, bestCrop: false, retainAcceptedBorder: false }]);
 });
 
 async function engineHarness() {

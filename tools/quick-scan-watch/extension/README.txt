@@ -1,8 +1,8 @@
-Quick Scan Watch 1.2.0
+Quick Scan Watch 1.3.0
 For CardShowScanner • Chrome or Edge on a computer
 
 Set up once
-1. Extract the entire ZIP to a permanent folder, e.g. Documents\Quick-Scan-Watch-Dec15.
+1. Extract the entire ZIP to a permanent folder, e.g. Documents\Quick-Scan-Watch.
    Keep the folder in place after installing.
 2. Open chrome://extensions or edge://extensions in the address bar.
 3. Turn on Developer mode, choose Load unpacked and select the extracted
@@ -28,7 +28,7 @@ December checkpoint history and reviewed alerts.
 The December 15, 2026 checkpoint contains verified hashes for 96 public
 script paths. Review compares a file with its most recent verified copy, or
 with the checkpoint on its first check. All tracked also shows the separate
-comparison with the 54 vendor scripts pinned in CardShowScanner Build 137.
+comparison with the 55 vendor scripts pinned in CardShowScanner Build 140.
 Seven scripts have iPhone-specific changes. Their comparison uses the
 original vendor hashes. Saved observations can be checked against these
 pins offline. Each pinned script in the report includes its iOS feature.
@@ -52,6 +52,14 @@ manifest.csv with per-URL results and report.json with the history, checkpoint
 hashes and versions, iOS pins, and unobserved paths. If the tab has closed, Save report ZIP
 exports metadata only. Check the contents before sharing any code. Only
 share materials you are authorized to share. Do not run exported scripts.
+
+For declared iOS scripts, expand the capture list in the popup or see
+unverifiedIOSVersions in report.json. Different URL versions appear first. Open DevTools
+Network, enable Preserve log and Disable cache, reload Quick Scan and use
+live scanning, photo scanning and OCR. Workers can load scripts that the
+extension cannot see. Save the JavaScript response bodies matching the listed
+URLs alongside the review ZIP. Each checkpoint or iOS hash identifies a
+previously verified file until the current response has been collected.
 
 Mark reviewed clears the displayed pending alerts. Later comparisons use
 the same checkpoint and your last verified hashes. Reload Quick Scan to check

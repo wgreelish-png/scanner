@@ -4,7 +4,7 @@
  * detection, hashing and matching run in the backend (scan-backends.js: worker, or main-thread fallback).
  *
  * startQuickScan({video, overlay, backend, pack, onShow, onHide, onHint, onStats, onTentative, retainAcceptedBorder=false,
- *                 reader?, frame?, now?}) -> stop()
+ *                 verifyLiveCapture=false, reader?, frame?, now?}) -> stop()
  *   onShow(view)  view: {same, ref, siblings, confidence, match_pct, d, accepted, gap, frames, thumb, matches}
  *                 confidence: calibrated P(correct) 0..99 (show this); match_pct/d: raw bh1 distance (diagnostics)
  *                 same=true only refreshes confidence/match_pct/accepted of the card already on the panel
@@ -16,6 +16,8 @@
  *   onHint(text)  DOM hint ('' when the overlay or panel already says enough)
  *   onStats({kind, tickMs, scanMs, captureMs, frames, stage, tracked, ms})
  *   reader/frame/now: test seams (frame reader, frame scheduler, clock)
+ *   verifyLiveCapture: onShow's third argument and onTentative's prepareReview method
+ *   verify and crop a review synchronously while its frozen source is still owned here.
  *
  * The backend only ever returns quads that passed geom.gateQuad with edge support >= detect.SOLID (outline and
  * scan alike), and only matches when such a quad exists (scan.solid). Every quad goes through core/quadtrack.js
@@ -41,10 +43,11 @@
 import { createMotionGate, thumbFromImageData } from '../core/motion.js';
 import { STATES } from '../core/overlay.js';
 import { createQuadTracker } from '../core/quadtrack.js';
+import { createCardWatcher, lumaFromImageData, WATCH_SIZE } from '../core/card-watch.js';
 import { createFrameReader } from './video-frames.js';
 import { rankTies, setPenalty } from '../core/setrank.js';
 import { candidatesFrom, resolveScanCands, applyResolvedToView } from './desk-results.js';
-import { quadJpeg } from './desk-images.js';
+import { quadJpeg, quadWarpRgba } from './desk-images.js';
 import { clockwise, polyArea, quadAspect } from '../core/geom.js';
 
 const SMALL = 320;
@@ -58,6 +61,11 @@ const GUESS_CONFIRM = 2;
 const OUTLINE_HOLD_MS = 300;
 const SCAN_FRESH_MS = 1500;
 const ACCEPTED_BORDER_MS = 650;
+const MAX_CAPTURE_AGE_MS = 750;
+const CAPTURE_RETRY_MS = 180;
+const MAX_CROP_RETRIES = 3;
+const SHARP_MIN = 165;
+const SHARP_PLATEAU_MIN = 115;
 const GATE = { stableMs: 160, lowDiff: 4, highDiff: 9 };
 const HINTS = { tilt: 'Tilt the card - glare', retry: 'Hold steady' };
 
@@ -89,15 +97,16 @@ function defaultFrame(video, fn) {
 }
 
 /** SSOT still-frame snapshot helper shared by quickscan.js and mobile-instant.js. */
-export function createStillCapturer(maxLong = SNAP_MAX) {
+export function createStillCapturer(maxLong = SNAP_MAX, strict = false) {
     let snapCanvas = null;
     let snapCtx = null;
     return {
         capture(src) {
-            if (typeof document === 'undefined' || !src) return src;
+            const fallback = strict ? null : src;
+            if (typeof document === 'undefined' || !src) return fallback;
             const vw = src.videoWidth ?? src.width;
             const vh = src.videoHeight ?? src.height;
-            if (!vw || !vh || (src.readyState ?? 4) < 2) return src;
+            if (!vw || !vh || (src.readyState ?? 4) < 2) return fallback;
             const s = Math.min(1, maxLong / Math.max(vw, vh));
             const dw = Math.max(1, Math.round(vw * s));
             const dh = Math.max(1, Math.round(vh * s));
@@ -108,7 +117,7 @@ export function createStillCapturer(maxLong = SNAP_MAX) {
                     snapCanvas.height = dh;
                 }
                 if (!snapCtx) snapCtx = snapCanvas.getContext('2d');
-                if (!snapCtx) return src;
+                if (!snapCtx || typeof snapCtx.drawImage !== 'function') return fallback;
                 snapCtx.imageSmoothingEnabled = true;
                 if ('imageSmoothingQuality' in snapCtx) snapCtx.imageSmoothingQuality = 'high';
                 snapCtx.drawImage(src, 0, 0, vw, vh, 0, 0, dw, dh);
@@ -117,7 +126,7 @@ export function createStillCapturer(maxLong = SNAP_MAX) {
                 snapCanvas.readyState = 4;
                 return snapCanvas;
             } catch {
-                return src;
+                return fallback;
             }
         },
         dispose() {
@@ -132,6 +141,31 @@ export function createStillCapturer(maxLong = SNAP_MAX) {
             }
         },
     };
+}
+
+// Sample the interior of the rectified card, excluding borders and backdrop.
+// Null means a clipped corner, transparent edge or unreadable snapshot.
+function rectifiedSharpness(source, quad, frameW, frameH) {
+    const pixels = quadWarpRgba(source, quad, frameW, frameH);
+    if (!pixels) return null;
+    const { data, width: w, height: h } = pixels;
+    if (w < 8 || h < 8 || data.length < w * h * 4) return null;
+    for (let x = 0; x < w; x += 2) {
+        if (data[x * 4 + 3] < 200 || data[((h - 1) * w + x) * 4 + 3] < 200) return null;
+    }
+    for (let y = 0; y < h; y += 2) {
+        if (data[y * w * 4 + 3] < 200 || data[(y * w + w - 1) * 4 + 3] < 200) return null;
+    }
+    const value = i => (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) / 256;
+    let sum = 0, squares = 0, count = 0;
+    for (let y = Math.ceil(h * 0.12); y < Math.floor(h * 0.88); y += 2) {
+        for (let x = Math.ceil(w * 0.12); x < Math.floor(w * 0.88); x += 2) {
+            const i = (y * w + x) * 4;
+            const lap = 4 * value(i) - value(i - 4) - value(i + 4) - value(i - w * 4) - value(i + w * 4);
+            sum += lap; squares += lap * lap; count++;
+        }
+    }
+    return count ? Math.max(0, squares / count - (sum / count) ** 2) : null;
 }
 
 /**
@@ -166,12 +200,14 @@ export function buildQuickView(pack, r, frames, same, thumb) {
 
 export function startQuickScan({
     video, overlay, backend, pack, onShow, onHide, onHint, onStats, onTentative, fetchDetails = null, resolveCandidates = true,
-    retainAcceptedBorder = false, shouldRetainFrame, hidePrice = false, getFrameSource = null,
+    retainAcceptedBorder = false, shouldRetainFrame, hidePrice = false, getFrameSource = null, verifyLiveCapture = false,
     reader = createFrameReader(), frame = defaultFrame, now = () => performance.now(),
+    verificationReader = verifyLiveCapture ? createFrameReader() : null,
 }) {
     const gate = createMotionGate(GATE);
     const tracker = createQuadTracker({ holdMs: OUTLINE_HOLD_MS });
-    const still = createStillCapturer();
+    const still = createStillCapturer(SNAP_MAX, verifyLiveCapture);
+    const cardWatcher = verifyLiveCapture ? createCardWatcher() : null;
     let running = true;
     let cancel = null;
     let inFlight = false;
@@ -186,6 +222,11 @@ export function startQuickScan({
     let tickMs = 0;
     let acceptedPose = null;
     let retryBorder = false;
+    let captureHint = '';
+    let cropRetries = 0;
+    let captureRetry = null;
+    let captureCandidate = null;
+    let sharpnessSamples = [];
 
     backend.reset();
 
@@ -239,6 +280,61 @@ export function startQuickScan({
         onHide?.();
     }
 
+    function resetCaptureCheck() {
+        captureHint = '';
+        cropRetries = 0;
+        captureRetry = null;
+        captureCandidate = null;
+        sharpnessSamples = [];
+    }
+
+    function reviewLater(hint, retry = 'fresh') {
+        captureHint = hint;
+        captureRetry = retry;
+        nextScanAt = now() + (cropRetries < MAX_CROP_RETRIES ? CAPTURE_RETRY_MS : NO_CARD_MS);
+        return null;
+    }
+
+    function prepareCapture(source, scan, capturedAt) {
+        const { result, quad, w, h, frames } = scan;
+        // Fused matching may return an older frame's coordinates. Verify a new
+        // single-frame result before using its geometry to crop either image.
+        if (frames !== 1) return reviewLater('Hold steady', 'crop');
+        if (!(w > 0 && h > 0) || quad?.length !== 4 || !quad.every(([x, y]) =>
+            Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x <= w && y <= h)) {
+            return reviewLater('Center the full card in the frame', 'crop');
+        }
+        const lumaVariance = rectifiedSharpness(source, quad, w, h);
+        if (lumaVariance === null) return reviewLater('Center the full card in the frame', 'crop');
+        sharpnessSamples.push(lumaVariance);
+        if (sharpnessSamples.length > 3) sharpnessSamples.shift();
+        const max = Math.max(...sharpnessSamples), min = Math.min(...sharpnessSamples);
+        const detailPlateau = result.accepted && result.best.d <= 8 && result.gap >= 2.5 &&
+            sharpnessSamples.length === 3 && min >= SHARP_PLATEAU_MIN && max - min <= Math.max(18, max * 0.15);
+        if (lumaVariance < SHARP_MIN && !detailPlateau) return reviewLater('Hold steady while the camera focuses');
+        const thumb = quadJpeg(source, quad, w, h);
+        if (!thumb) return reviewLater('Hold steady while the camera focuses');
+        // Read the preview after the warp and encode. A blocked main thread
+        // does not receive video callbacks while either operation is running.
+        let proof = false;
+        try {
+            const captured = verificationReader.read(source, WATCH_SIZE);
+            const live = verificationReader.read(getFrameSource?.() || video, WATCH_SIZE);
+            if (captured && live && captured.width === live.width && captured.height === live.height &&
+                captured.width >= 8 && captured.height >= 8) {
+                cardWatcher.update(live, now());
+                proof = cardWatcher.validate(lumaFromImageData(captured), quad, w, h) === 'ok';
+            }
+        } catch { /* A failed read is no evidence of freshness. */ }
+        if (!proof || now() - capturedAt > MAX_CAPTURE_AGE_MS) {
+            sharpnessSamples = [];
+            hide();
+            return reviewLater('Hold steady');
+        }
+        captureHint = '';
+        return { thumb, reviewFrame: { source, quad, w, h } };
+    }
+
     function tick() {
         if (!running) return;
         cancel = frame(video, tick);
@@ -247,11 +343,13 @@ export function startQuickScan({
         if (!small) return;
         const m = gate.update(thumbFromImageData(small, THUMB), undefined, t);
         if (m.state === 'moving') {
+            const wasDirty = dirty;
             retryBorder = recentAccepted(t);
             dirty = true;
             scanView = null;
             pending = null;
-            if (shown && !shown.accepted) hide();
+            if (verifyLiveCapture) resetCaptureCheck();
+            if ((shown && !shown.accepted) || (verifyLiveCapture && !wasDirty)) hide();
         }
         if (scanView && t - scanView.at > SCAN_FRESH_MS) scanView = null;
         if (scanView) tracker.update(scanView.quad, t, scanView.w, scanView.h);
@@ -287,15 +385,24 @@ export function startQuickScan({
 
     async function requestScan(small) {
         inFlight = true;
-        const reset = dirty;
-        const keepBorder = reset && retryBorder && recentAccepted(now());
+        const retry = captureRetry;
+        captureRetry = null;
+        const bestCrop = retry === 'crop' && cropRetries < MAX_CROP_RETRIES;
+        if (retry && cropRetries < MAX_CROP_RETRIES) cropRetries++;
+        const motionReset = dirty;
+        const reset = motionReset || !!retry;
+        const keepBorder = motionReset && retryBorder && recentAccepted(now());
         dirty = false;
-        let s = null, scanSrc, rawSrc;
+        let s = null, scanSrc, rawSrc, capturedAt;
         try {
             rawSrc = getFrameSource?.() || video;
+            capturedAt = now();
             scanSrc = still.capture(rawSrc);
-            const retainFrame = shouldRetainFrame?.() === true;
-            s = await backend.scan(scanSrc, { reset, retainAcceptedBorder: keepBorder, ...(retainFrame ? { retainFrame } : {}) });
+            if (scanSrc) {
+                const retainFrame = !verifyLiveCapture && shouldRetainFrame?.() === true;
+                s = await backend.scan(scanSrc, { reset, retainAcceptedBorder: keepBorder,
+                    ...(retainFrame ? { retainFrame } : {}), ...(bestCrop ? { bestCrop } : {}) });
+            }
         } finally {
             inFlight = false;
         }
@@ -303,22 +410,41 @@ export function startQuickScan({
         const t = now();
         if (!s) {
             onTentative?.(null);
+            if (verifyLiveCapture && shown) hide();
             nextScanAt = t + NO_CARD_MS;
             return;
         }
+        const captureAge = t - capturedAt;
+        const evidenceCurrent = !dirty && (!verifyLiveCapture || (captureAge >= 0 && captureAge <= MAX_CAPTURE_AGE_MS));
         onStats?.({ kind: backend.kind, tickMs, scanMs: s.ms.total, captureMs: s.ms.capture || 0, frames: s.frames, stage: s.stage || '', tracked: !!s.tracked, ms: s.ms,
-            diagnostics: s.diagnostics, frameQuality: () => frameQuality(small) });
-        if (dirty) { onTentative?.(null); return; }
+            diagnostics: s.diagnostics, frameQuality: () => frameQuality(small),
+            ...(verifyLiveCapture && !evidenceCurrent ? { evidenceCurrent: false } : {}) });
+        if (!running) return;
+        if (!evidenceCurrent) {
+            onTentative?.(null);
+            if (verifyLiveCapture) { hide(); reviewLater('Hold steady'); }
+            return;
+        }
         if (!s.result || s.solid === false || !s.quad) {
             onTentative?.(null);
             clearAcceptedPose();
             scanView = null;
             pending = null;
-            if (shown && !shown.accepted) hide();
+            if (verifyLiveCapture) resetCaptureCheck();
+            if (shown && (verifyLiveCapture || !shown.accepted)) hide();
             nextScanAt = t + NO_CARD_MS;
             return;
         }
         const r = s.result;
+        if (verifyLiveCapture) {
+            const pair = r.top?.slice(0, 2).map(candidate => candidate.i).sort((a, b) => a - b).join(',');
+            const key = pair || String(r.best.i);
+            if (captureCandidate !== key) {
+                captureCandidate = key;
+                sharpnessSamples = [];
+                captureHint = '';
+            }
+        }
         retryBorder = false;
         if (retainAcceptedBorder && r.accepted) {
             acceptedPose = { quad: s.quad.map(p => p.slice()), w: s.w, h: s.h, at: t, i: r.best.i,
@@ -330,26 +456,35 @@ export function startQuickScan({
         // App review can follow a near tie before the panel's consecutive-lead gate.
         // Build a view and crop only for a settling frame, while its source is still owned here.
         const thumbSource = scanSrc === rawSrc ? s.frameSource : scanSrc;
-        const reviewFrame = s.frameSource ? { source: s.frameSource, quad: s.quad, w: s.w, h: s.h } : undefined;
-        if (onTentative) {
-            if (r.accepted || s.solid !== true) onTentative(null);
-            else onTentative(r, { reset, reviewFrame,
-                makeView: () => buildQuickView(pack, r, s.frames, false, ''),
-                makeThumb: () => thumbSource ? quadJpeg(thumbSource, s.quad, s.w, s.h) : '',
-            });
-            if (!running) return;
+        const reviewFrame = !verifyLiveCapture && s.frameSource
+            ? { source: s.frameSource, quad: s.quad, w: s.w, h: s.h } : undefined;
+        let sameFrame = true, prepared;
+        const prepareReview = verifyLiveCapture ? () => {
+            if (!sameFrame || !running || dirty) return null;
+            if (prepared === undefined) prepared = prepareCapture(scanSrc, s, capturedAt);
+            return prepared;
+        } : undefined;
+        try {
+            if (onTentative) {
+                if (r.accepted || s.solid !== true) onTentative(null);
+                else onTentative(r, { reset: motionReset, reviewFrame, prepareReview,
+                    makeView: () => buildQuickView(pack, r, s.frames, false, ''),
+                    makeThumb: () => !verifyLiveCapture && thumbSource ? quadJpeg(thumbSource, s.quad, s.w, s.h) : '',
+                });
+                if (!running) return;
+            }
+            const held = shown && sameArt(shown.i, r.best.i) ? shown : null;
+            // Legacy views receive their picture immediately. The app path
+            // rectifies and encodes only once its separate review gate is met.
+            const wantThumb = !verifyLiveCapture && (showsNew(r)
+                || (r.accepted && held && (!held.accepted || held.thumbFromGuess))
+                || (!r.accepted && held && !held.accepted)
+                || (held && !held.thumb && !held.pendingView?.thumb));
+            const thumb = wantThumb && thumbSource ? quadJpeg(thumbSource, s.quad, s.w, s.h) : '';
+            decide(r, s.frames, t, thumb, reviewFrame, prepareReview);
+        } finally {
+            sameFrame = false;
         }
-        const held = shown && sameArt(shown.i, r.best.i) ? shown : null;
-        // Keep sampling until this card has a sharp accepted JPEG. The first accepted frame often cannot
-        // encode or inherited a blurry guess thumb; a later still can, and that crop is what gets stored.
-        const wantThumb = showsNew(r)
-            || (r.accepted && held && (!held.accepted || held.thumbFromGuess))
-            || (!r.accepted && held && !held.accepted)
-            || (held && !held.thumb && !held.pendingView?.thumb);
-        // If WebKit could not freeze the preview, use only a frame retained by
-        // the backend. The live source may show a different card by now.
-        const thumb = wantThumb && thumbSource ? quadJpeg(thumbSource, s.quad, s.w, s.h) : '';
-        decide(r, s.frames, t, thumb, reviewFrame);
     }
 
     // True when decide() will open a new card, not refresh one already on the panel.
@@ -362,7 +497,7 @@ export function startQuickScan({
         return n >= GUESS_CONFIRM;
     }
 
-    function emitSame(v, reviewFrame) {
+    function emitSame(v, reviewFrame, prepareReview) {
         if (v.thumb) {
             shown.thumb = v.thumb;
             if (v.accepted) shown.thumbFromGuess = false;
@@ -379,16 +514,16 @@ export function startQuickScan({
             });
             return;
         }
-        onShow?.(v, reviewFrame);
+        onShow?.(v, reviewFrame, prepareReview);
     }
 
-    function emitNew(r, frames, thumb, slot, reviewFrame) {
+    function emitNew(r, frames, thumb, slot, reviewFrame, prepareReview) {
         if (thumb) slot.thumb = thumb;
         const v = buildQuickView(pack, r, frames, false, thumb);
         // App adaptation: local hash candidates are enough for manual confirmation.
         // Bypass image/CDN-assisted reranking when recognition must stay on-device.
         if (!resolveCandidates || (!thumb && !fetchDetails)) {
-            onShow?.(v, reviewFrame);
+            onShow?.(v, reviewFrame, prepareReview);
             return;
         }
         slot.resolving = true;
@@ -424,24 +559,24 @@ export function startQuickScan({
         });
     }
 
-    function decide(r, frames, t, thumb, reviewFrame) {
+    function decide(r, frames, t, thumb, reviewFrame, prepareReview) {
         const i = r.best.i;
         const same = !!shown && sameArt(shown.i, i);
         if (r.accepted) {
             pending = null;
             if (same && shown.accepted) {
                 shown.at = t;
-                emitSame(buildQuickView(pack, r, frames, true, thumb), reviewFrame);
+                emitSame(buildQuickView(pack, r, frames, true, thumb), reviewFrame, prepareReview);
             } else {
                 const priorGuessThumb = same ? shown.thumb : '';
                 shown = { i, accepted: true, at: t, thumbFromGuess: !thumb && !!priorGuessThumb };
-                emitNew(r, frames, thumb || priorGuessThumb, shown, reviewFrame);
+                emitNew(r, frames, thumb || priorGuessThumb, shown, reviewFrame, prepareReview);
             }
             return;
         }
         if (same) {
             shown.at = t;
-            if (!shown.accepted) emitSame(buildQuickView(pack, r, frames, true, thumb), reviewFrame);
+            if (!shown.accepted) emitSame(buildQuickView(pack, r, frames, true, thumb), reviewFrame, prepareReview);
             return;
         }
         if (shown?.accepted) return;
@@ -449,7 +584,7 @@ export function startQuickScan({
         if (pending.n < GUESS_CONFIRM) return;
         pending = null;
         shown = { i, accepted: false, at: t, thumbFromGuess: !!thumb };
-        emitNew(r, frames, thumb, shown, reviewFrame);
+        emitNew(r, frames, thumb, shown, reviewFrame, prepareReview);
     }
 
     // compact on-card chip: the info panel carries number, set, printings and confidence
@@ -466,11 +601,11 @@ export function startQuickScan({
         const heldPose = retryBorder && recentAccepted(t) ? acceptedPose : null;
         const tq = heldPose || tracker.current(t);
         let opts = null;
-        let hint = 'hold a card in frame';
+        let hint = captureHint || 'hold a card in frame';
         if (tq) {
             opts = { quad: tq.quad, state: STATES.SEARCHING };
-            hint = '';
-            if (!heldPose && scanView && motion !== 'moving') {
+            hint = captureHint;
+            if (!captureHint && !heldPose && scanView && motion !== 'moving') {
                 if (scanView.accepted && shown?.accepted && !shown.resolving && sameArt(shown.i, scanView.i)) {
                     opts = { quad: tq.quad, state: STATES.MATCHED, label: label(shown.i) };
                 } else if (!scanView.accepted && !shown?.resolving) {

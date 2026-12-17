@@ -23,12 +23,17 @@
     </nav>
     <div id="list" tabindex="0" aria-label="Modules across visits"></div>
     <div id="hint"></div>
+    <details id="missing" hidden>
+      <summary id="missingTitle"></summary>
+      <div><span id="missingPriority"></span> Open DevTools Network before reloading Quick Scan and use the camera, photo and OCR features. Save the matching JavaScript response bodies from Network if they load inside a worker.</div>
+      <pre id="missingURLs"></pre>
+    </details>
     <div class="actions">
       <button id="save" disabled>Save review ZIP</button>
       <button id="ack" disabled>Mark reviewed</button>
     </div>
     <div id="result" role="status"></div>
-    <footer>Review follows the December 15 checkpoint. All tracked also shows the CardShowScanner iOS pins.</footer>
+    <footer id="baselineInfo"></footer>
   </main>
 </body>
 </html>

@@ -44,6 +44,126 @@ import SwiftData
         return try XCTUnwrap(list.orderedCards.last)
     }
 
+    private func binderPage(_ products: [Int]) -> ScanResult {
+        var pockets = products.enumerated().map { offset, product in
+            ScanResult(id: UUID(), candidates: [card(product)], accepted: true, same: false,
+                       binderIndex: offset + 1, binderCount: products.count)
+        }
+        var first = pockets.removeFirst()
+        first.binderRemainder = pockets
+        return first
+    }
+
+    func testBinderRetryAdvancesOnlyAfterSaveAndIgnoresRepeatedTapOnIdenticalCopies() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let suite = "BinderReview-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let provider = QuickActionScannerProvider()
+        var fail = true
+        let model = ScannerViewModel(provider: provider, pricing: QuickActionPricing(quote: nil),
+                                     quickActionCooldown: .zero, conditionDefaults: defaults,
+                                     saveCard: { card, session, list, context, ref, location in
+            if fail { throw InjectedActionFailure.writeRefused }
+            try SessionService.add(card, session: session, list: list, context: context,
+                                   recognitionRef: ref, inventoryLocation: location)
+        })
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+        model.setScanCondition("Lightly Played")
+        let page = binderPage([50, 50, 70])
+        let second = page.binderRemainder[0]
+        model.receive(page)
+        model.changeCondition("Moderately Played")
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.binderRemainder.count, 0)
+        XCTAssertEqual(list.quantity, 0)
+        model.selectAndAdd(card(50), list: list, context: context, reviewID: page.id)
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.result?.id, page.id)
+        XCTAssertEqual(list.quantity, 0)
+
+        fail = false
+        model.selectAndAdd(card(50), list: list, context: context, reviewID: page.id)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.id, second.id)
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        XCTAssertFalse(model.canAddAnotherCopy)
+        model.selectAndAdd(card(50), list: list, context: context, reviewID: page.id)
+        XCTAssertEqual(list.quantity, 1)
+        model.selectAndAdd(card(50), list: list, context: context, reviewID: second.id)
+        XCTAssertEqual(model.result?.binderIndex, 3)
+        model.skipBinderCard()
+        XCTAssertNil(model.selected)
+        XCTAssertEqual(provider.starts, 1)
+        XCTAssertEqual(provider.stops, 0)
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.condition), ["Moderately Played", "Lightly Played"])
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [.binder, .binder])
+        model.addAnotherCopy(list: list, context: context)
+        XCTAssertEqual(list.quantity, 3)
+        model.undoLastAdd(list: list, context: context)
+        model.undoLastAdd(list: list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.quantity, 1)
+        XCTAssertNil(model.result?.binderIndex, "Undo opens an individual correction after the page is closed")
+        XCTAssertEqual(model.result?.id, second.id)
+        model.selectAndAdd(card(50), list: list, context: context, reviewID: second.id)
+        XCTAssertEqual(list.quantity, 2)
+        XCTAssertNil(model.selected, "Undo must not replay other pockets from the photograph")
+        model.receive(page)
+        XCTAssertNil(model.selected, "A second delivery of the same capture must not recreate the queue")
+    }
+
+    func testBinderManualSearchAndBackgroundPreserveNextPocketAndDiscardEndsPage() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let provider = QuickActionScannerProvider()
+        let model = ScannerViewModel(provider: provider, pricing: QuickActionPricing(quote: nil))
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        let page = binderPage([11, 22, 33, 44])
+        model.receive(page)
+        model.skipBinderCard()
+        XCTAssertEqual(model.result?.binderIndex, 2)
+        XCTAssertTrue(model.suspendForManualSearch(discardSelection: true))
+        XCTAssertNil(model.selected)
+        model.receive(page)
+        model.stop()
+        // The catalog commits its chosen replacement through the existing list service.
+        try SessionService.add(card(202), session: session, list: list, context: context)
+        XCTAssertTrue(model.resumeBinderAfterManualSearch())
+        XCTAssertFalse(model.resumeBinderAfterManualSearch())
+        XCTAssertEqual(model.result?.binderIndex, 3)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        XCTAssertEqual(model.selected?.identity.productID, "p:33")
+        model.scanNextCard()
+        XCTAssertNil(model.selected)
+        XCTAssertFalse(model.resumeBinderAfterManualSearch())
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:202"])
+        let single = binderPage([55])
+        model.receive(single)
+        XCTAssertTrue(model.suspendForManualSearch(discardSelection: true))
+        XCTAssertFalse(model.resumeBinderAfterManualSearch())
+        model.resumeAfterManualSearch()
+        XCTAssertFalse(model.manualSearchSuspended)
+        XCTAssertNil(model.selected)
+        XCTAssertEqual(list.quantity, 1)
+    }
+
+    func testBinderRequiresExplicitReviewAndIsUnavailableDuringPriceTagReading() {
+        let page = binderPage([11, 22])
+        var gate = RecognitionGate()
+        for pocket in [page] + page.binderRemainder {
+            gate.receive(pocket)
+            XCTAssertFalse(gate.consumeAutomatic(pocket))
+        }
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil))
+        model.onPriceTagCapture = { _, _ in XCTFail("A binder page cannot supply a single card's tag") }
+        model.receive(page)
+        XCTAssertNil(model.selected)
+    }
+
     func testVisualChoiceTracksCommittedRankAcrossRetryCopyUndoAndCorrection() async throws {
         let suite = "VisualChoice-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
