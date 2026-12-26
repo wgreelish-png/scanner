@@ -212,7 +212,7 @@ private struct RescanReplacementHistory: Codable {
     typealias Writer = @MainActor (Data, URL) throws -> Void
     typealias Clock = @MainActor () -> Date
 
-    static let shared = TagApprovalStore()
+    static var shared: TagApprovalStore { InventoryProfiles.shared.resources.approvals }
     static let maximumRecords = 100_000
     static let maximumBytes = 32 * 1_024 * 1_024
 
@@ -674,8 +674,7 @@ private struct RescanReplacementHistory: Codable {
                 .appendingPathComponent("tag-approvals.json")
         }
         #endif
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let directory = InventoryProfile.current.directory
         return directory.appendingPathComponent("CardShowScanner", isDirectory: true)
             .appendingPathComponent("tag-approvals.json")
     }

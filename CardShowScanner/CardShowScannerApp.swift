@@ -2,8 +2,7 @@ import SwiftUI
 import SwiftData
 
 @main struct CardShowScannerApp: App {
-    private let container: ModelContainer?
-    private let startupError: String?
+    private let profiles = InventoryProfiles.shared
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("diagnosticsEnabled") private var diagnosticsEnabled = true
     @State private var sceneDiagnostics = AppSceneDiagnostics()
@@ -14,8 +13,7 @@ import SwiftData
             "revision": Bundle.main.object(forInfoDictionaryKey: "ScannerWorkflowRevision") as? String ?? "unknown"
         ])
         SessionService.prepareDefaults()
-        do { container = try AppPersistence.open(); startupError = nil; DiagnosticLog.shared.record("storage.opened") }
-        catch { container = nil; startupError = error.localizedDescription; DiagnosticLog.shared.failure("storage.open_failed", error) }
+        profiles.open()
     }
     var body: some Scene {
         WindowGroup {
@@ -79,14 +77,27 @@ import SwiftData
     }
 #endif
 
-    @ViewBuilder private var standardView: some View {
-        if let container {
-            HomeView().modelContainer(container).onAppear {
-                let mirrors = (try? CardShowInventoryService.importedLists(context: container.mainContext)) ?? []
-                ShowWebsiteLocations.shared.restoreBindings(store: .shared, mirrors: mirrors)
+    private var standardView: some View { ProfileRoot(profiles: profiles) }
+}
+
+@MainActor private struct ProfileRoot: View {
+    let profiles: InventoryProfiles
+
+    var body: some View {
+        if let container = profiles.container {
+            let generation = profiles.resources.generation
+            Group {
+                if profiles.showingSetup {
+                    BetaSetupView(accountStatus: profiles.activeName) { profiles.finishSetup(for: generation) }
+                } else {
+                    HomeView()
+                }
             }
+            .modelContainer(container)
+            .id(generation)
+        } else {
+            StorageFailureView(message: profiles.startupError ?? "Unknown storage error")
         }
-        else { StorageFailureView(message: startupError ?? "Unknown storage error") }
     }
 }
 

@@ -26,7 +26,7 @@ The package is dependency-free. From this directory, run `npm test` for the mock
 
 6. In the app's Research Connection settings, choose **My Server** and enter that HTTPS origin and device token. Do not enter Beta or PSA provider credentials in the server device-token field. A connection check confirms your app-to-server connection and configuration flags; the first real research request verifies upstream authorization and coverage. The separate Direct TCGTracking method accepts Beta credentials in its own fields and does not use this server for Research.
 
-The service accepts only GET, with no request body or query parameters. Headers, client rates, connections, pending upstream requests, bodies and caches are bounded. The HTTP wrapper uses the actual socket peer for rate limits and ignores untrusted `X-Forwarded-For`; devices behind one reverse proxy share the rate bucket. Ensure proxy access logs do not record Authorization values. Keep `.env` readable only to the server account. Certificate identifiers appear in request paths, so configure access-log retention appropriately for this personal service.
+The service accepts only GET, with no request body or query parameters. Headers, client rates, connections, pending upstream requests, bodies and caches are bounded. The owner and unauthenticated attempts are rate limited by the actual socket peer, which can be shared behind a reverse proxy. The server ignores `X-Forwarded-For`. Keep Authorization headers out of proxy and monitoring logs, and restrict access to `.env`. Certificate identifiers appear in request paths, so configure access-log retention for the personal certificate service.
 
 For Docker, build from this directory, provide the environment at runtime and bind the published port to loopback behind HTTPS. The image copies only package metadata and source, never `.env`. `HOST=0.0.0.0` is set inside the container; do not expose its plain HTTP port directly to the Internet. Docker execution has not been validated in the cloud workspace.
 
@@ -43,9 +43,37 @@ docker run -d --name card-show-research --env-file /private/research.env \
   -p 127.0.0.1:8787:8787 card-show-research:local
 ```
 
+## Optional sponsored research for testers
+
+Enable this only after TCGTracking authorizes serving these Beta data endpoints to your testers. Each person gets a separate token for **Graded Research** and **Market Activity**, with an independent request limit shared across that token's networks and devices. The existing owner connection continues to support its configured PSA certificate service. Testers use their own TCGTracking website accounts and New Scan Plus keys for those separate features. The research proxy exposes only catalog research and market activity data to guests.
+
+1. Generate one 256-bit token per tester. Use a new destination file in a private directory outside the checkout. This command writes the bearer token into a file that only its owner can read or write, and prints its roster entry with only the name, SHA-256 digest and limit.
+
+   ```sh
+   node --input-type=module - tester-a /private/tester-a.token 10 <<'NODE'
+   import { createHash, randomBytes } from 'node:crypto';
+   import { writeFileSync } from 'node:fs';
+   const [name, path, limit] = process.argv.slice(2);
+   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name ?? '') || name === 'owner'
+     || !path || !/^(?:[1-9]|[1-5][0-9]|60)$/.test(limit ?? '')) {
+     throw new Error('Supply a unique lowercase tester name, private output path and limit of 1–60.');
+   }
+   const token = randomBytes(32).toString('hex');
+   writeFileSync(path, `${token}\n`, { mode: 0o600, flag: 'wx' });
+   const digest = createHash('sha256').update(token).digest('hex');
+   console.log(`${name}:${digest}:${limit}`);
+   NODE
+   ```
+
+2. In the server's private environment add `RESEARCH_SPONSORED_ACCESS=authorized`. Set `RESEARCH_SPONSORED_TOKENS` to the printed entries joined with commas and no spaces, using each entry exactly as printed. The server accepts up to 32 unique names and digests, with limits from 1 to 60 requests per minute. A digest already used as the owner's token digest is rejected. An incomplete, conflicting or malformed roster prevents startup. Keep the owner's `RESEARCH_DEVICE_TOKEN` and existing upstream configuration in place.
+3. Send each person only their own token and the HTTPS server origin via a private channel. They can use **Settings → API connection → My Server**, enter those two values, test the connection and save. Keep real tokens out of builds, screenshots and support messages. Only a one-way token digest belongs in the server roster.
+4. To revoke one token, remove that person's entry and restart every server instance using the roster. To replace it, generate a new token and use its new digest in the entry. To revoke the last guest, remove both `RESEARCH_SPONSORED_` settings. A restarted process rejects the removed token. Requests already accepted by an old process can finish before it shuts down.
+
+The per-token limit includes authenticated health and rejected scope requests. A limited guest receives `429` with `Retry-After`. All callers still share the server's upstream Beta request budget, cache and provider limits, so use conservative guest limits. Each running server maintains its own counters. Route the beta through one instance for a single set of counters, or apply equivalent per-token enforcement at a shared gateway.
+
 ## App API
 
-All `/api/v1/*` requests require `Authorization: Bearer <RESEARCH_DEVICE_TOKEN>`. Public `GET /health` is a minimal liveness/configuration check with no credentials. Authenticated `GET /api/v1/health` returns the same body:
+All `/api/v1/*` requests require an owner or sponsored bearer token. Public `GET /health` is a minimal liveness/configuration check. For the owner, authenticated `GET /api/v1/health` has the same fields:
 
 ```json
 {
@@ -59,6 +87,8 @@ All `/api/v1/*` requests require `Authorization: Bearer <RESEARCH_DEVICE_TOKEN>`
 ```
 
 These flags report configuration, not verified provider access. Research and Opportunities use the same configured Beta credentials; their coverage and authorization are checked independently on their first real requests. `opportunitiesConfigured` does not assert a Research subscription or successful Beta access.
+
+Sponsored tokens can reach `/api/v1/health`, `/api/v1/research/{category}/{group}/{product}` and `/api/v1/opportunities/{category}/{group}/{product}`. Their health response always reports `psaConfigured: false`. A sponsored token attempting the PSA certificate route or another protected scope receives `403 scope_denied` before reaching any provider. An absent, unknown or revoked token receives `401 unauthorized` subject to the existing per-peer throttle.
 
 ### Research
 

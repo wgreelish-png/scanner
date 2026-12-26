@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { parseSponsoredAccess, sponsoredTokenFormat } from './sponsored-access.mjs';
 
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const UPSTREAM = 'https://beta.tcgtracking.com';
@@ -26,7 +27,7 @@ const identifier = value => /^[1-9][0-9]{0,11}$/.test(String(value)) && Number.i
 // HTTP entity tags are quoted opaque tokens. A wildcard is not a stored response validator.
 const validResearchETag = value => typeof value === 'string' && value.length <= 512 && /^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"$/.test(value);
 const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
-const secret = value => typeof value === 'string' && value.length >= 16 && value.length <= 512 && /^[\x21-\x7e]+$/.test(value);
+const secret = value => typeof value === 'string' && value.length >= 16 && value.length <= 512 && !/[^\x21-\x7e]/.test(value);
 const digest = value => createHash('sha256').update(value).digest();
 
 export class APIError extends Error {
@@ -312,12 +313,16 @@ export function normalizePSACertificate(value, certificateNumber) {
 /** All upstream credentials stay in this process. The phone uses its own token. */
 export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImpl = fetch, now = Date.now, psaLookup = null,
   ttlMs, indexTTLms, syncIndex = true, cacheDirectory = null, maxUpstreamRequestsPerMinute = 120,
-  maxEntries = 4, maxRequestsPerMinute = 120, rateWindowMs = 60_000, maxClients = 1024, maxPending = 4 } = {}) {
+  maxEntries = 4, maxRequestsPerMinute = 120, rateWindowMs = 60_000, maxClients = 1024, maxPending = 4,
+  sponsoredAccess = '', sponsoredTokens = '' } = {}) {
   if (!secret(deviceToken) || deviceToken.length < 32) throw new Error('RESEARCH_DEVICE_TOKEN must be a strong 32–512 character printable token.');
   if (!Number.isInteger(maxEntries) || maxEntries < 1 || maxEntries > 16 || [ttlMs, indexTTLms].some(value => value !== undefined && !(Number.isFinite(value) && value > 0 && value <= DAY)) || typeof syncIndex !== 'boolean' || (cacheDirectory !== null && (typeof cacheDirectory !== 'string' || !cacheDirectory.length)) || !Number.isInteger(maxUpstreamRequestsPerMinute) || maxUpstreamRequestsPerMinute < 1 || maxUpstreamRequestsPerMinute > 120 || !Number.isInteger(maxRequestsPerMinute) || maxRequestsPerMinute < 1 || !Number.isFinite(rateWindowMs) || rateWindowMs <= 0 || !Number.isInteger(maxClients) || maxClients < 1 || !Number.isInteger(maxPending) || maxPending < 1) throw new Error('Invalid bounded cache or rate limit configuration.');
-  const expectedToken = digest(deviceToken);
+  const owner = { hash: digest(deviceToken) };
+  const sponsors = parseSponsoredAccess(sponsoredAccess, sponsoredTokens, owner.hash);
   const researchConfigured = identifier(shipperID) && secret(apiKey);
+  if (sponsors.length && !researchConfigured) throw new Error('Sponsored research requires configured Beta credentials.');
   const cache = new Map(), pending = new Map(), clients = new Map(), cooldown = new Map();
+  const sponsoredClients = new Map();
   const upstreamRate = { window: Math.floor(now() / 60_000) * 60_000, used: 0, limit: maxUpstreamRequestsPerMinute, remaining: null, resetAt: 0, blockedUntil: 0, inFlight: 0 };
   let restorePromise, persistPromise = Promise.resolve();
   const snapshotPath = cacheDirectory ? join(cacheDirectory, 'cache.json') : null;
@@ -396,16 +401,24 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
       return seconds;
     }
   }
-  function rateLimit(clientIP) {
+  function rateLimit(buckets, key, maximum, capacity) {
     const time = now();
-    for (const [key, value] of clients) if (value.until <= time) clients.delete(key);
-    const key = String(clientIP).slice(0, 128);
-    let client = clients.get(key);
+    for (const [id, value] of buckets) if (value.until <= time) buckets.delete(id);
+    let client = buckets.get(key);
     if (!client) {
-      if (clients.size >= maxClients) throw new APIError(429, 'rate_limited', 'Please wait before making another research request.', Math.ceil(rateWindowMs / 1000));
-      client = { count: 0, until: time + rateWindowMs }; clients.set(key, client);
+      if (buckets.size >= capacity) throw new APIError(429, 'rate_limited', 'Please wait before making another research request.', Math.ceil(rateWindowMs / 1000));
+      client = { count: 0, until: time + rateWindowMs }; buckets.set(key, client);
     }
-    if (++client.count > maxRequestsPerMinute) throw new APIError(429, 'rate_limited', 'Please wait before making another research request.', Math.max(1, Math.ceil((client.until - time) / 1000)));
+    if (client.count >= maximum) throw new APIError(429, 'rate_limited', 'Please wait before making another research request.', Math.max(1, Math.ceil((client.until - time) / 1000)));
+    client.count++;
+  }
+  function authorizationFor(header) {
+    const token = header?.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!secret(token)) return null;
+    const hash = digest(token);
+    if (timingSafeEqual(hash, owner.hash)) return owner;
+    if (!sponsoredTokenFormat.test(token)) return null;
+    return sponsors.find(access => timingSafeEqual(hash, access.hash)) ?? null;
   }
   function remember(key, value) {
     cache.delete(key); cache.set(key, value);
@@ -519,13 +532,14 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
       const url = new URL(request.url);
       if (request.method !== 'GET') return json(405, { error: { code: 'method_not_allowed', message: 'Use GET for this endpoint.' } }, { Allow: 'GET' });
       if (url.search || url.hash || url.username || url.password) throw new APIError(400, 'invalid_request', 'Use an exact endpoint without query parameters.');
-      const health = () => json(200, { status: 'ok', service: 'card-show-research', version: 1, researchConfigured, opportunitiesConfigured: researchConfigured, psaConfigured: typeof psaLookup === 'function' });
+      const health = (ownerScope = true) => json(200, { status: 'ok', service: 'card-show-research', version: 1, researchConfigured, opportunitiesConfigured: researchConfigured, psaConfigured: ownerScope && typeof psaLookup === 'function' });
       if (url.pathname === '/health') return health();
-      rateLimit(clientIP);
-      const authorization = request.headers.get('Authorization') ?? '';
-      const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-      if (supplied.length > 512 || !timingSafeEqual(digest(supplied), expectedToken)) throw new APIError(401, 'unauthorized', 'The research server requires a valid device token.');
-      if (url.pathname === '/api/v1/health') return health();
+      const principal = authorizationFor(request.headers.get('Authorization'));
+      const sponsored = principal !== null && principal !== owner;
+      if (sponsored) rateLimit(sponsoredClients, principal.name, principal.requestsPerMinute, sponsors.length);
+      else rateLimit(clients, String(clientIP).slice(0, 128), maxRequestsPerMinute, maxClients);
+      if (!principal) throw new APIError(401, 'unauthorized', 'The research server requires a valid device token.');
+      if (url.pathname === '/api/v1/health') return health(!sponsored);
       const force = /(?:^|,)\s*no-cache\s*(?:,|$)/i.test(request.headers.get('Cache-Control') ?? '');
       const route = /^\/api\/v1\/(research|opportunities)\/([1-9][0-9]{0,11})\/([1-9][0-9]{0,11})\/([1-9][0-9]{0,11})$/.exec(url.pathname);
       if (route && supportsCategory(route[1], route[2])) {
@@ -534,6 +548,8 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
         if (!Object.hasOwn(body.products, product)) throw new APIError(404, 'product_not_covered', kind === 'research' ? 'Research is not available for this product in the selected set.' : 'Market insights are not available for this product in the selected set.');
         return json(200, { meta: body.meta, product: body.products[product] });
       }
+      if (url.pathname.startsWith('/api/v1/research/') || url.pathname.startsWith('/api/v1/opportunities/')) throw new APIError(400, 'invalid_identity', 'Choose supported category, set, and product identifiers.');
+      if (sponsored) throw new APIError(403, 'scope_denied', 'This token provides access to graded research and market activity.');
       const psa = /^\/api\/v1\/psa\/cert\/([0-9]{6,12})$/.exec(url.pathname);
       if (psa) {
         if (typeof psaLookup !== 'function') throw new APIError(501, 'psa_not_configured', 'PSA certificate lookup is not configured. Select the card and grade manually to view research.');
@@ -543,7 +559,6 @@ export function createResearchHandler({ shipperID, apiKey, deviceToken, fetchImp
         return json(200, normalizePSACertificate(value, psa[1]));
       }
       if (url.pathname.startsWith('/api/v1/psa/cert/')) throw new APIError(400, 'invalid_certificate', 'Enter a 6–12 digit certificate number.');
-      if (url.pathname.startsWith('/api/v1/research/') || url.pathname.startsWith('/api/v1/opportunities/')) throw new APIError(400, 'invalid_identity', 'Choose supported category, set, and product identifiers.');
       throw new APIError(404, 'not_found', 'This endpoint does not exist.');
     } catch (error) { return errorResponse(error); }
   };

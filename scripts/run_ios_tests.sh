@@ -6,6 +6,7 @@ SCANNER_TEST_SELECTION=(-only-testing:"$SCANNER_TEST_TARGET")
 SCANNER_UI_RUN=false
 for SCANNER_ALLOWED_TARGET in "$@"; do
   case "$SCANNER_ALLOWED_TARGET" in
+    CardShowScannerTests/InventoryProfilesTests|CardShowScannerTests/BetaSetupTests|CardShowScannerTests/BetaFeedbackTests|CardShowScannerTests/TCGTrackingCredentialsTests|CardShowScannerTests/BetaIPAllowlistSyncTests|CardShowScannerUITests/BetaSetupUITests|CardShowScannerUITests/PricingSourceUITests) ;;
     CardShowScannerTests/NSPCatalogTests|CardShowScannerTests/NSPClientTests|CardShowScannerTests/NSPRecognitionTests|CardShowScannerTests/NSPSettingsTests|CardShowScannerTests/NSPPhotoReviewTests) ;;
     CardShowScannerUITests/PhotoScanUITests/testCloudPreviewRequiresConfirmationAndASeparateSave|CardShowScannerUITests/PhotoScanUITests/testHybridCancellationKeepsTheLocalMatch) ;;
     CardShowScannerTests/ShowPickListTests|CardShowScannerTests/ShowPickListStoreTests|CardShowScannerTests/ShowPickListTransferCSVTests|CardShowScannerUITests/ShowPickListUITests) ;;
@@ -96,13 +97,15 @@ fi
 # Validate all overrides before creating resources or invoking Apple tools.
 SCANNER_BUILD_TIMEOUT_SECONDS="${SCANNER_BUILD_TIMEOUT_SECONDS:-1800}"
 SCANNER_TEST_TIMEOUT_SECONDS="${SCANNER_TEST_TIMEOUT_SECONDS:-$([ "$SCANNER_UI_RUN" = true ] && echo 3600 || echo 2700)}"
+SCANNER_UI_IDLE_TIMEOUT_SECONDS="${SCANNER_UI_IDLE_TIMEOUT_SECONDS:-600}"
 SCANNER_CLEANUP_TIMEOUT_SECONDS="${SCANNER_CLEANUP_TIMEOUT_SECONDS:-30}"
-export SCANNER_BUILD_TIMEOUT_SECONDS SCANNER_TEST_TIMEOUT_SECONDS SCANNER_CLEANUP_TIMEOUT_SECONDS
+export SCANNER_BUILD_TIMEOUT_SECONDS SCANNER_TEST_TIMEOUT_SECONDS SCANNER_UI_IDLE_TIMEOUT_SECONDS SCANNER_CLEANUP_TIMEOUT_SECONDS
 python3 - <<'PYBUDGET'
 import os, sys
 sys.path.insert(0, "scripts")
 from process_budget import seconds
-for key in ("SCANNER_BUILD_TIMEOUT_SECONDS", "SCANNER_TEST_TIMEOUT_SECONDS", "SCANNER_CLEANUP_TIMEOUT_SECONDS", "SCANNER_SIMCTL_TIMEOUT_SECONDS"):
+for key in ("SCANNER_BUILD_TIMEOUT_SECONDS", "SCANNER_TEST_TIMEOUT_SECONDS", "SCANNER_UI_IDLE_TIMEOUT_SECONDS",
+            "SCANNER_CLEANUP_TIMEOUT_SECONDS", "SCANNER_SIMCTL_TIMEOUT_SECONDS"):
     if key in os.environ:
         seconds(os.environ[key])
 PYBUDGET
@@ -110,10 +113,27 @@ SCANNER_WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/scanner-tests.XXXX
 export SCANNER_DEVICE_NAME_FILE="$SCANNER_WORK_DIR/device-name"
 DEVICE_ID=""
 SCANNER_CHILD=""
+SCANNER_PHASE="Preparing test runner"
+SCANNER_PHASE_STARTED=$SECONDS
+scanner_phase() {
+  SCANNER_PHASE=$1
+  SCANNER_PHASE_STARTED=$SECONDS
+  printf '%s\n' "$SCANNER_PHASE"
+}
 scanner_finish() {
   SCANNER_EXIT_CODE=$?
   trap - EXIT
   trap '' INT TERM HUP
+  if [ "$SCANNER_EXIT_CODE" -ne 0 ]; then
+    local elapsed=$((SECONDS - SCANNER_PHASE_STARTED))
+    local failure="${SCANNER_PHASE} failed after ${elapsed}s (exit ${SCANNER_EXIT_CODE})."
+    if [ "$SCANNER_EXIT_CODE" -eq 124 ]; then
+      failure="${SCANNER_PHASE} timed out after ${elapsed}s (exit 124)."
+    fi
+    # Publish the original failure even if CoreSimulator stalls during cleanup.
+    printf '::error title=Scanner test runner::%s See NativeTests.log for progress.\n' "$failure" >&2
+    printf '\n%s\n' "$failure" >> NativeTests.log || true
+  fi
   if [ -n "$SCANNER_CHILD" ]; then
     kill -TERM "$SCANNER_CHILD" 2>/dev/null || true
     wait "$SCANNER_CHILD" 2>/dev/null || true
@@ -146,16 +166,20 @@ scanner_command() {
   return "$status"
 }
 if [ "$SCANNER_UI_RUN" = true ]; then
+  scanner_phase "Creating dedicated UI simulator"
   scanner_command python3 scripts/prepare_ui_simulator.py create > "$SCANNER_WORK_DIR/device-id"
   DEVICE_ID=$(cat "$SCANNER_WORK_DIR/device-id")
+  scanner_phase "Starting dedicated UI simulator"
   scanner_command python3 scripts/prepare_ui_simulator.py boot "$DEVICE_ID"
   SCANNER_TEST_SELECTION+=(-testLanguage en -testRegion US)
 else
+  scanner_phase "Selecting native simulator"
   scanner_command python3 scripts/process_budget.py --seconds "${SCANNER_SIMCTL_TIMEOUT_SECONDS:-300}" -- xcrun simctl list devices available -j > "$SCANNER_WORK_DIR/devices.json"
   DEVICE_ID=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(x["udid"] for k,v in d["devices"].items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))' "$SCANNER_WORK_DIR/devices.json")
 fi
 # Xcode 16.3/16.4's iOS 18.4/18.5 simulator omits a Swift WebKit symlink.
 # Forward Apple's runtime-only workaround to XCTest; keep the app's iOS minimum.
+scanner_phase "Checking simulator runtime"
 scanner_command python3 -c '
 import json, sys, os
 sys.path.insert(0, "scripts")
@@ -198,9 +222,13 @@ if [ "$SCANNER_UI_RUN" = true ]; then
     ONLY_ACTIVE_ARCH=YES
     CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual
     CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS="$SCANNER_SIMULATOR_ENTITLEMENTS")
+  scanner_phase "Building UI tests"
   scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_BUILD_TIMEOUT_SECONDS" --log NativeTests.log -- xcodebuild build-for-testing "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}"
+  scanner_phase "Waiting for UI simulator readiness"
   scanner_command python3 scripts/prepare_ui_simulator.py ready "$DEVICE_ID" >> NativeTests.log 2>&1
-  scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --log NativeTests.log --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath TestResults.xcresult
+  scanner_phase "Running UI tests"
+  scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" --log NativeTests.log --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath TestResults.xcresult
 else
+  scanner_phase "Building and running native tests"
   scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --log NativeTests.log -- xcodebuild test "${SCANNER_TEST_SELECTION[@]}" -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 -maximum-test-execution-time-allowance 180 -project CardShowScanner.xcodeproj -scheme CardShowScanner -destination "platform=iOS Simulator,id=$DEVICE_ID" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS="$SCANNER_SIMULATOR_ENTITLEMENTS" -resultBundlePath TestResults.xcresult
 fi

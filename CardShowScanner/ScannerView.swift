@@ -520,12 +520,14 @@ struct StockCountPricing: MarketPricing {
                         .disabled(captureMode == .photo || model.liveProvider == nil || model.selected != nil || model.selectionInProgress || model.saving)
                         .accessibilityHint("Briefly retries a recently matched card border after small movements.")
                     scanIssueMenu
+                    #if DEBUG
                     Menu("Developer Testing") {
                         Picker("Scanner source", selection: $mode) {
                             Text("Live Camera").tag("Live")
                             Text("Mock — sample cards").tag("Mock")
                         }
                     }
+                    #endif
                 } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel("Scanner options")
                     .accessibilityIdentifier("scanner.options")

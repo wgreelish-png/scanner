@@ -140,6 +140,19 @@ class CIWorkflowTests(unittest.TestCase):
                     self.assertIsNotNone(scope)
                     self.assertEqual(expression(scope.group(1), values), "photo_scan")
 
+    def test_testflight_checks_native_photo_setup_and_unsigned_release(self):
+        for test in ("all", "printer_transport"):
+            values = context(job="testflight", test=test)
+            self.assertEqual(selected_jobs(job="testflight", test=test), {"tooling", "native", "ui", "release"})
+            for name in ("native", "ui"):
+                scope = re.search(r"(?m)^          SCANNER_TEST_SCOPE: \$\{\{ (.+) \}\}$", JOBS[name])
+                self.assertEqual(expression(scope.group(1), values), "testflight")
+                branch = JOBS[name].split('= testflight ]; then', 1)[1].split('          elif', 1)[0]
+                self.assertIn("BetaSetupTests" if name == "native" else "BetaSetupUITests", branch)
+                if name == "ui":
+                    self.assertIn("PhotoScanUITests/testCloudPreview", branch)
+        self.assertIn("CODE_SIGNING_ALLOWED=NO", JOBS["release"])
+
     def test_camera_lifecycle_selects_native_without_unrelated_ui_jobs(self):
         options = WORKFLOW.split("      test_scope:\n", 1)[1].split("\n# PRs", 1)[0]
         self.assertIn("          - camera_lifecycle", options.splitlines())

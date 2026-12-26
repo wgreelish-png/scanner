@@ -275,51 +275,59 @@ private struct LabelQueueFile: Codable {
     typealias Reader = @MainActor (URL) throws -> Data?
     typealias Writer = @MainActor (Data, URL) throws -> Void
 
-    static let shared = LabelPrintQueue(onChanged: { entries in
-        do {
+    static var shared: LabelPrintQueue { InventoryProfiles.shared.resources.labels }
+
+    static func forCurrentProfile() -> LabelPrintQueue {
+        let generation = InventoryProfiles.shared.resources.generation
+        return LabelPrintQueue(onChanged: { entries in
+            guard InventoryProfiles.shared.resources.generation == generation else { return }
+            do {
+                try observeInventoryCompletions(entries)
+            }
+            catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
+        }, approvalIssue: { entry in
+            guard InventoryProfiles.shared.resources.generation == generation else { return "Inventory profile changed." }
+            guard let location = entry.stockLocation else { return TagPricingContext.printingIssue(for: entry) }
+            guard ShowWebsiteLocations.shared.availableLocations.contains(location) else {
+                return "This inventory is excluded. Include it in Settings before printing its labels."
+            }
+            let stock = ShowBudgetStore.shared
+            if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID(in: location)) {
+                return "Local stock was rescanned. Prepare a new label from inventory."
+            }
+            if let id = entry.inventoryID,
+               !stock.isLoaded || stock.availableInventoryQuantity(forLotID: id, source: nil, location: location) < entry.copyNumber {
+                return "The available copies in this inventory changed. Prepare new labels from Price Tags."
+            }
+            if let source = entry.inventorySourceID,
+               !stock.isLoaded || entry.inventoryID.map({ stock.availableInventoryQuantity(forLotID: $0, source: source, location: location) }) != entry.inventorySourceQuantity {
+                return "Available copies in the selected source changed. Prepare new labels from Price Tags."
+            }
+            if let id = entry.inventoryID, let version = entry.inventoryStockVersion ?? entry.ordinaryPrint?.stockVersion,
+               !stock.isLoaded || stock.labelStockVersion(for: id, location: location).index != version {
+                return "The available copies changed. Prepare a new label from inventory."
+            }
+            if let operationID = entry.showScanOperationID {
+                guard stock.isLoaded, let id = entry.inventoryID,
+                      let result = stock.inventoryTagResults(in: location).first(where: { $0.operationID == operationID && $0.row.inventoryID == id }),
+                      !stock.restockedLotsAfterTagCheck(in: location).contains(id),
+                      entry.matchesScannedStock(result, quantity: stock.availableInventoryQuantity(forLotID: id, source: nil, location: location)) else {
+                    return "Available copies changed after the tag check. Review scanned tags before printing replacements."
+                }
+            } else if entry.isRescanReplacement == true {
+                guard stock.isLoaded, let id = entry.inventoryID,
+                      let row = stock.book.rescanTagReport(in: location)?.rows.first(where: { $0.inventoryID == id }),
+                      row.replace > 0,
+                      stock.availableInventoryQuantity(forLotID: id, source: nil, location: location) == row.stockQuantity else {
+                    return "Available copies changed after the tag check. Review the cards before printing replacements."
+                }
+            }
+            return TagPricingContext.printingIssue(for: entry)
+        }, archiveCompletedScanCopies: { entries in
+            guard InventoryProfiles.shared.resources.generation == generation else { throw InventoryProfileError.changed }
             try observeInventoryCompletions(entries)
-        }
-        catch { DiagnosticLog.shared.record("tag_approval.print_history", ["reason": "save_failed"]) }
-    }, approvalIssue: { entry in
-        guard let location = entry.stockLocation else { return TagPricingContext.printingIssue(for: entry) }
-        guard ShowWebsiteLocations.shared.availableLocations.contains(location) else {
-            return "This inventory is excluded. Include it in Settings before printing its labels."
-        }
-        let stock = ShowBudgetStore.shared
-        if entry.isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID(in: location)) {
-            return "Local stock was rescanned. Prepare a new label from inventory."
-        }
-        if let id = entry.inventoryID,
-           !stock.isLoaded || stock.availableInventoryQuantity(forLotID: id, source: nil, location: location) < entry.copyNumber {
-            return "The available copies in this inventory changed. Prepare new labels from Price Tags."
-        }
-        if let source = entry.inventorySourceID,
-           !stock.isLoaded || entry.inventoryID.map({ stock.availableInventoryQuantity(forLotID: $0, source: source, location: location) }) != entry.inventorySourceQuantity {
-            return "Available copies in the selected source changed. Prepare new labels from Price Tags."
-        }
-        if let id = entry.inventoryID, let version = entry.inventoryStockVersion ?? entry.ordinaryPrint?.stockVersion,
-           !stock.isLoaded || stock.labelStockVersion(for: id, location: location).index != version {
-            return "The available copies changed. Prepare a new label from inventory."
-        }
-        if let operationID = entry.showScanOperationID {
-            guard stock.isLoaded, let id = entry.inventoryID,
-                  let result = stock.inventoryTagResults(in: location).first(where: { $0.operationID == operationID && $0.row.inventoryID == id }),
-                  !stock.restockedLotsAfterTagCheck(in: location).contains(id),
-                  entry.matchesScannedStock(result, quantity: stock.availableInventoryQuantity(forLotID: id, source: nil, location: location)) else {
-                return "Available copies changed after the tag check. Review scanned tags before printing replacements."
-            }
-        } else if entry.isRescanReplacement == true {
-            guard stock.isLoaded, let id = entry.inventoryID,
-                  let row = stock.book.rescanTagReport(in: location)?.rows.first(where: { $0.inventoryID == id }),
-                  row.replace > 0,
-                  stock.availableInventoryQuantity(forLotID: id, source: nil, location: location) == row.stockQuantity else {
-                return "Available copies changed after the tag check. Review the cards before printing replacements."
-            }
-        }
-        return TagPricingContext.printingIssue(for: entry)
-    }, archiveCompletedScanCopies: { entries in
-        try observeInventoryCompletions(entries)
-    })
+        })
+    }
 
     private static func observeInventoryCompletions(_ entries: [LabelQueueEntry]) throws {
         let stock = ShowBudgetStore.shared
@@ -924,8 +932,7 @@ private struct LabelQueueFile: Codable {
                 .appendingPathComponent("label-print-queue.json")
         }
         #endif
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let directory = InventoryProfile.current.directory
         return directory.appendingPathComponent("CardShowScanner", isDirectory: true)
             .appendingPathComponent("label-print-queue.json")
     }

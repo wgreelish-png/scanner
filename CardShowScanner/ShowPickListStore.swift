@@ -47,7 +47,7 @@ enum ShowPickListStoreFailure: LocalizedError, Equatable {
 /// A confirmed plan can be replaced until picking starts. During a pull the reviewed
 /// stock stays frozen, and each physical outcome and guide position commit together.
 @MainActor @Observable final class ShowPickListStore {
-    static let shared = ShowPickListStore()
+    static var shared: ShowPickListStore { InventoryProfiles.shared.resources.picks }
 
     private(set) var lists: [ShowPickListSummary] = []
     private(set) var isLoaded = false

@@ -43,7 +43,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     typealias Writer = @MainActor (Data, URL) throws -> Void
     typealias Clock = @MainActor () -> Date
 
-    static let shared = ShowBudgetStore()
+    static var shared: ShowBudgetStore { InventoryProfiles.shared.resources.shows }
     static let maximumBytes = 32 * 1_024 * 1_024
 
     private(set) var book = ShowBudgetBook() {

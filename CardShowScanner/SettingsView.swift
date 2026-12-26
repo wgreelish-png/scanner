@@ -23,7 +23,9 @@ enum DiagnosticFileClipboard {
 }
 
 /// Everyday preferences stay on the tab; occasional maintenance is one step away.
-struct SettingsView: View {
+@MainActor struct SettingsView: View {
+    private let profiles = InventoryProfiles.shared
+    @State private var showingSetup = false
     @AppStorage("defaultGame") private var game = "Pokémon"
     @AppStorage("sound") private var sound = false
     @AppStorage("haptics") private var haptics = true
@@ -74,6 +76,16 @@ struct SettingsView: View {
             } footer: {
                 Text("Market prices use Open API without website sign-in. Your website connection is used for account features.")
             }
+            Section("Account") {
+                NavigationLink { InventoryProfilesView() } label: {
+                    SettingsDestinationLabel("Inventory Profiles", subtitle: profiles.activeName, symbol: "person.2", tint: .indigo)
+                }.accessibilityIdentifier("settings.profiles")
+                NavigationLink { BetaAccessReviewView(accountStatus: profiles.activeName) } label: {
+                    SettingsDestinationLabel("Feature Access", subtitle: "Website inventory, research and hosted scanning", symbol: "checkmark.shield", tint: .teal)
+                }.accessibilityIdentifier("settings.access")
+                Button("Review Scanner Setup", systemImage: "list.bullet.clipboard") { showingSetup = true }
+                    .accessibilityIdentifier("settings.setup")
+            }
             Section("Manage") {
                 NavigationLink {
                     websiteLocationSettings
@@ -90,6 +102,9 @@ struct SettingsView: View {
                 NavigationLink { ScannerDatabaseSettingsView() } label: {
                     SettingsDestinationLabel("Scanner database", subtitle: "Saved recognition data and updates", symbol: "externaldrive", tint: .orange)
                 }.accessibilityIdentifier("settings.scannerDatabase")
+                NavigationLink { BetaFeedbackView() } label: {
+                    SettingsDestinationLabel("Send Feedback", subtitle: "Preview a report for TestFlight or share it", symbol: "bubble.left.and.bubble.right", tint: .blue)
+                }.accessibilityIdentifier("settings.feedback")
                 NavigationLink { DiagnosticsSettingsView() } label: {
                     SettingsDestinationLabel("Diagnostics", subtitle: "Export logs or manage recording", symbol: "waveform.path.ecg", tint: .pink)
                 }.accessibilityIdentifier("settings.diagnostics")
@@ -99,6 +114,9 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .fullScreenCover(isPresented: $showingSetup) {
+            BetaSetupView(accountStatus: profiles.activeName, onFinish: { showingSetup = false }, finishTitle: "Done")
+        }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: {
             returningFromConnection = false
             DiagnosticLog.shared.record("connection.closed", ["phase": "settings"])
@@ -351,7 +369,7 @@ private struct OfferDefaultsSettingsView: View {
     }
 }
 
-private struct ScannerDatabaseSettingsView: View {
+struct ScannerDatabaseSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var databaseUpdater = ScannerDatabaseUpdater.shared
     @State private var gameCatalog = ScannerGameCatalog.shared

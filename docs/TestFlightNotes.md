@@ -1,0 +1,27 @@
+# Build 142 • TestFlight submission text
+
+Copy each section separately after checking the uploaded build.
+
+## Beta app description
+
+Card Show Scanner helps trading card sellers prepare for shows. Scan cards, confirm their printing and condition, check market prices, organize stock by location and prepare price tags. Use your own TCGTracking account for website inventory. Standard market prices and on-device scanning work without a paid account.
+
+## What to test
+
+1. Try Scanner Setup or skip it and open **Settings → Review Scanner Setup** later. Check that standard features work without premium credentials.
+2. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.
+3. Start a scan and download a game database. Choose Photo Scan, add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
+4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
+5. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
+
+## Beta App Review notes
+
+Choose **Skip Setup** for the standard scanner. In **Scan**, select a game and **Start New Scan**. Allow the game pack to download and grant camera access. Frame a trading card for that game. Select the correct match and finish the list. A supported NIIMBOT Bluetooth printer is only needed for physical label printing.
+
+For inventory, open **Settings → TCGTracking sign-in**. Complete the website login and confirm the account when returning. Choose **Show → Inventory → Inventory Settings → Manage Website Locations**, select a sample location, then **From TCGTracking** to preview stock. The app keeps a local working copy.
+
+Standard market prices use the public Open API. Market activity and Graded Research use separate eligible access. Hosted photo scanning is optional. On-Device is the default. The user previews and confirms each upload. New Scan Plus reports that it stores matched images.
+
+## Private checklist for the operator
+
+Supply a working sample inventory account using Apple’s private review fields. Include exact sample location and game names, an example card image and directions for every enabled gated feature. Arrange authorized test access before submission. Keep personal keys, live orders and customer data out of the demo. Include a monitored feedback address, review contact, and any required privacy and support links. The sample scanner is available only in Debug and cannot be used in TestFlight.

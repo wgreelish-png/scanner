@@ -7,7 +7,7 @@ enum ResearchAccessMethod: String, CaseIterable, Identifiable, Sendable {
     static let defaultsKey = "researchAccessMethod"
     var id: Self { self }
     var label: String { self == .direct ? "Direct TCGTracking" : "My Server" }
-    static func selected(defaults: UserDefaults = .standard, store: ResearchConnectionStore = .init()) throws -> Self {
+    static func selected(defaults: UserDefaults = InventoryProfile.current.defaults, store: ResearchConnectionStore = .init()) throws -> Self {
         if let value = defaults.string(forKey: defaultsKey), let method = Self(rawValue: value) { return method }
         return try store.load() == nil ? .direct : .server
     }
@@ -51,7 +51,7 @@ enum ResearchConnectionFailure: LocalizedError {
 struct ResearchConnectionStore: Sendable {
     private let service: String
     init(service: String? = nil) {
-        self.service = service ?? ((Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner") + ".research-connection")
+        self.service = service ?? ((Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner") + ".research-connection" + InventoryProfile.current.serviceSuffix)
     }
     private var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
@@ -207,7 +207,7 @@ struct ResearchConnectionView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled().disabled(busy)
                         .focused($focusedField, equals: .token)
                         .accessibilityIdentifier("researchConnection.token")
-                    Text("Use the device token issued by your own server. The server stores your TCGTracking and PSA provider keys and uses its allowlisted outbound IP.")
+                    Text("Use the private device token issued to you by the server operator. Sponsored tokens cover market activity and graded research only. Never enter someone else’s TCGTracking or PSA key.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -281,7 +281,7 @@ struct ResearchConnectionView: View {
                 await OpportunitiesSetCache.shared.clear()
                 await BetaAPICadence.shared.clear()
             }
-            UserDefaults.standard.set(method.rawValue, forKey: ResearchAccessMethod.defaultsKey)
+            InventoryProfile.current.defaults.set(method.rawValue, forKey: ResearchAccessMethod.defaultsKey)
             BetaIPAllowlistSync.shared.connectionChanged()
             message = method.label + " connection saved on this iPhone."
             DiagnosticLog.shared.record("research.connection_saved", ["method": method.rawValue])

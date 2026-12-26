@@ -48,7 +48,7 @@ private struct LeftoverStockFile: Codable {
     typealias Writer = @MainActor (Data, URL) throws -> Void
     typealias Clock = @MainActor () -> Date
 
-    static let shared = LeftoverStockStore()
+    static var shared: LeftoverStockStore { InventoryProfiles.shared.resources.counts }
     nonisolated static let maximumBytes = 16 * 1_024 * 1_024
     nonisolated static let maximumCountLists = 100
 

@@ -58,6 +58,8 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
     private let now: @MainActor () -> Date
     private let log: DiagnosticLog
     private var generation = UUID()
+    private let profileGeneration = InventoryProfiles.shared.resources.generation
+    private var websiteRevision: UUID?
     private var currentLoader: (any CardShowInventoryHTTPDataLoading)?
     private var cancelCurrentDecode: (() -> Void)?
 
@@ -70,7 +72,7 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
 
     init(cookies: @escaping @MainActor () async -> [HTTPCookie] = {
         await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            InventoryProfiles.shared.resources.website.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
         }
     }, makeLoader: @escaping @MainActor ([HTTPCookie]) -> any CardShowInventoryHTTPDataLoading = {
         NativeCardShowInventoryHTTPDataLoader(cookies: $0)
@@ -137,6 +139,9 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
                                              _ operation: @MainActor (Request) async throws -> Value) async throws -> Value {
         cancel()
         let id = generation
+        let access = InventoryProfiles.shared.resources.access
+        guard !access.paused else { throw CardShowInventoryFailure.signInRequired }
+        websiteRevision = access.revision
         try checkCurrent(id)
         let savedCookies = await cookies()
         try checkCurrent(id)
@@ -285,7 +290,8 @@ extension CardShowInventoryHTTPDataLoading { func cancel() {} }
 
     private func checkCurrent(_ id: UUID) throws {
         try Task.checkCancellation()
-        guard generation == id, isActive() else { throw CancellationError() }
+        guard generation == id, profileGeneration == InventoryProfiles.shared.resources.generation,
+              websiteRevision == InventoryProfiles.shared.resources.access.revision, isActive() else { throw CancellationError() }
     }
 
     private func load(_ url: URL, phase: String, using operation: Request) async throws -> Data {

@@ -32,10 +32,11 @@ protocol NSPKeyStoring {
 }
 
 struct NSPDeviceKeyStore: NSPKeyStoring {
+    private let suffix = InventoryProfile.current.serviceSuffix
     private var query: [String: Any] {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner"
         return [kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: bundleID + ".newscanplus-scan-api",
+                kSecAttrService as String: bundleID + ".newscanplus-scan-api" + suffix,
                 kSecAttrAccount as String: "NSPScanAPI",
                 kSecAttrSynchronizable as String: false]
     }
@@ -90,7 +91,8 @@ enum NSPAccountFailure: LocalizedError, Equatable {
 }
 
 @MainActor @Observable final class NSPAccount {
-    static let shared: NSPAccount = {
+    static var shared: NSPAccount { InventoryProfiles.shared.resources.nsp }
+    static func forCurrentProfile() -> NSPAccount {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--scanner-photo-layout-fixture") {
@@ -103,8 +105,14 @@ enum NSPAccountFailure: LocalizedError, Equatable {
             }
         }
         #endif
-        return NSPAccount()
-    }()
+        return NSPAccount(defaults: InventoryProfile.current.defaults)
+    }
+
+    func retire() {
+        cancelRequest()
+        usage = nil
+        isConfigured = false
+    }
     static let modeDefaultsKey = "nspRecognitionMode"
 
     private(set) var isConfigured = false
@@ -340,8 +348,7 @@ private struct NSPFixtureClient: NSPAccountClient {
                         LabeledContent("Cards per photo", value: maxCards.formatted())
                     }
                 }
-            } header: { Text("Connection & quota") }
-            footer: {
+            } header: { Text("Connection & quota") } footer: {
                 Text("Test Connection checks your key and shows any limits New Scan Plus reports. It uses no daily scan quota.")
             }
             Section("Photo privacy") {

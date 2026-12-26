@@ -30,6 +30,10 @@ struct TCGTrackingConnectionPolicy {
     @StateObject private var browser = TCGTrackingConnectionBrowser()
     @State private var showingSignIn = true
     @State private var returning = false
+    @State private var confirmingProfile = false
+    @State private var accountIssue: String?
+    @State private var rememberFailure = false
+    private let profiles = InventoryProfiles.shared
     @FocusState private var focusedField: SignInField?
     private enum SignInField { case username, password }
     var continueTitle = "Done"
@@ -44,6 +48,7 @@ struct TCGTrackingConnectionPolicy {
         NavigationStack {
             ZStack {
                 VStack(spacing: 8) {
+                    Label(profiles.activeName, systemImage: "person.crop.circle").font(.subheadline)
                     if browser.loading || browser.signingIn { ProgressView(browser.signingIn ? "Signing in…" : "Loading TCGTracking…") }
                     if let message = browser.message { Text(message).font(.footnote).padding(.horizontal) }
                     TCGTrackingWebsite(browser: browser)
@@ -57,6 +62,11 @@ struct TCGTrackingConnectionPolicy {
                 }.opacity(showingSignIn ? 0 : 1).allowsHitTesting(!showingSignIn).accessibilityHidden(showingSignIn)
                 if showingSignIn {
                     Form {
+                        Section {
+                            LabeledContent("Local profile", value: profiles.activeName)
+                            Text("For another account, return to Settings → Inventory Profiles and switch first.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                         Section {
                             TextField("Username or email", text: $browser.username)
                                 .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -72,7 +82,7 @@ struct TCGTrackingConnectionPolicy {
                         }
                         if let message = browser.message { Section { Text(message).font(.footnote) } }
                         Section {
-                            Button("Use the Website Instead") { focusedField = nil; showingSignIn = false }
+                            Button("Use the Website Instead") { focusedField = nil; browser.beginWebsiteVisit(); showingSignIn = false }
                             if browser.hasSavedCredentials {
                                 Button("Forget Saved Sign-In", role: .destructive) { browser.forgetSavedSignIn() }
                             }
@@ -85,20 +95,71 @@ struct TCGTrackingConnectionPolicy {
             .safeAreaInset(edge: .bottom) {
                 Button {
                     guard !returning else { return }
-                    returning = true; focusedField = nil
-                    browser.webView.endEditing(true); browser.stop()
-                    onContinue()
+                    focusedField = nil
+                    browser.webView.endEditing(true)
+                    if showingSignIn && !browser.websiteUsed { finish() }
+                    else { confirmingProfile = true }
                 } label: { Text(continueTitle).frame(maxWidth: .infinity, minHeight: 44) }
                     .buttonStyle(.borderedProminent).controlSize(.large).disabled(returning)
                     .padding().background(.regularMaterial)
             }
         }
         .interactiveDismissDisabled()
-        .onAppear { browser.startIfNeeded(); if browser.hasSavedCredentials { showingSignIn = false } }
+        .confirmationDialog("Use this website account for " + profiles.activeName + "?",
+                            isPresented: $confirmingProfile, titleVisibility: .visible) {
+            Button("Use This Account") { confirmAccount() }
+            Button("Return Without Connecting") { finish() }
+            Button("Keep Checking", role: .cancel) {}
+        } message: {
+            Text("Check the account on the website before continuing. For a different account, return without connecting and switch profiles in Settings. Website inventory stays paused until confirmed.")
+        }
+        .alert("Check this account", isPresented: Binding(get: { accountIssue != nil }, set: { if !$0 { accountIssue = nil } })) {
+            Button("Review on Website") {
+                showingSignIn = false
+                browser.webView.load(URLRequest(url: BetaAllowlistWebRunner.pageURL))
+            }
+            Button("Return Without Connecting", role: .cancel) { finish() }
+        } message: { Text(accountIssue ?? "") }
+        .alert("Could not remember sign-in", isPresented: $rememberFailure) {
+            Button("Continue Without Saving") { finish() }
+        } message: { Text("The login could not be saved to the Keychain. The website session is still available.") }
+        .onAppear { browser.startIfNeeded(); if browser.websiteUsed { showingSignIn = false } }
         .onDisappear { browser.stop(); BetaIPAllowlistSync.shared.connectionChanged() }
     }
+    private func finish() {
+        returning = true
+        browser.stop()
+        onContinue()
+    }
+
+    private func confirmAccount() {
+        returning = true
+        let resources = profiles.resources
+        Task { @MainActor in
+            let owner: UInt32?
+            do { owner = try await browser.visibleOwner() }
+            catch {
+                guard resources === profiles.resources else { return }
+                returning = false
+                showingSignIn = false
+                browser.showConnectionReminder()
+                return
+            }
+            guard resources === profiles.resources else { return }
+            guard resources.access.confirm(owner: owner, login: browser.submittedLogin) else {
+                returning = false
+                accountIssue = owner == nil
+                    ? "This profile has a known website account. Review the signed-in TCGTracking account page, then return from that page to confirm."
+                    : "This website account belongs in a different profile. No inventory has been imported."
+                return
+            }
+            do { try browser.commitRememberedSignIn(); finish() }
+            catch { rememberFailure = true }
+        }
+    }
+
     private func signIn() {
-        guard browser.canSignIn else { return }
+        guard browser.canSignIn, browser.loginMatchesProfile() else { return }
         focusedField = nil; showingSignIn = false
         browser.signIn()
     }
@@ -123,6 +184,56 @@ struct TCGTrackingConnectionPolicy {
     private var started = false
     private let credentialsStore = TCGTrackingCredentialStore()
     private var pendingCredentials: TCGTrackingCredentials?
+    private var credentialsToRemember: TCGTrackingCredentials?
+    private(set) var websiteUsed = false
+    private(set) var submittedLogin: String?
+
+    func loginMatchesProfile() -> Bool {
+        guard InventoryProfiles.shared.resources.access.acceptsLogin(username) else {
+            message = "This profile uses a different login. Use the original username or switch inventory profiles in Settings."
+            return false
+        }
+        return true
+    }
+
+    func beginWebsiteVisit() {
+        guard !websiteUsed else { return }
+        websiteUsed = true
+        InventoryProfiles.shared.resources.access.pause()
+        BetaIPAllowlistSync.shared.connectionChanged()
+    }
+
+    /// Only read the known account marker in the visible, trusted main frame.
+    /// The browser never sends a new request to discover an identity.
+    func visibleOwner() async throws -> UInt32? {
+        let id = pageID
+        guard !loading, !signingIn, TCGTrackingConnectionPolicy.allows(webView.url) else {
+            throw CardShowInventoryFailure.signInRequired
+        }
+        let script = """
+            (() => {
+                if (document.readyState !== 'complete' ||
+                    Array.from(document.querySelectorAll('input[type=password]')).some(input => input.getClientRects().length)) {
+                    return 'pending';
+                }
+                return typeof SHIPPER_ID === 'number' && Number.isInteger(SHIPPER_ID) &&
+                    SHIPPER_ID > 0 && SHIPPER_ID <= 4294967295 ? String(SHIPPER_ID) : '';
+            })()
+            """
+        let result = try await webView.evaluateJavaScript(script)
+        guard id == pageID, TCGTrackingConnectionPolicy.allows(webView.url),
+              let text = result as? String, text != "pending" else { throw CardShowInventoryFailure.signInRequired }
+        return UInt32(text)
+    }
+
+    func showConnectionReminder() {
+        message = "Finish signing in on TCGTracking and wait for the page to load, or return without connecting."
+    }
+
+    func commitRememberedSignIn() throws {
+        guard rememberSignIn, let credentialsToRemember else { return }
+        try credentialsStore.save(credentialsToRemember)
+    }
     private var followedLoginLink = false
     private var signInTask: Task<Void, Never>?
     private var pageID = UUID()
@@ -133,7 +244,7 @@ struct TCGTrackingConnectionPolicy {
 
     override init() {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = InventoryProfiles.shared.resources.website
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -150,6 +261,8 @@ struct TCGTrackingConnectionPolicy {
             if let saved = try credentialsStore.load() {
                 username = saved.username; password = saved.password
                 rememberSignIn = true; hasSavedCredentials = true
+                guard loginMatchesProfile() else { return }
+                beginWebsiteVisit()
                 pendingCredentials = saved; signingIn = true
             }
         } catch { message = TCGTrackingCredentialStoreFailure.read.localizedDescription }
@@ -173,6 +286,7 @@ struct TCGTrackingConnectionPolicy {
     }
     func signIn() {
         guard canSignIn else { return }
+        beginWebsiteVisit()
         pendingCredentials = TCGTrackingCredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
         followedLoginLink = false; signingIn = true; message = nil
         if !loading { attemptSignIn() }
@@ -205,11 +319,8 @@ struct TCGTrackingConnectionPolicy {
                 // Only one submission per explicit/remembered attempt. Navigation
                 // or a failed password must never trigger an automatic retry loop.
                 pendingCredentials = nil
-                var rememberFailed = false
-                if rememberSignIn {
-                    do { try credentialsStore.save(credentials); hasSavedCredentials = true }
-                    catch { rememberFailed = true; message = TCGTrackingCredentialStoreFailure.save.localizedDescription }
-                }
+                submittedLogin = credentials.username
+                credentialsToRemember = rememberSignIn ? credentials : nil
                 let reply = try await webView.callAsyncJavaScript(script, arguments: ["username": credentials.username, "password": credentials.password, "submit": true, "navigate": false], in: nil, contentWorld: .page)
                 guard !Task.isCancelled, pageID == id else { return }
                 signingIn = false
@@ -217,7 +328,6 @@ struct TCGTrackingConnectionPolicy {
                 if submitted == "verification_required" { message = "Your details are filled. Complete verification and sign in on the website." }
                 else if submitted == "submitted" { message = "Sign-in submitted. Check the website for the result, then return to the scanner." }
                 else { message = "This page needs its normal website sign-in. Your details were not submitted automatically." }
-                if rememberFailed { message = (message ?? "") + " Your details could not be saved on this iPhone." }
             } catch {
                 guard !Task.isCancelled, pageID == id else { return }
                 pendingCredentials = nil; signingIn = false
@@ -246,7 +356,7 @@ struct TCGTrackingConnectionPolicy {
     func stop() {
         pageID = UUID(); pendingCredentials = nil
         signInTask?.cancel(); signInTask = nil; signingIn = false
-        password = ""; webView.stopLoading()
+        credentialsToRemember = nil; password = ""; webView.stopLoading()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

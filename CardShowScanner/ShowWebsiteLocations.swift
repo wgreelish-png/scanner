@@ -3,7 +3,8 @@ import Observation
 
 /// A location ID identifies a website inventory. Its display name can change at any time.
 @MainActor @Observable final class ShowWebsiteLocations {
-    static let shared: ShowWebsiteLocations = {
+    static var shared: ShowWebsiteLocations { InventoryProfiles.shared.resources.locations }
+    static func forCurrentProfile() -> ShowWebsiteLocations {
 #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         let prefix = "--show-transactions-fixture-id="
@@ -14,8 +15,9 @@ import Observation
             return ShowWebsiteLocations(defaults: defaults, publishesNames: true)
         }
 #endif
-        return ShowWebsiteLocations(defaults: .standard, publishesNames: true)
-    }()
+        return ShowWebsiteLocations(defaults: InventoryProfile.current.defaults, publishesNames: true)
+    }
+    private let profileID = InventoryProfile.current.id
     private let defaults: UserDefaults
     private static let storageKey = "show.websiteInventorySelections.v1"
     private static let catalogKey = "show.lastWebsiteLocationCatalog.v1"
@@ -216,7 +218,7 @@ import Observation
     }
 
     private func publishNames() {
-        guard publishesNames else { return }
+        guard publishesNames, profileID == InventoryProfile.current.id else { return }
         let byName = Dictionary(grouping: records, by: { $0.destination.name })
         var titles: [ShowInventoryLocation: String] = [:]
         for record in records {

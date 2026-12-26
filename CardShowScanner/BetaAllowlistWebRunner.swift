@@ -4,13 +4,18 @@ import UIKit
 import WebKit
 
 extension BetaIPAllowlistSync {
-    static let shared = BetaIPAllowlistSync(runner: BetaAllowlistWebRunner(), defaults: .standard, configuration: {
-        let store = ResearchConnectionStore()
-        do {
-            guard try ResearchAccessMethod.selected(store: store) == .direct else { return .server }
-            return try store.loadDirect() == nil ? .missing : .direct
-        } catch { return .unavailable }
-    })
+    static var shared: BetaIPAllowlistSync { InventoryProfiles.shared.resources.sync }
+
+    static func forCurrentProfile() -> BetaIPAllowlistSync {
+        BetaIPAllowlistSync(runner: BetaAllowlistWebRunner(), defaults: InventoryProfile.current.defaults, configuration: {
+            guard !InventoryProfiles.shared.resources.access.paused else { return .missing }
+            let store = ResearchConnectionStore()
+            do {
+                guard try ResearchAccessMethod.selected(store: store) == .direct else { return .server }
+                return try store.loadDirect() == nil ? .missing : .direct
+            } catch { return .unavailable }
+        })
+    }
 }
 
 /// Network observation exists only while the foreground app is active. Polling
@@ -90,7 +95,7 @@ extension BetaIPAllowlistSync {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 let configuration = WKWebViewConfiguration()
-                configuration.websiteDataStore = .default()
+                configuration.websiteDataStore = InventoryProfiles.shared.resources.website
                 configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
                 configuration.mediaTypesRequiringUserActionForPlayback = .all
                 let view = WKWebView(frame: .zero, configuration: configuration)

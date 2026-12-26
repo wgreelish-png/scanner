@@ -25,7 +25,9 @@ import json, os, pathlib, sys, time
 tool, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
 with open(os.environ["SCANNER_EVENT_LOG"], "a") as output:
     output.write(json.dumps({"tool": tool, "args": args}) + "\n")
-if (tool == "xcodebuild" and args[0] == os.environ.get("SCANNER_HANG_ACTION")) or (tool == "xcrun" and len(args) > 1 and args[1] == os.environ.get("SCANNER_HANG_SIMCTL")):
+if (tool == "xcodebuild" and args[0] == os.environ.get("SCANNER_HANG_ACTION")) or (
+    tool == "xcrun" and len(args) > 1 and args[1] in os.environ.get("SCANNER_HANG_SIMCTL", "").split(",")
+):
     time.sleep(60)
 if tool == "xcodebuild":
     print("Controlled build/test output")
@@ -567,7 +569,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                 if name == "native":
                     scope += "inputs.job_scope == 'market_activity' && 'market_activity' || inputs.job_scope == 'text_assist' && 'text_assist' || "
                 scope += "inputs.job_scope == 'scanner_polish' && 'scanner_polish' || "
-                scope += "inputs.job_scope == 'photo_scan' && 'photo_scan' || "
+                scope += "inputs.job_scope == 'photo_scan' && 'photo_scan' || inputs.job_scope == 'testflight' && 'testflight' || "
                 scope += "inputs.job_scope == 'leftover_stock' && " + ("'leftover_stock'" if name == "ui" else "'all'") + " || "
                 scope += "inputs.job_scope == 'show_polish' && " + ("'show_polish'" if name == "ui" else "'all'") + " || "
                 scope += "inputs.job_scope == 'log_review' && 'log_review' || "
@@ -651,13 +653,40 @@ class UIRunnerFlowTests(unittest.TestCase):
     def test_total_build_and_test_hangs_are_bounded_and_cleaned(self):
         for action in ("build-for-testing", "test-without-building"):
             with self.subTest(action=action):
+                building = action == "build-for-testing"
+                phase = "Building UI tests" if building else "Running UI tests"
+                # Compilation can be silent, so only UI test execution has an inactivity limit.
+                idle_budget = "0.1" if building else "12"
                 result, commands, log = self.run_flow(SCANNER_HANG_ACTION=action,
-                    SCANNER_BUILD_TIMEOUT_SECONDS="0.2", SCANNER_TEST_TIMEOUT_SECONDS="0.2")
+                    SCANNER_BUILD_TIMEOUT_SECONDS="1" if building else "12",
+                    SCANNER_TEST_TIMEOUT_SECONDS="12" if building else "1",
+                    SCANNER_UI_IDLE_TIMEOUT_SECONDS=idle_budget)
                 self.assertEqual(result.returncode, 124, result.stderr)
                 self.assertIn("exceeded total budget", log)
+                self.assertIn(f"::error title=Scanner test runner::{phase} timed out", result.stderr)
                 self.assert_shutdown(commands)
-                if action == "build-for-testing":
+                if building:
                     self.assertEqual(self.actions(commands), [action])
+
+    def test_silent_ui_execution_reports_timeout_before_both_cleanup_failures(self):
+        result, commands, log = self.run_flow(
+            SCANNER_HANG_ACTION="test-without-building", SCANNER_TEST_TIMEOUT_SECONDS="12",
+            SCANNER_UI_IDLE_TIMEOUT_SECONDS="1", SCANNER_HANG_SIMCTL="shutdown,delete",
+            SCANNER_CLEANUP_TIMEOUT_SECONDS="2",
+        )
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn("Command made no log progress for 1 seconds", log)
+        self.assertIn("Running UI tests timed out", log)
+        self.assertEqual(self.actions(commands), ["build-for-testing", "test-without-building"])
+        self.assert_shutdown(commands)
+        cleanup = [row["args"][1] for row in commands
+                   if row["args"][:2] in (["simctl", "shutdown"], ["simctl", "delete"])]
+        self.assertEqual(cleanup, ["shutdown", "delete"])
+        primary = result.stderr.index("::error title=Scanner test runner::Running UI tests timed out")
+        shutdown = result.stderr.index("UI simulator shutdown failed: Command exceeded")
+        delete = result.stderr.index("UI simulator delete failed: Command exceeded")
+        self.assertLess(primary, shutdown)
+        self.assertLess(shutdown, delete)
 
     def test_native_test_and_discovery_hangs_are_bounded(self):
         result, commands, _ = self.run_flow(target="CardShowScannerTests",
@@ -700,6 +729,9 @@ class UIRunnerFlowTests(unittest.TestCase):
             result, commands, _ = self.run_flow(SCANNER_TEST_TIMEOUT_SECONDS=value)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(commands)
+        result, commands, _ = self.run_flow(SCANNER_UI_IDLE_TIMEOUT_SECONDS="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(commands)
 
     def test_readiness_timeout_reports_bounded_progress_and_nonzero_status(self):
         failure = subprocess.TimeoutExpired(["xcrun", "simctl", "bootstatus"], 300,

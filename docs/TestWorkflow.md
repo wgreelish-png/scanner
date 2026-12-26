@@ -46,6 +46,9 @@ Defaults, in seconds:
 - `SCANNER_BUILD_TIMEOUT_SECONDS=1800`: UI build and Release build.
 - `SCANNER_TEST_TIMEOUT_SECONDS=2700` for native's combined build/test command;
   `3600` for UI execution, or `900` for the single diagnostic case.
+- `SCANNER_UI_IDLE_TIMEOUT_SECONDS=600` caps time without new log output during
+  UI test execution. New output resets this timer while the total limit keeps
+  running. Compilation uses its own total limit.
 - `SCANNER_SIMCTL_TIMEOUT_SECONDS`: optional cap on each simulator command.
   Without an override, discovery/readiness have 300-second limits, creation 120,
   boot 90, and SDK lookup 30.
@@ -53,12 +56,17 @@ Defaults, in seconds:
   temporary-directory removal. Cleanup does not replace the original result.
 - Failure-diagnostic extraction is separately limited to 120 seconds.
 
-Budgets must be positive, finite and at most one day. They are total command
-limits, independent of the existing 180-second native and 360-second UI per-case
-limits. A long sequence of stalled cases therefore fails within a bounded total
-instead of consuming several hours. The outer jobs allow 60 minutes native,
-110 minutes UI, 40 minutes Release, and 15 minutes portable tooling. A total
-timeout means remaining selected tests are unverified, not passed.
+Budgets must be positive, finite and at most one day. The native and UI
+per-case limits are 180 and 360 seconds, respectively. The outer jobs allow
+60 minutes native, 110 minutes UI, 40 minutes Release, and 15 minutes portable
+tooling.
+
+The `Scanner test runner` annotation identifies the failing phase before cleanup
+starts. Exit 124 during UI test execution can mean either the total limit expired
+or Xcode stopped writing to the log. `NativeTests.log` records which limit
+expired and retains any test progress. A simulator shutdown or delete warning
+describes a later cleanup failure. The runner preserves its original exit code,
+and any remaining selected tests are unverified.
 
 Each invocation creates its own temporary directory beneath `RUNNER_TEMP`, then
 `TMPDIR`, then `/tmp`. Only a newly created UI simulator is shut down/deleted;

@@ -108,7 +108,7 @@ struct ScannerManualSearchPromptPolicy {
          confirmationTimeout: Duration = .seconds(4),
          quickActionCooldown: Duration = .milliseconds(500),
          conditionDefaults: UserDefaults = .standard,
-         inventoryLocationDefaults: UserDefaults = .standard,
+         inventoryLocationDefaults: UserDefaults = InventoryProfile.current.defaults,
          matchArtwork: ScannerMatchArtworkCache? = nil,
          diagnostics: DiagnosticLog? = nil,
          saveCard: @escaping SessionService.CardSave = {

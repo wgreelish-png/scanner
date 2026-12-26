@@ -27,6 +27,31 @@ class ProcessBudgetTests(unittest.TestCase):
             process_budget.run([sys.executable, '-c', code], timeout=.2, capture_output=True)
         self.assertLess(time.monotonic() - start, 3)
 
+    def test_silent_command_times_out_and_keeps_its_log(self):
+        code = 'import time; print("Test case started", flush=True); time.sleep(60)'
+        with tempfile.TemporaryFile(mode='w+') as log:
+            start = time.monotonic()
+            with self.assertRaises(process_budget.OutputStalled):
+                process_budget.run([sys.executable, '-c', code], timeout=6, idle_timeout=1,
+                                   stdout=log, stderr=subprocess.STDOUT)
+            self.assertLess(time.monotonic() - start, 5)
+            log.seek(0)
+            self.assertEqual(log.read(), 'Test case started\n')
+
+    def test_log_progress_renews_idle_but_not_total_budget(self):
+        worker = 'import time;\nfor index in range({iterations}):\n print(index, flush=True); time.sleep(.1)'
+        with tempfile.TemporaryFile(mode='w+') as log:
+            result = process_budget.run([sys.executable, '-c', worker.format(iterations=12)],
+                                        timeout=5, idle_timeout=1, stdout=log, stderr=subprocess.STDOUT)
+            self.assertEqual(result.returncode, 0)
+            log.seek(0)
+            self.assertEqual(log.read().splitlines(), [str(index) for index in range(12)])
+
+            with self.assertRaises(subprocess.TimeoutExpired) as timed_out:
+                process_budget.run([sys.executable, '-c', worker.format(iterations=600)],
+                                   timeout=1.25, idle_timeout=1, stdout=log, stderr=subprocess.STDOUT)
+            self.assertNotIsInstance(timed_out.exception, process_budget.OutputStalled)
+
     def test_signals_kill_only_owned_children(self):
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / 'ready'

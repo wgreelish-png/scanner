@@ -39,6 +39,9 @@
         B8BB1589A38B571E5705A8B7 /* NiimbotRollReadCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 479B9F21CE613DD4BDA8DCB0; };
         A5E681491101111115D9534C /* TCGGameRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 923CB9EBF0BD3E9B131EF630; };
         4CA371484D5927DAB388C81E /* NSPCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67091FD7DA7998DB2565B35D; };
+        54391AA685521BF150979AAC /* BetaFeedbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10D5BFF0E7FDCDA9162632D9; };
+        3FECC2B679A4F6E609F7C9E4 /* BetaSetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B03B28D7197A5C7CEF89BA2A; };
+        DE51DBF334F9FA108EB91C5F /* InventoryProfilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFF79AC48981C46F9AD2B853; };
         69C17A55F23FFDFD948F2348 /* NSPClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDFD90FEE381E14FAF272AB6; };
         45FB26A1D7D40B3AFF8C77D3 /* NSPRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F08C54A48EE3332B053073B; };
         066DF084DEFA1815BDBA202C /* NSPSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68CA3B2090B623609F026D68; };
@@ -47,6 +50,9 @@
         36CA8B180855D97510990222 /* ScannerGameCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9413C12E911BCCE893D7469E; };
         117C82789D1557FA91C375F0 /* TCGGameRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8673CF1D925E68E84977CDC1; };
         0D874FCEBBB5E8A45AF558A1 /* NSPCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB8191198914E9887BF2B531; };
+        1913674009E63371430BB949 /* BetaFeedbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92A0DAED2BF79AE74AF06404; };
+        5867873B49186FF47C6CB624 /* BetaSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB01CD99D56C52645B9CE410; };
+        AE20F0C1B16D6AEF95248411 /* InventoryProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5409457CAF914FA3C967FF; };
         C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667B0BFF64475D76A9F3D259; };
         F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F86C22B; };
         4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE65E6FCCEC40F5B44431DD; };
@@ -71,6 +77,7 @@
         04A113FB0CBF499D418751ED /* ResearchScanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8734ED15AB2B2F7783B183F; };
         A10900000000000000000901 /* LeftoverStockFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10900000000000000000902; };
         A11200000000000000000301 /* PhotoScanUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11200000000000000000302; };
+        D1955DD0C7875B217BD182F7 /* BetaSetupUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C52E385CCE129D4EA4063368; };
         C6EC48BC845B64EBBF2AEE38 /* UIInteraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E26FE86D5C724EEB8D2BF97; };
         21247DB126C686B77391AFED /* ForegroundMinuteScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B0E7CC06A967E77C77102F5; };
         5FE5F1CB4CD3C0B905DAB069 /* DeviceHealthMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97E6490F061D14551E9DC54C; };
@@ -356,6 +363,9 @@
         479B9F21CE613DD4BDA8DCB0 /* NiimbotRollReadCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiimbotRollReadCoordinator.swift; sourceTree = "<group>"; };
         923CB9EBF0BD3E9B131EF630 /* TCGGameRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TCGGameRegistryTests.swift; sourceTree = "<group>"; };
         67091FD7DA7998DB2565B35D /* NSPCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPCatalogTests.swift; sourceTree = "<group>"; };
+        10D5BFF0E7FDCDA9162632D9 /* BetaFeedbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaFeedbackTests.swift; sourceTree = "<group>"; };
+        B03B28D7197A5C7CEF89BA2A /* BetaSetupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaSetupTests.swift; sourceTree = "<group>"; };
+        DFF79AC48981C46F9AD2B853 /* InventoryProfilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryProfilesTests.swift; sourceTree = "<group>"; };
         EDFD90FEE381E14FAF272AB6 /* NSPClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClientTests.swift; sourceTree = "<group>"; };
         8F08C54A48EE3332B053073B /* NSPRecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPRecognitionTests.swift; sourceTree = "<group>"; };
         68CA3B2090B623609F026D68 /* NSPSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPSettingsTests.swift; sourceTree = "<group>"; };
@@ -364,6 +374,9 @@
         9413C12E911BCCE893D7469E /* ScannerGameCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerGameCatalogTests.swift; sourceTree = "<group>"; };
         8673CF1D925E68E84977CDC1 /* TCGGameRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TCGGameRegistry.swift; sourceTree = "<group>"; };
         EB8191198914E9887BF2B531 /* NSPCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPCatalog.swift; sourceTree = "<group>"; };
+        92A0DAED2BF79AE74AF06404 /* BetaFeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaFeedbackView.swift; sourceTree = "<group>"; };
+        CB01CD99D56C52645B9CE410 /* BetaSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaSetupView.swift; sourceTree = "<group>"; };
+        2A5409457CAF914FA3C967FF /* InventoryProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryProfiles.swift; sourceTree = "<group>"; };
         667B0BFF64475D76A9F3D259 /* NSPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClient.swift; sourceTree = "<group>"; };
         C9FE22422E6C49706F86C22B /* NSPRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPRecognition.swift; sourceTree = "<group>"; };
         0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPSettings.swift; sourceTree = "<group>"; };
@@ -388,6 +401,7 @@
         A8734ED15AB2B2F7783B183F /* ResearchScanModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResearchScanModel.swift; sourceTree = "<group>"; };
         A10900000000000000000902 /* LeftoverStockFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeftoverStockFlowTests.swift; sourceTree = "<group>"; };
         A11200000000000000000302 /* PhotoScanUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoScanUITests.swift; sourceTree = "<group>"; };
+        C52E385CCE129D4EA4063368 /* BetaSetupUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaSetupUITests.swift; sourceTree = "<group>"; };
         0E26FE86D5C724EEB8D2BF97 /* UIInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIInteraction.swift; sourceTree = "<group>"; };
         0B0E7CC06A967E77C77102F5 /* ForegroundMinuteScheduleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForegroundMinuteScheduleTests.swift; sourceTree = "<group>"; };
         97E6490F061D14551E9DC54C /* DeviceHealthMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceHealthMonitorTests.swift; sourceTree = "<group>"; };
@@ -656,6 +670,7 @@
             children = (
                 A10900000000000000000902 /* LeftoverStockFlowTests.swift */,
                 A11200000000000000000302 /* PhotoScanUITests.swift */,
+                C52E385CCE129D4EA4063368 /* BetaSetupUITests.swift */,
                 0E26FE86D5C724EEB8D2BF97 /* UIInteraction.swift */,
                 646D15CFFA029575D106B91E /* InventoryLabelsUITests.swift */,
                 72CEA99848EE4479A6D6963D /* ShowPickListUITests.swift */,
@@ -688,6 +703,9 @@
 			children = (
                 923CB9EBF0BD3E9B131EF630 /* TCGGameRegistryTests.swift */,
                 67091FD7DA7998DB2565B35D /* NSPCatalogTests.swift */,
+                10D5BFF0E7FDCDA9162632D9 /* BetaFeedbackTests.swift */,
+                B03B28D7197A5C7CEF89BA2A /* BetaSetupTests.swift */,
+                DFF79AC48981C46F9AD2B853 /* InventoryProfilesTests.swift */,
                 EDFD90FEE381E14FAF272AB6 /* NSPClientTests.swift */,
                 8F08C54A48EE3332B053073B /* NSPRecognitionTests.swift */,
                 68CA3B2090B623609F026D68 /* NSPSettingsTests.swift */,
@@ -805,6 +823,9 @@
 			children = (
                 8673CF1D925E68E84977CDC1 /* TCGGameRegistry.swift */,
                 EB8191198914E9887BF2B531 /* NSPCatalog.swift */,
+                92A0DAED2BF79AE74AF06404 /* BetaFeedbackView.swift */,
+                CB01CD99D56C52645B9CE410 /* BetaSetupView.swift */,
+                2A5409457CAF914FA3C967FF /* InventoryProfiles.swift */,
                 667B0BFF64475D76A9F3D259 /* NSPClient.swift */,
                 C9FE22422E6C49706F86C22B /* NSPRecognition.swift */,
                 0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */,
@@ -1121,6 +1142,7 @@
             files = (
                 A10900000000000000000901 /* LeftoverStockFlowTests.swift in Sources */,
                 A11200000000000000000301 /* PhotoScanUITests.swift in Sources */,
+                D1955DD0C7875B217BD182F7 /* BetaSetupUITests.swift in Sources */,
                 C6EC48BC845B64EBBF2AEE38 /* UIInteraction.swift in Sources */,
                 B7CECD2CC03A26EC34B15868 /* InventoryLabelsUITests.swift in Sources */,
                 DF18C7CD174E4A58AFAACE03 /* ShowPickListUITests.swift in Sources */,
@@ -1143,6 +1165,9 @@
 			files = (
                 A5E681491101111115D9534C /* TCGGameRegistryTests.swift in Sources */,
                 4CA371484D5927DAB388C81E /* NSPCatalogTests.swift in Sources */,
+                54391AA685521BF150979AAC /* BetaFeedbackTests.swift in Sources */,
+                3FECC2B679A4F6E609F7C9E4 /* BetaSetupTests.swift in Sources */,
+                DE51DBF334F9FA108EB91C5F /* InventoryProfilesTests.swift in Sources */,
                 69C17A55F23FFDFD948F2348 /* NSPClientTests.swift in Sources */,
                 45FB26A1D7D40B3AFF8C77D3 /* NSPRecognitionTests.swift in Sources */,
                 066DF084DEFA1815BDBA202C /* NSPSettingsTests.swift in Sources */,
@@ -1259,6 +1284,9 @@
 			files = (
                 117C82789D1557FA91C375F0 /* TCGGameRegistry.swift in Sources */,
                 0D874FCEBBB5E8A45AF558A1 /* NSPCatalog.swift in Sources */,
+                1913674009E63371430BB949 /* BetaFeedbackView.swift in Sources */,
+                5867873B49186FF47C6CB624 /* BetaSetupView.swift in Sources */,
+                AE20F0C1B16D6AEF95248411 /* InventoryProfiles.swift in Sources */,
                 C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */,
                 F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */,
                 4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */,
@@ -1481,7 +1509,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 141;
+				CURRENT_PROJECT_VERSION = 142;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
@@ -1518,7 +1546,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 141;
+				CURRENT_PROJECT_VERSION = 142;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";

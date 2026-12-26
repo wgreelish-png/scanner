@@ -42,7 +42,7 @@ struct TCGTrackingCredentialStore {
     private let account = "TCGTracking"
 
     init(service: String? = nil) {
-        self.service = service ?? ((Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner") + ".tcgtracking-signin")
+        self.service = service ?? ((Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner") + ".tcgtracking-signin" + InventoryProfile.current.serviceSuffix)
     }
 
     private var query: [String: Any] {

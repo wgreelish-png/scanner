@@ -40,7 +40,7 @@ enum BetaAllowlistIPHistoryFailure: LocalizedError, Equatable, Sendable {
     private let add: Add
 
     init(service: String? = nil, read: Read? = nil, update: Update? = nil, add: Add? = nil) {
-        self.service = service ?? ((Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner") + ".beta-device-ip-history")
+        self.service = service ?? ((Bundle.main.bundleIdentifier ?? "com.cardshow.CardShowScanner") + ".beta-device-ip-history" + InventoryProfile.current.serviceSuffix)
         self.read = read ?? Self.readKeychain
         self.update = update ?? Self.updateKeychain
         self.add = add ?? Self.addKeychain
