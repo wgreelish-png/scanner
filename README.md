@@ -1,8 +1,12 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (142) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (143) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
-Each profile starts with **Scanner Setup**. Connect your website account, select show locations, choose a game and configure optional services. Skip setup to scan locally and reopen it from Settings. **Feature Access** shows connection status. **Send Feedback** previews a report with optional diagnostics before you share it.
+On a new iPhone choose **Use Standalone** for local inventory or **Connect TCGTracking** for website locations, imports and pick lists. You can reopen either path in **Settings → Review Scanner Setup**. Skipping setup remains available. Each installation stores its own inventory and transactions. Installing on another phone does not copy the first phone’s records.
+
+In standalone setup, choose a game, then **Go to Scan → Scan into Inventory → Top Loaders** or **Binder**. Confirm matches and tap **Add to Inventory**. For a list you want to review first, use **Start New Scan → Finish & Keep List**, then **Add to Inventory** from the saved list. A list is separate from stock until you confirm. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
+
+Connecting later keeps the standalone destinations available alongside selected website locations. Local stock stays separate even if a website location has the same name. Website IDs distinguish matching names. A location previously bound by ID keeps that binding. Setup never deletes stock, signs out a user or grants premium access. **Feature Access** shows connection options. **Send Feedback** previews a report before you share it.
 
 Before connecting a different account on this phone, use **Settings → Inventory Profiles → Create and Switch**. The original profile keeps existing stock, lists and settings. Anyone with access to the unlocked phone can switch profiles.
 

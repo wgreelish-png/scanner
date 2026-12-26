@@ -156,7 +156,7 @@ struct ProfileDirectory: Codable, Equatable {
     let generation = UUID()
     init(profile: InventoryProfile) { self.profile = profile }
     lazy var access = WebsiteProfileAccess(profile: profile)
-    lazy var locations = ShowWebsiteLocations.forCurrentProfile()
+    lazy var locations = ShowWebsiteLocations.forProfile(profile)
     lazy var shows = ShowBudgetStore(url: profile.directory.appendingPathComponent("show-budgets.json"))
     lazy var picks = ShowPickListStore(directory: profile.directory.appendingPathComponent("CardShowScanner/PickLists", isDirectory: true))
     lazy var counts = LeftoverStockStore(directory: profile.directory.appendingPathComponent("LeftoverStock", isDirectory: true))
@@ -198,6 +198,19 @@ struct ProfileDirectory: Codable, Equatable {
     func open() {
         guard container == nil else { return }
         do {
+#if DEBUG
+            // Exercise the real completion marker across launches without changing
+            // the device's selected profile or depending on another test's stock.
+            if ProcessInfo.processInfo.arguments.contains("--uitest-beta-setup"),
+               let value = ProcessInfo.processInfo.environment["SCANNER_SETUP_TEST_PROFILE"],
+               let id = UUID(uuidString: value), id != InventoryProfile.original.id {
+                let profile = InventoryProfile(id: id, name: "Test seller")
+                let index = ProfileDirectory(profiles: [.original, profile], selected: id)
+                let store = try AppPersistence.open(url: profile.database)
+                install(index, profile, store)
+                return
+            }
+#endif
             let index = try ProfileDirectory.read(url)
             let profile = try index.profile(id: index.selected)
             let store = try AppPersistence.open(url: profile.database)
@@ -218,7 +231,9 @@ struct ProfileDirectory: Codable, Equatable {
         showingSetup = !profile.defaults.bool(forKey: Self.setupKey)
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("--uitest-beta-setup") { showingSetup = true }
+        if args.contains("--uitest-beta-setup") {
+            if profile.id == InventoryProfile.original.id { showingSetup = true }
+        }
         else if args.contains("-autoDatabaseUpdates") || args.contains("-tcgTrackingConnectionIntroduced")
                     || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
             showingSetup = false
@@ -228,8 +243,9 @@ struct ProfileDirectory: Codable, Equatable {
         resources.locations.restoreBindings(store: resources.shows, mirrors: mirrors)
     }
 
-    func finishSetup(for generation: UUID) {
+    func finishSetup(for generation: UUID, path: BetaSetupPath?) {
         guard generation == resources.generation else { return }
+        if let path { resources.locations.completeSetup(path) }
         resources.profile.defaults.set(true, forKey: Self.setupKey)
         showingSetup = false
     }
@@ -311,7 +327,7 @@ struct ProfileDirectory: Codable, Equatable {
                 .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("profiles.create")
             } header: { Text("Add an account") } footer: {
-                Text("Choose a local name, then sign in during setup. Anyone who can use this unlocked phone can open these profiles. Scanner downloads, device preferences and diagnostics are shared.")
+                Text("Choose a local name, then use standalone inventory or connect a TCGTracking account. Anyone who can use this unlocked phone can open these profiles. Scanner downloads, device preferences and diagnostics are shared.")
             }
         }
         .disabled(clearing)

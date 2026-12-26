@@ -10,7 +10,7 @@ import SwiftData
     init(_ location: ShowInventoryLocation, name: String? = nil, websiteLocations: ShowWebsiteLocations) {
         self.location = location
         let registered = websiteLocations.destination(for: location)
-        self.name = registered?.name ?? name ?? location.title
+        self.name = registered.map { websiteLocations.displayName(for: $0) } ?? name ?? location.title
         websiteID = registered?.id
     }
 

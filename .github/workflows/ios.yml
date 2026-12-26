@@ -246,6 +246,10 @@ jobs:
               CardShowScannerTests/BetaSetupTests \
               CardShowScannerTests/BetaFeedbackTests \
               CardShowScannerTests/ShowWebsiteLocationsTests \
+              CardShowScannerTests/OwnedListInventoryTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ShowInventoryBridgeTests \
+              CardShowScannerTests/CardShowInventoryModelTests \
               CardShowScannerTests/ShowBudgetStoreTests \
               CardShowScannerTests/ShowPickListStoreTests \
               CardShowScannerTests/LabelPrintQueueTests \

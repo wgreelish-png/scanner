@@ -44,24 +44,20 @@ import SwiftUI
     @State private var pendingScans: [ShowInventoryLocation: Int] = [:]
 
     private var locations: [ShowInventoryLocation] { ShowWebsiteLocations.shared.availableLocations }
+    private var standalone: Bool { ShowWebsiteLocations.shared.usesStandaloneInventory }
     private var scope: [ShowInventoryLocation] { selectedLocation.map { [$0] } ?? locations }
     private var stock: [ShowInventoryItem] { store.availableInventory(forSource: sourceID, in: scope) }
 
     var body: some View {
         List {
-            Section {
-                NavigationLink {
-                    WebsiteLocationSettingsView(store: store)
-                } label: { Label("Manage Website Locations", systemImage: "shippingbox") }
-                    .accessibilityIdentifier("showInventory.manageLocations")
-            }
+            if !standalone { Section { websiteLocations } }
             if !locations.isEmpty {
                 Section("Display") { displayOptions }
                 ForEach(scope.filter { pendingScans[$0] != nil }) { location in
                     Section("Unfinished scan · " + location.title) { pendingActions(location) }
                 }
                 Section(selectedLocation.map { "Import into " + $0.title } ?? "Import cards") {
-                    action("From TCGTracking", icon: "arrow.down.circle", .website, id: "fromWebsite")
+                    if !standalone { action("From TCGTracking", icon: "arrow.down.circle", .website, id: "fromWebsite") }
                     action("From Saved List", icon: "list.bullet", .list, id: "fromList")
                 }
                 Section("Add cards") {
@@ -73,7 +69,14 @@ import SwiftUI
                     action(sourceID == nil ? "Print Price Tags" : "Print Tags for This Source", icon: "printer",
                            .tags, id: sourceID == nil ? "priceTags" : "printSourceTags")
                     action("Export Inventory CSV", icon: "doc", .csv, id: "exportLocation")
-                    action("Export for TCGTracking", icon: "square.and.arrow.up", .websiteCSV, id: "exportTCGTracking")
+                    if !standalone { action("Export for TCGTracking", icon: "square.and.arrow.up", .websiteCSV, id: "exportTCGTracking") }
+                }
+                if standalone {
+                    Section {
+                        websiteLocations
+                    } header: { Text("Optional TCGTracking inventory") } footer: {
+                        Text("You can connect later from Settings → Review Scanner Setup. Your local stock stays on this iPhone.")
+                    }
                 }
                 Section {
                     if selectedLocation != nil, locations.count > 1 {
@@ -122,6 +125,13 @@ import SwiftUI
             Text("Remove all \((clearReview?.count ?? 0).formatted()) copies from this inventory on this iPhone, across every game and source. Your TCGTracking stock and saved lists are kept.")
         }
         .failureAlert($error)
+    }
+
+    private var websiteLocations: some View {
+        NavigationLink {
+            WebsiteLocationSettingsView(store: store)
+        } label: { Label("Manage Website Locations", systemImage: "shippingbox") }
+            .accessibilityIdentifier("showInventory.manageLocations")
     }
 
     @ViewBuilder private var displayOptions: some View {

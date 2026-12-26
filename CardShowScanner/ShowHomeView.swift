@@ -13,6 +13,8 @@ import UIKit
 
     init(store: ShowBudgetStore? = nil) { _store = State(initialValue: store ?? .shared) }
 
+    private var standalone: Bool { ShowWebsiteLocations.shared.usesStandaloneInventory }
+
     private var availableQuantity: Int {
         let included = Set(ShowWebsiteLocations.shared.availableLocations)
         return store.inventory.reduce(0) { total, item in
@@ -35,14 +37,18 @@ import UIKit
                             ShowHomeRouteCard(title: "Inventory", subtitle: "\(availableQuantity.formatted()) cards in local stock",
                                               symbol: "shippingbox.fill", color: .indigo)
                         }.buttonStyle(.plain).accessibilityIdentifier("show.inventory")
-                        NavigationLink { ShowPickListsView() } label: {
-                            ShowHomeRouteCard(title: "Pick Lists", subtitle: "Pull cards from TCGTracking for a show",
-                                              symbol: "checklist", color: .indigo)
-                        }.buttonStyle(.plain).accessibilityIdentifier("show.pickLists")
-                        NavigationLink { LeftoverStockView() } label: {
-                            ShowHomeRouteCard(title: "Count Leftover Stock", subtitle: "Compare with Card Show and export replacement CSV",
-                                              symbol: "checklist", color: .teal)
-                        }.buttonStyle(.plain).accessibilityIdentifier("show.leftoverStock")
+                        if !standalone || !ShowPickListStore.shared.lists.isEmpty || !ShowPickListStore.shared.isLoaded {
+                            NavigationLink { ShowPickListsView() } label: {
+                                ShowHomeRouteCard(title: "Pick Lists", subtitle: "Pull cards from TCGTracking for a show",
+                                                  symbol: "checklist", color: .indigo)
+                            }.buttonStyle(.plain).accessibilityIdentifier("show.pickLists")
+                        }
+                        if !standalone || LeftoverStockStore.shared.active != nil || !LeftoverStockStore.shared.isLoaded {
+                            NavigationLink { LeftoverStockView() } label: {
+                                ShowHomeRouteCard(title: "Count Leftover Stock", subtitle: "Compare with Card Show and export replacement CSV",
+                                                  symbol: "checklist", color: .teal)
+                            }.buttonStyle(.plain).accessibilityIdentifier("show.leftoverStock")
+                        }
                         NavigationLink { PriceTagsView(store: store) } label: {
                             ShowHomeRouteCard(title: "Price Tags", subtitle: "Print all, changed prices, or custom tags",
                                               symbol: "tag.fill", color: .indigo)

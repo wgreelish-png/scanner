@@ -95,7 +95,7 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
         let destination = registry.destination(for: location)
         let name = destination?.name ?? location.title
         let matchesAll = name.localizedCaseInsensitiveCompare("All Inventory") == .orderedSame
-        let matchesLocation = usesMenu && locations.contains { $0 != location && $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        let matchesLocation = destination != nil && registry.matchesLocalName(name)
         let duplicateWebsiteName = destination.map { registry.hasDuplicateWebsiteName($0) } ?? false
         guard matchesAll || matchesLocation || duplicateWebsiteName,
               let websiteID = location.websiteID ?? destination?.id else { return name }
@@ -215,7 +215,8 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
                                                showsEmptySearch: localMatches.isEmpty && !showsAll) { location, title in
                         if let scope = scopes[location.id] {
                             let matchesAll = showsAll && title.localizedCaseInsensitiveCompare("All Inventory") == .orderedSame
-                            let duplicate = matchesAll || counts[location.name.localizedLowercase, default: 0] > 1
+                            let duplicate = matchesAll || counts[location.name.localizedLowercase, default: 0] > 1 ||
+                                unlinked.contains { $0.defaultTitle.localizedCaseInsensitiveCompare(location.name) == .orderedSame }
                             selectionRow(scope, title: title, duplicateID: duplicate ? location.id : nil)
                         }
                     }

@@ -34,7 +34,8 @@ enum DiagnosticFileClipboard {
     @State private var returningFromConnection = false
 
     var body: some View {
-        Form {
+        let generation = profiles.resources.generation
+        return Form {
             Section("Scan preferences") {
                 Picker("Default game", selection: $game) {
                     ForEach(CatalogOptions.games(including: game), id: \.self) { Text($0) }
@@ -83,8 +84,12 @@ enum DiagnosticFileClipboard {
                 NavigationLink { BetaAccessReviewView(accountStatus: profiles.activeName) } label: {
                     SettingsDestinationLabel("Feature Access", subtitle: "Website inventory, research and hosted scanning", symbol: "checkmark.shield", tint: .teal)
                 }.accessibilityIdentifier("settings.access")
-                Button("Review Scanner Setup", systemImage: "list.bullet.clipboard") { showingSetup = true }
-                    .accessibilityIdentifier("settings.setup")
+                Button {
+                    showingSetup = true
+                } label: {
+                    SettingsDestinationLabel("Review Scanner Setup", subtitle: "Use Standalone or connect TCGTracking",
+                                             symbol: "list.bullet.clipboard", tint: .indigo)
+                }.accessibilityIdentifier("settings.setup")
             }
             Section("Manage") {
                 NavigationLink {
@@ -115,7 +120,10 @@ enum DiagnosticFileClipboard {
         }
         .navigationTitle("Settings")
         .fullScreenCover(isPresented: $showingSetup) {
-            BetaSetupView(accountStatus: profiles.activeName, onFinish: { showingSetup = false }, finishTitle: "Done")
+            BetaSetupView(accountStatus: profiles.activeName, reviewing: true) { path in
+                if let path { profiles.finishSetup(for: generation, path: path) }
+                showingSetup = false
+            }
         }
         .fullScreenCover(isPresented: $showingConnection, onDismiss: {
             returningFromConnection = false
@@ -211,7 +219,8 @@ extension SettingsView {
                 if !locations.isEmpty {
                     WebsiteLocationBrowserRows(locations: locations, path: $folderPath, search: $query) { location, title in
                         let name = location.name.localizedLowercase
-                        let duplicates = catalog.nameCounts[name, default: 0] + missingCatalog.nameCounts[name, default: 0] > 1
+                        let duplicates = catalog.nameCounts[name, default: 0] + missingCatalog.nameCounts[name, default: 0] > 1 ||
+                            registry.matchesLocalName(location.name)
                         locationToggle(location, title: title, included: includedIDs.contains(location.id),
                                        duplicate: duplicates, missing: missingCatalog.ids.contains(location.id))
                     }

@@ -1,19 +1,52 @@
 import SwiftUI
 
-enum BetaSetupStep: Int, CaseIterable, Hashable {
-    case account, locations, scanner, services, review
+/// A guide preference never establishes a website session or grants API access.
+enum BetaSetupPath: String, CaseIterable {
+    case standalone, tcgTracking
 
-    var next: Self? { Self(rawValue: rawValue + 1) }
-    var previous: Self? { Self(rawValue: rawValue - 1) }
+    var steps: [BetaSetupStep] {
+        switch self {
+        case .standalone: [.scanner, .review]
+        case .tcgTracking: [.account, .locations, .scanner, .services, .review]
+        }
+    }
+}
+
+enum BetaSetupStep: Hashable {
+    case welcome, account, locations, scanner, services, review
 
     var title: String {
         switch self {
-        case .account: return "Your account"
-        case .locations: return "Show locations"
-        case .scanner: return "Set up your scanner"
-        case .services: return "Optional services"
-        case .review: return "Ready to scan"
+        case .welcome: "How do you want to start?"
+        case .account: "Your account"
+        case .locations: "Show locations"
+        case .scanner: "Set up your scanner"
+        case .services: "Optional services"
+        case .review: "Ready to scan"
         }
+    }
+}
+
+struct BetaSetupFlow {
+    private(set) var path: BetaSetupPath?
+    private(set) var position = 0
+
+    var steps: [BetaSetupStep] { path?.steps ?? [] }
+    var step: BetaSetupStep { path == nil ? .welcome : steps[position] }
+    var canAdvance: Bool { position + 1 < steps.count }
+
+    mutating func choose(_ choice: BetaSetupPath) {
+        path = choice
+        position = 0
+    }
+
+    mutating func advance() {
+        if canAdvance { position += 1 }
+    }
+
+    mutating func back() {
+        if position == 0 { path = nil }
+        else { position -= 1 }
     }
 }
 
@@ -46,30 +79,33 @@ enum BetaSetupCredentialStatus: Equatable {
 
 @MainActor struct BetaSetupView: View {
     let accountStatus: String
-    let onFinish: () -> Void
-    var finishTitle = "Go to Scan"
+    let onFinish: (BetaSetupPath?) -> Void
+    let reviewing: Bool
 
-    @State private var step = BetaSetupStep.account
+    @State private var flow = BetaSetupFlow()
     @State private var signingIn = false
     @State private var finished = false
     @AppStorage("defaultGame") private var game = "Pokémon"
 
-    init(accountStatus: String, onFinish: @escaping () -> Void, finishTitle: String = "Go to Scan") {
+    init(accountStatus: String, reviewing: Bool = false, onFinish: @escaping (BetaSetupPath?) -> Void) {
         self.accountStatus = accountStatus
+        self.reviewing = reviewing
         self.onFinish = onFinish
-        self.finishTitle = finishTitle
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    ProgressView(value: Double(step.rawValue + 1), total: Double(BetaSetupStep.allCases.count))
-                        .accessibilityLabel("Setup progress")
-                        .accessibilityValue("Step \(step.rawValue + 1) of \(BetaSetupStep.allCases.count)")
-                    Text(step.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    if flow.path != nil {
+                        ProgressView(value: Double(flow.position + 1), total: Double(flow.steps.count))
+                            .accessibilityLabel("Setup progress")
+                            .accessibilityValue("Step \(flow.position + 1) of \(flow.steps.count)")
+                    }
+                    Text(flow.step.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
-                switch step {
+                switch flow.step {
+                case .welcome: welcome
                 case .account: account
                 case .locations: locations
                 case .scanner: scanner
@@ -77,29 +113,33 @@ enum BetaSetupCredentialStatus: Equatable {
                 case .review: review
                 }
             }
-            .id(step)
-            .navigationTitle("Scanner Setup")
+            .id(flow.step)
+            .navigationTitle(flow.step == .welcome ? AppIdentity.displayName : "Scanner Setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if let previous = step.previous {
+                if flow.path != nil {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { step = previous } label: { Label("Back", systemImage: "chevron.backward") }
+                        Button { flow.back() } label: { Label("Back", systemImage: "chevron.backward") }
                             .accessibilityIdentifier("betaSetup.back")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Skip Setup", action: finish).accessibilityIdentifier("betaSetup.skip")
+                    Button(reviewing ? "Close" : "Skip Setup") { finish(reviewing ? nil : flow.path) }
+                        .accessibilityIdentifier("betaSetup.skip")
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button {
-                    if let next = step.next { step = next } else { finish() }
-                } label: {
-                    Text(step.next == nil ? finishTitle : "Continue").frame(maxWidth: .infinity)
+                if let path = flow.path {
+                    Button {
+                        if flow.canAdvance { flow.advance() } else { finish(path) }
+                    } label: {
+                        Text(flow.canAdvance ? "Continue" : (reviewing ? "Done" : "Go to Scan"))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .accessibilityIdentifier(flow.canAdvance ? "betaSetup.next" : "betaSetup.finish")
+                    .padding().background(.bar)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .accessibilityIdentifier(step.next == nil ? "betaSetup.finish" : "betaSetup.next")
-                .padding().background(.bar)
             }
             .fullScreenCover(isPresented: $signingIn) {
                 TCGTrackingConnectionView(continueTitle: "Return to Setup") { signingIn = false }
@@ -107,10 +147,49 @@ enum BetaSetupCredentialStatus: Equatable {
         }
     }
 
-    private func finish() {
+    private func finish(_ path: BetaSetupPath?) {
         guard !finished else { return }
         finished = true
-        onFinish()
+        onFinish(path)
+    }
+
+    private var welcome: some View {
+        Group {
+            Section {
+                choice(.standalone, title: "Use Standalone", icon: "iphone", id: "betaSetup.standalone",
+                       detail: "Keep inventory on this iPhone. Scan cards, print labels and record sales without an account.")
+                choice(.tcgTracking, title: "Connect TCGTracking", icon: "shippingbox", id: "betaSetup.connect",
+                       detail: "Use your own account to import website inventory, choose locations and build pick lists.")
+            } footer: {
+                Text("You can connect later in Settings. Each iPhone keeps its own cards and transactions. Connecting does not upload your local inventory.")
+            }
+            Section {
+                LabeledContent("Local profile", value: accountStatus)
+            } footer: {
+                Text("For a different seller on this iPhone, create a separate profile in Settings → Inventory Profiles before signing in.")
+            }
+        }
+    }
+
+    private func choice(_ path: BetaSetupPath, title: String, icon: String, id: String, detail: String) -> some View {
+        Button {
+            flow.choose(path)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2).frame(width: 32)
+                    .foregroundStyle(.indigo).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.headline).foregroundStyle(.primary)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 8).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private var account: some View {
@@ -121,7 +200,7 @@ enum BetaSetupCredentialStatus: Equatable {
             }
             .accessibilityIdentifier("betaSetup.signIn")
         } footer: {
-            Text("Sign in to use your website inventory. You can continue with on-device scanning and local lists now. Before connecting a different account, create a separate profile in Settings.")
+            Text("Sign in on the website, check your account and choose Use This Account when returning. You can also continue and sign in later. Standard prices need no sign-in.")
         }
     }
 
@@ -134,7 +213,7 @@ enum BetaSetupCredentialStatus: Equatable {
             }
             .accessibilityIdentifier("betaSetup.locations")
         } footer: {
-            Text("Choose where you keep the cards you take to shows. You can do this after signing in or return to it later in Settings.")
+            Text("Each selected location gets its own inventory. To import cards, open Show → Inventory → Inventory Settings → From TCGTracking and review the preview before confirming.")
         }
     }
 
@@ -145,25 +224,35 @@ enum BetaSetupCredentialStatus: Equatable {
             }
             .accessibilityIdentifier("betaSetup.game")
             NavigationLink { ScannerDatabaseSettingsView() } label: {
-                BetaSetupLinkLabel("Scanner Database", subtitle: "Preview download size or refresh a saved database.", symbol: "arrow.down.circle")
+                BetaSetupLinkLabel("Scanner Database", subtitle: "Check saved games and available updates.", symbol: "arrow.down.circle")
             }
             .accessibilityIdentifier("betaSetup.downloads")
         } footer: {
-            Text("If this game needs a database, the scanner offers to download it. A saved database lets you recognize cards offline. New market prices need an internet connection.")
+            Text("Start a scan on Wi-Fi before the show and finish downloading your game. A saved game supports offline recognition. New market prices need internet access.")
         }
     }
 
-    private var review: some View {
+    @ViewBuilder private var review: some View {
         Section {
             LabeledContent("Local profile", value: accountStatus)
             LabeledContent("Default game", value: game)
-            LabeledContent("Website locations", value: locationSummary)
-            NavigationLink { BetaAccessReviewView(accountStatus: accountStatus) } label: {
-                Label("Review Feature Access", systemImage: "checklist")
+            if flow.path == .tcgTracking {
+                LabeledContent("Website locations", value: locationSummary)
+                NavigationLink { BetaAccessReviewView(accountStatus: accountStatus) } label: {
+                    Label("Review Feature Access", systemImage: "checklist")
+                }
+                .accessibilityIdentifier("betaSetup.accessReview")
+            } else if ShowWebsiteLocations.shared.hasConfiguredWebsiteLocations {
+                Text("Your saved inventories and website settings will stay in place. Manage sign-in separately in Settings → Inventory Profiles.")
+            } else {
+                Label("Top Loaders and Binder", systemImage: "shippingbox")
+                    .accessibilityIdentifier("betaSetup.localInventories")
             }
-            .accessibilityIdentifier("betaSetup.accessReview")
-        } footer: {
-            Text("In Scan, start a list and choose a card to recognize. You can revisit setup in Settings.")
+        }
+        Section("At the show") {
+            Label("Finish a scan list, then tap Add to Inventory to confirm the cards you own.", systemImage: "checklist")
+            Label("For direct stock entry, open Show → Inventory → Inventory Settings → Scan Cards.", systemImage: "viewfinder")
+            Label("Before recording a sale, open Show → Choose Show and check the dates.", systemImage: "calendar")
         }
     }
 
@@ -173,7 +262,6 @@ enum BetaSetupCredentialStatus: Equatable {
     }
 }
 
-/// Can also be opened directly from Settings without entering or completing the guide.
 @MainActor struct BetaAccessReviewView: View {
     let accountStatus: String
     @State private var signingIn = false
@@ -182,13 +270,19 @@ enum BetaSetupCredentialStatus: Equatable {
         Form {
             Section {
                 LabeledContent("Local profile", value: accountStatus)
-                Button("Open TCGTracking Sign-In") { signingIn = true }
-            } header: { Text("Website account") } footer: {
-                Text("Sign in for website inventory. Create a separate profile in Settings before connecting a different account.")
-            }
-            Section("Standard features") {
                 Label("On-device recognition and local lists", systemImage: "iphone")
+                Label("Inventory, price tags and transactions", systemImage: "shippingbox")
                 Label("Public market prices", systemImage: "tag")
+            } header: { Text("No account required") } footer: {
+                Text("Download each game before using it offline. Fresh prices require internet access.")
+            }
+            Section {
+                Button("Open TCGTracking Sign-In") { signingIn = true }
+                NavigationLink { WebsiteLocationSettingsView() } label: {
+                    Label("Choose Website Locations", systemImage: "shippingbox")
+                }
+            } header: { Text("Optional website inventory") } footer: {
+                Text("Sign in for website imports and pick lists. Create a separate profile in Settings before connecting a different account.")
             }
             BetaSetupServices()
         }

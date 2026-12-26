@@ -1,4 +1,4 @@
-# PokeDen Collectibles 1.0 (142) • External TestFlight beta
+# PokeDen Collectibles 1.0 (143) • External TestFlight beta
 
 Use **PokeDen Collectibles** for the app name in App Store Connect. If you created a record under an earlier name, edit **App Information → Name** on that record and save. Keep the existing bundle ID and SKU. Xcode still shows **CardShowScanner** as the project, target and scheme.
 
@@ -28,7 +28,7 @@ Choose **Create**. If the bundle ID is missing from the dropdown, check the team
 ## 3. Upload from Xcode
 
 1. Check the Release build result for the commit you intend to archive. In Xcode select the **CardShowScanner** scheme and **Any iOS Device (arm64)**. If Archive is disabled, check that you have a device destination selected.
-2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (142)**. Use a fresh build number if Apple has already accepted that number.
+2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (143)**. Use a fresh build number if Apple has already accepted that number.
 3. Choose **Distribute App → App Store Connect**, use automatic signing and follow the prompts to upload. Some versions call this **TestFlight & App Store**. Avoid **TestFlight Internal Only** because that upload cannot go to friends outside your team.
 4. Open the app’s **TestFlight** tab in App Store Connect. Wait for processing, check for email from Apple about validation, and complete any **Missing Compliance** questions based on the app’s encryption use. Verify the build number Apple received.
 
@@ -42,13 +42,28 @@ Confirm provider permission for external testing of the bundled scanner modules.
 
 1. Fill out **Test Information** using the [beta description, reviewer instructions and tester checklist](TestFlightNotes.md). Add a monitored feedback email and review contact. Give Apple working sample access through private review fields. Keep customer inventory and personal keys out of the review account.
 2. Under **External Testing**, create a group such as **Card Show Friends**. Add the build, enter **What to Test** and submit the first build for TestFlight App Review.
-3. After approval, add friends by email and start testing or notify testers if necessary. Each friend installs TestFlight and opens the invitation on their own iPhone. They use their own TCGTracking login for inventory. Each build expires 90 days after upload.
+3. After approval, add friends by email and start testing or notify testers if necessary. Each friend installs TestFlight and opens the invitation on their own iPhone. They can use standalone inventory or sign in to their own TCGTracking account for website inventory. Each build expires 90 days after upload.
+
+## Before the show
+
+One build serves the whole group. Each iPhone has a separate app installation and local database. There is no automatic stock sharing between phones. If several people sell from a shared table, assign distinct boxes so two phones cannot sell the same card.
+
+1. Install and open the app on every phone while online. Existing users can open **Settings → Review Scanner Setup**. Select **Use Standalone**, choose the game and tap **Continue → Go to Scan**. No account, Beta key or hosted photo upload is needed.
+2. With Wi-Fi on, choose **Scan into Inventory → Binder**. Allow camera access. Complete the game database download, scan a test card and confirm the match. Tap **Add to Inventory**. Check **Show → Inventory** for one copy in Binder and none in Top Loaders. Repeat the download for each game on each phone.
+3. For a list you may want to keep separate, choose **Start New Scan**. **Finish & Keep List** saves it. Choose **Add to Inventory** only for stock you own. To resume a paused count, open **Show → Inventory → Inventory Settings → Continue Scanning**. **Clear and Rescan** replaces the selected stock when finished.
+4. Open **Show → Choose Show**. If you've already created shows, select one or choose **Set Up New Show**. Check that its dates include the day of the event. For a practice sale use a separate test profile or test show. Verify the count, undo the transaction in **Transaction History** and verify the count again.
+5. Relaunch in airplane mode, verify inventory and test recognition with the saved game. Reconnect for fresh prices and online features. If printing, pair the printer in **Settings → Label printer** and print a sample. Export a backup under **Show → Inventory → Inventory Settings → Export Inventory CSV** for each location. A CSV is a stock snapshot and omits profile settings and transaction history.
+6. For website data, choose **Settings → Review Scanner Setup → Connect TCGTracking**, sign in with your own account and choose website locations. Review **From TCGTracking** before applying an import. Selecting a website location does not upload local cards. Avoid importing the same physical stock twice. Saved sign-ins and existing website bindings are preserved when revisiting setup.
+
+### If Apple review is pending
+
+External approval has no guaranteed turnaround. Keep the working installation in place. For a small group with their phones present and authorized for development testing, the paid team can register devices and run the app directly from Xcode. Use the same team and bundle ID, select the actual iPhone, trust the Mac when prompted, enable Developer Mode if required, and choose **Product → Run**. A development build relies on a valid provisioning profile. Test it with the phone disconnected. Back up data before changing how an app is installed. Avoid granting App Store Connect access to friends to speed up distribution. Keep a printed or exported inventory and a manual transaction log as a fallback.
 
 ## Which connection to use
 
 | Feature | Access |
 | --- | --- |
-| Scan, save lists and print labels | Download a game database for scanning. Physical labels require a supported printer. |
+| Scan, save lists, manage local inventory and record sales | No login. Download a game database before scanning offline. Choose an active show for sales. Physical labels require a supported printer. |
 | Standard market prices | Public Open API. No paid key required. |
 | Inventory import and pick lists | The tester's own signed-in TCGTracking account and active website locations. |
 | Market activity and Graded Research | The tester's eligible Beta credentials and allowed IP, or a permitted device token for [My Server](../server/research/README.md). |

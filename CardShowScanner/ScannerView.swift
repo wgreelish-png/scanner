@@ -639,7 +639,7 @@ struct StockCountPricing: MarketPricing {
 
     private func locationTitle(_ scope: ShowInventoryLocation) -> String {
         guard let destination = websiteLocations.destination(for: scope) else { return scope.title }
-        return websiteLocations.hasDuplicateWebsiteName(destination) ? "\(destination.name) (#\(destination.id))" : destination.name
+        return websiteLocations.displayName(for: destination)
     }
 
     private var scanInventoryLocationMenu: some View {

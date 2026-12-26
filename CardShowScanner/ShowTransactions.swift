@@ -150,7 +150,9 @@ struct ShowInventoryLocation: RawRepresentable, Codable, Hashable, CaseIterable,
         return id
     }
     var title: String {
-        if let name = ShowWebsiteLocations.cachedName(for: self) { return name }
+        ShowWebsiteLocations.cachedName(for: self) ?? defaultTitle
+    }
+    var defaultTitle: String {
         if let websiteID { return "Location #\(websiteID)" }
         return self == .topLoaders ? "Top Loaders" : "Binder"
     }

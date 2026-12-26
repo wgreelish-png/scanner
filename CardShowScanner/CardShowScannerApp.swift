@@ -93,7 +93,9 @@ enum AppIdentity {
             let generation = profiles.resources.generation
             Group {
                 if profiles.showingSetup {
-                    BetaSetupView(accountStatus: profiles.activeName) { profiles.finishSetup(for: generation) }
+                    BetaSetupView(accountStatus: profiles.activeName) { path in
+                        profiles.finishSetup(for: generation, path: path)
+                    }
                 } else {
                     HomeView()
                 }

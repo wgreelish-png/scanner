@@ -190,7 +190,10 @@ enum ShowInventorySourceEntry {
         model.workingStore.isLoaded && !model.workingStore.isSaving && !model.isRefreshing && !isPrinting
     }
     private var hasWebsiteLocations: Bool { !model.websiteLocations.includedDestinations.isEmpty }
-    private var locationName: String { model.destination?.name ?? inventoryLocation.title }
+    private var locationName: String {
+        guard let destination = model.destination else { return inventoryLocation.title }
+        return model.websiteLocations.displayName(for: destination)
+    }
     private var websiteDestinationText: String? {
         model.destination.map { "\($0.name) (#\($0.id))" }
     }
@@ -498,8 +501,10 @@ enum ShowInventorySourceEntry {
             }
             if entry.showsScans {
                 Button {
-                    if hasPendingScan { openScan(mode: .add) }
-                    else { confirmingRescan = true }
+                    if hasPendingScan {
+                        if let pendingList { openScan(mode: .add, expectedDraftID: pendingList.draftID) }
+                        else { actionError = ShowInventoryRescanFailure.draftUnavailable.localizedDescription }
+                    } else { confirmingRescan = true }
                 } label: {
                     Label(hasPendingScan ? "Continue Scanning" : "Clear and Rescan", systemImage: "viewfinder")
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -615,6 +620,13 @@ enum ShowInventorySourceEntry {
             let draft: ShowInventoryScanDraft
             if let saved = try ShowInventoryScanDraft.restore(store: model.workingStore, legacyAdditivePriceTagPreference: checkPriceTags,
                 location: inventoryLocation) {
+                // A user adding stock must explicitly resume a pending replacement.
+                if entry == .newScan, saved.mode == .replace, expectedDraftID == nil {
+                    try saved.pause()
+                    refreshPendingScan()
+                    actionError = "This location has an unfinished replacement count. Choose Continue Scanning to review it before adding more cards."
+                    return
+                }
                 guard expectedDraftID == nil || saved.id == expectedDraftID,
                       source == nil || saved.batch.list.id == source?.id else { throw ShowInventoryRescanFailure.draftExists }
                 draft = saved

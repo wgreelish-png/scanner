@@ -111,6 +111,7 @@ private struct ScanHomeView: View {
     @State private var isVisible = false
     @State private var destination: UUID?
     @State private var draft: ScanBatchDraft?
+    @State private var inventoryTarget: ShowInventoryLocation?
     @State private var showingLeftoverStock = false
     @State private var leftoverStore = LeftoverStockStore.shared
     @State private var error: String?
@@ -131,11 +132,16 @@ private struct ScanHomeView: View {
                 }.padding(.top, 8)
 
                 newScanCard
-                NavigationLink { LeftoverStockView() } label: {
-                    Label("Count Leftover Stock", systemImage: "checklist")
-                        .font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(18)
-                        .background(.background, in: RoundedRectangle(cornerRadius: 18))
-                }.buttonStyle(.plain).accessibilityIdentifier("home.leftoverStock")
+                if ShowWebsiteLocations.shared.usesStandaloneInventory {
+                    inventoryScanMenu
+                }
+                if !ShowWebsiteLocations.shared.usesStandaloneInventory || leftoverStore.active != nil {
+                    NavigationLink { LeftoverStockView() } label: {
+                        Label("Count Leftover Stock", systemImage: "checklist")
+                            .font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+                    }.buttonStyle(.plain).accessibilityIdentifier("home.leftoverStock")
+                }
                 if let active, let activeList { continueCard(session: active, list: activeList) }
 
                 Button(action: onOpenLists) {
@@ -165,6 +171,9 @@ private struct ScanHomeView: View {
         }
         .navigationDestination(item: $draft) { draft in
             DraftScannerDestination(draft: draft)
+        }
+        .navigationDestination(item: $inventoryTarget) { location in
+            CardShowInventoryView(initialGame: game, entry: .newScan, inventoryLocation: location)
         }
         .navigationDestination(isPresented: $showingLeftoverStock) { LeftoverStockView() }
         .failureAlert($error)
@@ -196,6 +205,29 @@ private struct ScanHomeView: View {
         .onChange(of: scenePhase) { _, phase in ScannerDatabaseUpdater.shared.setForeground(phase == .active) }
     }
 
+    private var inventoryScanMenu: some View {
+        let stock = ShowBudgetStore.shared
+        return Menu {
+            ForEach(ShowWebsiteLocations.shared.availableLocations) { location in
+                Button(location.title) {
+                    guard ShowWebsiteLocations.shared.availableLocations.contains(location) else { return }
+                    inventoryTarget = location
+                }
+            }
+        } label: {
+            HStack {
+                Label("Scan into Inventory", systemImage: "shippingbox")
+                Spacer()
+                Image(systemName: "chevron.down").font(.caption.bold())
+            }
+            .font(.headline).padding(18)
+            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+        }
+        .disabled(!stock.isLoaded || stock.isSaving || LabelPrintQueue.shared.isPrinting ||
+                  NiimbotPrinter.shared.isPrinting || NiimbotPrinter.shared.isConfiguringPaper)
+        .accessibilityIdentifier("home.scanInventory")
+    }
+
     private var newScanCard: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
@@ -214,7 +246,8 @@ private struct ScanHomeView: View {
                     .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
             }.buttonStyle(.borderedProminent).controlSize(.large)
                 .accessibilityIdentifier("home.startNewScan")
-            Text("Previous lists and offers stay saved.").font(.caption).foregroundStyle(.secondary)
+            Text("Finish the list, then choose Add to Inventory to keep cards in stock.")
+                .font(.caption).foregroundStyle(.secondary)
         }.padding(20).background(.background, in: RoundedRectangle(cornerRadius: 22))
     }
 
