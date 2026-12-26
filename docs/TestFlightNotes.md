@@ -1,10 +1,10 @@
-# Build 142 • TestFlight submission text
+# PokeDen Collectibles • Build 142 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
 ## Beta app description
 
-Card Show Scanner helps trading card sellers prepare for shows. Scan cards, confirm their printing and condition, check market prices, organize stock by location and prepare price tags. Use your own TCGTracking account for website inventory. Standard market prices and on-device scanning work without a paid account.
+PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, confirm their printing and condition, check market prices, organize stock by location and prepare price tags. Use your own TCGTracking account for website inventory. Standard market prices and on-device scanning work without a paid account.
 
 ## What to test
 

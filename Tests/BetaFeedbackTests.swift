@@ -12,6 +12,8 @@ final class BetaFeedbackTests: XCTestCase {
         }
         XCTAssertNil(report.diagnostics)
         XCTAssertEqual(report.text, report.summary)
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "PokeDen Collectibles")
+        XCTAssertTrue(report.summary.hasPrefix("PokeDen Collectibles beta feedback\n"))
         XCTAssertTrue(report.summary.contains("Version 1.0 (142) · iOS 18.4"))
         XCTAssertTrue(report.summary.contains("Area: Show inventory"))
         XCTAssertTrue(report.summary.hasSuffix("What happened\nA row disappears"))

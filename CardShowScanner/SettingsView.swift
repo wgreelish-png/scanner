@@ -640,7 +640,7 @@ private struct AboutPrivacySettingsView: View {
 
     var body: some View {
         Form {
-            Section("Card Show Scanner") {
+            Section(AppIdentity.displayName) {
                 LabeledContent("Version", value: appVersion)
                 LabeledContent("Build", value: appBuild).accessibilityIdentifier("settings.appBuild")
                 LabeledContent("Release", value: appRevision).accessibilityIdentifier("settings.appRevision")

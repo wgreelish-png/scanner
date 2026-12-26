@@ -1,4 +1,4 @@
-# Card Show Scanner research server
+# PokeDen Collectibles research server
 
 This Node.js 22 service keeps TCGTracking Beta credentials on your server. The iPhone sends a separate device token. It retrieves the documented set-level Research and Opportunities v2 APIs and returns only the requested catalog product. It also accepts an optional **authorized normalized certificate service** for PSA metadata. It does not guess an official PSA endpoint or scrape certificate pages.
 

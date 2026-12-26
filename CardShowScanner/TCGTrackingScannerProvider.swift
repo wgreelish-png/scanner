@@ -655,7 +655,7 @@ enum ScannerResourceMode: String, Equatable {
     private var collectorHandler: ScannerCollectorHandler?
     static let pageURL = LocalScannerServer.pageURL
     private var messageProxy: WeakScanMessageHandler?
-    private static let deniedCameraStatus = "Camera access is off. Enable Camera in iPhone Settings → Card Show Scanner, then tap Retry Live Scanner."
+    private static let deniedCameraStatus = "Camera access is off. In Settings → Privacy & Security → Camera, turn on \(AppIdentity.displayName), then tap Retry Live Scanner."
     private static let coolingStatus = "Cooling down… Scanning resumes when your iPhone is ready."
 
     init(textRecognizer: any ScannerTextRecognizing = ScannerTextRecognizer(),

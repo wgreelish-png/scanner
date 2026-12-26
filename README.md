@@ -1,4 +1,4 @@
-# Card Show Scanner — confirmed physical scans
+# PokeDen Collectibles — confirmed physical scans
 
 Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (142) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 

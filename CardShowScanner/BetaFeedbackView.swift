@@ -37,7 +37,7 @@ struct BetaFeedbackDraft {
     func report(version: String, build: String, os: String,
                 diagnostics: () throws -> String) throws -> BetaFeedbackReport {
         guard canPreview else { throw BetaFeedbackFailure.missingDescription }
-        var lines = ["Card Show Scanner beta feedback", "Version \(version) (\(build)) · iOS \(os)",
+        var lines = ["\(AppIdentity.displayName) beta feedback", "Version \(version) (\(build)) · iOS \(os)",
                      "Area: \(area.rawValue)", "", "What happened", Self.redact(observed)]
         let expectation = Self.redact(expected)
         if !expectation.isEmpty { lines.append(contentsOf: ["", "What I expected", expectation]) }
@@ -144,7 +144,7 @@ struct BetaFeedbackReport: Identifiable {
                     }
                 }
                 Section("Send with TestFlight") {
-                    Text("Copy your summary, open TestFlight, choose Card Show Scanner and tap Send Beta Feedback.")
+                    Text("Copy your summary, open TestFlight, choose \(AppIdentity.displayName) and tap Send Beta Feedback.")
                     Button(copied ? "Summary Copied" : "Copy Summary", systemImage: "doc.on.doc") {
                         UIPasteboard.general.setItems([["public.utf8-plain-text": report.summary]],
                                                       options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
@@ -194,7 +194,7 @@ private final class BetaFeedbackShareFile: Identifiable {
     init(report: BetaFeedbackReport) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("BetaFeedback-" + id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        url = folder.appendingPathComponent("CardShowScanner-feedback.txt")
+        url = folder.appendingPathComponent("\(AppIdentity.displayName)-feedback.txt")
         do { try Data(report.text.utf8).write(to: url, options: [.atomic, .completeFileProtection]) }
         catch { try? FileManager.default.removeItem(at: folder); throw error }
     }

@@ -1512,7 +1512,7 @@
 				CURRENT_PROJECT_VERSION = 142;
 
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
+				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Recognize trading cards on this iPhone and optionally send a photo you approve to New Scan Plus.";
 				INFOPLIST_FILE = Config/AppInfo.plist;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -1549,7 +1549,7 @@
 				CURRENT_PROJECT_VERSION = 142;
 
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Card Show Scanner";
+				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Recognize trading cards on this iPhone and optionally send a photo you approve to New Scan Plus.";
 				INFOPLIST_FILE = Config/AppInfo.plist;
                 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

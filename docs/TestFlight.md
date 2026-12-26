@@ -1,4 +1,6 @@
-# Card Show Scanner 1.0 (142) • External TestFlight beta
+# PokeDen Collectibles 1.0 (142) • External TestFlight beta
+
+Use **PokeDen Collectibles** for the app name in App Store Connect. If you created a record under an earlier name, edit **App Information → Name** on that record and save. Keep the existing bundle ID and SKU. Xcode still shows **CardShowScanner** as the project, target and scheme.
 
 ## 1. Prepare your Mac
 
@@ -16,7 +18,7 @@ In [App Store Connect → Apps](https://appstoreconnect.apple.com/apps), open th
 | Field | Value |
 | --- | --- |
 | Platform | iOS |
-| Name | Card Show Scanner, if available |
+| Name | PokeDen Collectibles, if available |
 | Primary language | English (U.S.) |
 | Bundle ID | `com.cardshow.CardShowScanner` under the paid team |
 | SKU | A unique internal identifier such as `CSS-IOS-001` |

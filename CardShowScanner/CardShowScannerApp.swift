@@ -1,6 +1,11 @@
 import SwiftUI
 import SwiftData
 
+enum AppIdentity {
+    static let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+        ?? "PokeDen Collectibles"
+}
+
 @main struct CardShowScannerApp: App {
     private let profiles = InventoryProfiles.shared
     @Environment(\.scenePhase) private var scenePhase
