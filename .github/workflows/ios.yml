@@ -189,7 +189,13 @@ jobs:
           elif [ "$SCANNER_TEST_SCOPE" = label_preview ]; then
             bash scripts/run_ios_tests.sh CardShowScannerTests/InventoryLabelTests CardShowScannerTests/AdaptiveLabelRenderingTests CardShowScannerTests/CustomPriceTagTests CardShowScannerTests/CustomLabelQueueTests CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/NiimbotImageTransferPreferencesTests CardShowScannerTests/NiimbotRollReadCoordinatorTests CardShowScannerTests/NiimbotLabelCatalogTests CardShowScannerTests/ScannerDiagnosticsTests CardShowScannerTests/NiimbotLabelProductResolverTests CardShowScannerTests/ShowInventorySortTests CardShowScannerTests/InventoryLabelBatchTests CardShowScannerTests/TagApprovalStoreTests CardShowScannerTests/ShowInventoryReconciliationTests
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
-            bash scripts/run_ios_tests.sh CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/LabelPrintRunOutcomeTests CardShowScannerTests/CustomPriceTagTests
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/LabelPrintQueueTests \
+              CardShowScannerTests/LabelPrintRunOutcomeTests \
+              CardShowScannerTests/LabelPrintProgressSessionTests \
+              CardShowScannerTests/InventoryLabelTests \
+              CardShowScannerTests/CustomLabelQueueTests \
+              CardShowScannerTests/CustomPriceTagTests
           elif [ "$SCANNER_TEST_SCOPE" = download_preview ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ScannerDownloadPreviewTests \
@@ -400,6 +406,10 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/InventoryLabelsUITests/testQueuedPrintOrderMatchesSortedCopiesAndKeepsAppliedLabelsAcrossRelaunch \
+              CardShowScannerUITests/InventoryLabelsUITests/testSelectedInventoryPrintsDirectlyAndCompletedReceiptsDoNotBlockCustomTags \
+              CardShowScannerUITests/InventoryLabelsUITests/testSavedListPrintShowsCardAndStickerBeforeReturningToList \
+              CardShowScannerUITests/InventoryLabelsUITests/testPausedInventoryPrintShowsOnlyConfirmedLabelsAndAllowsQueueReview \
               CardShowScannerUITests/InventoryLabelsUITests/testLeavingUnprintedInventoryQueueClearsItAndAllowsPreparingAgain \
               CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewRetainsUnprintedLabelsUntilQueueIsLeft \
               CardShowScannerUITests/InventoryLabelsUITests/testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences \

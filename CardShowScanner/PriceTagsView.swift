@@ -8,6 +8,7 @@ import SwiftData
     @State private var store: ShowBudgetStore
     @State private var approvals = TagApprovalStore.shared
     @State private var queue = LabelPrintQueue.shared
+    @State private var printOrder: LabelPrintReceipt?
     @State private var printer = NiimbotPrinter.shared
     @State private var gamePreferences = InventoryGamePreferences.shared
     @State private var paperPreferences: LabelPaperPreferences
@@ -91,8 +92,29 @@ import SwiftData
                         .accessibilityIdentifier("priceTags.inventoryLocation")
                     Text("\(gameInventory.reduce(0) { $0 + $1.quantity }.formatted()) cards · \(gameInventory.count.formatted()) inventory entries")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text("Choose a batch, check the labels, then print.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    if let last = queue.printReceipts.first {
+                        Button {
+                            printOrder = last
+                        } label: {
+                            HStack {
+                                Label("Last Print Order", systemImage: "checklist")
+                                Spacer()
+                                if last.confirmed.isEmpty {
+                                    Text("Unconfirmed").foregroundStyle(.orange)
+                                } else {
+                                    Text("\(last.applied.count)/\(last.confirmed.count) applied")
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right").font(.caption)
+                            }
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("priceTags.lastPrintOrder")
+                    } else {
+                        Text("Choose a batch, check the labels, then print.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
                 if pinnedInventoryLocation == nil, !availableLocations.isEmpty { inventoryPicker }
                 InventorySourcePicker(sources: sourceOptions, selection: Binding(get: { selectedSourceID }, set: { id in
@@ -181,6 +203,11 @@ import SwiftData
             ToolbarItem(placement: .topBarTrailing) {
                 ClearLabelPrintQueueButton(identifier: "priceTags.clearQueue", activityScreen: .priceTags,
                                            inventoryLocation: inventoryLocation)
+            }
+        }
+        .sheet(item: $printOrder) { order in
+            NavigationStack {
+                LabelPrintReceiptView(queue: queue, initial: order, showsHistory: true) { printOrder = nil }
             }
         }
         .sheet(item: $batch) { request in

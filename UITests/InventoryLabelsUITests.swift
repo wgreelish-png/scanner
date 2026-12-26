@@ -1572,7 +1572,8 @@ import XCTest
         defer { app.terminate() }
         tap(app.buttons["show.priceTags"], app: app)
         tap(app.buttons["priceTags.chooseCards"], app: app)
-        let choice = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "labels.select.")).firstMatch
+        let choice = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "labels.select.", "Stock B")).firstMatch
         XCTAssertTrue(choice.waitForExistence(timeout: 5))
         tap(choice, app: app)
         tap(app.buttons["labels.continueSelection"], app: app)
@@ -1582,6 +1583,8 @@ import XCTest
         XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
         tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
         tap(app.buttons["labelProgress.fixtureFinish"], app: app)
+        assertPrintOrder([("Stock B", "$5.00")], app: app)
+        tap(app.buttons["labelReceipt.done"], app: app)
         assertReturnedToPriceTags(app: app)
         XCTAssertEqual(app.buttons["priceTags.queue"].value as? String, "0", "Completed receipts are history, not waiting work")
         tap(app.buttons["priceTags.custom"], app: app)
@@ -1594,6 +1597,28 @@ import XCTest
         tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
         tap(app.buttons["labelProgress.fixtureFinish"], app: app)
         assertReturnedToPriceTags(app: app)
+        tap(app.buttons["priceTags.lastPrintOrder"], app: app)
+        assertPrintOrder([("Stock B", "$5.00")], app: app)
+        tap(app.buttons["labelReceipt.done"], app: app)
+        assertNoBluetoothPrompt(app: app)
+    }
+
+    func testSavedListPrintShowsCardAndStickerBeforeReturningToList() {
+        continueAfterFailure = false
+        let app = launch(extraArguments: ["--show-offer-checkout-fixture", "--label-print-progress-fixture=success"])
+        defer { app.terminate() }
+        tap(app.buttons["showFixture.reviewOffer"], app: app)
+        tap(app.buttons["list.printPriceTags"], app: app)
+        XCTAssertTrue(app.navigationBars["List Price Tags"].waitForExistence(timeout: 5))
+        tap(app.buttons["savedListTags.print"], app: app)
+        tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
+        tap(app.buttons["labelProgress.fixtureFinish"], app: app)
+        // The $6.25 market price rounds down to a $6 sticker.
+        assertPrintOrder([("Trade 5", "$6.00")], app: app)
+        assertContains("Synthetic set", element: app.buttons["labelReceipt.row.1"])
+        tap(app.buttons["labelReceipt.done"], app: app)
+        XCTAssertTrue(app.buttons["list.addOwnedInventory"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
         assertNoBluetoothPrompt(app: app)
     }
 
@@ -1719,7 +1744,7 @@ import XCTest
         assertNoBluetoothPrompt(app: app)
     }
 
-    func testInventoryPrintCompletionClosesTheBatchSheetAndReturnsToPriceTags() {
+    func testQueuedPrintOrderMatchesSortedCopiesAndKeepsAppliedLabelsAcrossRelaunch() {
         continueAfterFailure = false
         let app = launch(extraArguments: ["--label-print-progress-fixture=success"])
         defer { app.terminate() }
@@ -1727,14 +1752,63 @@ import XCTest
         tap(app.buttons["priceTags.all"], app: app)
         tap(app.buttons["labels.prepare"], app: app)
         XCTAssertTrue(app.navigationBars["Label Print Queue"].waitForExistence(timeout: 5))
+        let sort = app.collectionViews["labelQueue.screen"].buttons["labelQueue.sortOrder"]
+        revealInForegroundQueue(sort, app: app)
+        tapVisibleLabelControl(sort, screen: "Label Print Queue", app: app)
+        tap(app.buttons["Price: Low to High"], app: app)
+        assertForegroundQueueCardOrder(["Stock B", "Stock A", "Stock A"], app: app)
         tap(app.buttons["labelQueue.print"], app: app)
         tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
         assertContains("Finishing print job", element: app.staticTexts["labelProgress.status"])
+        XCTAssertFalse(app.buttons["labelReceipt.done"].exists)
         tap(app.buttons["labelProgress.fixtureFinish"], app: app)
+        let expected: [(name: String, price: String)] = [
+            ("Stock B", "$5.00"), ("Stock A", "$35.00"), ("Stock A", "$35.00")
+        ]
+        assertPrintOrder(expected, app: app)
+        let firstCopy = app.buttons["labelReceipt.row.2"]
+        let secondCopy = app.buttons["labelReceipt.row.3"]
+        XCTAssertTrue(firstCopy.label.localizedCaseInsensitiveContains("Copy 1"))
+        XCTAssertTrue(secondCopy.label.localizedCaseInsensitiveContains("Copy 2"))
+        XCTAssertEqual(firstCopy.value as? String, "Not applied")
+        tap(firstCopy, app: app)
+        let applied = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Applied"), object: firstCopy)
+        XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 5), .completed)
+        XCTAssertEqual(secondCopy.value as? String, "Not applied")
+        tap(app.buttons["labelReceipt.done"], app: app)
         assertReturnedToPriceTags(app: app)
         XCTAssertFalse(app.buttons["labels.close"].exists)
         tap(app.buttons["priceTags.queue"], app: app)
         assertContains("3/3 completed", element: app.staticTexts["labelQueue.progress"])
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.lastPrintOrder"], app: app)
+        assertPrintOrder(expected, app: app)
+        XCTAssertEqual(firstCopy.value as? String, "Applied")
+        XCTAssertEqual(secondCopy.value as? String, "Not applied")
+        tap(app.buttons["labelReceipt.done"], app: app)
+        assertNoBluetoothPrompt(app: app)
+    }
+
+    func testPausedInventoryPrintShowsOnlyConfirmedLabelsAndAllowsQueueReview() {
+        continueAfterFailure = false
+        let app = launch(extraArguments: ["--label-print-progress-fixture=success-per-copy"])
+        defer { app.terminate() }
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.all"], app: app)
+        tap(app.buttons["labels.print"], app: app)
+        assertLiveProgress("Confirmed printed: 0 of 3", app: app)
+        tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
+        assertLiveProgress("Confirmed printed: 1 of 3", app: app)
+        tap(app.buttons["labelProgress.pause"], app: app)
+        XCTAssertTrue(app.buttons["labelProgress.reviewQueue"].waitForExistence(timeout: 5))
+        assertPrintOrder([("Stock A", "$35.00")], app: app)
+        tap(app.buttons["labelProgress.reviewQueue"], app: app)
+        assertContains("1/3 completed", element: app.staticTexts["labelQueue.progress"])
+        assertManualRetryVisible(in: app)
         assertNoBluetoothPrompt(app: app)
     }
 
@@ -2129,6 +2203,20 @@ import XCTest
         let update = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", expected), object: count)
         XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 5), .completed,
                        "Expected live progress \(expected), received \(count.label)", file: file, line: line)
+    }
+
+    private func assertPrintOrder(_ labels: [(name: String, price: String)], app: XCUIApplication,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.navigationBars["Print Order"].waitForExistence(timeout: 5), file: file, line: line)
+        for (index, label) in labels.enumerated() {
+            let row = app.buttons["labelReceipt.row.\(index + 1)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5), file: file, line: line)
+            let description = row.label
+            for detail in ["Label \(index + 1)", label.name, label.price] {
+                XCTAssertTrue(description.contains(detail), "Expected \(detail) in \(description)", file: file, line: line)
+            }
+        }
+        XCTAssertFalse(app.buttons["labelReceipt.row.\(labels.count + 1)"].exists, file: file, line: line)
     }
 
     private func assertReturnedToPriceTags(app: XCUIApplication) {
