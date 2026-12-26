@@ -71,9 +71,9 @@ struct CardShowInventoryRefreshPreview: Identifiable, Sendable {
          websiteLocations: ShowWebsiteLocations? = nil,
          applySnapshot: (@MainActor (CardShowInventorySnapshot, ModelContext) throws -> CardList)? = nil,
          synchronizeWorkingInventory: @escaping @MainActor (CardList, ModelContext, ShowBudgetStore) throws -> ShowInventoryReconciliationSummary = {
-        let workingStore = workingStore ?? .shared
              try ShowInventoryBridge.synchronizeImportedList($0, context: $1, store: $2)
          }) {
+        let workingStore = workingStore ?? .shared
         self.websiteLocations = websiteLocations ?? .shared
         self.websiteLocation = inventoryLocation
         self.provider = provider ?? CardShowInventoryWebsiteClient()
