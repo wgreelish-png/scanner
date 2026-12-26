@@ -485,12 +485,12 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     @State private var showingIndividualEdits = false
     @State private var showingBatchPriceEditor = false
 
-    init(selectedQuantities: [ShowInventorySelectionKey: Int], inventoryStore: ShowBudgetStore = .shared,
+    init(selectedQuantities: [ShowInventorySelectionKey: Int], inventoryStore: ShowBudgetStore? = nil,
          sourceID: ShowInventorySource.ID? = nil, sourceName: String? = nil,
          expectedStockVersions: [ShowInventorySelectionKey: Int]? = nil,
          marketQuotes: [UUID: TagMarketQuote] = [:],
          paperPreferences: LabelPaperPreferences = .shared, onPrintingCompleted: (() -> Void)? = nil) {
-        self.init(inventory: [], marketQuotes: marketQuotes, mode: .custom, inventoryStore: inventoryStore,
+        self.init(inventory: [], marketQuotes: marketQuotes, mode: .custom, inventoryStore: inventoryStore ?? .shared,
                   sourceID: sourceID, sourceName: sourceName, ignoreGameFilter: true,
                   paperPreferences: paperPreferences, onPrintingCompleted: onPrintingCompleted,
                   selectedQuantities: selectedQuantities, expectedStockVersions: expectedStockVersions)
@@ -498,13 +498,13 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
 
     init(inventory: [ShowInventoryItem], initialInventoryID: UUID? = nil,
          marketQuotes: [UUID: TagMarketQuote] = [:], mode: InventoryLabelBatchMode = .custom,
-         inventoryStore: ShowBudgetStore = .shared, inventoryLocation: ShowInventoryLocation = .legacyDefault,
+         inventoryStore: ShowBudgetStore? = nil, inventoryLocation: ShowInventoryLocation = .legacyDefault,
          rescanBatch: InventoryLabelRescanBatch? = nil,
          sourceID: ShowInventorySource.ID? = nil, sourceName: String? = nil,
          ignoreGameFilter: Bool = false,
          paperPreferences: LabelPaperPreferences = .shared, onPrintingCompleted: (() -> Void)? = nil) {
         self.init(inventory: inventory, initialInventoryID: initialInventoryID, marketQuotes: marketQuotes, mode: mode,
-                  inventoryStore: inventoryStore, inventoryLocation: inventoryLocation, rescanBatch: rescanBatch,
+                  inventoryStore: inventoryStore ?? .shared, inventoryLocation: inventoryLocation, rescanBatch: rescanBatch,
                   sourceID: sourceID, sourceName: sourceName, ignoreGameFilter: ignoreGameFilter,
                   paperPreferences: paperPreferences, onPrintingCompleted: onPrintingCompleted,
                   selectedQuantities: nil, expectedStockVersions: nil)

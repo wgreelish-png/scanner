@@ -262,11 +262,11 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
 
     static func selectedIDs(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
                             marketQuotes: [UUID: TagMarketQuote] = [:],
-                            store: TagApprovalStore = .shared,
+                            store: TagApprovalStore? = nil,
                             scannedLabels: [UUID: InventoryScannedLabelPlan] = [:],
                             unprintedCopies: [UUID: Int] = [:],
                             changedCopies: [UUID: Int] = [:]) -> Set<UUID> {
-        Set(selectedCopies(mode: mode, inventory: inventory, store: store, scannedLabels: scannedLabels,
+        Set(selectedCopies(mode: mode, inventory: inventory, store: store ?? .shared, scannedLabels: scannedLabels,
                            unprintedCopies: unprintedCopies, changedCopies: changedCopies).keys)
     }
 
@@ -283,10 +283,11 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
 
     static func drafts(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
                        marketQuotes: [UUID: TagMarketQuote] = [:],
-                       store: TagApprovalStore = .shared,
+                       store: TagApprovalStore? = nil,
                        scannedLabels: [UUID: InventoryScannedLabelPlan] = [:],
                        unprintedCopies: [UUID: Int] = [:],
                        changedCopies: [UUID: Int] = [:]) -> [InventoryLabelDraft] {
+        let store = store ?? .shared
         let counts = selectedCopies(mode: mode, inventory: inventory, store: store, scannedLabels: scannedLabels,
                                     unprintedCopies: unprintedCopies, changedCopies: changedCopies)
         return inventory.filter { counts[$0.id] != nil }.sorted { left, right in
@@ -318,8 +319,9 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
 
     static func draft(for item: ShowInventoryItem, mode: InventoryLabelBatchMode,
                       marketQuotes: [UUID: TagMarketQuote] = [:],
-                      store: TagApprovalStore = .shared,
+                      store: TagApprovalStore? = nil,
                       scannedLabel: InventoryScannedLabelPlan? = nil) -> InventoryLabelDraft {
+        let store = store ?? .shared
         if mode == .priceChanged, let scannedLabel {
             return scannedDraft(for: item, plan: scannedLabel, store: store)
         }

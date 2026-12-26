@@ -327,7 +327,7 @@ import Observation
         releaseLease()
     }
 
-    func finish(in store: ShowBudgetStore, approvals: TagApprovalStore = .shared) throws {
+    func finish(in store: ShowBudgetStore, approvals: TagApprovalStore? = nil) throws {
         guard Self.draftDirectory(store: store, location: location) == directory else { throw ShowInventoryRescanFailure.draftUnavailable }
         guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
         // A previous write might have completed before the scanner acknowledged
@@ -404,7 +404,8 @@ import Observation
         catch { DiagnosticLog.shared.record("show_inventory.draft_tag_save_failed") }
     }
 
-    func tagCheck(approvals: TagApprovalStore = .shared) -> ShowRescanTagCheck? {
+    func tagCheck(approvals: TagApprovalStore? = nil) -> ShowRescanTagCheck? {
+        let approvals = approvals ?? .shared
         let readings = readingsForCurrentRows()
         guard checkPriceTags || !readings.isEmpty else { return nil }
         let tags = approvals.isLoaded ? Dictionary(uniqueKeysWithValues: approvals.records.map { ($0.id, $0.approvedTag) }) : [:]

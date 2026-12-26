@@ -29,17 +29,17 @@ enum ShowInventorySourceEntry {
     @State private var choosingWebsiteSource = false
     @State private var sourceWasExcluded = false
 
-    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
+    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore? = nil,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
-         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared,
+         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations? = nil,
          onWebsiteImportCompleted: ((ShowInventoryLocation) -> Void)? = nil) {
-        self.websiteLocations = websiteLocations
+        self.websiteLocations = websiteLocations ?? .shared
 #if DEBUG
         self.provider = provider ?? ShowTransactionFixtureScreen.inventoryExportWebsiteProvider()
 #else
         self.provider = provider
 #endif
-        self.workingStore = workingStore
+        self.workingStore = workingStore ?? .shared
         self.initialGame = initialGame
         self.entry = entry
         self.onWebsiteImportCompleted = onWebsiteImportCompleted
@@ -90,11 +90,11 @@ enum ShowInventorySourceEntry {
     @State private var openedSource: ShowInventoryLocation?
 
     init(workingStore: ShowBudgetStore, provider: (any CardShowInventoryProviding)? = nil,
-         registry: ShowWebsiteLocations = .shared, selected: ShowInventoryLocation? = nil,
+         registry: ShowWebsiteLocations? = nil, selected: ShowInventoryLocation? = nil,
          onSelect: ((ShowInventoryLocation) -> Void)? = nil) {
         self.workingStore = workingStore
         self.provider = provider
-        self.registry = registry
+        self.registry = registry ?? .shared
         self.selected = selected
         self.onSelect = onSelect
     }
@@ -161,9 +161,9 @@ enum ShowInventorySourceEntry {
     private let onWebsiteImportCompleted: () -> Void
     @State private var importMode: ShowInventoryImportMode = .merge
 
-    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore = .shared,
+    init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore? = nil,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
-         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations = .shared,
+         inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations? = nil,
          onChooseWebsiteSource: (() -> Void)? = nil, onWebsiteImportCompleted: @escaping () -> Void) {
         self.provider = provider
         self.initialGame = initialGame

@@ -69,7 +69,8 @@ enum ShowInventoryAddFailure: LocalizedError, Equatable {
     }
 
     init(store: ShowBudgetStore, location: ShowInventoryLocation, destinationName: String,
-         websiteLocations: ShowWebsiteLocations = .shared) {
+         websiteLocations: ShowWebsiteLocations? = nil) {
+        let websiteLocations = websiteLocations ?? .shared
         self.store = store; self.websiteLocations = websiteLocations
         _destination = State(initialValue: ShowInventoryAddDestination(location, name: destinationName,
             websiteLocations: websiteLocations))
@@ -198,8 +199,9 @@ enum ShowInventoryAddFailure: LocalizedError, Equatable {
     @State private var addition = ShowManualInventoryAddition()
 
     init(store: ShowBudgetStore, location: ShowInventoryLocation, destinationName: String, game: String,
-         websiteLocations: ShowWebsiteLocations = .shared, catalog: any CardCatalogSearching = CachedCardCatalog.shared,
+         websiteLocations: ShowWebsiteLocations? = nil, catalog: any CardCatalogSearching = CachedCardCatalog.shared,
          pricing: any MarketPricing = StandardMarketPricing()) {
+        let websiteLocations = websiteLocations ?? .shared
         self.store = store; self.game = game
         self.websiteLocations = websiteLocations; self.catalog = catalog; self.pricing = pricing
         _destination = State(initialValue: ShowInventoryAddDestination(location, name: destinationName,

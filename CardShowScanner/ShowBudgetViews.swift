@@ -6,7 +6,7 @@ import SwiftUI
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
-    init(store: ShowBudgetStore = .shared) { _store = State(initialValue: store) }
+    init(store: ShowBudgetStore? = nil) { _store = State(initialValue: store ?? .shared) }
 
     var body: some View {
         TimelineView(ForegroundMinuteSchedule(enabled: isVisible && scenePhase == .active)) { _ in summary }
@@ -71,7 +71,7 @@ import SwiftUI
     @State private var error: String?
     @State private var deletingShowID: UUID?
     @State private var confirmingDelete = false
-    init(store: ShowBudgetStore = .shared) { _store = State(initialValue: store) }
+    init(store: ShowBudgetStore? = nil) { _store = State(initialValue: store ?? .shared) }
 
     var body: some View {
         TimelineView(ForegroundMinuteSchedule(enabled: isVisible && scenePhase == .active)) { _ in dashboard }
@@ -328,10 +328,10 @@ private enum BudgetDashboardSheet: Identifiable {
     @State private var showing = false
 
     init(listID: UUID, listName: String, suggestedKind: ShowBudgetEntryKind = .purchase, startsWithCashPaid: Bool = false,
-         store: ShowBudgetStore = .shared) {
+         store: ShowBudgetStore? = nil) {
         self.listID = listID; self.listName = listName; self.suggestedKind = suggestedKind
         self.startsWithCashPaid = startsWithCashPaid
-        _store = State(initialValue: store)
+        _store = State(initialValue: store ?? .shared)
     }
 
     var body: some View {

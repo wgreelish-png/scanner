@@ -6,7 +6,7 @@ import SwiftUI
     let store: ShowBudgetStore
     @State private var showID: UUID?
 
-    init(store: ShowBudgetStore = .shared) { self.store = store }
+    init(store: ShowBudgetStore? = nil) { self.store = store ?? .shared }
 
     private var receipts: [ShowTransactionReceipt] {
         store.transactions.filter { $0.reversedAt == nil && $0.kind != .purchase && (showID == nil || $0.showID == showID) }

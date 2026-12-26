@@ -114,7 +114,8 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
     }
 
     static func record(_ draft: ShowTransactionDraft, showID: UUID, context: ModelContext,
-                       store: ShowBudgetStore = .shared) throws -> ShowTransactionReceipt {
+                       store: ShowBudgetStore? = nil) throws -> ShowTransactionReceipt {
+        let store = store ?? .shared
         // A committed retry is independent of later edits/deletion of its source.
         if let old = store.transactions.first(where: { $0.id == draft.id }) {
             guard old.draft == draft, old.showID == showID else { throw ShowBudgetStoreFailure.conflictingEntry }
@@ -141,7 +142,8 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
         return receipt
     }
 
-    static func outcomeTitle(for list: CardList, store: ShowBudgetStore = .shared) -> String {
+    static func outcomeTitle(for list: CardList, store: ShowBudgetStore? = nil) -> String {
+        let store = store ?? .shared
         if let receipt = store.transaction(forListID: list.id) { return receipt.kind.title }
         if store.hasOwnedInventory(forListID: list.id) { return "Added to Inventory" }
         if let reversed = store.transactions.filter({ $0.incomingListID == list.id }).compactMap(\.reversedAt).max(),
@@ -239,9 +241,10 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
     }
 
     static func add(_ list: CardList, context: ModelContext,
-                    store: ShowBudgetStore = .shared,
+                    store: ShowBudgetStore? = nil,
                     location: ShowInventoryLocation = .legacyDefault,
                     review: InventoryReview? = nil) throws -> ShowOwnedInventoryAdditionSummary {
+        let store = store ?? .shared
         if review != nil {
             guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
             store.reload()
@@ -291,8 +294,10 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
 /// rows. The working ledger applies that marker once, then acknowledges it.
 /// Acknowledgment failures can retry without replaying stock after local sales.
 @MainActor enum ShowInventoryBridge {
-    static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore = .shared,
-                                     websiteLocations: ShowWebsiteLocations = .shared) throws {
+    static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore? = nil,
+                                     websiteLocations: ShowWebsiteLocations? = nil) throws {
+        let store = store ?? .shared
+        let websiteLocations = websiteLocations ?? .shared
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         let lists = try CardShowInventoryService.importedLists(context: context)
         websiteLocations.restoreBindings(store: store, mirrors: lists)
@@ -305,8 +310,10 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
         if let firstFailure { throw firstFailure }
     }
 
-    static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore = .shared,
-                                     websiteLocation: ShowInventoryLocation, websiteLocations: ShowWebsiteLocations = .shared) throws {
+    static func seedFromImportedList(context: ModelContext, store: ShowBudgetStore? = nil,
+                                     websiteLocation: ShowInventoryLocation, websiteLocations: ShowWebsiteLocations? = nil) throws {
+        let store = store ?? .shared
+        let websiteLocations = websiteLocations ?? .shared
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         let lists = try CardShowInventoryService.importedLists(context: context)
         websiteLocations.restoreBindings(store: store, mirrors: lists)
@@ -350,7 +357,8 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
 
     @discardableResult
     static func synchronizeImportedList(_ list: CardList, context: ModelContext,
-        store: ShowBudgetStore = .shared) throws -> ShowInventoryReconciliationSummary {
+        store: ShowBudgetStore? = nil) throws -> ShowInventoryReconciliationSummary {
+        let store = store ?? .shared
         guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
         guard let link = list.cardShowInventory,
               let source = try CardShowInventoryService.importedList(context: context, websiteLocation: link.websiteLocation),

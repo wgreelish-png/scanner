@@ -11,7 +11,7 @@ import UIKit
     @State private var seedError: String?
     @State private var isVisible = false
 
-    init(store: ShowBudgetStore = .shared) { _store = State(initialValue: store) }
+    init(store: ShowBudgetStore? = nil) { _store = State(initialValue: store ?? .shared) }
 
     private var availableQuantity: Int {
         let included = Set(ShowWebsiteLocations.shared.availableLocations)
@@ -147,9 +147,9 @@ private struct ShowHomeRouteCard: View {
         var id: Self { self }
     }
 
-    init(store: ShowBudgetStore = .shared, initialGame: String? = nil, initialSourceID: ShowInventorySource.ID? = nil,
+    init(store: ShowBudgetStore? = nil, initialGame: String? = nil, initialSourceID: ShowInventorySource.ID? = nil,
          initialSourceName: String? = nil, initialLocation: ShowInventoryLocation? = nil) {
-        _store = State(initialValue: store)
+        _store = State(initialValue: store ?? .shared)
         _initialGameOverride = State(initialValue: initialGame)
         self.initialLocation = initialLocation
         _selectedLocation = State(initialValue: initialLocation ?? ShowWebsiteLocations.shared.lastBrowsedInventory)
@@ -1084,7 +1084,7 @@ private struct ShowInventoryArtwork: View {
     @State private var store: ShowBudgetStore
     @State private var search = ""
 
-    init(store: ShowBudgetStore = .shared) { _store = State(initialValue: store) }
+    init(store: ShowBudgetStore? = nil) { _store = State(initialValue: store ?? .shared) }
 
     private var receipts: [ShowHistoryReceipt] {
         let transactions = store.transactions.map(ShowHistoryReceipt.transaction)

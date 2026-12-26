@@ -71,7 +71,8 @@ struct TagSaleSuggestion: Equatable {
     }
 
     static func draft(for item: ShowInventoryItem, marketQuotes: [UUID: TagMarketQuote] = [:],
-                      store: TagApprovalStore = .shared) -> InventoryLabelDraft {
+                      store: TagApprovalStore? = nil) -> InventoryLabelDraft {
+        let store = store ?? .shared
         var snapshot = item
         if !item.hasPartialRescanSKU, let quote = marketQuotes[item.id] {
             let hasNewerSavedQuote = quote.observedAt.map { importedAt in
@@ -82,7 +83,8 @@ struct TagSaleSuggestion: Equatable {
         return InventoryLabelDraft(item: snapshot, preferences: store.preferences, approval: store.record(for: item.id))
     }
 
-    static func review(for draft: InventoryLabelDraft, store: TagApprovalStore = .shared) -> RepricingEvaluation {
+    static func review(for draft: InventoryLabelDraft, store: TagApprovalStore? = nil) -> RepricingEvaluation {
+        let store = store ?? .shared
         let approved = store.record(for: draft.id)
         return RepricingPolicy.evaluate(baselineMarket: approved?.marketAtLastApproval,
             currentMarket: draft.marketValue, approvedStickerCents: approved?.approvedTag.integerPriceCents,
@@ -107,7 +109,8 @@ struct TagSaleSuggestion: Equatable {
         return TagBundleSettings(enabledPromotions: promotions, allowsDiscountStacking: preferences.allowPromotionStacking)
     }
 
-    static func printingIssue(for entry: LabelQueueEntry, store: TagApprovalStore = .shared) -> String? {
+    static func printingIssue(for entry: LabelQueueEntry, store: TagApprovalStore? = nil) -> String? {
+        let store = store ?? .shared
         if entry.blankPrice == true {
             do { try entry.validate() }
             catch { return "This write-in label is invalid. Review its paper and copies before preparing it again." }
@@ -138,7 +141,8 @@ struct TagSaleSuggestion: Equatable {
     /// Checkout uses approved stickers immediately. Legacy reference rounding
     /// remains separate so saved transaction validation never changes its math.
     static func saleSuggestion(lines: [ShowTransactionCardLine], inventory: [ShowInventoryItem],
-                               store: TagApprovalStore = .shared) -> TagSaleSuggestion? {
+                               store: TagApprovalStore? = nil) -> TagSaleSuggestion? {
+        let store = store ?? .shared
         let keys = lines.map { $0.selectionKey().transactionOrderKey }
         guard store.isLoaded, !lines.isEmpty, lines.count <= ShowBudgetBook.maximumTransactionCards,
               Set(keys).count == lines.count, Set(inventory.map(\.id)).count == inventory.count else { return nil }

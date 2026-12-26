@@ -41,9 +41,10 @@ import UIKit
     @State private var isCreating = false
     @State private var saveError: String?
 
-    init(store: ShowPickListStore = .shared, provider: (any ShowPickInventoryProviding)? = nil,
+    init(store: ShowPickListStore? = nil, provider: (any ShowPickInventoryProviding)? = nil,
          editing list: ShowPickList? = nil, expectedRevision: Int? = nil,
          onCreated: @escaping (ShowPickList) -> Void) {
+        let store = store ?? .shared
         self.store = store
         self.onCreated = onCreated
         edit = list.map { Edit(list: $0, revision: expectedRevision ?? store.revision(for: $0.id)) }

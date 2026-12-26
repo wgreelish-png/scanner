@@ -1,5 +1,6 @@
 import XCTest
 import SwiftData
+import WebKit
 @testable import CardShowScanner
 
 @MainActor final class InventoryProfilesTests: XCTestCase {
@@ -73,6 +74,19 @@ import SwiftData
         XCTAssertEqual(ShowWebsiteLocations(defaults: bob.defaults).knownDestinations.first?.name, "Box B")
         alice.defaults.set(true, forKey: InventoryProfiles.setupKey)
         XCTAssertFalse(bob.defaults.bool(forKey: InventoryProfiles.setupKey))
+    }
+
+    func testPublicPricingSessionIsScopedToInventoryProfile() async {
+        let first = ProfileResources(profile: .original)
+        let second = ProfileResources(profile: InventoryProfile(id: UUID(), name: "Shop"))
+        first.website = .nonPersistent()
+        second.website = .nonPersistent()
+
+        let browser = first.publicMarket
+        XCTAssertTrue(browser === first.publicMarket)
+        XCTAssertTrue(browser.websiteDataStore === first.website)
+        XCTAssertTrue(second.publicMarket.websiteDataStore === second.website)
+        XCTAssertFalse(browser.websiteDataStore === second.publicMarket.websiteDataStore)
     }
 
     func testConfirmedNativeLoginIsLocalToOneProfileAndRejectsDifferentAccount() {

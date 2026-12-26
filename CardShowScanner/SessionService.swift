@@ -437,9 +437,9 @@ enum ListQuantityFailure: LocalizedError {
     /// A swipe removes the selected row (including all its copies) and leaves
     /// the recognition gate armed until a new physical card is presented.
     static func removeScannedRow(_ item: InventoryCard, from list: CardList, session: ScanSession?,
-                                 context: ModelContext, store: ShowBudgetStore = .shared,
+                                 context: ModelContext, store: ShowBudgetStore? = nil,
                                  save: @MainActor (ModelContext) throws -> Void = { try $0.save() }) throws {
-        try deleteRow(item, list: list, session: session, context: context, store: store,
+        try deleteRow(item, list: list, session: session, context: context, store: store ?? .shared,
                       failureEvent: "inventory.remove_failed", save: save) {
             if let session { updateScanTotals(session, from: list) }
         }

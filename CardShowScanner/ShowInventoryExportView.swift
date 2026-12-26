@@ -13,9 +13,9 @@ import UniformTypeIdentifiers
 
     init(store: ShowBudgetStore, pendingQuantity: Int?, websiteProvider: (any CardShowInventoryProviding)? = nil,
          inventoryLocation: ShowInventoryLocation, format: Format = .physical,
-         websiteLocations: ShowWebsiteLocations = .shared) {
+         websiteLocations: ShowWebsiteLocations? = nil) {
         self.store = store; self.pendingQuantity = pendingQuantity; self.websiteProvider = websiteProvider
-        self.inventoryLocation = inventoryLocation; self.format = format; self.websiteLocations = websiteLocations
+        self.inventoryLocation = inventoryLocation; self.format = format; self.websiteLocations = websiteLocations ?? .shared
     }
 
     var body: some View {

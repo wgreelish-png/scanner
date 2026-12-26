@@ -168,6 +168,18 @@ struct ProfileDirectory: Codable, Equatable {
         if profile.id == InventoryProfile.original.id { return .default() }
         return WKWebsiteDataStore(forIdentifier: profile.id)
     }()
+    private var pricingBrowser: PublicMarketBrowser?
+
+    var publicMarket: PublicMarketBrowser {
+        if let pricingBrowser { return pricingBrowser }
+        let browser = PublicMarketBrowser(website: website)
+        pricingBrowser = browser
+        return browser
+    }
+
+    func invalidatePricingPage() {
+        pricingBrowser?.connectionDidChange()
+    }
 }
 
 @MainActor @Observable final class InventoryProfiles {
@@ -198,6 +210,7 @@ struct ProfileDirectory: Codable, Equatable {
     }
 
     private func install(_ index: ProfileDirectory, _ profile: InventoryProfile, _ store: ModelContainer) {
+        resources.invalidatePricingPage()
         profile.select()
         directory = index
         resources = ProfileResources(profile: profile)

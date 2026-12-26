@@ -167,11 +167,11 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
     @State private var path: [String] = []
     @State private var search = ""
 
-    init(store: ShowBudgetStore, registry: ShowWebsiteLocations = .shared, locations: [ShowInventoryLocation],
+    init(store: ShowBudgetStore, registry: ShowWebsiteLocations? = nil, locations: [ShowInventoryLocation],
          selected: ShowInventoryLocation?, title: String = "Choose Inventory", onSelectAll: (() -> Void)? = nil,
          onSelect: @escaping (ShowInventoryLocation) -> Void) {
         self.store = store
-        self.registry = registry
+        self.registry = registry ?? .shared
         self.locations = locations
         self.selected = selected
         self.title = title

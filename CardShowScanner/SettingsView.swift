@@ -173,10 +173,10 @@ extension SettingsView {
         }
     }
 
-    init(store: ShowBudgetStore = .shared, provider: (any CardShowInventoryProviding)? = nil,
-         registry: ShowWebsiteLocations = .shared) {
-        self.store = store
-        _registry = State(initialValue: registry)
+    init(store: ShowBudgetStore? = nil, provider: (any CardShowInventoryProviding)? = nil,
+         registry: ShowWebsiteLocations? = nil) {
+        self.store = store ?? .shared
+        _registry = State(initialValue: registry ?? .shared)
         _provider = State(initialValue: provider ?? CardShowInventoryWebsiteClient())
     }
 

@@ -153,8 +153,8 @@ struct PublicPricingPagePolicy {
 
 /// Uses the same real first-party browser context as the public Quick Scan page.
 /// The recognition camera/engine continue to run separately from bundled local assets.
-@MainActor private final class PublicMarketBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
-    static let shared = PublicMarketBrowser()
+@MainActor final class PublicMarketBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static var shared: PublicMarketBrowser { InventoryProfiles.shared.resources.publicMarket }
     private static let page = PublicPricingPagePolicy.page
     private let webView: WKWebView
     private var ready = false
@@ -164,9 +164,11 @@ struct PublicPricingPagePolicy {
     private var navigation: WKNavigation?
     private var watchdog: Task<Void, Never>?
     private var contentRulesInstalled = false
-    override init() {
+    var websiteDataStore: WKWebsiteDataStore { webView.configuration.websiteDataStore }
+
+    init(website: WKWebsiteDataStore) {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = website
         // Preserve the public site's ordinary initialization and page-world fetch.
         // Media capture is denied below; no-query navigation never starts its pack.
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -297,7 +299,7 @@ struct OnlineMarketPricing: MarketPricing {
     init(load: @escaping DetailLoader = { try await PublicMarketBrowser.shared.detail(refs: $0) }) {
         self.load = load
     }
-    @MainActor static func connectionDidChange() { PublicMarketBrowser.shared.connectionDidChange() }
+    @MainActor static func connectionDidChange() { InventoryProfiles.shared.resources.invalidatePricingPage() }
     func prepare() async {
         do { try await PublicMarketBrowser.shared.prepare() }
         catch { await MainActor.run { DiagnosticLog.shared.failure("pricing.page_warmup_failed", error) } }

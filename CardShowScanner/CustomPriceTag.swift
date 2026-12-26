@@ -43,10 +43,10 @@ struct CustomPriceTagDraft: Equatable, Sendable {
     private var preparedDraft: CustomPriceTagDraft?
     private var preparedIDs: Set<UUID> = []
 
-    init(queue: LabelPrintQueue = .shared, paperSize: InventoryLabelSize = .small30x14,
+    init(queue: LabelPrintQueue? = nil, paperSize: InventoryLabelSize = .small30x14,
          pricePosition: LabelPricePosition = .right,
          render: @escaping Render = { try InventoryLabelRenderer.renderRaster($0) }) {
-        self.queue = queue
+        self.queue = queue ?? .shared
         self.paperSize = paperSize
         self.pricePosition = pricePosition
         self.render = render

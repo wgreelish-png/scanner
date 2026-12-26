@@ -1,12 +1,46 @@
 # Card Show Scanner 1.0 (142) • External TestFlight beta
 
-## First distribution
+## 1. Prepare your Mac
 
-1. Back up the iPhone and export important inventory and lists before changing signing teams or app IDs. The original profile opens the existing installation's files in place. A different app container cannot inherit them automatically.
-2. Check that the TCGTracking agreement covers external testing of the bundled scanner modules. Separately confirm permission to serve paid data to other people before enabling sponsored access. For ordinary testing, leave it disabled.
-3. Follow the [Mac signing guide](TestFlightSigning.md). Use the paid team’s matching iOS record in [App Store Connect](https://appstoreconnect.apple.com/) or create one under **Apps → + → New App**. The intended bundle ID is **com.cardshow.CardShowScanner**. Choose an available name, primary language and a unique internal SKU such as **CSS-IOS-001**.
-4. Archive and validate the Release build. In Organizer choose **Distribute App → App Store Connect → Upload**. Avoid the internal-only distribution option for an external beta. Use a fresh build number for each replacement upload. Complete export compliance, any agreements and processing checks.
-5. Test the build yourself in an internal TestFlight group. Supply the [beta description, reviewer instructions and tester checklist](TestFlightNotes.md), a monitored email address, review contact and authorized review access. Verify the archive privacy report and actual provider terms. Create an external group, select the build and submit it for TestFlight App Review. Invite friends by email after approval. Each build expires after 90 days.
+Back up the iPhone and export important inventory and lists. Keep the existing app installed. Changing signing teams or app identifiers can prevent access to the previous installation’s data.
+
+1. In Xcode, open **Settings → Apple Accounts** and sign in. Confirm that the paid Apple Developer Program team appears. The Account Holder should accept any pending agreements.
+2. Check out the branch you want to test. Use the [Mac signing guide](TestFlightSigning.md) to set the paid Team ID in the local signing file. If the file already exists, check which team it names.
+3. Open **CardShowScanner.xcodeproj**. Click the blue project, then **Targets → CardShowScanner → Signing & Capabilities**. Check that automatic signing is enabled, the paid team is selected for Release and the bundle ID is `com.cardshow.CardShowScanner`.
+4. Let Xcode register the app ID. If you need to register it manually, open [Identifiers](https://developer.apple.com/account/resources/identifiers/list), choose **+ → App IDs → App**, and enter that exact ID under **Explicit**. If it is unavailable, check the team and any existing registration before changing the ID.
+
+## 2. Create the Apple app record once
+
+In [App Store Connect → Apps](https://appstoreconnect.apple.com/apps), open the matching record if it already exists. Otherwise choose **+ → New App**. Creating a record requires the Account Holder, Admin or App Manager role.
+
+| Field | Value |
+| --- | --- |
+| Platform | iOS |
+| Name | Card Show Scanner, if available |
+| Primary language | English (U.S.) |
+| Bundle ID | `com.cardshow.CardShowScanner` under the paid team |
+| SKU | A unique internal identifier such as `CSS-IOS-001` |
+
+Choose **Create**. If the bundle ID is missing from the dropdown, check the team and registration in step 1. Creating a record does not publish the app.
+
+## 3. Upload from Xcode
+
+1. Check the Release build result for the commit you intend to archive. In Xcode select the **CardShowScanner** scheme and **Any iOS Device (arm64)**. If Archive is disabled, check that you have a device destination selected.
+2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (142)**. Use a fresh build number if Apple has already accepted that number.
+3. Choose **Distribute App → App Store Connect**, use automatic signing and follow the prompts to upload. Some versions call this **TestFlight & App Store**. Avoid **TestFlight Internal Only** because that upload cannot go to friends outside your team.
+4. Open the app’s **TestFlight** tab in App Store Connect. Wait for processing, check for email from Apple about validation, and complete any **Missing Compliance** questions based on the app’s encryption use. Verify the build number Apple received.
+
+## 4. Install on your iPhone first
+
+Under **Internal Testing**, create a group, add your own App Store Connect user and select the processed build. Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on an iPhone running iOS 17 or later. Open the invitation on that phone, accept it and tap **Install**. Check your existing lists and stock, then test a scan, a price lookup and a label.
+
+## 5. Invite friends privately
+
+Confirm provider permission for external testing of the bundled scanner modules. Keep sponsored access disabled unless permitted. Review the archive privacy report.
+
+1. Fill out **Test Information** using the [beta description, reviewer instructions and tester checklist](TestFlightNotes.md). Add a monitored feedback email and review contact. Give Apple working sample access through private review fields. Keep customer inventory and personal keys out of the review account.
+2. Under **External Testing**, create a group such as **Card Show Friends**. Add the build, enter **What to Test** and submit the first build for TestFlight App Review.
+3. After approval, add friends by email and start testing or notify testers if necessary. Each friend installs TestFlight and opens the invitation on their own iPhone. They use their own TCGTracking login for inventory. Each build expires 90 days after upload.
 
 ## Which connection to use
 

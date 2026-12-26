@@ -66,14 +66,15 @@ struct CardShowInventoryRefreshPreview: Identifiable, Sendable {
     private var requestID = UUID()
 
     init(provider: (any CardShowInventoryProviding)? = nil,
-         workingStore: ShowBudgetStore = .shared,
+         workingStore: ShowBudgetStore? = nil,
          inventoryLocation: ShowInventoryLocation? = nil,
-         websiteLocations: ShowWebsiteLocations = .shared,
+         websiteLocations: ShowWebsiteLocations? = nil,
          applySnapshot: (@MainActor (CardShowInventorySnapshot, ModelContext) throws -> CardList)? = nil,
          synchronizeWorkingInventory: @escaping @MainActor (CardList, ModelContext, ShowBudgetStore) throws -> ShowInventoryReconciliationSummary = {
+        let workingStore = workingStore ?? .shared
              try ShowInventoryBridge.synchronizeImportedList($0, context: $1, store: $2)
          }) {
-        self.websiteLocations = websiteLocations
+        self.websiteLocations = websiteLocations ?? .shared
         self.websiteLocation = inventoryLocation
         self.provider = provider ?? CardShowInventoryWebsiteClient()
         self.applySnapshot = { snapshot, context, mode in

@@ -38,9 +38,10 @@ import SwiftData
             rollReading: printer.isReadingRoll)
     }
 
-    init(store: ShowBudgetStore = .shared, paperPreferences: LabelPaperPreferences = .shared,
+    init(store: ShowBudgetStore? = nil, paperPreferences: LabelPaperPreferences = .shared,
          initialSourceID: ShowInventorySource.ID? = nil, initialGame: String? = nil, initialSourceName: String? = nil,
          inventoryLocation: ShowInventoryLocation? = nil) {
+        let store = store ?? .shared
         pinnedInventoryLocation = inventoryLocation
         let location = inventoryLocation ?? ShowWebsiteLocations.shared.availableLocations.first ?? .legacyDefault
         _selectedInventoryLocation = State(initialValue: inventoryLocation == nil ? ShowWebsiteLocations.shared.availableLocations.first : nil)

@@ -56,7 +56,7 @@ import UIKit
 
     private enum MoneyField: Hashable { case incoming, outgoing, note }
 
-    init(store: ShowBudgetStore = .shared, initialKind: ShowTransactionKind = .sale,
+    init(store: ShowBudgetStore? = nil, initialKind: ShowTransactionKind = .sale,
          initialListID: UUID? = nil, initialInventoryID: UUID? = nil,
          initialQuantities: [UUID: Int] = [:], confirmingSelection: Bool = false,
          inventoryLocation: ShowInventoryLocation? = nil,
@@ -66,6 +66,7 @@ import UIKit
          expectedStockVersions: [ShowInventorySelectionKey: Int]? = nil,
          onPickedSelectionChanged: @escaping ([ShowInventorySelectionKey: Int]) -> Void = { _ in },
          onRecorded: @escaping () -> Void = {}) {
+        let store = store ?? .shared
         _store = State(initialValue: store)
         _kind = State(initialValue: offerContext?.kind ?? initialKind)
         _incomingListID = State(initialValue: initialListID)
@@ -1239,9 +1240,9 @@ import UIKit
     @State private var incomingCardsExpanded = false
     @State private var outgoingCardsExpanded = false
 
-    init(transactionID: UUID, store: ShowBudgetStore = .shared) {
+    init(transactionID: UUID, store: ShowBudgetStore? = nil) {
         self.transactionID = transactionID
-        _store = State(initialValue: store)
+        _store = State(initialValue: store ?? .shared)
     }
 
     private var receipt: ShowTransactionReceipt? { store.transactions.first { $0.id == transactionID } }

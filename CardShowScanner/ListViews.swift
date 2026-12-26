@@ -377,11 +377,11 @@ struct ListDeletionConfirmationView: View {
     init(list: CardList, session: ScanSession? = nil,
          onContinueScanning: (() -> Void)? = nil, onFinishScanning: (() -> Void)? = nil,
          transactionEditing: Bool = false,
-         transactionStore: ShowBudgetStore = .shared, missingPricesModel: MissingListPricesModel? = nil) {
+         transactionStore: ShowBudgetStore? = nil, missingPricesModel: MissingListPricesModel? = nil) {
         self.list = list; self.session = session
         self.onContinueScanning = onContinueScanning; self.transactionEditing = transactionEditing
         self.onFinishScanning = onFinishScanning
-        _transactionStore = State(initialValue: transactionStore)
+        _transactionStore = State(initialValue: transactionStore ?? .shared)
         _missingPrices = State(initialValue: missingPricesModel ?? MissingListPricesModel())
     }
     private var inventoryTransaction: ShowTransactionReceipt? { transactionStore.transaction(forListID: list.id) }
