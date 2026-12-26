@@ -201,6 +201,49 @@ struct InventoryLabelSize: Codable, CaseIterable, Hashable, Identifiable, Sendab
     }
 }
 
+/// Identification for matching a physical sticker after printing. The card can
+/// be edited, moved or sold before the user returns to the printed order.
+struct LabelCardDetails: Codable, Equatable, Sendable {
+    let game: String
+    let set: String
+    let number: String
+    let printing: String
+    let condition: String
+    let language: String
+    private let artwork: URL?
+
+    init(card: CardCandidate) {
+        game = InventoryLabelDraft.singleLine(card.identity.game, maximumCharacters: 100)
+        set = InventoryLabelDraft.singleLine(card.set, maximumCharacters: 300)
+        number = InventoryLabelDraft.singleLine(card.number, maximumCharacters: 100)
+        printing = InventoryLabelDraft.singleLine(card.identity.printing, maximumCharacters: 150)
+        condition = InventoryLabelDraft.shortCondition(card.identity.condition)
+        language = InventoryLabelDraft.singleLine(card.identity.language, maximumCharacters: 100)
+        artwork = Self.catalogArtwork(card.imageURL)
+    }
+
+    var summary: String {
+        let collector = number.isEmpty || number.hasPrefix("#") ? number : "#" + number
+        return [set, collector, printing, condition, language].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    // Printing screens only consult the artwork cache. Never save credentials,
+    // query strings, file URLs or image bytes in a receipt.
+    private static func catalogArtwork(_ url: URL?) -> URL? {
+        guard let url, url.absoluteString.utf8.count <= 2_048, url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }
+
+    var imageURL: URL? { Self.catalogArtwork(artwork) }
+
+    var isValid: Bool {
+        game.count <= 100 && set.count <= 300 && number.count <= 100 && printing.count <= 150 &&
+            condition.count <= 100 && language.count <= 100 && artwork == imageURL
+    }
+}
+
 /// Edits stay in the draft. Its ID identifies the inventory lot or saved list row
 /// from which the user opened label preparation.
 struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
@@ -208,6 +251,7 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     let cardName: String
     let cardNumber: String
     let condition: String
+    let cardDetails: LabelCardDetails?
     var askingPriceText: String
     var copies: Int = 1
     var style: InventoryLabelStyle = .priceOnly
@@ -232,8 +276,10 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     private init(id: UUID, card: CardCandidate, inputs: TagProfitInputs, approval: TagApprovalRecord?) {
         self.id = id
         cardName = Self.singleLine(card.name, maximumCharacters: 500)
-        cardNumber = Self.singleLine(card.number, maximumCharacters: 100)
-        condition = Self.shortCondition(card.identity.condition)
+        let details = LabelCardDetails(card: card)
+        cardDetails = details
+        cardNumber = details.number
+        condition = details.condition
         marketValue = card.marketPrice
         profitInputs = inputs
         // A saved sticker takes precedence over a missing quote. Without one,
@@ -249,7 +295,7 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, cardName, cardNumber, condition, askingPriceText, copies, style, paperSize, pricePosition
-        case marketValue, profitInputs, isBulk, isManualOverride
+        case marketValue, profitInputs, isBulk, isManualOverride, cardDetails
     }
 
     init(from decoder: Decoder) throws {
@@ -258,6 +304,7 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
         cardName = try values.decode(String.self, forKey: .cardName)
         cardNumber = try values.decode(String.self, forKey: .cardNumber)
         condition = try values.decode(String.self, forKey: .condition)
+        cardDetails = try values.decodeIfPresent(LabelCardDetails.self, forKey: .cardDetails)
         askingPriceText = try values.decode(String.self, forKey: .askingPriceText)
         copies = try values.decode(Int.self, forKey: .copies)
         style = try values.decode(InventoryLabelStyle.self, forKey: .style)
@@ -306,6 +353,11 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     }
 
     func validate() throws {
+        if let cardDetails {
+            guard cardDetails.isValid, cardDetails.number == cardNumber, cardDetails.condition == condition else {
+                throw InventoryLabelFailure.invalidText
+            }
+        }
         guard !cardName.isEmpty, cardName.count <= 500, cardNumber.count <= 100,
               condition.count <= 100, askingPriceText.count <= 40 else { throw InventoryLabelFailure.invalidText }
         if !isBulk && !isBlankPrice {

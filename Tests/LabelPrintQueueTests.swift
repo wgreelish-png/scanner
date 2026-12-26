@@ -247,6 +247,7 @@ import XCTest
         var rows = try XCTUnwrap(document["entries"] as? [[String: Any]])
         rows[0]["priceCents"] = 1_450
         rows[0].removeValue(forKey: "pricingRevisionID")
+        rows[0].removeValue(forKey: "cardDetails")
         XCTAssertNil(rows[0]["pricingRevisionID"])
         document["entries"] = rows
         let bytes = try JSONSerialization.data(withJSONObject: document)
@@ -259,6 +260,8 @@ import XCTest
         XCTAssertEqual(restored.raster, original.raster)
         XCTAssertEqual(restored.state, .pending)
         XCTAssertNil(restored.pricingRevisionID)
+        XCTAssertNil(restored.cardDetails)
+        XCTAssertEqual(restored.cardName, original.cardName)
         XCTAssertEqual(storage.bytes, bytes)
         XCTAssertEqual(storage.writeAttempts, 0)
     }
@@ -404,6 +407,9 @@ import XCTest
         XCTAssertEqual(printer.batches, [[entries[1].raster, entries[3].raster]])
         XCTAssertEqual(queue.entries.map(\.state), [.completed, .completed, .uncertain, .completed])
         XCTAssertEqual(queue.entries[2].lastIssue, .connectionLost)
+        let receipt = try XCTUnwrap(queue.printReceipts.first)
+        XCTAssertEqual(receipt.confirmed.map(\.id), [entries[1].id, entries[3].id])
+        XCTAssertTrue(receipt.uncertain.isEmpty, "An uncertain copy from a previous run was never resent")
     }
 
     func testContinuousBatchFailureChangesOnlyItsActivePageAndRequiresExplicitRetry() async throws {
@@ -666,6 +672,9 @@ import XCTest
         XCTAssertEqual(queue.entries.map(\.state), [.completed, .completed, .failed, .uncertain, .pending])
         XCTAssertEqual(queue.entries[2].lastIssue, .printerNotReady)
         XCTAssertEqual(queue.entries[3].lastIssue, .connectionLost)
+        let receipt = try XCTUnwrap(queue.printReceipts.first)
+        XCTAssertEqual(receipt.confirmed.map(\.id), [entries[1].id])
+        XCTAssertEqual(receipt.uncertain.map(\.id), [entries[3].id])
         XCTAssertEqual(try storage.entries(), queue.entries)
     }
 

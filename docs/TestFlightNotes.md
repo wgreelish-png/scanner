@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 143 • TestFlight submission text
+# PokeDen Collectibles • Build 145 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -12,7 +12,8 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 2. Optionally open **Settings → Review Scanner Setup → Connect TCGTracking**. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.
 3. Start a scan and download a game database. Choose Photo Scan, add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
 4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
-5. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
+5. If you have a supported printer, print a small batch with two copies of one card. Check **Print Order** against the strip and mark one sticker applied. Tap **Done**, then reopen **Price Tags → Last Print Order** to check your progress.
+6. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
 
 ## Beta App Review notes
 

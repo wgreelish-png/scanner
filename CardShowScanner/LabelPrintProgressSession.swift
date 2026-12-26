@@ -1,6 +1,55 @@
 import Foundation
 import Observation
 
+/// A snapshot of one printer run. The checklist has no role in deciding which
+/// labels may be sent, or whether a sticker price counts as printed.
+struct LabelPrintReceipt: Codable, Equatable, Identifiable {
+    struct Row: Codable, Equatable, Identifiable {
+        let id: UUID
+        let cardName: String
+        let cardDetails: LabelCardDetails?
+        let priceText: String
+        let copyNumber: Int
+        let location: String?
+
+        init(_ entry: LabelQueueEntry) {
+            id = entry.id
+            cardName = entry.cardName
+            cardDetails = entry.cardDetails
+            priceText = entry.priceText
+            copyNumber = entry.copyNumber
+            location = entry.stockLocation?.title
+        }
+    }
+
+    let id: UUID
+    let finishedAt: Date
+    let total: Int
+    let confirmed: [Row]
+    let uncertain: [Row]
+    var applied: Set<UUID> = []
+
+    init?(id: UUID, entries: [LabelQueueEntry], requestedIDs: Set<UUID>) {
+        // Pending entries were sent in queue order. Earlier runs may have
+        // completed copies interleaved with this run after a retry or sort.
+        let run = entries.filter { requestedIDs.contains($0.id) }
+        guard run.contains(where: { $0.source != .custom || $0.savedListRowID != nil }) else { return nil }
+        self.id = id
+        finishedAt = Date()
+        total = requestedIDs.count
+        confirmed = run.filter { $0.state == .completed }.map(Row.init)
+        uncertain = run.filter { $0.state == .uncertain || $0.state == .sending }.map(Row.init)
+        guard !confirmed.isEmpty || !uncertain.isEmpty else { return nil }
+    }
+
+    var isValid: Bool {
+        let rows = confirmed + uncertain
+        return !rows.isEmpty && rows.count <= total && Set(rows.map(\.id)).count == rows.count
+            && applied.isSubset(of: Set(confirmed.map(\.id)))
+            && rows.allSatisfy { $0.copyNumber > 0 && $0.cardDetails?.isValid != false }
+    }
+}
+
 /// Owns an explicitly started job independently of a presented sheet's lifetime.
 /// A full counter is not success until the printer task has also returned.
 @MainActor @Observable final class LabelPrintProgressSession {
@@ -10,6 +59,7 @@ import Observation
     private(set) var didSucceed = false
     private(set) var didRequestStop = false
     private(set) var issue: String?
+    private(set) var receipt: LabelPrintReceipt?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var startWhenPresented: (@MainActor () -> Void)?
     @ObservationIgnored private var generation = UUID()
@@ -38,7 +88,7 @@ import Observation
     func start(queue: LabelPrintQueue, using sender: any LabelPrinterSending,
                deferUntilPresented: Bool = false,
                canFinish: @escaping @MainActor () -> Bool = { true }) -> Bool {
-        guard task == nil, !isRunning, queue.canStart else { return false }
+        guard task == nil, !isRunning, !isPresented, queue.canStart else { return false }
         let ids = Set(queue.entries.lazy.filter { $0.state == .pending }.map(\.id))
         guard !ids.isEmpty else { return false }
         let current = UUID()
@@ -49,6 +99,7 @@ import Observation
         didSucceed = false
         didRequestStop = false
         issue = nil
+        receipt = nil
         successfulEntries = []
         presentationCompleted = false
         queueRunID = nil
@@ -91,6 +142,7 @@ import Observation
             guard let self, self.generation == current else { return }
             self.task = nil
             self.isRunning = false
+            self.receipt = queue.printReceipts.first { $0.id == self.queueRunID }
             let completedIDs = Set(queue.entries.lazy.filter { $0.state == .completed }.map(\.id))
             self.didSucceed = !self.didRequestStop && !Task.isCancelled && canFinish()
                 && queue.lastRunCompletedSuccessfully && !queue.isPrinting
@@ -98,7 +150,8 @@ import Observation
                 && queue.entries.allSatisfy { $0.state == .completed }
             if self.didSucceed {
                 self.successfulEntries = queue.entries.filter { ids.contains($0.id) }
-                self.isPresented = false
+                // Generic custom tags have no associated card to match.
+                self.isPresented = self.receipt != nil
             } else {
                 self.issue = queue.error ?? (self.didRequestStop
                     ? "Printing paused. Check any labels the printer may already have received."
@@ -124,8 +177,7 @@ import Observation
         isPresented = false
     }
 
-    /// Cleanup follows dismissal, so the final confirmed counter stays visible
-    /// until the printer's terminal acknowledgement has closed progress.
+    /// Keep the finished job intact through acknowledgement and card review.
     @discardableResult
     func completePresentation(queue: LabelPrintQueue) throws -> Bool {
         guard didSucceed, !isRunning, !isPresented, !presentationCompleted else { return false }

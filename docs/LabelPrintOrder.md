@@ -1,6 +1,25 @@
-# Label print order — build 97
+# Label print order
 
-Revision: `label-price-print-order`.
+## Match printed stickers to cards
+
+When an inventory or saved-list job finishes, **Print Order** shows one numbered
+row per confirmed label. Start with the first sticker that came out of the
+printer. Check the price, card name, set, collector number, printing, condition
+and location when available. Two copies of the same card have separate rows.
+Tap a row to check off its sticker or undo the checkmark. Tap **Done** to return.
+
+Open **Price Tags → Last Print Order** to continue. The clock menu switches
+between the five most recent card jobs on this device. Checkmarks survive
+closing the app and clearing the print queue. They have no effect on stock,
+prices or eligibility for printing. Generic custom and bulk jobs finish as
+before and leave the last card job available.
+
+For a paused or interrupted run, physically check any **Unconfirmed** labels
+before using **Review Queue**. Skipped or unsent labels have no number. A
+retry starts at label 1 for the new strip. The original checklist stays
+available in history.
+
+## Choose the order before printing
 
 Use **Print order** in Label Details or Review Labels to choose **Card Name**,
 **Price: Low to High** or **Price: High to Low** before preparing the queue.

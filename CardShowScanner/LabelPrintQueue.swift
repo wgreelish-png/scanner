@@ -29,6 +29,9 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     let source: LabelQueueSource?
     let inventoryID: UUID?
     let cardName: String
+    /// A price-only sticker still needs a card identity for the on-screen
+    /// printed order. Generic tags and older queues only have the saved name.
+    let cardDetails: LabelCardDetails?
     /// Zero is only a storage sentinel when blankPrice is true, not a price.
     let priceCents: Int64
     let copyNumber: Int
@@ -105,6 +108,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.source = .inventory
         self.inventoryID = draft.id
         self.cardName = draft.cardName
+        self.cardDetails = draft.cardDetails
         self.priceCents = draft.tag?.integerPriceCents ?? 0
         self.copyNumber = copyNumber
         self.paperSize = draft.paperSize
@@ -141,16 +145,18 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         }
         try self.init(standaloneName: draft.cardName, priceCents: draft.tag?.integerPriceCents ?? 0,
                       raster: raster, copyNumber: copyNumber, paper: draft.paperSize, style: .cardDetails,
-                      isBulk: draft.isBulk, savedRowID: draft.id)
+                      isBulk: draft.isBulk, savedRowID: draft.id, cardDetails: draft.cardDetails)
     }
 
     private init(standaloneName: String, priceCents: Int64, raster: LabelRaster, copyNumber: Int,
-                 paper: InventoryLabelSize, style: InventoryLabelStyle, isBulk: Bool, savedRowID: UUID?) throws {
+                 paper: InventoryLabelSize, style: InventoryLabelStyle, isBulk: Bool, savedRowID: UUID?,
+                 cardDetails: LabelCardDetails? = nil) throws {
         self.id = UUID()
         self.source = .custom
         self.savedListRowID = savedRowID
         self.inventoryID = nil
         self.cardName = standaloneName
+        self.cardDetails = cardDetails
         self.priceCents = priceCents
         self.copyNumber = copyNumber
         self.paperSize = paper
@@ -172,6 +178,11 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     func validate() throws {
         guard (1...InventoryLabelDraft.maximumCopies).contains(copyNumber) else {
             throw LabelPrintQueueFailure.invalidEntry
+        }
+        if let cardDetails {
+            guard cardDetails.isValid, inventoryID != nil || savedListRowID != nil else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
         }
         if let inventorySourceID {
             guard source == .inventory, let inventorySourceQuantity,
@@ -368,6 +379,9 @@ private struct LabelQueueFile: Codable {
     /// Set only after this explicit run ends with durable, confirmed output.
     /// A full physical count alone is insufficient while PrintEnd is pending.
     private(set) var lastRunCompletedSuccessfully = false
+    private(set) var printReceipts: [LabelPrintReceipt] = []
+    private(set) var receiptSaveFailed = false
+    private static let receiptLimit = 5
 
     var canStart: Bool { isLoaded && !isPrinting && pendingCount > 0 }
     var canReorder: Bool { isLoaded && !isPrinting && pendingCount > 1 }
@@ -386,6 +400,7 @@ private struct LabelQueueFile: Codable {
     }
 
     private let url: URL
+    private let receiptURL: URL?
     private let read: Reader
     private let write: Writer
     @ObservationIgnored private let onChanged: @MainActor ([LabelQueueEntry]) -> Void
@@ -400,13 +415,44 @@ private struct LabelQueueFile: Codable {
          onChanged: @escaping @MainActor ([LabelQueueEntry]) -> Void = { _ in },
          approvalIssue: @escaping @MainActor (LabelQueueEntry) -> String? = { _ in nil },
          archiveCompletedScanCopies: @escaping @MainActor ([LabelQueueEntry]) throws -> Void = { _ in }) {
-        self.url = url ?? Self.defaultURL
+        let queueURL = url ?? Self.defaultURL
+        self.url = queueURL
+        // Keep print order local to this queue, including separate inventory
+        // profiles. Injected queue stores use an in-memory checklist.
+        receiptURL = read == nil && write == nil ? queueURL.appendingPathExtension("print-order.json") : nil
         self.read = read ?? Self.readFile
         self.write = write ?? Self.writeFile
         self.onChanged = onChanged
         self.approvalIssue = approvalIssue
         self.archiveCompletedScanCopies = archiveCompletedScanCopies
+        if let receiptURL, let data = try? Self.readFile(receiptURL),
+           let saved = try? JSONDecoder().decode([LabelPrintReceipt].self, from: data),
+           saved.count <= Self.receiptLimit, Set(saved.map(\.id)).count == saved.count,
+           saved.allSatisfy({ $0.total <= Self.maximumLabels && $0.isValid }) {
+            printReceipts = saved
+        }
         reload()
+    }
+
+    func toggleApplied(entryID: UUID, receiptID: UUID) {
+        guard let index = printReceipts.firstIndex(where: { $0.id == receiptID }),
+              printReceipts[index].confirmed.contains(where: { $0.id == entryID }) else { return }
+        printReceipts[index].applied.formSymmetricDifference([entryID])
+        savePrintReceipts()
+    }
+
+    /// Checklist storage is separate from the durable printer journal. A
+    /// failure here must never mark a physical copy for another print.
+    private func savePrintReceipts() {
+        guard let receiptURL else { return }
+        do {
+            let data = try JSONEncoder().encode(printReceipts)
+            guard data.count <= Self.maximumBytes else { throw LabelPrintQueueFailure.fileTooLarge }
+            try Self.writeFile(data, receiptURL)
+            receiptSaveFailed = false
+        } catch {
+            receiptSaveFailed = true
+        }
     }
 
     /// A failed read never overwrites the original bytes. Recovery of an
@@ -491,6 +537,11 @@ private struct LabelQueueFile: Codable {
             lastRunCompletedSuccessfully = activeSessionID == sessionID && isLoaded && error == nil
                 && !stopRequested && !Task.isCancelled && !requestedIDs.isEmpty
                 && requestedIDs.isSubset(of: completedIDs) && entries.allSatisfy { $0.state == .completed }
+            if let receipt = LabelPrintReceipt(id: sessionID, entries: entries, requestedIDs: requestedIDs) {
+                printReceipts.insert(receipt, at: 0)
+                if printReceipts.count > Self.receiptLimit { printReceipts.removeLast() }
+                savePrintReceipts()
+            }
             activePrinter = nil
             activeSessionID = nil
             clearUnprintedAfterSession = nil

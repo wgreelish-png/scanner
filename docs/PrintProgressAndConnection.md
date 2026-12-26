@@ -3,14 +3,16 @@
 An explicit Print action opens a dedicated progress screen. It shows the number
 of requested copies physically confirmed by the printer and a progress bar.
 When the last copy has been confirmed but the printer has not acknowledged the
-end of the job, the screen shows that it is finishing. Only the fully confirmed
-job, with saved completion receipts and no cancellation or error, automatically
-closes progress and returns to Price Tags.
+end of the job, the screen shows that it is finishing. After the job ends,
+inventory and saved-list labels open the [Print Order checklist](LabelPrintOrder.md).
+Tap **Done** after matching the stickers. Successful standalone custom and bulk
+jobs close progress automatically.
 
 Success routing covers inventory batches and single-card labels, custom and
 bulk tags, Saved Print Queue, and the queue reached through Printer Settings.
-Opening a previously completed queue never triggers the return action. Stored
-receipts remain available after the return; the queue is not cleared.
+Opening a previously completed queue never triggers the return action.
+Confirmed inventory entries remain in the queue. The print order is saved
+separately so it remains available after saved-list labels leave the queue.
 
 Pause/Stop stays explicit. Failure, uncertain output, unsaved completion,
 backgrounding or manual stopping does not masquerade as success. The progress
@@ -25,7 +27,7 @@ presentation and each saved completion updates the count without waiting for
 the parent queue screen or a later label to change. A three-copy job starts
 at 0 of 3. Counts still require the printer's physical-counter proof; submitting
 artwork never counts as a printed label, and the last receipt still waits for
-the final job acknowledgement before returning to Price Tags.
+the final job acknowledgement before the next screen opens.
 The printer counter is queried between complete image uploads, so physical
 output can precede its confirmation. The display updates when that proof is
 saved, rather than estimating completion from an upload.

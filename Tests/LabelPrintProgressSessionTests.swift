@@ -11,6 +11,17 @@ import XCTest
         }
     }
 
+    private func savedListCopies(_ count: Int) throws -> [LabelQueueEntry] {
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:2", printing: "Holofoil", condition: "Lightly Played"),
+            name: "Blastoise", set: "Base Set 2", number: "002/130", marketPrice: 12,
+            imageURL: URL(string: "https://example.com/card.jpg?token=private"), confidence: 100, printings: ["Holofoil"])
+        var draft = InventoryLabelDraft(savedRowID: UUID(), card: card)
+        draft.copies = count
+        draft.askingPriceText = "17"
+        let raster = try InventoryLabelRenderer.renderRaster(draft)
+        return try (1...count).map { try LabelQueueEntry(savedListDraft: draft, raster: raster, copyNumber: $0) }
+    }
+
     private func queue(_ rows: [LabelQueueEntry], storage providedStorage: ProgressQueueStorage? = nil) throws -> LabelPrintQueue {
         let bytes = try JSONEncoder().encode(ProgressQueueDocument(version: 1, entries: rows))
         let storage = providedStorage ?? ProgressQueueStorage(bytes: bytes)
@@ -126,21 +137,115 @@ import XCTest
     func testSuccessfulMixedJobRetiresOnlyItsCustomCopiesAndKeepsInventoryAndUnrelatedReceipts() async throws {
         let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:1", printing: "Normal"),
             name: "Inventory proof", set: "Fixture", number: "1", marketPrice: 5, confidence: 100, printings: ["Normal"])
-        let draft = InventoryLabelDraft(item: .init(card: card, quantity: 1))
+        var draft = InventoryLabelDraft(item: .init(card: card, quantity: 2))
+        draft.copies = 2
+        draft.askingPriceText = "9"
         let custom = try entries(1)[0]
         let inventory = try LabelQueueEntry(draft: draft, raster: custom.raster, copyNumber: 1)
+        let duplicate = try LabelQueueEntry(draft: draft, raster: custom.raster, copyNumber: 2)
         var priorReceipt = try entries(1)[0]
         priorReceipt.state = .completed
-        let queue = try queue([priorReceipt, custom, inventory]), sender = ProgressGatedSender()
+        let queue = try queue([priorReceipt, custom, inventory, duplicate]), sender = ProgressGatedSender()
+        try queue.reorderPending(using: .priceDescending)
         let session = LabelPrintProgressSession()
         session.start(queue: queue, using: sender)
         await waitForFinalAcknowledgement(sender)
+        XCTAssertNil(session.receipt)
+        XCTAssertTrue(queue.printReceipts.isEmpty)
         sender.finish(); await session.waitUntilFinished()
+        let receipt = try XCTUnwrap(session.receipt)
+        XCTAssertEqual(receipt.total, 3)
+        XCTAssertEqual(receipt.confirmed.map(\.id), [inventory.id, duplicate.id, custom.id])
+        XCTAssertEqual(receipt.confirmed.map(\.copyNumber), [1, 2, 1])
+        XCTAssertEqual(receipt.confirmed.map(\.priceText), [inventory.priceText, duplicate.priceText, custom.priceText])
+        XCTAssertEqual(receipt.confirmed.first?.cardDetails?.set, "Fixture")
+        XCTAssertEqual(receipt.confirmed.first?.location, ShowInventoryLocation.legacyDefault.title)
+        XCTAssertNil(receipt.confirmed.last?.location)
+        XCTAssertTrue(session.isPresented)
+        XCTAssertFalse(try session.completePresentation(queue: queue))
         let retained = queue.entries.filter { $0.id != custom.id }
+        session.close()
         XCTAssertTrue(try session.completePresentation(queue: queue))
         XCTAssertEqual(queue.entries, retained, "Inventory proof and custom receipts from an earlier job are unrelated")
-        XCTAssertEqual(queue.entries.map(\.id), [priorReceipt.id, inventory.id])
+        XCTAssertEqual(queue.entries.map(\.id), [priorReceipt.id, inventory.id, duplicate.id])
         XCTAssertTrue(queue.entries.allSatisfy { $0.state == .completed })
+    }
+
+    func testSavedListReceiptAndAppliedCopySurviveQueueCleanupAndRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("queue.json")
+        let queue = LabelPrintQueue(url: url), rows = try savedListCopies(2)
+        try queue.replace(with: rows)
+        let session = LabelPrintProgressSession(), sender = ProgressImmediateSender()
+        session.start(queue: queue, using: sender)
+        await session.waitUntilFinished()
+        let receipt = try XCTUnwrap(session.receipt)
+        XCTAssertTrue(session.isPresented)
+        queue.toggleApplied(entryID: rows[1].id, receiptID: receipt.id)
+        session.close()
+        XCTAssertTrue(try session.completePresentation(queue: queue))
+        let reopened = LabelPrintQueue(url: url)
+        XCTAssertTrue(reopened.entries.isEmpty)
+        let saved = try XCTUnwrap(reopened.printReceipts.first)
+        XCTAssertEqual(saved.id, receipt.id)
+        XCTAssertEqual(saved.confirmed.map(\.id), rows.map(\.id))
+        XCTAssertEqual(saved.applied, [rows[1].id])
+        let row = try XCTUnwrap(saved.confirmed.first)
+        XCTAssertEqual(row.cardName, "Blastoise")
+        XCTAssertEqual(row.priceText, rows[0].priceText)
+        let details = try XCTUnwrap(row.cardDetails)
+        XCTAssertEqual(details.set, "Base Set 2")
+        XCTAssertEqual(details.number, "002/130")
+        XCTAssertEqual(details.printing, "Holofoil")
+        XCTAssertEqual(details.condition, "LP")
+        XCTAssertNil(details.imageURL)
+        XCTAssertEqual(sender.sends, 2)
+    }
+
+    func testInterruptedReceiptSeparatesUncertainFromPendingAndRetryUsesOnlyRemainingCopies() async throws {
+        let rows = try savedListCopies(3), queue = try queue(rows)
+        let sender = ProgressImmediateSender(), session = LabelPrintProgressSession()
+        sender.uncertainAt = 2
+        session.start(queue: queue, using: sender)
+        await session.waitUntilFinished()
+        let first = try XCTUnwrap(session.receipt)
+        XCTAssertEqual(first.total, 3)
+        XCTAssertEqual(first.confirmed.map(\.id), [rows[0].id])
+        XCTAssertEqual(first.uncertain.map(\.id), [rows[1].id])
+        XCTAssertEqual(queue.pendingCount, 1)
+        queue.toggleApplied(entryID: rows[1].id, receiptID: first.id)
+        XCTAssertTrue(try XCTUnwrap(queue.printReceipts.first).applied.isEmpty)
+        session.close()
+        try queue.retry(ids: [rows[1].id], acknowledgeUncertain: true)
+        session.start(queue: queue, using: sender)
+        await session.waitUntilFinished()
+        let retry = try XCTUnwrap(session.receipt)
+        XCTAssertNotEqual(first.id, retry.id)
+        XCTAssertEqual(retry.confirmed.map(\.id), [rows[1].id, rows[2].id])
+        XCTAssertTrue(retry.uncertain.isEmpty)
+        XCTAssertEqual(queue.printReceipts.map(\.id), [retry.id, first.id])
+        XCTAssertEqual(sender.sends, 4)
+    }
+
+    func testPrintOrderSaveFailureNeverMakesConfirmedTagsEligibleForReplay() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("queue.json")
+        try FileManager.default.createDirectory(at: url.appendingPathExtension("print-order.json"),
+                                                withIntermediateDirectories: true)
+        let queue = LabelPrintQueue(url: url), sender = ProgressImmediateSender()
+        try queue.replace(with: savedListCopies(1))
+        await queue.start(using: sender)
+        XCTAssertTrue(queue.receiptSaveFailed)
+        XCTAssertEqual(queue.printReceipts.first?.confirmed.count, 1)
+        XCTAssertTrue(queue.lastRunCompletedSuccessfully)
+        XCTAssertNil(queue.error)
+        let reopened = LabelPrintQueue(url: url)
+        XCTAssertEqual(reopened.completedCount, 1)
+        XCTAssertFalse(reopened.canStart)
+        await reopened.start(using: sender)
+        XCTAssertEqual(sender.sends, 1)
     }
 
     func testBulkAndWriteInCustomLabelsClearAfterConfirmedCompletionWithoutApprovalProof() async throws {
@@ -363,7 +468,11 @@ private enum ProgressStorageFailure: Error { case injected }
 
 @MainActor private final class ProgressImmediateSender: LabelPrinterSending {
     var sends = 0
-    func printLabel(_ raster: LabelRaster) async -> LabelSendOutcome { sends += 1; return .completed }
+    var uncertainAt: Int?
+    func printLabel(_ raster: LabelRaster) async -> LabelSendOutcome {
+        sends += 1
+        return sends == uncertainAt ? .uncertain(.writeFailed) : .completed
+    }
     func cancelPrinting() {}
 }
 

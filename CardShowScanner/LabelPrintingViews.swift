@@ -897,7 +897,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                     DiagnosticLog.shared.activity(.action, screen: .labelSelection, action: .selectCards, state: activityState)
                 } label: {
                     HStack(spacing: 12) {
-                        LabelInventoryThumbnail(card: item.card)
+                        LabelInventoryThumbnail(url: item.card.imageURL)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.card.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                             Text([item.card.set, item.card.number].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -1756,10 +1756,10 @@ private struct LabelBitmapImage: View {
 
 /// Artwork uses an already-cached response or local file, never a network fetch.
 private struct LabelInventoryThumbnail: View {
-    let card: CardCandidate
+    let url: URL?
     @AppStorage(CardImageQuality.defaultsKey) private var storedQuality = CardImageQuality.defaultValue.rawValue
     private var image: UIImage? {
-        guard let url = card.imageURL else { return nil }
+        guard let url else { return nil }
         if url.isFileURL, let data = try? Data(contentsOf: url) { return UIImage(data: data) }
         let quality = CardImageQuality(rawValue: storedQuality) ?? .defaultValue
         // Prefer the chosen rendition when already cached; retain the original
@@ -2255,6 +2255,147 @@ private struct LabelActionBar<Content: View>: View {
     }
 }
 
+/// Each row represents one physical label. Marking a sticker applied never
+/// removes or renumbers it, even when several cards share a price.
+@MainActor struct LabelPrintReceiptView: View {
+    let queue: LabelPrintQueue
+    let initial: LabelPrintReceipt
+    var issue: String? = nil
+    var showsHistory = false
+    let onClose: () -> Void
+    @State private var selectedID: UUID?
+
+    private var receipt: LabelPrintReceipt {
+        queue.printReceipts.first { $0.id == (selectedID ?? initial.id) } ?? initial
+    }
+
+    var body: some View {
+        let current = receipt
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Confirmed printed: \(current.confirmed.count.formatted()) of \(current.total.formatted())")
+                        .font(.headline.monospacedDigit())
+                        .accessibilityIdentifier("labelProgress.count")
+                    if !current.confirmed.isEmpty {
+                        Text("Start with the first label out of the printer. Tap a card as you apply its sticker.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if let issue {
+                        Text(issue).font(.subheadline).foregroundStyle(.orange)
+                            .accessibilityIdentifier("labelProgress.status")
+                    }
+                    if queue.receiptSaveFailed {
+                        Text("Print order changes couldn’t be saved. Keep the app open while you match labels.")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                }
+            } header: {
+                Text(current.finishedAt.formatted(date: .abbreviated, time: .standard))
+            }
+            if !current.confirmed.isEmpty {
+                Section("\(current.applied.count) of \(current.confirmed.count) applied") {
+                    ForEach(Array(current.confirmed.enumerated()), id: \.element.id) { index, row in
+                        confirmedRow(row, position: index + 1, in: current)
+                    }
+                }
+            }
+            if !current.uncertain.isEmpty {
+                Section {
+                    Text("Check the strip before retrying. The printer may have printed these labels.")
+                        .font(.subheadline)
+                    ForEach(current.uncertain) { row in
+                        HStack {
+                            Image(systemName: "questionmark.circle").foregroundStyle(.orange)
+                            cardInfo(row)
+                        }.accessibilityElement(children: .combine)
+                    }
+                } header: {
+                    Text("Unconfirmed · \(current.uncertain.count)")
+                }
+            }
+        }
+        .id(current.id)
+        .navigationTitle("Print Order").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if showsHistory && queue.printReceipts.count > 1 {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        ForEach(queue.printReceipts) { job in
+                            Button {
+                                selectedID = job.id
+                            } label: {
+                                let name = job.confirmed.first?.cardName ?? "Unconfirmed"
+                                Text("\(job.finishedAt.formatted(date: .abbreviated, time: .standard)) · \(name) (\(job.confirmed.count))")
+                            }
+                        }
+                    } label: {
+                        Label("Recent print orders", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+            }
+            if issue == nil {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onClose).accessibilityIdentifier("labelReceipt.done")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if issue != nil {
+                LabelActionBar {
+                    Button("Review Queue", action: onClose)
+                        .buttonStyle(.borderedProminent).accessibilityIdentifier("labelProgress.reviewQueue")
+                }
+            }
+        }
+    }
+
+    private func confirmedRow(_ row: LabelPrintReceipt.Row, position: Int, in job: LabelPrintReceipt) -> some View {
+        let applied = job.applied.contains(row.id)
+        let fields: [String?] = ["Label \(position)", row.cardName, row.priceText, "Copy \(row.copyNumber)",
+                                 row.cardDetails?.game, row.cardDetails?.summary, row.location]
+        let description = fields.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return Button {
+            queue.toggleApplied(entryID: row.id, receiptID: job.id)
+        } label: {
+            HStack(spacing: 10) {
+                Text(position.formatted()).font(.headline.monospacedDigit())
+                    .foregroundStyle(.tint).frame(minWidth: 26)
+                if row.cardDetails?.imageURL != nil {
+                    LabelInventoryThumbnail(url: row.cardDetails?.imageURL)
+                }
+                cardInfo(row)
+                Image(systemName: applied ? "checkmark.circle.fill" : "circle")
+                    .font(.title2).foregroundStyle(applied ? Color.green : Color.secondary)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(description)
+        .accessibilityValue(applied ? "Applied" : "Not applied")
+        .accessibilityHint("Double tap to change whether this sticker is applied.")
+        .accessibilityIdentifier("labelReceipt.row.\(position)")
+    }
+
+    private func cardInfo(_ row: LabelPrintReceipt.Row) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(row.cardName).font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text(row.priceText).font(.subheadline.bold().monospacedDigit()).foregroundStyle(.tint)
+                Text("Copy \(row.copyNumber)").font(.caption).foregroundStyle(.secondary)
+            }
+            if let details = row.cardDetails, !details.summary.isEmpty {
+                Text(details.summary).font(.caption).foregroundStyle(.secondary)
+            }
+            let source = [row.cardDetails?.game, row.location].compactMap { $0 }.filter { !$0.isEmpty }
+            if !source.isEmpty {
+                Text(source.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// The presented screen observes the live job itself. Formatting values in the
 /// presenting view's sheet builder can leave the sheet with an old count.
 @MainActor private struct LabelPrintProgressView: View {
@@ -2291,78 +2432,16 @@ private struct LabelActionBar<Content: View>: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Spacer(minLength: 12)
-                Image(systemName: progress.isRunning ? "printer.fill" : "pause.circle")
-                    .font(.system(size: 48)).foregroundStyle(.tint).accessibilityHidden(true)
-                Text(progress.isRunning ? "Printing Labels" : "Review Printing")
-                    .font(.title2.bold())
-                VStack(spacing: 8) {
-                    Text("Confirmed printed: \(progress.completed(in: queue.entries).formatted()) of \(progress.total.formatted())")
-                        .font(.title3.monospacedDigit())
-                        .accessibilityIdentifier("labelProgress.count")
-                    ProgressView(value: Double(progress.completed(in: queue.entries)), total: Double(max(1, progress.total)))
-                        .accessibilityLabel("Confirmed printed labels")
-                        .accessibilityIdentifier("labelProgress.bar")
-                    Text("The printed count updates when the printer confirms it.")
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                if let upload {
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text(upload.pages.count == 1
-                                 ? "Sending label \(upload.pages.lowerBound + 1)"
-                                 : "Sending labels \(upload.pages.lowerBound + 1)–\(upload.pages.upperBound)")
-                                .accessibilityIdentifier("labelProgress.uploadRange")
-                            Spacer()
-                            Text("\(Int((upload.fraction * 100).rounded(.down)))%")
-                                .monospacedDigit().accessibilityIdentifier("labelProgress.uploadPercent")
-                        }.font(.subheadline)
-                        ProgressView(value: upload.fraction)
-                            .accessibilityLabel("Sending to printer")
-                            .accessibilityValue("\(Int((upload.fraction * 100).rounded(.down))) percent")
-                            .accessibilityIdentifier("labelProgress.uploadBar")
+            if let receipt = progress.receipt, !progress.isRunning {
+                LabelPrintReceiptView(queue: queue, initial: receipt, issue: progress.issue) {
+                    if !progress.didSucceed {
+                        DiagnosticLog.shared.activity(.action, screen: .labelProgress, action: .openQueue, state: activityState)
                     }
-                } else {
-                    Text(status)
-                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .accessibilityIdentifier("labelProgress.status")
+                    progress.close()
                 }
-                if progress.isRunning {
-                    Text("Keep the app open until the printer finishes.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                #if DEBUG
-                if let fixture, progress.isRunning, fixture.stage != .idle {
-                    Button(fixture.stage == .finishing ? "Finish Test Print"
-                           : fixture.stage == .uploading ? "Advance Test Upload" : "Confirm Test Labels") { fixture.confirm() }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier(fixture.stage == .finishing
-                            ? "labelProgress.fixtureFinish" : fixture.stage == .uploading
-                                ? "labelProgress.fixtureUpload" : "labelProgress.fixtureConfirm")
-                }
-                #endif
-                Spacer(minLength: 12)
-            }.padding(24).frame(maxWidth: 560)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(uiColor: .systemGroupedBackground))
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    LabelActionBar {
-                        if progress.isRunning {
-                            Button(progress.didRequestStop ? "Stopping…" : "Pause Printing", role: .destructive) {
-                                DiagnosticLog.shared.activity(.action, screen: .labelProgress, action: .pausePrinting, state: activityState)
-                                progress.stop(queue: queue, using: printer)
-                            }.buttonStyle(.borderedProminent).disabled(progress.didRequestStop)
-                                .accessibilityIdentifier("labelProgress.pause")
-                        } else {
-                            Button("Review Queue") {
-                                DiagnosticLog.shared.activity(.action, screen: .labelProgress, action: .openQueue, state: activityState)
-                                progress.close()
-                            }.buttonStyle(.borderedProminent)
-                                .accessibilityIdentifier("labelProgress.reviewQueue")
-                        }
-                    }
-                }
+            } else {
+                progressContent
+            }
         }
         .interactiveDismissDisabled(progress.isRunning)
         .presentationDetents([.large])
@@ -2376,6 +2455,81 @@ private struct LabelActionBar<Content: View>: View {
             if progress.isRunning { progress.stop(queue: queue, using: printer) }
         }
         .accessibilityIdentifier("labelProgress.screen")
+    }
+
+    private var progressContent: some View {
+        VStack(spacing: 24) {
+            Spacer(minLength: 12)
+            Image(systemName: progress.isRunning ? "printer.fill" : "pause.circle")
+                .font(.system(size: 48)).foregroundStyle(.tint).accessibilityHidden(true)
+            Text(progress.isRunning ? "Printing Labels" : "Review Printing")
+                .font(.title2.bold())
+            VStack(spacing: 8) {
+                Text("Confirmed printed: \(progress.completed(in: queue.entries).formatted()) of \(progress.total.formatted())")
+                    .font(.title3.monospacedDigit())
+                    .accessibilityIdentifier("labelProgress.count")
+                ProgressView(value: Double(progress.completed(in: queue.entries)), total: Double(max(1, progress.total)))
+                    .accessibilityLabel("Confirmed printed labels")
+                    .accessibilityIdentifier("labelProgress.bar")
+                Text("The printed count updates when the printer confirms it.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            if let upload {
+                VStack(spacing: 8) {
+                    HStack {
+                        Text(upload.pages.count == 1
+                             ? "Sending label \(upload.pages.lowerBound + 1)"
+                             : "Sending labels \(upload.pages.lowerBound + 1)–\(upload.pages.upperBound)")
+                            .accessibilityIdentifier("labelProgress.uploadRange")
+                        Spacer()
+                        Text("\(Int((upload.fraction * 100).rounded(.down)))%")
+                            .monospacedDigit().accessibilityIdentifier("labelProgress.uploadPercent")
+                    }.font(.subheadline)
+                    ProgressView(value: upload.fraction)
+                        .accessibilityLabel("Sending to printer")
+                        .accessibilityValue("\(Int((upload.fraction * 100).rounded(.down))) percent")
+                        .accessibilityIdentifier("labelProgress.uploadBar")
+                }
+            } else {
+                Text(status)
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("labelProgress.status")
+            }
+            if progress.isRunning {
+                Text("Keep the app open until the printer finishes.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            #if DEBUG
+            if let fixture, progress.isRunning, fixture.stage != .idle {
+                Button(fixture.stage == .finishing ? "Finish Test Print"
+                       : fixture.stage == .uploading ? "Advance Test Upload" : "Confirm Test Labels") { fixture.confirm() }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier(fixture.stage == .finishing
+                        ? "labelProgress.fixtureFinish" : fixture.stage == .uploading
+                            ? "labelProgress.fixtureUpload" : "labelProgress.fixtureConfirm")
+            }
+            #endif
+            Spacer(minLength: 12)
+        }.padding(24).frame(maxWidth: 560)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                LabelActionBar {
+                    if progress.isRunning {
+                        Button(progress.didRequestStop ? "Stopping…" : "Pause Printing", role: .destructive) {
+                            DiagnosticLog.shared.activity(.action, screen: .labelProgress, action: .pausePrinting, state: activityState)
+                            progress.stop(queue: queue, using: printer)
+                        }.buttonStyle(.borderedProminent).disabled(progress.didRequestStop)
+                            .accessibilityIdentifier("labelProgress.pause")
+                    } else {
+                        Button("Review Queue") {
+                            DiagnosticLog.shared.activity(.action, screen: .labelProgress, action: .openQueue, state: activityState)
+                            progress.close()
+                        }.buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("labelProgress.reviewQueue")
+                    }
+                }
+            }
     }
 }
 
