@@ -197,7 +197,7 @@ import XCTest
         let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.recentCard.")).firstMatch
         XCTAssertTrue(recent.waitForExistence(timeout: 10), "Explicit confirmation returns to the newest scanned card")
         XCTAssertTrue(recent.label.contains("Holofoil")); XCTAssertTrue(recent.label.contains("Lightly Played"))
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "The discarded candidate was never added")
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"), "The discarded candidate was never added")
         XCTAssertTrue(app.buttons["scanner.undoLastAdd"].exists)
         XCTAssertTrue(app.buttons["scanner.addAnotherCopy"].exists)
         XCTAssertFalse(app.buttons["scanner.scanNext"].exists, "The next card must not require a Next button")
@@ -255,7 +255,7 @@ import XCTest
         for detail in ["Beta Set", "201/250", "Reverse Holofoil", "Lightly Played", "$7.00"] {
             XCTAssertTrue(recent.label.contains(detail), recent.label)
         }
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "Only the selected match is saved")
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"), "Only the selected match is saved")
     }
 
     func testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades() {
@@ -424,7 +424,7 @@ import XCTest
         XCTAssertTrue(labels.joined(separator: " ").contains("Display Wall"))
         XCTAssertTrue(UITestInteraction.tap(app.buttons["scanReview.add.mock:compare:1"], in: app))
         let total = app.staticTexts["scanner.totals"]
-        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label CONTAINS %@", "1 cards"), object: total)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label CONTAINS %@", "1 card •"), object: total)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
     }
 

@@ -27,7 +27,7 @@ import XCTest
         UITestInteraction.tap(add, in: app)
         waitToClose(review)
         assertFullPhotoPreview(in: app)
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
     }
 
     func testHybridCancellationKeepsTheLocalMatch() {
@@ -46,7 +46,7 @@ import XCTest
         UITestInteraction.tap(app.buttons["scanReview.add.mock:photo-layout"], in: app)
         waitToClose(review)
         assertFullPhotoPreview(in: app)
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
     }
 
     func testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview() {
@@ -82,7 +82,7 @@ import XCTest
         expectCard(2)
         UITestInteraction.tap(skip, in: app)
         waitToClose(review)
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
 
         captureBinderPage()
         UITestInteraction.tap(app.buttons["scanReview.manualSearch"], in: app)
@@ -101,7 +101,7 @@ import XCTest
                               in: app)
         waitToClose(review)
         assertFullPhotoPreview(in: app)
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"), "Skipping and ending a page add no copies")
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"), "Skipping and ending a page add no copies")
     }
 
     func testPhotoPreviewFillsWindowAfterMatchAndManualSearch() {
@@ -112,13 +112,21 @@ import XCTest
         let capture = app.buttons["photoScan.capture"]
         let review = app.navigationBars["Choose the Card"]
         assertFullPhotoPreview(in: app)
+        XCTAssertEqual(app.staticTexts["scanner.mode"].label, "Photo Scan")
+        XCTAssertFalse(app.staticTexts["scanner.cameraStatus"].exists, "A ready camera should not repeat Photo Scan in the header")
+        let finish = app.buttons["scanner.finishSession"]
+        let list = app.buttons["scanner.viewList"]
+        let manual = app.buttons["scanner.manualSearch"]
+        XCTAssertTrue(finish.exists && list.exists && manual.exists)
+        XCTAssertLessThanOrEqual(finish.frame.maxX, list.frame.minX)
+        XCTAssertLessThanOrEqual(list.frame.maxX, manual.frame.minX)
 
         tapShutter(capture)
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         UITestInteraction.tap(app.buttons["scanReview.add.mock:photo-layout"], in: app)
         waitToClose(review)
         assertFullPhotoPreview(in: app)
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.contains("1 cards"))
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
 
         tapShutter(capture)
         XCTAssertTrue(review.waitForExistence(timeout: 5))

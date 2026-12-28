@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 151 • TestFlight submission text
+# PokeDen Collectibles • Build 152 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,14 +8,14 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Add to Inventory**. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that the folder beside Scan into Inventory offers it after relaunch.
+1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Finish** to add it to inventory. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that the folder beside Scan into Inventory offers it after relaunch.
 2. Optionally open **Settings → Review Scanner Setup → Connect TCGTracking**. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.
-3. Start a scan and download a game database. Choose Photo Scan, add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
+3. Start a scan and download a game database. In **Photo Scan**, check that **Take Photo** and **Finish** are legible in both light and dark mode. Confirm that **Finish** is on the left and **Search** on the right. Add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
 4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
 5. If you have a supported printer, scan three cards in the order A, B, A. Try **Add & Prepare Price Tags** from the saved list. Check the logo and order on the strip against **Print Order** and mark one sticker applied. Tap **Done**, then reopen **Price Tags → Last Print Order** to check your progress.
 6. In a practice location, save one Near Mint and one Lightly Played copy of the same printing. Open **Show → Post-Show Count → Start Scanning**. Count the Lightly Played copy, save and close. Verify stock is unchanged. Use **Review Count** to check the missing copy, then continue scanning and check that the next match starts at Near Mint.
 7. For practice stock only, finish the two-card recount with **Replace Inventory**. Return to **Post-Show Count**, scan one additional copy and check that the review offers 3 total for **Add to Inventory** and 1 for **Replace Inventory**. Cancel once, then confirm **Add to Inventory**. Reopen the app and verify all three copies, the other locations and the original conditions.
-8. In **Show → Post-Show Count**, select **Binder** and leave **Read printed price tags** on. Tap **Start Scanning**, choose **Photo Scan** and tap **Scan Binder Page**. Confirm one pocket, skip another and take a single photo of a tagged card. Save and resume. Check that only the single photo has a tag reading and both save options show the right totals. Discard the practice scan if you are using real inventory.
+8. In **Show → Post-Show Count**, select **Binder** and leave **Read printed price tags** on. Tap **Start Scanning**, choose **Photo Scan** and tap **Scan Binder Page**. Confirm one pocket, skip another and take a single photo of a tagged card. Save, resume and tap **Finish**. Check that only the single photo has a tag reading and both save options show the right totals. Discard the practice scan if you are using real inventory.
 9. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
 
 ## Beta App Review notes

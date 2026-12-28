@@ -95,6 +95,8 @@ struct StockCountPricing: MarketPricing {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ScaledMetric(relativeTo: .subheadline) private var conditionWidth: CGFloat = 126
     @Environment(\.dismiss) private var dismiss
     @AppStorage("steadyCardBorder") private var steadyCardBorder = true
     @AppStorage("scannerDetailsCollapsed") private var detailsCollapsed = false
@@ -504,7 +506,11 @@ struct StockCountPricing: MarketPricing {
         HStack(spacing: 4) {
                 Button(action: closeScanner) {
                     if purpose.updatesShowInventory && list.quantity > 0 {
-                        Text("Save & Close").font(.caption.weight(.semibold)).padding(.horizontal, 6).frame(minHeight: 44)
+                        ViewThatFits(in: .horizontal) {
+                            Text("Save & Close").font(.caption.weight(.semibold)).fixedSize().padding(.horizontal, 6)
+                            Image(systemName: "square.and.arrow.down")
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
                     } else {
                         Image(systemName: "chevron.left").frame(width: 44, height: 44)
                     }
@@ -517,8 +523,8 @@ struct StockCountPricing: MarketPricing {
                     HStack(spacing: 5) {
                         Circle().fill(model.paused ? Color.secondary : (mode == "Live" ? .green : .orange))
                             .frame(width: 5, height: 5).accessibilityHidden(true)
-                        Text(model.paused ? "Paused" : (mode == "Live" ? (captureMode == .photo ? "Photo Scan" : "Live Scan") : "Mock · testing"))
-                            .font(.caption2.weight(.semibold)).fixedSize()
+                        Text(model.paused ? "Paused" : (mode == "Live" ? captureMode.title : "Mock · testing"))
+                            .font(.caption2.weight(.semibold)).lineLimit(1).layoutPriority(1)
                             .accessibilityIdentifier("scanner.mode")
                         if !model.paused, let live = model.liveProvider {
                             ScannerCompactCameraStatus(provider: live)
@@ -598,31 +604,19 @@ struct StockCountPricing: MarketPricing {
 
     private var cameraFooter: some View {
         let totals = purpose == .standard ? OfferCalculator.calculate(list.cards.map(\.offerLine), rates: session.rates) : nil
-        return VStack(spacing: detailsCollapsed ? 6 : 10) {
-            if textRecognitionEnabled, let live = model.liveProvider {
-                ScannerTextRecognitionControls(provider: live,
-                    enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress)
-            }
-            if captureMode == .photo, let live = model.liveProvider {
-                ScannerPhotoCaptureControls(provider: live, model: model, game: session.game ?? game,
-                    enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress,
-                    isReadingTags: rescanTagCheck?.isReadingTags == true,
-                    onRetry: {
-                        model.stop(); live.preparePhotoRetry(); model.paused = false; startIfReady()
-                    })
-            }
+        return VStack(spacing: 8) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(scannerTotal(totals))
-                        .font(.subheadline.bold())
+                        .font(.subheadline.bold()).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("scanner.totals")
                     if let totals, totals.unpricedQuantity > 0 {
                         Text(totals.unpricedQuantity == totals.quantity ? "Market prices unavailable" : "\(totals.unpricedQuantity) unpriced • partial total")
                             .font(.caption).foregroundStyle(.orange)
                             .accessibilityIdentifier("scanner.unpriced")
                     }
+                    rescanTagStatus
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                if !dynamicTypeSize.isAccessibilitySize { scanPreferences }
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { detailsCollapsed.toggle() }
                 } label: {
@@ -634,7 +628,6 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityHint("Card totals and scan actions stay visible.")
                     .accessibilityIdentifier("scanner.detailsToggle")
             }
-            if dynamicTypeSize.isAccessibilitySize { scanPreferences }
             if let leftoverStockWebsiteLocation {
                 Text("Counting \(leftoverStockWebsiteLocation.name)")
                     .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
@@ -647,10 +640,24 @@ struct StockCountPricing: MarketPricing {
                     .layoutPriority(-1)
             }
             if model.lastAddedCard != nil { scannerQuickActions }
-            rescanTagStatus
+            scanPreferences
+            if textRecognitionEnabled, let live = model.liveProvider {
+                ScannerTextRecognitionControls(provider: live,
+                    enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress)
+            }
+            if captureMode == .photo, let live = model.liveProvider {
+                ScannerPhotoCaptureControls(provider: live, model: model, game: session.game ?? game,
+                    enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress,
+                    isReadingTags: rescanTagCheck?.isReadingTags == true,
+                    onRetry: {
+                        model.stop(); live.preparePhotoRetry(); model.paused = false; startIfReady()
+                    })
+            }
             footerNavigationActions
-        }.foregroundStyle(.white).tint(.white).padding(detailsCollapsed ? 12 : 16)
-            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 18))
+        }
+        .foregroundStyle(.white)
+        .padding(12)
+        .background(.black.opacity(reduceTransparency ? 1 : 0.80), in: RoundedRectangle(cornerRadius: 20))
     }
 
     @ViewBuilder private var scanPreferences: some View {
@@ -662,12 +669,34 @@ struct StockCountPricing: MarketPricing {
     }
 
     private var scanPreferenceMenus: some View {
-        HStack(spacing: 6) {
+        let showsLocation = purpose != .leftoverStock && (!purpose.updatesShowInventory || onSwitchInventoryLocation != nil)
+        let stacked = dynamicTypeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             scanConditionMenu
-            if purpose != .leftoverStock && (!purpose.updatesShowInventory || onSwitchInventoryLocation != nil) {
-                scanInventoryLocationMenu
-            }
+                .frame(width: showsLocation && !stacked ? conditionWidth : nil)
+            if showsLocation { scanInventoryLocationMenu }
         }
+    }
+
+    private func scanPreferenceLabel(_ title: String, value: String, abbreviation: String? = nil) -> some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.caption2).foregroundStyle(.white.opacity(0.8))
+                ViewThatFits(in: .horizontal) {
+                    Text(value).fixedSize(horizontal: true, vertical: false)
+                    Text(abbreviation ?? value).truncationMode(.middle)
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.down").font(.caption2.weight(.bold)).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
     }
 
     private var scanInventoryLocation: ShowInventoryLocation? {
@@ -719,11 +748,7 @@ struct StockCountPricing: MarketPricing {
                 }.pickerStyle(.inline)
             }
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Scan location").font(.caption2)
-                Text(scanLocationLabel).font(.subheadline.weight(.semibold)).lineLimit(1)
-            }.padding(.horizontal, 8).frame(minHeight: 44)
-                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            scanPreferenceLabel("Location", value: scanLocationLabel)
         }.buttonStyle(.plain)
             .accessibilityLabel("Scan location")
             .accessibilityValue(scanLocationLabel)
@@ -759,17 +784,8 @@ struct StockCountPricing: MarketPricing {
                 ForEach(CatalogOptions.conditions, id: \.self) { Text($0).tag($0) }
             }.pickerStyle(.inline)
         } label: {
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                        Text(model.rescanConditions == nil ? "Scan condition" : "Default condition").font(.caption2)
-                    ViewThatFits(in: .horizontal) {
-                        Text(model.scanCondition).fixedSize()
-                        Text(InventoryLabelDraft.shortCondition(model.scanCondition))
-                    }.font(.subheadline.weight(.semibold))
-                }
-                Image(systemName: "chevron.up.chevron.down").font(.caption2)
-            }.padding(.horizontal, 8).frame(minHeight: 44)
-                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            scanPreferenceLabel(model.rescanConditions == nil ? "Condition" : "Default condition",
+                                value: model.scanCondition, abbreviation: InventoryLabelDraft.shortCondition(model.scanCondition))
         }.buttonStyle(.plain)
             .accessibilityLabel("Preferred scan condition")
             .accessibilityValue(model.scanCondition)
@@ -785,9 +801,11 @@ struct StockCountPricing: MarketPricing {
             let total = previousSourceQuantity + pending
             return "\(total.formatted()) \(total == 1 ? "card" : "cards") in this source · \(pending.formatted()) waiting to add"
         }
-        guard let totals else { return "\(list.quantity) cards counted" }
-        if totals.quantity > 0 && totals.unpricedQuantity == totals.quantity { return "\(totals.quantity) cards • unpriced" }
-        return "\(totals.quantity) cards • \(totals.market.money) \(totals.unpricedQuantity > 0 ? "known" : "market")"
+        let quantity = totals?.quantity ?? list.quantity
+        let count = "\(quantity) \(quantity == 1 ? "card" : "cards")"
+        guard let totals else { return "\(count) counted" }
+        if totals.quantity > 0 && totals.unpricedQuantity == totals.quantity { return "\(count) • unpriced" }
+        return "\(count) • \(totals.market.money) \(totals.unpricedQuantity > 0 ? "known" : "market")"
     }
 
     @ViewBuilder private var rescanTagStatus: some View {
@@ -804,7 +822,9 @@ struct StockCountPricing: MarketPricing {
                 Button("Use Photo Scan for Binder Pages", systemImage: "rectangle.grid.3x2") {
                     captureMode = .photo
                 }
+                .buttonStyle(.plain)
                 .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
                 .disabled(model.paused || model.selected != nil || model.selectionInProgress || model.saving)
                 .accessibilityIdentifier("scanner.binderPhotoMode")
             }
@@ -812,48 +832,18 @@ struct StockCountPricing: MarketPricing {
             Text("Include the whole holder in the frame to check its price tag.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryRescan {
-            Text("Choose Add or Replace when you review this scan.")
+            Text("Tap Finish to review this count.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryAddition {
-            Text("New cards stay staged until you add them to inventory.")
+            Text("Tap Finish to add these cards to inventory.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var footerNavigationActions: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 6))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
-        return layout {
-            Button("Search", systemImage: "magnifyingglass") { openManualSearch() }
-                .buttonStyle(.borderless).frame(maxWidth: .infinity, minHeight: 44)
-                .accessibilityLabel("Search Manually")
-                .accessibilityIdentifier("scanner.manualSearch")
-            if let onFinishRescan {
-                if rescanTagCheck?.isReadingTags == true {
-                    ProgressView().accessibilityLabel("Reading price tags")
-                }
-                Button(purpose == .inventoryAddition ? "Add to Inventory" : "Review Count") {
-                    do {
-                        if purpose == .inventoryRescan {
-                            guard let onReviewCount else { throw ShowInventoryRescanFailure.draftUnavailable }
-                            let review = try onReviewCount()
-                            model.stop()
-                            countReview = review
-                            return
-                        }
-                        try onFinishRescan(nil, .add)
-                        DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
-                        model.stop()
-                        dismiss()
-                    } catch { model.error = error.localizedDescription }
-                }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .disabled(list.quantity == 0 || model.saving || model.selectionInProgress || model.selected != nil ||
-                    rescanTagCheck?.isReadingTags == true)
-                .accessibilityIdentifier(purpose == .inventoryAddition ? "scanner.addToInventory" : "scanner.finishRescan")
-            } else {
+        HStack(spacing: 8) {
+            finishAction
+            if onFinishRescan == nil {
                 Button {
                     guard !showingListReview else { return }
                     DiagnosticLog.shared.activity(.action, screen: .scanner, action: .openList, state: activityState)
@@ -862,29 +852,78 @@ struct StockCountPricing: MarketPricing {
                     model.stop(); showingListReview = true
                     DiagnosticLog.shared.record("navigation.review_opened", ["phase": "scanner"])
                 } label: {
-                    Label(purpose == .leftoverStock ? "Review Count" : "List", systemImage: "list.bullet").frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderless).accessibilityLabel(purpose == .leftoverStock ? "Review Count" : "View List").accessibilityIdentifier("scanner.viewList")
-                    .disabled(draft?.isCommitted == false)
-                if draft?.isCommitted == false {
-                    Button("Close", systemImage: "xmark") {
-                        DiagnosticLog.shared.activity(.action, screen: .scanner, action: .close, state: activityState)
-                        model.stop(); dismiss()
+                    navigationLabel(purpose == .leftoverStock ? "Review Count" : "List", icon: "list.bullet")
+                }
+                .buttonStyle(ScannerControlStyle(.secondary))
+                .accessibilityLabel(purpose == .leftoverStock ? "Review Count" : "View List")
+                .accessibilityIdentifier("scanner.viewList")
+                .disabled(draft?.isCommitted == false)
+            }
+            Button(action: openManualSearch) {
+                navigationLabel("Search", icon: "magnifyingglass")
+            }
+            .buttonStyle(ScannerControlStyle(.secondary))
+            .accessibilityLabel("Search Manually")
+            .accessibilityIdentifier("scanner.manualSearch")
+        }
+    }
+
+    private func navigationLabel(_ title: String, icon: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Label(title, systemImage: icon).fixedSize()
+            Text(title).fixedSize()
+            Image(systemName: icon)
+        }
+    }
+
+    @ViewBuilder private var finishAction: some View {
+        if let onFinishRescan {
+            let reading = rescanTagCheck?.isReadingTags == true
+            Button {
+                do {
+                    if purpose == .inventoryRescan {
+                        guard let onReviewCount else { throw ShowInventoryRescanFailure.draftUnavailable }
+                        let review = try onReviewCount()
+                        model.stop()
+                        countReview = review
+                        return
                     }
-                        .frame(maxWidth: .infinity, minHeight: 44).accessibilityLabel("Close Scan")
-                        .accessibilityIdentifier("scanner.finishSession")
-                } else if session.isActive {
-                    FinishSessionButton(session: draft?.session ?? session,
-                                        title: purpose == .leftoverStock ? "Finish Count" : "Finish",
-                                        onFinish: finishScanning)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityIdentifier("scanner.finishSession")
+                    try onFinishRescan(nil, .add)
+                    DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
+                    model.stop()
+                    dismiss()
+                } catch { model.error = error.localizedDescription }
+            } label: {
+                HStack(spacing: 6) {
+                    if reading { ProgressView().tint(.black) }
+                    Text("Finish").lineLimit(1).minimumScaleFactor(0.8)
                 }
             }
-        }.font(.subheadline)
+            .buttonStyle(ScannerControlStyle(.finish))
+            .accessibilityLabel("Finish")
+            .accessibilityValue(reading ? "Reading price tags" : "")
+            .accessibilityHint(purpose == .inventoryAddition ? "Adds the scanned cards to inventory." :
+                "Reviews the count before you choose Add or Replace.")
+            .disabled(list.quantity == 0 || model.saving || model.selectionInProgress || model.selected != nil || reading)
+            .accessibilityIdentifier(purpose == .inventoryAddition ? "scanner.addToInventory" : "scanner.finishRescan")
+        } else if draft?.isCommitted == false {
+            Button("Close") {
+                DiagnosticLog.shared.activity(.action, screen: .scanner, action: .close, state: activityState)
+                model.stop(); dismiss()
+            }
+            .buttonStyle(ScannerControlStyle(.secondary))
+            .accessibilityLabel("Close Scan")
+            .accessibilityIdentifier("scanner.finishSession")
+        } else if session.isActive {
+            FinishSessionButton(session: draft?.session ?? session, title: "Finish", onFinish: finishScanning)
+                .labelStyle(.titleOnly)
+                .buttonStyle(ScannerControlStyle(.finish))
+                .accessibilityIdentifier("scanner.finishSession")
+        }
     }
 
     private var scannerQuickActions: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 DiagnosticLog.shared.activity(.action, screen: .scanner, action: .undoAdd, state: activityState)
                 model.undoLastAdd(list: list, context: context)
@@ -894,7 +933,7 @@ struct StockCountPricing: MarketPricing {
                 } else {
                     Label("Undo", systemImage: "arrow.uturn.backward")
                 }
-            }.buttonStyle(.bordered).frame(minHeight: 44)
+            }.buttonStyle(ScannerControlStyle(.secondary))
                 .disabled(!model.canUndoLastAdd)
                 .accessibilityLabel("Undo Last Add")
                 .accessibilityIdentifier("scanner.undoLastAdd")
@@ -911,7 +950,7 @@ struct StockCountPricing: MarketPricing {
                         Label("Another Copy", systemImage: "plus.square.on.square")
                     }
                 }
-            }.buttonStyle(.borderedProminent).tint(.blue).frame(minHeight: 44)
+            }.buttonStyle(ScannerControlStyle(.secondary))
                 .disabled(!model.canAddAnotherCopy)
                 .accessibilityLabel("Add Another Copy")
                 .accessibilityIdentifier("scanner.addAnotherCopy")
@@ -1361,10 +1400,13 @@ private struct ScanPreferenceCaptureAvailability: ViewModifier {
 private struct ScannerCompactCameraStatus: View {
     @ObservedObject var provider: TCGTrackingScannerProvider
     var body: some View {
-        Text(provider.status).font(.caption2).lineLimit(1).truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.updatesFrequently)
-            .accessibilityIdentifier("scanner.cameraStatus")
+        // The green dot and mode name already communicate photo readiness.
+        if !provider.status.isEmpty, provider.status != "Photo Scan ready." {
+            Text("· \(provider.status)").font(.caption2).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier("scanner.cameraStatus")
+        }
     }
 }
 

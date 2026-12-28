@@ -1,4 +1,4 @@
-# PokeDen Collectibles 1.0 (151) • External TestFlight beta
+# PokeDen Collectibles 1.0 (152) • External TestFlight beta
 
 Use **PokeDen Collectibles** for the app name in App Store Connect. If you created a record under an earlier name, edit **App Information → Name** on that record and save. Keep the existing bundle ID and SKU. Xcode still shows **CardShowScanner** as the project, target and scheme.
 
@@ -28,7 +28,7 @@ Choose **Create**. If the bundle ID is missing from the dropdown, check the team
 ## 3. Upload from Xcode
 
 1. Check the Release build result for the commit you intend to archive. In Xcode select the **CardShowScanner** scheme and **Any iOS Device (arm64)**. If Archive is disabled, check that you have a device destination selected.
-2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (151)**. Use a fresh build number if Apple has already accepted that number.
+2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (152)**. Use a fresh build number if Apple has already accepted that number.
 3. Choose **Distribute App → App Store Connect**, use automatic signing and follow the prompts to upload. Some versions call this **TestFlight & App Store**. Avoid **TestFlight Internal Only** because that upload cannot go to friends outside your team.
 4. Open the app’s **TestFlight** tab in App Store Connect. Wait for processing, check for email from Apple about validation, and complete any **Missing Compliance** questions based on the app’s encryption use. Verify the build number Apple received.
 
@@ -51,7 +51,7 @@ Install build 147 or later on each phone using Unassigned or custom local locati
 One build serves the whole group. Each iPhone has a separate app installation and local database. There is no automatic stock sharing between phones. If several people sell from a shared table, assign distinct boxes so two phones cannot sell the same card.
 
 1. Install and open the app on every phone while online. Existing users can open **Settings → Review Scanner Setup**. Select **Use Standalone**, choose the game and tap **Continue → Go to Scan**. No account, Beta key or hosted photo upload is needed.
-2. With Wi-Fi on, choose **Scan into Inventory**. Allow camera access. Complete the game database download, scan a test card and confirm the match. Tap **Add to Inventory**. Check **Show → Inventory** for one copy in Unassigned. Use the folder beside Scan into Inventory to choose Binder, Toploaders or another location for your next scan. Repeat the download for each game on each phone.
+2. With Wi-Fi on, choose **Scan into Inventory**. Allow camera access. Complete the game database download, scan a test card and confirm the match. Tap **Finish** to add the card to inventory. Check **Show → Inventory** for one copy in Unassigned. Use the folder beside Scan into Inventory to choose Binder, Toploaders or another location for your next scan. Repeat the download for each game on each phone.
 3. For a list you may want to keep separate, choose **Start New Scan**. **Finish & Keep List** saves it. Choose **Add to Inventory** only for stock you own. For a recount, open **Show → Post-Show Count**. Start or resume a count, then review the totals and choose **Add to Inventory** for extra copies or **Replace Inventory** for a full recount of the selected location.
 4. Open **Show → Choose Show**. If you've already created shows, select one or choose **Set Up New Show**. Check that its dates include the day of the event. For a practice sale use a separate test profile or test show. Verify the count, undo the transaction in **Transaction History** and verify the count again.
 5. Relaunch in airplane mode, verify inventory and test recognition with the saved game. Reconnect for fresh prices and online features. If printing, pair the printer in **Settings → Label printer** and print a sample. Export a backup under **Show → Inventory → Inventory Settings → Export Inventory CSV** for each location. A CSV is a stock snapshot and omits profile settings and transaction history.

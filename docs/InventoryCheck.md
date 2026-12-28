@@ -7,7 +7,7 @@ Open **Show → Post-Show Count**. The checklist button in **Show → Inventory*
 1. Choose one location, such as **Toploaders**, **Binder** or **Unassigned**. The number in inventory includes every game and source there, after recorded sales, trades and moves.
 2. Choose a starting game and whether to read printed price tags. Tap **Start Scanning**. The app keeps your current inventory until you confirm.
 3. If you finished earlier and found more cards, scan just the extra copies. For a complete recount, scan every remaining copy in this location across all games. You can switch games in the scanner menu or use **Search** for a missed match.
-4. Tap **Review Count** to see the current quantity, this scan and both possible totals. **Continue Scanning** returns to this count. **Export Comparison CSV** saves the differences for a replacement.
+4. Tap **Finish** at the bottom left of the scanner to see the current quantity, this scan and both possible totals. **Continue Scanning** returns to this count. **Export Comparison CSV** saves the differences for a replacement.
 5. Choose how to save and confirm the location and total. Neither option records a sale, changes receipts or touches other locations.
 
 **Counting a binder** — In **Binder** or a location such as **Card Show - Binder**, tap **Use Photo Scan for Binder Pages** in Live Scan or choose **… → Photo Scan**. Frame one page and tap **Scan Binder Page**. Check each detected pocket and confirm or skip it. Count any missing pockets with **Take Photo**. Only confirmed copies enter the count. You can leave **Read printed price tags** on. The page stays on-device and skips sticker checks, and individual photos still read tags.

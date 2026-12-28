@@ -1,5 +1,35 @@
 import SwiftUI
 
+/// Camera controls sit over a dark panel in both appearances. Pair each fill
+/// with its own foreground so a toolbar tint cannot hide the button label.
+struct ScannerControlStyle: ButtonStyle {
+    enum Kind { case capture, finish, secondary }
+    let kind: Kind
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    private var fill: Color {
+        switch kind {
+        case .capture: Color(red: 0.04, green: 0.34, blue: 0.77)
+        case .finish: .white
+        case .secondary: .white.opacity(0.14)
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: kind == .capture ? 48 : 44)
+            .foregroundStyle(kind == .finish ? Color.black : Color.white)
+            .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+            .opacity(!isEnabled ? 0.55 : (configuration.isPressed ? 0.75 : 1))
+    }
+}
+
 struct ScannerCaptureModeSelector: View {
     @Binding var selection: ScannerCaptureMode
     var blocked = false
@@ -53,7 +83,7 @@ struct ScannerCaptureModeMenu: View {
             if provider.photoState == .noMatch, pack != nil, account.mode == .hybrid {
                 Button("Check with NSP", systemImage: "icloud") {
                     provider.prepareHostedPhoto(binder: provider.lastPhotoWasBinder, reuseStill: true)
-                }.buttonStyle(.bordered)
+                }.buttonStyle(ScannerControlStyle(.secondary))
                     .disabled(!enabled || provider.textRecognitionBusy || provider.preparingHostedPhoto || preview != nil)
                     .accessibilityIdentifier("nsp.checkMiss")
             }
@@ -108,7 +138,7 @@ struct ScannerTextRecognitionControls: View {
                 if provider.captureMode == .live {
                     Button(action: provider.readCardText) {
                         Label("Read Card Text", systemImage: "text.viewfinder").frame(minHeight: 44)
-                    }.buttonStyle(.bordered)
+                    }.buttonStyle(ScannerControlStyle(.secondary))
                         .disabled(!enabled || !provider.canReadCardText)
                         .accessibilityIdentifier("scanner.readCardText")
                 }
@@ -145,13 +175,13 @@ struct PhotoScanActionPanel: View {
         return isRetake ? "Take Another Photo" : "Take Photo"
     }
 
-    private var message: String {
+    private var message: String? {
         switch state {
         case .off: return "Preparing Photo Scan…"
         case .framing:
             if cloudPreview { return "Cloud · Preview your photo before sending it to NSP." }
-            if skipsPageTags { return "Single photos read price tags. Binder pages skip tags." }
-            return onCaptureBinderPage == nil ? "Frame one card, then take a photo." : "Frame one card or a binder page."
+            if skipsPageTags { return "Only single-card photos read price tags." }
+            return nil
         case .processing: return cloudPreview ? "Preparing photo preview…" : "Scanning photo · Camera is off"
         case .ready: return "Photo scanned · Camera is off"
         case .noMatch: return "No confident match. Retake or search manually."
@@ -161,22 +191,26 @@ struct PhotoScanActionPanel: View {
     }
     var body: some View {
         VStack(spacing: 8) {
-            Text(message).font(.caption).multilineTextAlignment(.center)
-                .accessibilityIdentifier("photoScan.status")
+            if let message {
+                Text(message).font(.caption).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("photoScan.status")
+            }
             if state == .processing {
                 ProgressView().tint(.white).accessibilityLabel("Scanning photo")
                     .accessibilityIdentifier("photoScan.processing")
             } else if state == .framing, let onCaptureBinderPage {
-                let layout = dynamicTypeSize.isAccessibilitySize
+                let layout = dynamicTypeSize >= .xxLarge
                     ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
                 layout {
                     photoButton
                     Button(action: onCaptureBinderPage) {
-                        Label("Scan Binder Page", systemImage: "rectangle.grid.3x2")
-                            .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.bordered)
+                        ViewThatFits(in: .horizontal) {
+                            Label("Scan Binder Page", systemImage: "rectangle.grid.3x2").fixedSize()
+                            Text("Scan Binder Page")
+                        }
+                    }.buttonStyle(ScannerControlStyle(.capture))
                         .disabled(!enabled || !canCaptureBinderPage)
+                        .accessibilityLabel("Scan Binder Page")
                         .accessibilityIdentifier("photoScan.captureBinderPage")
                 }
             } else {
@@ -188,9 +222,9 @@ struct PhotoScanActionPanel: View {
     private var photoButton: some View {
         Button(action: needsRetry ? (onRetry ?? {}) : isRetake ? onRetake : onCapture) {
             Label(photoActionTitle, systemImage: isRetake ? "camera.rotate" : "camera.fill")
-                .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.borderedProminent)
+        }.buttonStyle(ScannerControlStyle(.capture))
             .disabled(!enabled || (!needsRetry && (isRetake ? !canRetake : !canCapture)))
+            .accessibilityLabel(photoActionTitle)
             .accessibilityIdentifier(needsRetry ? "photoScan.retry" : isRetake ? "photoScan.retake" : "photoScan.capture")
     }
 }

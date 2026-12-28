@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor final class ShowTransactionsUITests: XCTestCase {
     func testChooseShowAndReviewDatesFromInventoryPreservesGameFilter() {
@@ -851,7 +852,7 @@ import XCTest
         app.launch()
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.start"], app: app)
-        confirmFixtureScan("Appended Show Card", expectedTotal: "1 cards counted", app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "1 card counted", app: app)
         tap(app.buttons["scanner.finishRescan"], app: app)
         assertCountReview(missing: 1, added: 0, app: app)
         assertContains("3 total", element: app.buttons["postShow.add"])
@@ -906,10 +907,29 @@ import XCTest
         XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
     }
 
-    func testBinderLocationCanScanAPageWithTagChecksEnabled() {
+    /// Accessibility labels still pass when a button draws white on white.
+    /// Sample only the center, excluding rounded corners and the camera behind them.
+    private func assertScannerLabelVisible(_ button: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        let image = try XCTUnwrap(button.screenshot().image.cgImage, file: file, line: line)
+        var pixels = [UInt8](repeating: 0, count: 128 * 32)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 128, height: 32,
+                bitsPerComponent: 8, bytesPerRow: 128, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue), file: file, line: line)
+            context.draw(image, in: CGRect(x: -64, y: -16, width: 256, height: 64))
+        }
+        pixels.sort()
+        let margin = pixels.count / 100 // Ignore the lightest and darkest 1% of pixels.
+        let contrast = Int(pixels[pixels.count - 1 - margin]) - Int(pixels[margin])
+        XCTAssertGreaterThan(contrast, 100,
+                             "\(button.identifier) needs visible text against its fill", file: file, line: line)
+    }
+
+    func testBinderLocationCanScanAPageWithTagChecksEnabled() throws {
         continueAfterFailure = false
         let app = launch(arguments: ["--scanner-photo-layout-fixture", "-defaultGame", "Pokémon",
                                      "-scannerCaptureMode", "live", "-scannerDetailsCollapsed", "YES",
+                                     "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM",
                                      "-scannerTextRecognitionEnabled", "NO", "-showRescanCheckPriceTags", "YES"])
         defer { app.terminate() }
         tap(app.buttons["show.inventory"], app: app)
@@ -928,7 +948,19 @@ import XCTest
         let enabled = NSPredicate(format: "exists == true AND enabled == true")
         let ready = XCTNSPredicateExpectation(predicate: enabled, object: shutter)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-        XCTAssertEqual(app.buttons["scanner.inventoryLocation"].value as? String, "Binder")
+        let location = app.buttons["scanner.inventoryLocation"]
+        let condition = app.buttons["scanner.preferredCondition"]
+        XCTAssertEqual(location.value as? String, "Binder")
+        XCTAssertTrue(condition.exists)
+        XCTAssertFalse(condition.frame.intersects(location.frame))
+        let single = app.buttons["photoScan.capture"]
+        XCTAssertEqual(single.label, "Take Photo")
+        XCTAssertFalse(single.frame.intersects(shutter.frame))
+        try assertScannerLabelVisible(single)
+        try assertScannerLabelVisible(shutter)
+        let finish = app.buttons["scanner.finishRescan"]
+        XCTAssertTrue(finish.exists)
+        XCTAssertFalse(finish.isEnabled, "An empty count cannot be finished")
         // Native controls over the WebKit camera surface can fail accessibility hit testing.
         shutter.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
@@ -943,7 +975,20 @@ import XCTest
         tap(skip, app: app)
         let feedback = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.priceTagFeedback.")).firstMatch
         assertContains("Price tag skipped", element: feedback)
-        tap(app.buttons["scanner.finishRescan"], app: app)
+        let search = app.buttons["scanner.manualSearch"]
+        XCTAssertTrue(search.exists)
+        XCTAssertTrue(finish.isEnabled)
+        XCTAssertEqual(finish.label, "Finish")
+        try assertScannerLabelVisible(finish)
+        let window = app.windows.firstMatch.frame
+        for button in [finish, search] {
+            XCTAssertTrue(window.contains(button.frame), "\(button.identifier) should stay inside the camera window")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+        }
+        XCTAssertLessThanOrEqual(finish.frame.maxX, search.frame.minX, "Finish should be on the left of Search")
+        XCTAssertEqual(finish.frame.midY, search.frame.midY, accuracy: 2)
+        tap(finish, app: app)
         assertCountReview(missing: 0, added: 1, app: app)
         applyCount(.add, in: app)
         closeFinishedScanSummary(copies: 1, app: app)
@@ -1005,7 +1050,7 @@ import XCTest
         tap(destination, app: app)
         tap(app.buttons["Binder"], app: app)
         if replacing { tap(app.buttons["Switch to Binder"], app: app) }
-        confirmFixtureScan("Appended Show Card", expectedTotal: "1 cards counted", app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "1 card counted", app: app)
         XCTAssertEqual(destination.value as? String, "Binder")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
             "scanner.recentCard.", "Staged Show Card")).firstMatch.exists)
