@@ -5,6 +5,8 @@ import Observation
 
 /// The regular scanner saves into a dedicated store until the user finishes.
 @MainActor @Observable final class ShowInventoryScanDraft: Identifiable {
+    // On disk .replace identifies a post-show count with a stock baseline.
+    // The user can still choose either outcome when reviewing that count.
     enum Mode: String, Codable, Equatable, Sendable { case replace, add }
 
     private struct Baseline: Codable, Equatable {
@@ -344,11 +346,13 @@ import Observation
         guard !Self.isFinished(document, in: store), try isCurrent(in: store) else {
             throw ShowInventoryRescanFailure.stockChanged
         }
-        let plan = try store.rescanPlan(for: rows(), in: location).plan
-        return ShowRescanReview(id: id, location: location, plan: plan)
+        let scannedRows = try rows()
+        let plan = try store.rescanPlan(for: scannedRows, in: location).plan
+        return ShowRescanReview(id: id, location: location, scannedRows: scannedRows, plan: plan)
     }
 
-    func finish(in store: ShowBudgetStore, approvals: TagApprovalStore? = nil, reviewed: ShowRescanReview? = nil) throws {
+    func finish(in store: ShowBudgetStore, approvals: TagApprovalStore? = nil,
+                reviewed: ShowRescanReview? = nil, action: Mode? = nil) throws {
         guard Self.draftDirectory(store: store, location: location) == directory else { throw ShowInventoryRescanFailure.draftUnavailable }
         guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
         // A previous write might have completed before the scanner acknowledged
@@ -365,14 +369,22 @@ import Observation
         guard try isCurrent(in: store) else { throw ShowInventoryRescanFailure.stockChanged }
         let stagedRows = try rows()
         let tagCheck = tagCheck(approvals: approvals)
-        switch mode {
+        switch action ?? mode {
         case .replace:
+            guard mode == .replace else { throw ShowInventoryRescanFailure.draftUnavailable }
             try store.replaceWithOwnedCount(stagedRows, expectedInventory: store.inventory(in: location),
                 expectedRescanID: document.baseline?.rescanID, tagCheck: tagCheck, operationID: id,
                 sourceListID: batch.list.id, sourceListName: batch.list.name, sourceGame: batch.session.game,
                 location: location, reviewed: reviewed)
         case .add:
-            guard reviewed == nil else { throw ShowInventoryRescanFailure.draftUnavailable }
+            if mode == .replace {
+                // Every row in this scan represents an additional physical copy,
+                // even if it matched an existing lot in the replacement preview.
+                guard let reviewed, reviewed.id == id, reviewed.location == location,
+                      reviewed.scannedRows == stagedRows else { throw ShowInventoryRescanFailure.stockChanged }
+            } else if reviewed != nil {
+                throw ShowInventoryRescanFailure.draftUnavailable
+            }
             try store.addOwnedInventory(listID: batch.list.id, listName: batch.list.name,
                 rows: stagedRows, source: .showScan, tagCheck: tagCheck, operationID: id, location: location)
         }
@@ -453,10 +465,11 @@ import Observation
     }
 
     private static func isFinished(_ document: Document, in store: ShowBudgetStore) -> Bool {
+        // A count may have been added before a crash prevented draft cleanup.
+        if store.hasOwnedInventoryOperation(document.id) { return true }
         switch document.mode {
         case .replace: return store.hasInventoryRescan(document.id)
         case .add:
-            if store.hasOwnedInventoryOperation(document.id) { return true }
             // Initial drafts from older builds used the list ID to identify
             // their first transfer. A continuation already has that receipt.
             return document.continuationOf == nil && store.hasOwnedInventory(forListID: document.listID)
@@ -576,18 +589,21 @@ struct ShowRescanReview: Identifiable, Equatable, Sendable {
 
     let id: UUID
     let location: ShowInventoryLocation
+    let scannedRows: [ShowIncomingCard]
     let kept: Int
     let missing: Int
     let added: Int
     var expected: Int { kept + missing }
     var scanned: Int { kept + added }
+    var totalAfterAdding: Int { expected + scanned }
     let missingRows: [Row]
     let addedRows: [Row]
     let missingGames: [Game]
 
-    init(id: UUID, location: ShowInventoryLocation, plan: ShowRescanMatching.Plan) {
+    init(id: UUID, location: ShowInventoryLocation, scannedRows: [ShowIncomingCard], plan: ShowRescanMatching.Plan) {
         self.id = id
         self.location = location
+        self.scannedRows = scannedRows
         kept = plan.retained.reduce(0) { $0 + $1.quantity }
         missingRows = plan.retained.compactMap { entry in
             let removed = entry.lot.quantity(in: location) - entry.quantity

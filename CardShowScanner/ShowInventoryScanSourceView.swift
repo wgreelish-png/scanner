@@ -123,9 +123,9 @@ import UniformTypeIdentifiers
     let review: ShowRescanReview
     let onContinue: () -> Void
     let onSave: () throws -> Void
-    let onApply: () throws -> Void
+    let onApply: (ShowInventoryScanDraft.Mode) throws -> Void
 
-    @State private var confirmingApply = false
+    @State private var pendingAction: ShowInventoryScanDraft.Mode?
     @State private var applied = false
     @State private var exporting = false
     @State private var exportText = ""
@@ -135,17 +135,25 @@ import UniformTypeIdentifiers
         NavigationStack {
             List {
                 Section {
-                    LabeledContent("Before", value: review.expected.formatted())
-                    LabeledContent("Counted", value: review.scanned.formatted()).font(.headline)
-                    LabeledContent("Kept", value: review.kept.formatted())
-                    LabeledContent("Missing", value: review.missing.formatted())
-                        .accessibilityIdentifier("postShow.missing")
-                    LabeledContent("Added", value: review.added.formatted())
-                        .accessibilityIdentifier("postShow.added")
+                    LabeledContent("In inventory", value: review.expected.formatted())
+                    LabeledContent("This scan", value: review.scanned.formatted()).font(.headline)
+                    Button("Continue Scanning", systemImage: "viewfinder", action: onContinue)
+                        .accessibilityIdentifier("postShow.continue")
                 } header: {
                     Text(review.location.title).textCase(nil).font(.headline)
                 } footer: {
-                    Text("Applying this count replaces only this location on your device. Missing copies are removed without recording sales. TCGTracking stays unchanged.")
+                    Text("Add keeps your current stock and adds every scanned copy. Replace sets this location to exactly what you scanned.")
+                }
+                Section {
+                    LabeledContent("Matched", value: review.kept.formatted())
+                    LabeledContent("Missing", value: review.missing.formatted())
+                        .accessibilityIdentifier("postShow.missing")
+                    LabeledContent("New", value: review.added.formatted())
+                        .accessibilityIdentifier("postShow.added")
+                } header: {
+                    Text("If you replace inventory")
+                } footer: {
+                    Text("Replacement covers all games in this location. Missing copies are removed without recording sales.")
                 }
                 if !review.missingGames.isEmpty {
                     Section {
@@ -155,7 +163,7 @@ import UniformTypeIdentifiers
                             LabeledContent(game.name, value: copies(game.quantity))
                         }
                     } footer: {
-                        Text("Continue scanning if you still have cards from any of these games.")
+                        Text("Replacing inventory removes these copies. Adding cards keeps them.")
                     }
                 }
                 Button("Export Comparison CSV", systemImage: "arrow.up.doc") {
@@ -163,10 +171,10 @@ import UniformTypeIdentifiers
                     exporting = true
                 }.accessibilityIdentifier("postShow.export")
                 if !review.missingRows.isEmpty {
-                    changes("Missing · Will be removed", rows: review.missingRows)
+                    changes("Removed only if you replace", rows: review.missingRows)
                 }
                 if !review.addedRows.isEmpty {
-                    changes("New · Will be added", rows: review.addedRows)
+                    changes("New copies", rows: review.addedRows)
                 }
             }
             .navigationTitle("Review Count")
@@ -181,17 +189,20 @@ import UniformTypeIdentifiers
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { actions }
             .accessibilityIdentifier("postShow.review")
-            .confirmationDialog("Apply count to \(review.location.title)?", isPresented: $confirmingApply,
-                                titleVisibility: .visible) {
-                Button("Apply Count", role: review.missing > 0 ? .destructive : nil) {
-                    do {
-                        try onApply()
-                        applied = true
-                    } catch { self.error = error.localizedDescription }
-                }.accessibilityIdentifier("postShow.confirmApply")
+            .confirmationDialog(pendingAction == .add ? "Add cards to \(review.location.title)?" : "Replace all inventory in \(review.location.title)?",
+                                isPresented: Binding(get: { pendingAction != nil },
+                                                     set: { if !$0 { pendingAction = nil } }),
+                                titleVisibility: .visible, presenting: pendingAction) { action in
+                if action == .add {
+                    Button("Add to Inventory") { apply(action) }
+                        .accessibilityIdentifier("postShow.confirmAdd")
+                } else {
+                    Button("Replace Inventory", role: .destructive) { apply(action) }
+                        .accessibilityIdentifier("postShow.confirmApply")
+                }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(confirmationMessage)
+            } message: { action in
+                Text(confirmationMessage(for: action))
             }
             .fileExporter(isPresented: $exporting, document: CSVDocument(text: exportText),
                           contentType: .commaSeparatedText, defaultFilename: "Post-Show Count.csv") { result in
@@ -206,10 +217,29 @@ import UniformTypeIdentifiers
         "\(quantity.formatted()) \(quantity == 1 ? "copy" : "copies")"
     }
 
-    private var confirmationMessage: String {
-        let count = "Replace \(copies(review.expected)) with \(copies(review.scanned)) in this location. This removes \(copies(review.missing)) and adds \(copies(review.added))."
-        guard !review.missingGames.isEmpty else { return count }
-        return count + "\n\nNo cards counted for " + review.missingGames.map(\.name).joined(separator: ", ") + "."
+    private func apply(_ action: ShowInventoryScanDraft.Mode) {
+        guard !applied else { return }
+        do {
+            try onApply(action)
+            applied = true
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func confirmationMessage(for action: ShowInventoryScanDraft.Mode) -> String {
+        let scope = "Other locations and TCGTracking stay unchanged."
+        if action == .add {
+            var text = "Keep \(copies(review.expected)) and add \(copies(review.scanned)) for a total of \(copies(review.totalAfterAdding))."
+            if review.kept > 0 {
+                let match = review.kept == 1 ? "1 copy matches" : "\(review.kept.formatted()) copies match"
+                text += "\n\n\(match) existing stock. Add only if you have the extra copies."
+            }
+            return text + "\n\n" + scope
+        }
+        var text = "Replace \(copies(review.expected)) with \(copies(review.scanned)) across all games. This removes \(copies(review.missing)) and adds \(copies(review.added))."
+        if !review.missingGames.isEmpty {
+            text += "\n\nNo cards counted for " + review.missingGames.map(\.name).joined(separator: ", ") + "."
+        }
+        return text + "\n\n" + scope
     }
 
     private func changes(_ title: String, rows: [ShowRescanReview.Row]) -> some View {
@@ -233,19 +263,38 @@ import UniformTypeIdentifiers
 
     private var actions: some View {
         VStack(spacing: 8) {
-            Button(action: onContinue) {
-                Label("Continue Scanning", systemImage: "viewfinder").frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.bordered).accessibilityIdentifier("postShow.continue")
-            Button {
-                confirmingApply = true
-            } label: {
-                Text("Apply Count").frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent)
-                .disabled(review.scanned == 0)
-                .accessibilityIdentifier("postShow.apply")
+            Button { pendingAction = .add } label: {
+                finishLabel("Add to Inventory", total: review.totalAfterAdding)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityLabel("Add to Inventory")
+            .accessibilityValue("\(review.totalAfterAdding.formatted()) total in \(review.location.title)")
+            .accessibilityIdentifier("postShow.add")
+            Button { pendingAction = .replace } label: {
+                finishLabel("Replace Inventory", total: review.scanned)
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .accessibilityLabel("Replace Inventory")
+            .accessibilityValue("\(review.scanned.formatted()) total in \(review.location.title)")
+            .accessibilityIdentifier("postShow.apply")
         }
-        .disabled(applied)
+        .disabled(applied || review.scanned == 0)
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(.bar)
+    }
+
+    private func finishLabel(_ title: String, total: Int) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(title).fixedSize()
+                Spacer()
+                Text("\(total.formatted()) total").monospacedDigit().fixedSize()
+            }
+            VStack {
+                Text(title)
+                Text("\(total.formatted()) total").font(.caption)
+            }
+        }.frame(maxWidth: .infinity, minHeight: 44)
     }
 }

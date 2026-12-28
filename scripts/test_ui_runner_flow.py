@@ -496,6 +496,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                    "CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanRequiresChoiceWhenConditionsDiffer",
                    "CardShowScannerUITests/ShowTransactionsUITests/testFinishingReplacementScanShowsSummaryBeforeReturningToShowInventory",
                    "CardShowScannerUITests/ShowTransactionsUITests/testPendingReplacementListReviewsBeforeApplyingAndCanContinueScanning",
+                   "CardShowScannerUITests/ShowTransactionsUITests/testPostShowCountCanAddMoreCardsWithoutReplacingEarlierStock",
                    "CardShowScannerUITests/ShowTransactionsUITests/testChangingRescanLocationKeepsPreviousCountAndReplacesOnlyBinder",
                    "CardShowScannerUITests/ShowTransactionsUITests/testSourceRescanCanDisableTagChecksAndCancelWithoutChangingStock",
                    "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",

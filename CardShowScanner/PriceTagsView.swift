@@ -669,13 +669,20 @@ struct InventorySourcePicker: View {
                 .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Cards in this scan", value: scan.totalCopies.formatted())
                 .accessibilityIdentifier("priceTags.finishedScanSummary.copies")
+            LabeledContent(scan.mode == .add ? "Added to" : "Replaced inventory in", value: scan.location.title)
+                .accessibilityIdentifier("priceTags.finishedScanSummary.action")
+            if onClose != nil {
+                let total = store.inventory(in: scan.location).reduce(0) { $0 + $1.quantity }
+                LabeledContent("Now in this location", value: total.formatted())
+                    .accessibilityIdentifier("priceTags.finishedScanSummary.total")
+            }
         }
-        if scan.mode == .replace, store.lastInventoryRescanID(in: inventoryLocation) == scan.id,
+        if (scan.mode == .add ? onClose != nil : store.lastInventoryRescanID(in: inventoryLocation) == scan.id),
            ShowWebsiteLocations.shared.includedDestinations[inventoryLocation] != nil {
             Section {
                 NavigationLink {
                     ShowInventoryExportView(store: store, pendingQuantity: nil, inventoryLocation: inventoryLocation,
-                                            format: .tcgTracking, initialMode: .allStock)
+                                            format: .tcgTracking, initialMode: scan.mode == .replace ? .allStock : nil)
                 } label: { Label("Export for TCGTracking", systemImage: "square.and.arrow.up") }
                     .accessibilityIdentifier("postShow.exportInventory")
             } footer: {

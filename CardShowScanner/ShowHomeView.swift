@@ -40,7 +40,7 @@ import UIKit
                         NavigationLink {
                             CardShowInventoryView(workingStore: store, entry: .postShow)
                         } label: {
-                            ShowHomeRouteCard(title: "Post-Show Count", subtitle: "Rescan a location and review what changed",
+                            ShowHomeRouteCard(title: "Post-Show Count", subtitle: "Add more cards or recount a whole location",
                                               symbol: "checklist", color: .teal)
                         }.buttonStyle(.plain).accessibilityIdentifier("show.postShowCount")
                         if !standalone || !ShowPickListStore.shared.lists.isEmpty || !ShowPickListStore.shared.isLoaded {

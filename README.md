@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (149) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (150) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
-Build 149 brings post-show stock review into [Show → Post-Show Count](docs/InventoryCheck.md). Start a fresh count for one location, resume it later, review differences and confirm the replacement. The finished count can supply the TCGTracking export for a linked location.
+Build 150 lets you choose **Add to Inventory** or **Replace Inventory** at the end of [Show → Post-Show Count](docs/InventoryCheck.md). Scan just the extra cards to add them, or scan every copy across all games to replace a location. Review shows both resulting totals before confirmation.
+
+Build 149 brought post-show stock review into one place with resumable counts and a comparison CSV.
 
 Build 148 added saved condition matching during rescans. Regular scans still start with your scanner preference.
 
@@ -42,7 +44,7 @@ Open **Settings → Website Inventory Locations** to choose locations from your 
 
 Tap **Select** to choose copies for a **Transaction**, **Price Tags**, or **Delete**. Each row starts at one copy. Adjust the quantity for that card and location, or keep searching to add other cards to the selection. A transaction can include copies from several locations on one receipt. Deleting shows the cards and quantities by location for confirmation.
 
-Open the gear in **Show → Inventory** for **Inventory Settings**. There you can filter by game or source, import from TCGTracking or a saved list, scan, add cards manually, resume an unfinished scan, and export. From All Inventory, choose the location for an import, export or clear. To recount, open **Show → Post-Show Count → Start Fresh Count**.
+Open the gear in **Show → Inventory** for **Inventory Settings**. There you can filter by game or source, import from TCGTracking or a saved list, scan, add cards manually, resume an unfinished scan, and export. From All Inventory, choose the location for an import, export or clear. To recount, open **Show → Post-Show Count → Start Scanning**.
 
 In **Inventory Settings → From TCGTracking**, choose **Merge** or **Replace** and tap **Preview Import**. Check the location, website quantity, local totals and copies to add or remove. Merge can remove previously imported copies when website stock drops. Cancel leaves your inventory unchanged. Confirm to apply the reviewed download. If local stock or the saved source changed in the meantime, preview it again.
 

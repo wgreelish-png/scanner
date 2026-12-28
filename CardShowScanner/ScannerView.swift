@@ -75,7 +75,7 @@ struct StockCountPricing: MarketPricing {
     let purpose: ScannerPurpose
     @Environment(\.openFinishedScanList) private var openFinishedScanList
     private let onReturnToList: (() -> Void)?
-    private let onFinishRescan: ((ShowRescanReview?) throws -> Void)?
+    private let onFinishRescan: ((ShowRescanReview?, ShowInventoryScanDraft.Mode) throws -> Void)?
     private let onReviewCount: (() throws -> ShowRescanReview)?
     @State private var countReview: ShowRescanReview?
     @State private var closingAfterReview = false
@@ -131,7 +131,8 @@ struct StockCountPricing: MarketPricing {
 
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
          purpose: ScannerPurpose = .standard, onReturnToList: (() -> Void)? = nil,
-         onFinishRescan: ((ShowRescanReview?) throws -> Void)? = nil, initialCountReview: ShowRescanReview? = nil,
+         onFinishRescan: ((ShowRescanReview?, ShowInventoryScanDraft.Mode) throws -> Void)? = nil,
+         initialCountReview: ShowRescanReview? = nil,
          onReviewCount: (() throws -> ShowRescanReview)? = nil,
          rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
          onBackgroundSave: (() throws -> Void)? = nil,
@@ -331,9 +332,9 @@ struct StockCountPricing: MarketPricing {
                 try onSaveAndClose()
                 closingAfterReview = true
                 countReview = nil
-            }, onApply: {
+            }, onApply: { action in
                 guard let onFinishRescan, !closingAfterReview else { throw ShowInventoryRescanFailure.draftUnavailable }
-                try onFinishRescan(review)
+                try onFinishRescan(review, action)
                 DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
                 closingAfterReview = true
                 countReview = nil
@@ -420,7 +421,7 @@ struct StockCountPricing: MarketPricing {
             Button("Cancel", role: .cancel) {}
         } message: { destination in
             if destination.mode == .replace {
-                Text("Your current draft is saved separately. Applying the count will replace stock only in \(locationTitle(destination.location)).")
+                Text("Your current draft is saved separately. At review, you can add cards to \(locationTitle(destination.location)) or replace its inventory.")
             } else {
                 Text("Your current count is saved separately. Scan cards to add to \(locationTitle(destination.location)).")
             }
@@ -802,7 +803,7 @@ struct StockCountPricing: MarketPricing {
             Text("Include the whole holder in the frame to check its price tag.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryRescan {
-            Text("Local stock stays in place until you apply the count.")
+            Text("Choose Add or Replace when you review this scan.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryAddition {
             Text("New cards stay staged until you add them to inventory.")
@@ -832,7 +833,7 @@ struct StockCountPricing: MarketPricing {
                             countReview = review
                             return
                         }
-                        try onFinishRescan(nil)
+                        try onFinishRescan(nil, .add)
                         DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
                         model.stop()
                         dismiss()

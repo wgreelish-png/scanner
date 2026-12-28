@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 149 • TestFlight submission text
+# PokeDen Collectibles • Build 150 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -13,8 +13,8 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 3. Start a scan and download a game database. Choose Photo Scan, add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
 4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
 5. If you have a supported printer, scan three cards in the order A, B, A. Try **Add & Prepare Price Tags** from the saved list. Check the logo and order on the strip against **Print Order** and mark one sticker applied. Tap **Done**, then reopen **Price Tags → Last Print Order** to check your progress.
-6. In a practice location, save one Near Mint and one Lightly Played copy of the same printing. Open **Show → Post-Show Count → Start Fresh Count**. Count the Lightly Played copy, save and close. Verify stock is unchanged. Use **Review Count** to check the missing copy, then continue scanning and check that the next match starts at Near Mint.
-7. Check the count totals and try **Export Comparison CSV**. Cancel the final confirmation once. Apply only to practice stock and check that other locations stay unchanged. For manual corrections, try **Post-Show Count → … → Manual Checklist**.
+6. In a practice location, save one Near Mint and one Lightly Played copy of the same printing. Open **Show → Post-Show Count → Start Scanning**. Count the Lightly Played copy, save and close. Verify stock is unchanged. Use **Review Count** to check the missing copy, then continue scanning and check that the next match starts at Near Mint.
+7. For practice stock only, finish the two-card recount with **Replace Inventory**. Return to **Post-Show Count**, scan one additional copy and check that the review offers 3 total for **Add to Inventory** and 1 for **Replace Inventory**. Cancel once, then confirm **Add to Inventory**. Reopen the app and verify all three copies, the other locations and the original conditions.
 8. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
 
 ## Beta App Review notes

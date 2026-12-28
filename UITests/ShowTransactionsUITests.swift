@@ -826,8 +826,7 @@ import XCTest
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.reviewSaved"], app: app)
         assertCountReview(missing: 3, added: 2, app: app)
-        tap(app.buttons["postShow.apply"], app: app)
-        tap(app.sheets.buttons["Cancel"].firstMatch, app: app)
+        applyCount(cancel: true, in: app)
         assertCountReview(missing: 3, added: 2, app: app)
         tap(app.buttons["postShow.save"], app: app)
         XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 5))
@@ -844,6 +843,65 @@ import XCTest
         assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(inventory("Staged Show Card", app: app).waitForExistence(timeout: 5))
         XCTAssertTrue(inventory("Appended Show Card", app: app).waitForExistence(timeout: 5))
+        UITestInteraction.openInventorySettings(in: app)
+        XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
+
+        // A finished count should not force another full recount when we find an extra copy.
+        app.terminate()
+        app.launch()
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.start"], app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "1 cards counted", app: app)
+        tap(app.buttons["scanner.finishRescan"], app: app)
+        assertCountReview(missing: 1, added: 0, app: app)
+        assertContains("3 total", element: app.buttons["postShow.add"])
+        assertContains("1 total", element: app.buttons["postShow.apply"])
+        applyCount(.add, in: app)
+        closeFinishedScanSummary(copies: 1, app: app)
+        leavePostShowCount(in: app)
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+    }
+
+    func testPostShowCountCanAddMoreCardsWithoutReplacingEarlierStock() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
+                                     "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
+        defer { app.terminate() }
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.resume"], app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
+        tap(app.buttons["scanner.finishRescan"], app: app)
+        assertCountReview(missing: 3, added: 2, app: app)
+        applyCount(.add, cancel: true, in: app)
+        assertCountReview(missing: 3, added: 2, app: app)
+        tap(app.buttons["postShow.save"], app: app)
+        XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.reviewSaved"], app: app)
+        assertCountReview(missing: 3, added: 2, app: app)
+        applyCount(.add, in: app)
+        let total = app.descendants(matching: .any)["priceTags.finishedScanSummary.total"].firstMatch
+        assertContains("5", element: total)
+        closeFinishedScanSummary(copies: 2, app: app)
+        XCTAssertTrue(app.buttons["postShow.start"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["postShow.reviewSaved"].exists)
+        XCTAssertFalse(app.buttons["postShow.resume"].exists)
+
+        app.terminate()
+        app.launch()
+        assertContains("5 cards in local stock", element: app.buttons["show.inventory"])
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+        assertContains("5 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("Qty 2", element: inventory("Stock A", app: app))
+        for name in ["Stock B", "Staged Show Card", "Appended Show Card"] {
+            assertContains("Qty 1", element: inventory(name, app: app))
+        }
         UITestInteraction.openInventorySettings(in: app)
         XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
     }
@@ -961,12 +1019,24 @@ import XCTest
                        file: file, line: line)
     }
 
-    private func applyCount(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        tap(app.buttons["postShow.apply"], app: app, file: file, line: line)
-        let button = app.buttons["postShow.confirmApply"].firstMatch
-        let confirm = button.waitForExistence(timeout: 1) ? button : app.sheets.buttons["Apply Count"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5), file: file, line: line)
-        confirm.tap()
+    private enum CountAction { case replace, add }
+
+    private func applyCount(_ action: CountAction = .replace, cancel: Bool = false, in app: XCUIApplication,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons[action == .add ? "postShow.add" : "postShow.apply"], app: app, file: file, line: line)
+        let title = action == .add ? "Add to Inventory" : "Replace Inventory"
+        let confirm = app.buttons[action == .add ? "postShow.confirmAdd" : "postShow.confirmApply"].firstMatch
+        if !cancel, confirm.waitForExistence(timeout: 1) {
+            XCTAssertEqual(confirm.label, title, file: file, line: line)
+            confirm.tap()
+            return
+        }
+        // SwiftUI can expose confirmation actions by title only.
+        let response = cancel ? "Cancel" : title
+        let alert = app.alerts.buttons[response].firstMatch
+        let button = alert.waitForExistence(timeout: 1) ? alert : app.sheets.buttons[response].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5), file: file, line: line)
+        button.tap()
     }
 
     private func scanSourceRow(_ name: String, app: XCUIApplication) -> XCUIElement {

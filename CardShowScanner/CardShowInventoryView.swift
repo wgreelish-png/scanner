@@ -326,9 +326,10 @@ enum ShowInventorySourceEntry {
             }
         } footer: {
             if pendingList?.mode == .add {
-                Text("Finish adding these cards or discard the unfinished scan before starting a fresh count here.")
+                Text("You have an unfinished inventory addition here. Finish it or discard that scan before starting a post-show count.")
             } else {
-                Text("Count every copy in this location across all games. Your count starts at zero. Saved stock stays in place until you review and apply the count.")
+                Text("Found more cards? Scan just those and choose Add to Inventory at the end. For a full recount, scan every card in this location across all games, then choose Replace Inventory.")
+                    .accessibilityIdentifier("postShow.instructions")
             }
         }
         Section {
@@ -614,7 +615,7 @@ enum ShowInventorySourceEntry {
                     .accessibilityIdentifier(entry == .postShow && replacing ? "postShow.resume" : "cardShowInventory.continueScan")
                 } else if entry == .postShow && !hasPendingScan {
                     Button { openScan(mode: .replace) } label: {
-                        Label("Start Fresh Count", systemImage: "viewfinder")
+                        Label("Start Scanning", systemImage: "viewfinder")
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
@@ -713,7 +714,7 @@ enum ShowInventorySourceEntry {
                       draft.mode == .add, draft.id == pending.draftID, try draft.rows() == pending.rows else {
                     throw ShowInventoryRescanFailure.draftUnavailable
                 }
-                try commitScan(draft, reviewed: nil)
+                try commitScan(draft, reviewed: nil, action: .add)
                 viewedList = nil
             })
     }
@@ -808,7 +809,8 @@ enum ShowInventorySourceEntry {
         finishRescan()
     }
 
-    private func commitScan(_ draft: ShowInventoryScanDraft, reviewed: ShowRescanReview?) throws {
+    private func commitScan(_ draft: ShowInventoryScanDraft, reviewed: ShowRescanReview?,
+                            action: ShowInventoryScanDraft.Mode) throws {
         if finishedScanAwaitingDismissal?.id == draft.id { return }
         if let rescan, rescan.draft.id != draft.id { throw ShowInventoryRescanFailure.draftUnavailable }
         guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
@@ -818,10 +820,10 @@ enum ShowInventorySourceEntry {
                 throw ShowInventoryRescanFailure.draftUnavailable
             }
         }
-        try draft.finish(in: model.workingStore, reviewed: reviewed)
+        try draft.finish(in: model.workingStore, reviewed: reviewed, action: action)
         var labelCleanupFailed = false
-        if draft.mode == .replace, let currentID = model.workingStore.lastInventoryRescanID(in: draft.location) {
-            do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: currentID, location: draft.location) }
+        if model.workingStore.lastInventoryRescanID(in: draft.location) == draft.id {
+            do { try LabelPrintQueue.shared.discardStaleInventoryLabels(currentRescanID: draft.id, location: draft.location) }
             catch { labelCleanupFailed = true }
         }
         finishedScanAwaitingDismissal = FinishedScanRoute(id: draft.id, location: draft.location, labelCleanupFailed: labelCleanupFailed)
@@ -925,7 +927,7 @@ private struct ShowInventoryScanPresentation {
     @Binding var presentation: ShowInventoryScanPresentation?
     let store: ShowBudgetStore
     let websiteLocations: ShowWebsiteLocations
-    let onFinish: (ShowInventoryScanDraft, ShowRescanReview?) throws -> Void
+    let onFinish: (ShowInventoryScanDraft, ShowRescanReview?, ShowInventoryScanDraft.Mode) throws -> Void
     let savedScanModeAtLocation: (ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?
     let onSwitchInventoryLocation: (ShowInventoryScanDraft, ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void
 
@@ -943,7 +945,7 @@ private struct ShowInventoryScanPresentation {
             NavigationStack {
                 ScannerView(session: draft.batch.session, list: draft.batch.list, draft: draft.batch, model: fixtureModel(for: draft),
                     purpose: draft.mode == .replace ? .inventoryRescan : .inventoryAddition,
-                    onFinishRescan: { try onFinish(draft, $0) }, initialCountReview: presentation.initialReview,
+                    onFinishRescan: { try onFinish(draft, $0, $1) }, initialCountReview: presentation.initialReview,
                     onReviewCount: { try draft.review(in: store) }, rescanTagCheck: draft, onSaveAndClose: { try draft.pause() },
                     onBackgroundSave: { try draft.persistPendingChanges() }, previousSourceRows: presentation.previousSourceRows,
                     previousSourcePrices: presentation.previousSourcePrices, savedScanModeAtLocation: savedScanModeAtLocation,

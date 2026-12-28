@@ -672,6 +672,11 @@ struct ShowInventorySeed: Codable, Equatable, Sendable {
 struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
     enum Source: String, Codable, Equatable, Sendable { case showScan }
 
+    // A single reviewed count can be added or replaced at the same scan size.
+    static func maximumRows(for source: Source?) -> Int {
+        source == .showScan ? ShowBudgetBook.maximumInventoryItems : ShowBudgetBook.maximumTransactionCards
+    }
+
     enum TagRead: Codable, Equatable, Sendable {
         case detected(StickerPrice)
         case uncertain
@@ -735,7 +740,7 @@ struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
     func validate() throws {
         guard !listName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, listName.count <= 500,
               recordedAt.timeIntervalSince1970.isFinite,
-              !rows.isEmpty, rows.count <= ShowBudgetBook.maximumTransactionCards,
+              !rows.isEmpty, rows.count <= Self.maximumRows(for: source),
               Set(rows.map(\.sourceRowID)).count == rows.count,
               Set(rows.map(\.inventoryID)).count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) &&
@@ -1407,7 +1412,9 @@ extension ShowBudgetBook {
         var deletionIDs = Set<UUID>()
         var activeReceipts = legacy.subtracting(legacyReversed)
         for (mutationIndex, mutation) in costMutations.enumerated() {
-            let maximumChanges = (mutation.kind == .reconciliation || mutation.kind == .deletion || mutation.kind.resetsInventory) ? Self.maximumInventoryItems : Self.maximumTransactionCards * 2
+            let scanAddition = mutation.kind == .listAddition && listAdditions[mutation.operationID]?.source == .showScan
+            let inventoryChange = mutation.kind == .reconciliation || mutation.kind == .deletion || mutation.kind.resetsInventory || scanAddition
+            let maximumChanges = inventoryChange ? Self.maximumInventoryItems : Self.maximumTransactionCards * 2
             guard mutation.recordedAt.timeIntervalSince1970.isFinite,
                   (mutation.kind == .deletion) == (mutation.deletions != nil),
                   mutation.kind == .rescan || (mutation.scanSource == nil && mutation.baselineCountAtRescan == nil),

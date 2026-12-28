@@ -509,7 +509,7 @@ struct InventoryCheckChange: Sendable {
         try requireWritable()
         let name = listName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 500, !rows.isEmpty,
-              rows.count <= ShowBudgetBook.maximumTransactionCards,
+              rows.count <= ShowOwnedInventoryAddition.maximumRows(for: source),
               Set(rows.map(\.id)).count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) }) else {
             throw ShowTransactionFailure.invalidInventory
@@ -634,7 +634,7 @@ struct InventoryCheckChange: Sendable {
         guard !rows.isEmpty else { throw ShowTransactionFailure.invalidInventory }
         guard !hasInventoryRescan(operationID) else { throw ShowBudgetStoreFailure.conflictingEntry }
         let (matching, plan) = try rescanPlan(for: rows, in: location)
-        if let reviewed, reviewed != ShowRescanReview(id: operationID, location: location, plan: plan) {
+        if let reviewed, reviewed != ShowRescanReview(id: operationID, location: location, scannedRows: rows, plan: plan) {
             throw ShowInventoryRescanFailure.stockChanged
         }
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)

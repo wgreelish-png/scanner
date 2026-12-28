@@ -5,10 +5,15 @@ Open **Show → Post-Show Count**. The checklist button in **Show → Inventory*
 ## Rescan with the camera
 
 1. Choose one location, such as **Toploaders**, **Binder** or **Unassigned**. The number in inventory includes every game and source there, after recorded sales, trades and moves.
-2. Choose a starting game and whether to read printed price tags. Tap **Start Fresh Count**. The count begins at zero. The app keeps the original stock for matching until you confirm.
-3. Scan each remaining copy in that location. Use **Search** for a missed match. For a mixed box, switch games in the scanner menu and keep counting. Inventory filters do not limit the count.
-4. Tap **Review Count**. Check the copies kept, missing and added. A warning points out games with no copies counted. **Continue Scanning** returns to the same count. **Export Comparison CSV** saves the differences for your records.
-5. Tap **Apply Count** and confirm the location and totals. The app replaces local stock for that location only. It removes missing copies without recording a sale or changing receipts. Review the tag summary, then repeat for the next location.
+2. Choose a starting game and whether to read printed price tags. Tap **Start Scanning**. The app keeps your current inventory until you confirm.
+3. If you finished earlier and found more cards, scan just the extra copies. For a complete recount, scan every remaining copy in this location across all games. You can switch games in the scanner menu or use **Search** for a missed match.
+4. Tap **Review Count** to see the current quantity, this scan and both possible totals. **Continue Scanning** returns to this count. **Export Comparison CSV** saves the differences for a replacement.
+5. Choose how to save and confirm the location and total. Neither option records a sale, changes receipts or touches other locations.
+
+| Finish option | With 100 in stock and 5 scanned |
+| --- | --- |
+| **Add to Inventory** | 105 copies. Keeps all existing stock and adds every copy in this scan, including matches. Use this only for extra physical copies. |
+| **Replace Inventory** | 5 copies. Sets this location to exactly the scanned cards. Unscanned copies across all games are removed. Check the missing games warning first. |
 
 **Save and Close** keeps a partial count. Return to **Post-Show Count** and use **Resume Count** or **Review Count**. **Start Over** asks before discarding the unfinished count. If you have an unfinished addition, finish adding those cards or discard that draft first. If the saved stock changes during a count, start a fresh count for that location.
 
@@ -23,13 +28,13 @@ The camera and manual search look for remaining copies of the same game, product
 - When no matching copies remain, the scanner uses your usual default. An override changes only the current copy. The duplicate button deliberately repeats the previous copy including its condition.
 - A saved count resumes with the copies already counted deducted. Undo, deletion and changes to a row’s quantity update the remaining choices.
 
-A confirmed match can retain the original inventory entry, acquisition cost and approved price. An unchanged lot can also keep its confirmed sticker history if you skip tag checking. New tag readings take priority. A different condition, a conflicting SKU or a change in quantity can require fresh review.
+When you replace inventory, a confirmed match can retain the original inventory entry, acquisition cost and approved price. An unchanged lot can also keep its confirmed sticker history if you skip tag checking. New tag readings take priority. A different condition, a conflicting SKU or a change in quantity can require fresh review.
 
-Ordinary scans and additions still start with your preferred condition.
+When you choose **Add to Inventory** after a post-show scan, check the suggested conditions for the extra copies. Existing cards keep their own conditions, costs and tag history. Ordinary scans outside Post-Show Count still start with your preferred condition.
 
 ### TCGTracking
 
-The count works without an account. For a linked location, choose **Export for TCGTracking** in the finished scan summary to prepare a website CSV from the same stock. It defaults to **All available stock**. Review the destination, SKUs and quantities. Import a full inventory only into an empty destination to avoid duplicating copies. No automatic website update occurs.
+The count works without an account. For a linked location, choose **Export for TCGTracking** in the finished scan summary to prepare a website CSV from the same stock. After a replacement the default is **All available stock**. After an addition it is **Additions only** when a website baseline is available. Check the website counts before importing. Review the destination, SKUs and quantities. Import a full inventory only into an empty destination to avoid duplicating copies. No automatic website update occurs.
 
 An unfinished website count from an older build remains available under **Post-Show Count → … → Resume TCGTracking Comparison**. It uses the original downloaded website snapshot and keeps its own CSV. New counts use local stock.
 
