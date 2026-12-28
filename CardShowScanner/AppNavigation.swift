@@ -135,13 +135,6 @@ private struct ScanHomeView: View {
                 if ShowWebsiteLocations.shared.usesStandaloneInventory {
                     inventoryScanMenu
                 }
-                if !ShowWebsiteLocations.shared.usesStandaloneInventory || leftoverStore.active != nil {
-                    NavigationLink { LeftoverStockView() } label: {
-                        Label("Count Leftover Stock", systemImage: "checklist")
-                            .font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(18)
-                            .background(.background, in: RoundedRectangle(cornerRadius: 18))
-                    }.buttonStyle(.plain).accessibilityIdentifier("home.leftoverStock")
-                }
                 if let active, let activeList { continueCard(session: active, list: activeList) }
 
                 Button(action: onOpenLists) {

@@ -1,12 +1,14 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (148) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (149) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
-Build 148 [reuses saved conditions during post-show rescans](docs/InventoryCheck.md#rescan-with-the-camera). Clear and Rescan and Count Leftover Stock ask you to choose when different conditions remain for the same printing. Regular scans still start with your scanner preference.
+Build 149 brings post-show stock review into [Show → Post-Show Count](docs/InventoryCheck.md). Start a fresh count for one location, resume it later, review differences and confirm the replacement. The finished count can supply the TCGTracking export for a linked location.
+
+Build 148 added saved condition matching during rescans. Regular scans still start with your scanner preference.
 
 Build 147 starts new inventory scans in **Unassigned**. Standalone users also get **Toploaders** and **Binder**. Add categories under **Show → Inventory → Inventory Settings → Add Local Location**. [Price tags](docs/LabelPrintOrder.md) now default to scan order and the PokéDen logo. Match each printed sticker to its card, or make a graded tag from Research or an eBay sold-listings search.
 
-Build 146 adds [Check Inventory](docs/InventoryCheck.md) under **Show → Inventory**. Use the checklist icon to count what came home. Review shortfalls, export a CSV and record missed sales or moves without clearing inventory.
+Build 146 added a [manual checklist](docs/InventoryCheck.md#manual-checklist-for-missed-transactions), now under **Post-Show Count → … → Manual Checklist**. Review shortfalls, export a CSV and record missed sales or moves without clearing inventory.
 
 Build 145 shows [Print Order](docs/LabelPrintOrder.md) after printing inventory or saved-list tags. Follow the numbered stickers, check off each card and reopen the checklist in **Price Tags → Last Print Order**.
 
@@ -40,7 +42,7 @@ Open **Settings → Website Inventory Locations** to choose locations from your 
 
 Tap **Select** to choose copies for a **Transaction**, **Price Tags**, or **Delete**. Each row starts at one copy. Adjust the quantity for that card and location, or keep searching to add other cards to the selection. A transaction can include copies from several locations on one receipt. Deleting shows the cards and quantities by location for confirmation.
 
-Open the gear in **Show → Inventory** for **Inventory Settings**. There you can filter by game or source, import from TCGTracking or a saved list, scan, add cards manually, resume an unfinished scan, and export. From All Inventory, choose the location for an import, export or clear. To recount, open **Scan Lists and Rescan → Clear and Rescan**.
+Open the gear in **Show → Inventory** for **Inventory Settings**. There you can filter by game or source, import from TCGTracking or a saved list, scan, add cards manually, resume an unfinished scan, and export. From All Inventory, choose the location for an import, export or clear. To recount, open **Show → Post-Show Count → Start Fresh Count**.
 
 In **Inventory Settings → From TCGTracking**, choose **Merge** or **Replace** and tap **Preview Import**. Check the location, website quantity, local totals and copies to add or remove. Merge can remove previously imported copies when website stock drops. Cancel leaves your inventory unchanged. Confirm to apply the reviewed download. If local stock or the saved source changed in the meantime, preview it again.
 

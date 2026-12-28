@@ -1,5 +1,7 @@
 # Build 109: count leftover stock
 
+> Historical workflow. From Build 149, use [Post-Show Count](InventoryCheck.md) for new counts. Unfinished website comparisons remain available from the count options menu.
+
 Open **Scan → Count Leftover Stock** or **Show → Count Leftover Stock** to count the cards physically left after a show. The mode compares that count with a complete, read-only download of the exact TCGTracking **Card Show** location. **Card Show Need To Price** is a different location and is excluded.
 
 Starting a count freezes the downloaded location, timestamp, card identities and quantities as its baseline. Returning to the count or reopening the app resumes that baseline and the saved count lists; it does not fetch a newer baseline automatically. Starting over explicitly creates a new baseline. Keep the baseline until the comparison and export have been reviewed.

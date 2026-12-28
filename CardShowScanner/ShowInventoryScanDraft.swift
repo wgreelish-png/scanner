@@ -330,7 +330,25 @@ import Observation
         releaseLease()
     }
 
-    func finish(in store: ShowBudgetStore, approvals: TagApprovalStore? = nil) throws {
+    /// Preview the same physical lots as finish, without saving, retiring, or
+    /// acknowledging this draft. An empty count is reviewable but cannot commit.
+    func review(in store: ShowBudgetStore) throws -> ShowRescanReview {
+        guard mode == .replace, Self.draftDirectory(store: store, location: location) == directory else {
+            throw ShowInventoryRescanFailure.draftUnavailable
+        }
+        guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
+        try verifyCurrentDraft()
+        guard !isReadingTags else { throw ShowInventoryRescanFailure.readingTags }
+        store.reload()
+        guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+        guard !Self.isFinished(document, in: store), try isCurrent(in: store) else {
+            throw ShowInventoryRescanFailure.stockChanged
+        }
+        let plan = try store.rescanPlan(for: rows(), in: location).plan
+        return ShowRescanReview(id: id, location: location, plan: plan)
+    }
+
+    func finish(in store: ShowBudgetStore, approvals: TagApprovalStore? = nil, reviewed: ShowRescanReview? = nil) throws {
         guard Self.draftDirectory(store: store, location: location) == directory else { throw ShowInventoryRescanFailure.draftUnavailable }
         guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
         // A previous write might have completed before the scanner acknowledged
@@ -352,8 +370,9 @@ import Observation
             try store.replaceWithOwnedCount(stagedRows, expectedInventory: store.inventory(in: location),
                 expectedRescanID: document.baseline?.rescanID, tagCheck: tagCheck, operationID: id,
                 sourceListID: batch.list.id, sourceListName: batch.list.name, sourceGame: batch.session.game,
-                location: location)
+                location: location, reviewed: reviewed)
         case .add:
+            guard reviewed == nil else { throw ShowInventoryRescanFailure.draftUnavailable }
             try store.addOwnedInventory(listID: batch.list.id, listName: batch.list.name,
                 rows: stagedRows, source: .showScan, tagCheck: tagCheck, operationID: id, location: location)
         }
@@ -537,6 +556,81 @@ import Observation
         try FileManager.default.moveItem(at: directory, to: removed)
         do { try FileManager.default.removeItem(at: removed) }
         catch { DiagnosticLog.shared.record("show_inventory.draft_cleanup_failed") }
+    }
+}
+
+struct ShowRescanReview: Identifiable, Equatable, Sendable {
+    struct Row: Identifiable, Equatable, Sendable {
+        let id: UUID
+        let card: CardCandidate
+        let quantity: Int
+
+        var gameID: String { ShowRescanMatching.Variant(card.identity, purpose: .workingInventory).game }
+    }
+
+    struct Game: Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let quantity: Int
+    }
+
+    let id: UUID
+    let location: ShowInventoryLocation
+    let kept: Int
+    let missing: Int
+    let added: Int
+    var expected: Int { kept + missing }
+    var scanned: Int { kept + added }
+    let missingRows: [Row]
+    let addedRows: [Row]
+    let missingGames: [Game]
+
+    init(id: UUID, location: ShowInventoryLocation, plan: ShowRescanMatching.Plan) {
+        self.id = id
+        self.location = location
+        kept = plan.retained.reduce(0) { $0 + $1.quantity }
+        missingRows = plan.retained.compactMap { entry in
+            let removed = entry.lot.quantity(in: location) - entry.quantity
+            guard removed > 0 else { return nil }
+            return Row(id: entry.lot.id, card: entry.lot.recountCard, quantity: removed)
+        }
+        addedRows = plan.additions.map { Row(id: $0.id, card: $0.card, quantity: $0.quantity) }
+        missing = missingRows.reduce(0) { $0 + $1.quantity }
+        added = addedRows.reduce(0) { $0 + $1.quantity }
+
+        // A game with only new cards is still represented in the physical count.
+        var counted = Set(addedRows.map(\.gameID))
+        for entry in plan.retained where entry.quantity > 0 {
+            counted.insert(ShowRescanMatching.Variant(entry.lot.card.identity, purpose: .workingInventory).game)
+        }
+        missingGames = Dictionary(grouping: missingRows, by: \.gameID).compactMap { key, rows -> Game? in
+            guard !counted.contains(key), let game = rows.first?.card.identity.game else { return nil }
+            let name = TCGGameRegistry.categoryID(for: game).flatMap(TCGGameRegistry.name(for:)) ?? game
+            return Game(id: key, name: name, quantity: rows.reduce(0) { $0 + $1.quantity })
+        }.sorted { $0.name < $1.name }
+    }
+
+    func csv() -> String {
+        let title = location.title
+        var lines = ["Location,Change,Quantity,Game,Card,Set,Number,Printing,Condition,Language,SKU,Product ID"]
+        for (change, rows) in [("Missing", missingRows), ("Added", addedRows)] {
+            for row in rows {
+                let card = row.card, identity = card.identity
+                let fields = [title, change, String(row.quantity), identity.game, card.name, card.set, card.number,
+                              identity.printing, identity.condition, identity.language,
+                              ShowInventoryCSVExport.storedSKU(for: card) ?? "", identity.productID]
+                lines.append(fields.map(Self.safeCSV).joined(separator: ","))
+            }
+        }
+        return lines.joined(separator: "\r\n") + "\r\n"
+    }
+
+    private static func safeCSV(_ value: String) -> String {
+        let first = value.unicodeScalars.first {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && $0.properties.generalCategory != .format
+        }
+        let prefixes = Set("=+-@＝＋－＠".unicodeScalars)
+        return CSVExportService.escape(first.map(prefixes.contains) == true ? "'" + value : value)
     }
 }
 

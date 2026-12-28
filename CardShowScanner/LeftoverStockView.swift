@@ -68,7 +68,7 @@ import UniformTypeIdentifiers
                 } else { instructionsSection }
             } else {
                 Section {
-                    Label("Count your leftover cards", systemImage: "checklist")
+                    Label("Compare a website location", systemImage: "checklist")
                         .font(.title3.bold())
                     Text("Choose the website location to count across all games. Compare the saved website stock with your physical count and export the final quantities for that location.")
                     ForEach(model.availableLocations) { scope in
@@ -102,7 +102,7 @@ import UniformTypeIdentifiers
                 }.disabled(model.isBusy).accessibilityIdentifier("leftoverStock.connect")
             }
         }
-        .navigationTitle("Leftover Stock").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("TCGTracking Comparison").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search source and counted cards")
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {

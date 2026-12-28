@@ -8,12 +8,14 @@ import UniformTypeIdentifiers
     let pendingQuantity: Int?
     let inventoryLocation: ShowInventoryLocation
     let format: Format
+    private let initialMode: ShowInventoryCSVExport.Mode?
     private let websiteProvider: (any CardShowInventoryProviding)?
     private let websiteLocations: ShowWebsiteLocations
 
     init(store: ShowBudgetStore, pendingQuantity: Int?, websiteProvider: (any CardShowInventoryProviding)? = nil,
          inventoryLocation: ShowInventoryLocation, format: Format = .physical,
-         websiteLocations: ShowWebsiteLocations? = nil) {
+         websiteLocations: ShowWebsiteLocations? = nil, initialMode: ShowInventoryCSVExport.Mode? = nil) {
+        self.initialMode = initialMode
         self.store = store; self.pendingQuantity = pendingQuantity; self.websiteProvider = websiteProvider
         self.inventoryLocation = inventoryLocation; self.format = format; self.websiteLocations = websiteLocations ?? .shared
     }
@@ -26,7 +28,8 @@ import UniformTypeIdentifiers
                 .id(inventoryLocation)
         case .tcgTracking:
             TCGTrackingInventoryExportView(store: store, pendingQuantity: pendingQuantity,
-                location: inventoryLocation, websiteProvider: websiteProvider, websiteLocations: websiteLocations)
+                location: inventoryLocation, websiteProvider: websiteProvider, websiteLocations: websiteLocations,
+                initialMode: initialMode)
                 .id(inventoryLocation)
         }
     }
@@ -63,7 +66,9 @@ import UniformTypeIdentifiers
     @State private var comparisonBlocked = false
 
     init(store: ShowBudgetStore, pendingQuantity: Int?, location: ShowInventoryLocation,
-         websiteProvider: (any CardShowInventoryProviding)?, websiteLocations: ShowWebsiteLocations) {
+         websiteProvider: (any CardShowInventoryProviding)?, websiteLocations: ShowWebsiteLocations,
+         initialMode: ShowInventoryCSVExport.Mode?) {
+        _chosenMode = State(initialValue: initialMode)
         self.store = store
         self.pendingQuantity = pendingQuantity
         self.location = location

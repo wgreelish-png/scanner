@@ -752,7 +752,7 @@ import XCTest
         assertContains("Quantity 1", element: scanSourceRow("Appended Show Card", app: app))
         assertContains("Quantity 1", element: scanSourceRow("Continued Show Card", app: app))
         tap(app.buttons["scanSource.close"], app: app)
-        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Scan Lists and Rescan"].buttons.element(boundBy: 0),
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Scan Lists"].buttons.element(boundBy: 0),
                                                     in: app, identifier: "navigation.back"))
         UITestInteraction.closeInventorySettings(in: app)
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
@@ -780,9 +780,8 @@ import XCTest
             "showInventory.item.", "Lightly Played")).firstMatch
         assertContains("Returned Show Card", element: played)
         let originalLot = played.identifier
-        openInventorySource(app)
-        tap(app.buttons["showInventory.clearAndRescan"], app: app)
-        tap(app.alerts.buttons["Start Rescan"], app: app)
+        openPostShowCount(in: app)
+        tap(app.buttons["postShow.start"], app: app)
         XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
         if !mixed {
             assertContains("Lightly Played", element: app.staticTexts["scanReview.inheritedCondition"])
@@ -800,10 +799,10 @@ import XCTest
         assertContains("Lightly Played", element: added)
         XCTAssertEqual(app.buttons["scanner.preferredCondition"].value as? String, "Near Mint")
         tap(app.buttons["scanner.finishRescan"], app: app)
+        assertCountReview(missing: mixed ? 1 : 0, added: 0, app: app)
+        applyCount(in: app)
         closeFinishedScanSummary(copies: 1, app: app)
-        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Scan Lists and Rescan"].buttons.element(boundBy: 0),
-                                                    in: app, identifier: "navigation.back"))
-        UITestInteraction.closeInventorySettings(in: app)
+        leavePostShowCount(in: app)
         assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
         assertContains("Lightly Played", element: app.buttons[originalLot])
     }
@@ -813,20 +812,56 @@ import XCTest
         let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
                                      "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
         defer { app.terminate() }
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        XCTAssertFalse(app.buttons["show.leftoverStock"].exists)
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.resume"], app: app)
+        confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
+        tap(app.buttons["scanner.close"], app: app)
+        XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.reviewSaved"], app: app)
+        assertCountReview(missing: 3, added: 2, app: app)
+        tap(app.buttons["postShow.apply"], app: app)
+        tap(app.sheets.buttons["Cancel"].firstMatch, app: app)
+        assertCountReview(missing: 3, added: 2, app: app)
+        tap(app.buttons["postShow.save"], app: app)
+        XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 5))
+        tap(app.buttons["postShow.reviewSaved"], app: app)
+        assertCountReview(missing: 3, added: 2, app: app)
+        applyCount(in: app)
+        closeFinishedScanSummary(copies: 2, app: app)
+        XCTAssertTrue(app.buttons["postShow.start"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["postShow.resume"].exists)
+        leavePostShowCount(in: app)
+        assertContains("2 cards in local stock", element: app.buttons["show.inventory"])
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertTrue(inventory("Staged Show Card", app: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(inventory("Appended Show Card", app: app).waitForExistence(timeout: 5))
         UITestInteraction.openInventorySettings(in: app)
-        let resume = app.buttons["showInventory.resumeScan"]
-        assertContains("Continue Scanning", element: resume)
-        tap(resume, app: app)
+        XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
+    }
+
+    func testPendingReplacementListReviewsBeforeApplyingAndCanContinueScanning() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
+                                     "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+        openInventoryAction("showInventory.pendingList", in: app)
+        tap(app.buttons["scanSource.finish"], app: app)
+        assertCountReview(missing: 3, added: 1, app: app)
+        tap(app.buttons["postShow.continue"], app: app)
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
         tap(app.buttons["scanner.finishRescan"], app: app)
-        closeFinishedScanSummary(copies: 2, app: app)
-        XCTAssertTrue(app.navigationBars["Inventory Settings"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
-        UITestInteraction.closeInventorySettings(in: app)
-        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertCountReview(missing: 3, added: 2, app: app)
     }
 
     func testChangingShowAddScanLocationKeepsPreviousDraftAndAddsOnlyToBinder() {
@@ -847,7 +882,12 @@ import XCTest
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
-        openInventoryAction("showInventory.resumeScan", in: app)
+        if replacing {
+            openPostShowCount(in: app)
+            tap(app.buttons["postShow.resume"], app: app)
+        } else {
+            openInventoryAction("showInventory.resumeScan", in: app)
+        }
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
 
         let destination = app.buttons["scanner.inventoryLocation"]
@@ -861,7 +901,16 @@ import XCTest
             "scanner.recentCard.", "Staged Show Card")).firstMatch.exists)
 
         tap(app.buttons[replacing ? "scanner.finishRescan" : "scanner.addToInventory"], app: app)
+        if replacing {
+            assertCountReview(missing: 0, added: 1, app: app)
+            applyCount(in: app)
+        }
         closeFinishedScanSummary(copies: 1, app: app)
+        if replacing {
+            XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 5))
+            leavePostShowCount(in: app)
+            UITestInteraction.openInventorySettings(in: app)
+        }
         assertContains("2 pending", element: app.buttons["showInventory.pendingList"])
         UITestInteraction.closeInventorySettings(in: app)
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
@@ -883,7 +932,41 @@ import XCTest
 
     private func openInventorySource(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         openInventoryAction("showInventory.importSnapshot", in: app, file: file, line: line)
-        XCTAssertTrue(app.navigationBars["Scan Lists and Rescan"].waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(app.navigationBars["Scan Lists"].waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertFalse(app.buttons["showInventory.clearAndRescan"].exists, file: file, line: line)
+        XCTAssertFalse(app.buttons["postShow.start"].exists, file: file, line: line)
+    }
+
+    private func openPostShowCount(fromShow: Bool = false, in app: XCUIApplication,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons[fromShow ? "show.postShowCount" : "showInventory.check"], app: app, file: file, line: line)
+        XCTAssertTrue(app.navigationBars["Post-Show Count"].waitForExistence(timeout: 5), file: file, line: line)
+        assertContains("Toploaders", element: app.buttons["postShow.location"], file: file, line: line)
+    }
+
+    private func leavePostShowCount(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let bar = app.navigationBars["Post-Show Count"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), file: file, line: line)
+        UITestInteraction.tapToolbar(bar.buttons.element(boundBy: 0), in: app, identifier: "navigation.back", file: file, line: line)
+    }
+
+    private func assertCountReview(missing: Int, added: Int, app: XCUIApplication,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.descendants(matching: .any)["postShow.review"].firstMatch.waitForExistence(timeout: 5),
+                      file: file, line: line)
+        XCTAssertFalse(app.navigationBars["Finished Scan"].exists, file: file, line: line)
+        assertContains(String(missing), element: app.descendants(matching: .any)["postShow.missing"].firstMatch,
+                       file: file, line: line)
+        assertContains(String(added), element: app.descendants(matching: .any)["postShow.added"].firstMatch,
+                       file: file, line: line)
+    }
+
+    private func applyCount(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons["postShow.apply"], app: app, file: file, line: line)
+        let button = app.buttons["postShow.confirmApply"].firstMatch
+        let confirm = button.waitForExistence(timeout: 1) ? button : app.sheets.buttons["Apply Count"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), file: file, line: line)
+        confirm.tap()
     }
 
     private func scanSourceRow(_ name: String, app: XCUIApplication) -> XCUIElement {
@@ -921,10 +1004,16 @@ import XCTest
         selectInventoryScope("topLoaders", in: app)
         let stock = app.staticTexts["showInventory.quantity"]
         assertContains("3 cards available", element: stock)
-        let rescan = app.buttons["showInventory.clearAndRescan"]
-        XCTAssertFalse(rescan.exists, "Clear and Rescan is reached through Source")
-        openInventoryAction("showInventory.importSnapshot", in: app)
-        XCTAssertTrue(app.navigationBars["Scan Lists and Rescan"].waitForExistence(timeout: 5))
+        openInventorySource(app)
+        UITestInteraction.tapToolbar(app.navigationBars["Scan Lists"].buttons.element(boundBy: 0), in: app)
+        UITestInteraction.closeInventorySettings(in: app)
+        openPostShowCount(in: app)
+        tap(app.buttons["postShow.location"], app: app)
+        let topLoaders = app.buttons["showInventory.location.topLoaders"]
+        XCTAssertTrue(topLoaders.waitForExistence(timeout: 5))
+        XCTAssertTrue(topLoaders.isSelected)
+        XCTAssertFalse(app.buttons["showInventory.location.all"].exists)
+        tap(topLoaders, app: app)
 
         let checkTags = app.switches["cardShowInventory.checkPriceTags"].firstMatch
         XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
@@ -933,11 +1022,7 @@ import XCTest
         let optedOut = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: checkTags)
         XCTAssertEqual(XCTWaiter.wait(for: [optedOut], timeout: 5), .completed)
 
-        tap(rescan, app: app)
-        let rescanAlert = app.alerts.containing(.staticText, identifier: "Clear and rescan Toploaders?").firstMatch
-        let start = rescanAlert.buttons["Start Rescan"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
-        tap(start, app: app)
+        tap(app.buttons["postShow.start"], app: app)
 
         // The download-size gate can cover the scanner on a fresh install.
         // Cancel it without starting a database download or accessing a camera.
@@ -956,15 +1041,13 @@ import XCTest
             }
         }
 
-        XCTAssertTrue(app.navigationBars["Scan Lists and Rescan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Post-Show Count"].waitForExistence(timeout: 5))
         XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
         XCTAssertEqual(checkTags.value as? String, "0", "Cancelling the rescan keeps the chosen preference")
         tap(checkTags, app: app)
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: checkTags)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
-        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Scan Lists and Rescan"].buttons.element(boundBy: 0),
-                                                    in: app, identifier: "navigation.back"))
-        UITestInteraction.closeInventorySettings(in: app)
+        leavePostShowCount(in: app)
         assertContains("3 cards available", element: stock)
     }
 

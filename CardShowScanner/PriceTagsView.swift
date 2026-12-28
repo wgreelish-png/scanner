@@ -670,6 +670,18 @@ struct InventorySourcePicker: View {
             LabeledContent("Cards in this scan", value: scan.totalCopies.formatted())
                 .accessibilityIdentifier("priceTags.finishedScanSummary.copies")
         }
+        if scan.mode == .replace, store.lastInventoryRescanID(in: inventoryLocation) == scan.id,
+           ShowWebsiteLocations.shared.includedDestinations[inventoryLocation] != nil {
+            Section {
+                NavigationLink {
+                    ShowInventoryExportView(store: store, pendingQuantity: nil, inventoryLocation: inventoryLocation,
+                                            format: .tcgTracking, initialMode: .allStock)
+                } label: { Label("Export for TCGTracking", systemImage: "square.and.arrow.up") }
+                    .accessibilityIdentifier("postShow.exportInventory")
+            } footer: {
+                Text("Export current stock for this location. Adding the full CSV to existing website stock can duplicate cards.")
+            }
+        }
         Section("Price tags at finish") {
             if let tags = scan.tags, tags.unchecked != scan.totalCopies {
                 LabeledContent("Keep existing tag", value: tags.keep.formatted())

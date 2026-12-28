@@ -75,7 +75,10 @@ struct StockCountPricing: MarketPricing {
     let purpose: ScannerPurpose
     @Environment(\.openFinishedScanList) private var openFinishedScanList
     private let onReturnToList: (() -> Void)?
-    private let onFinishRescan: (() throws -> Void)?
+    private let onFinishRescan: ((ShowRescanReview?) throws -> Void)?
+    private let onReviewCount: (() throws -> ShowRescanReview)?
+    @State private var countReview: ShowRescanReview?
+    @State private var closingAfterReview = false
     private let onSaveAndClose: (() throws -> Void)?
     private let onBackgroundSave: (() throws -> Void)?
     private let savedScanModeAtLocation: ((ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?)?
@@ -128,7 +131,8 @@ struct StockCountPricing: MarketPricing {
 
     init(session: ScanSession, list: CardList, draft: ScanBatchDraft? = nil, model: ScannerViewModel? = nil,
          purpose: ScannerPurpose = .standard, onReturnToList: (() -> Void)? = nil,
-         onFinishRescan: (() throws -> Void)? = nil,
+         onFinishRescan: ((ShowRescanReview?) throws -> Void)? = nil, initialCountReview: ShowRescanReview? = nil,
+         onReviewCount: (() throws -> ShowRescanReview)? = nil,
          rescanTagCheck: ShowInventoryScanDraft? = nil, onSaveAndClose: (() throws -> Void)? = nil,
          onBackgroundSave: (() throws -> Void)? = nil,
          previousSourceRows: [ShowIncomingCard] = [], previousSourcePrices: [UUID: StickerPrice] = [:],
@@ -150,6 +154,8 @@ struct StockCountPricing: MarketPricing {
             ? (leftoverStockInventoryScope ?? (continuingCount ? savedCount?.baseline.scope : nil)) : nil
         self.websiteLocations = websiteLocations ?? .shared
         self.onFinishRescan = onFinishRescan
+        self.onReviewCount = onReviewCount
+        _countReview = State(initialValue: initialCountReview)
         self.onSaveAndClose = onSaveAndClose
         self.onBackgroundSave = onBackgroundSave
         self.savedScanModeAtLocation = savedScanModeAtLocation
@@ -317,6 +323,22 @@ struct StockCountPricing: MarketPricing {
                                  inventoryLocation: manualSearchReviewCondition == nil ? scanInventoryLocation : manualSearchReviewLocation,
                                  rescanConditions: manualConditionLookup)
         }
+        .sheet(item: $countReview, onDismiss: {
+            if closingAfterReview { dismiss() } else { startIfReady() }
+        }) { review in
+            PostShowCountReviewView(review: review, onContinue: { countReview = nil }, onSave: {
+                guard let onSaveAndClose else { throw ShowInventoryRescanFailure.draftUnavailable }
+                try onSaveAndClose()
+                closingAfterReview = true
+                countReview = nil
+            }, onApply: {
+                guard let onFinishRescan, !closingAfterReview else { throw ShowInventoryRescanFailure.draftUnavailable }
+                try onFinishRescan(review)
+                DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
+                closingAfterReview = true
+                countReview = nil
+            })
+        }
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
         }
@@ -398,7 +420,7 @@ struct StockCountPricing: MarketPricing {
             Button("Cancel", role: .cancel) {}
         } message: { destination in
             if destination.mode == .replace {
-                Text("Your current draft is saved separately. Finish Rescan will replace stock only in \(locationTitle(destination.location)).")
+                Text("Your current draft is saved separately. Applying the count will replace stock only in \(locationTitle(destination.location)).")
             } else {
                 Text("Your current count is saved separately. Scan cards to add to \(locationTitle(destination.location)).")
             }
@@ -780,7 +802,7 @@ struct StockCountPricing: MarketPricing {
             Text("Include the whole holder in the frame to check its price tag.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryRescan {
-            Text("Local stock stays in place until you finish.")
+            Text("Local stock stays in place until you apply the count.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
         } else if purpose == .inventoryAddition {
             Text("New cards stay staged until you add them to inventory.")
@@ -801,9 +823,16 @@ struct StockCountPricing: MarketPricing {
                 if rescanTagCheck?.isReadingTags == true {
                     ProgressView().accessibilityLabel("Reading price tags")
                 }
-                Button(purpose == .inventoryAddition ? "Add to Inventory" : "Finish Rescan") {
+                Button(purpose == .inventoryAddition ? "Add to Inventory" : "Review Count") {
                     do {
-                        try onFinishRescan()
+                        if purpose == .inventoryRescan {
+                            guard let onReviewCount else { throw ShowInventoryRescanFailure.draftUnavailable }
+                            let review = try onReviewCount()
+                            model.stop()
+                            countReview = review
+                            return
+                        }
+                        try onFinishRescan(nil)
                         DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
                         model.stop()
                         dismiss()
@@ -1272,7 +1301,7 @@ struct StockCountPricing: MarketPricing {
         startIfReady()
     }
     private func startIfReady() {
-        guard !showingNSPSettings else { return }
+        guard !showingNSPSettings, countReview == nil, !closingAfterReview else { return }
         if pendingManualSearchFromReview, manualSearchTransitionReady,
            visible, session.isActive, scenePhase == .active, !model.paused,
            !showingConnection, !returningFromConnection, !showingListReview, selectedRecentCard == nil {

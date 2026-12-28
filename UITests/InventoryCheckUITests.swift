@@ -23,13 +23,13 @@ import XCTest
         tap("inventoryCheck.saveCount", in: app)
         expect("3 of 3 checked", in: app.staticTexts["inventoryCheck.progress"])
         tap("inventoryCheck.close", in: app)
+        returnToInventory(in: app)
         expect("3 cards available", in: app.staticTexts["showInventory.quantity"])
 
         app.terminate()
         app.launch()
         expect("3 cards in local stock", in: app.buttons["show.inventory"])
-        tap("show.inventory", in: app)
-        tap("showInventory.check", in: app)
+        openManualCheck(in: app)
         tap("inventoryCheck.resume", in: app)
         tap("inventoryCheck.review", in: app)
         expect("2 kept · 1 missing", in: app.staticTexts["inventoryCheck.summary"])
@@ -78,8 +78,7 @@ import XCTest
         confirmChanges(in: app)
         verifyRelaunch(app, available: "$302.60", saved: "$1.40")
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app)
-        tap("show.inventory", in: app)
-        tap("showInventory.check", in: app)
+        openManualCheck(in: app)
         tap("inventoryCheck.start", in: app)
         tap("inventoryCheck.review", in: app)
         expect("2 expected", in: app.staticTexts["inventoryCheck.summary"])
@@ -112,16 +111,34 @@ import XCTest
                                "--show-transactions-ui-fixture", "--show-transactions-fixture-id=" + UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
-        tap("show.inventory", in: app)
-        tap("showInventory.check", in: app)
+        openManualCheck(in: app)
         tap("inventoryCheck.start", in: app)
         expect("Stock A", in: app.staticTexts["inventoryCheck.current"])
         return app
     }
 
+    private func openManualCheck(in app: XCUIApplication) {
+        tap("show.inventory", in: app)
+        UITestInteraction.selectInventoryScope("topLoaders", in: app)
+        tap("showInventory.check", in: app)
+        XCTAssertTrue(app.navigationBars["Post-Show Count"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["postShow.start"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["inventoryCheck.start"].exists)
+        tap("postShow.options", in: app)
+        tap("postShow.manual", in: app)
+    }
+
+    private func returnToInventory(in app: XCUIApplication) {
+        let bar = app.navigationBars["Post-Show Count"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        UITestInteraction.tapToolbar(bar.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
+        XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+    }
+
     private func confirmChanges(in app: XCUIApplication) {
         tap("inventoryCheck.apply", in: app)
         answerConfirmation("Confirm Changes", in: app)
+        returnToInventory(in: app)
         expect("2 cards available", in: app.staticTexts["showInventory.quantity"])
     }
 

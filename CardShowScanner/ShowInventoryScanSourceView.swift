@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor struct ShowInventoryScanSourceView: View {
     @Environment(\.dismiss) private var dismiss
@@ -96,7 +97,7 @@ import SwiftUI
                     .accessibilityIdentifier("scanSource.finishError")
             }
             if !canContinue {
-                Text("Return to Inventory Source to finish any open scan or retry when inventory is available.")
+                Text("Finish any open scan in this location or retry when inventory is available.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Button(action: onContinue) {
@@ -107,12 +108,143 @@ import SwiftUI
                     do { try onFinish(); finished = true }
                     catch { finishError = error.localizedDescription }
                 } label: {
-                    Text(pendingMode == .replace ? "Finish Rescan" : "Add to Inventory")
+                    Text(pendingMode == .replace ? "Review Count" : "Add to Inventory")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.borderedProminent).accessibilityIdentifier("scanSource.finish")
             }
         }
         .disabled(!canContinue || finished)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(.bar)
+    }
+}
+
+@MainActor struct PostShowCountReviewView: View {
+    let review: ShowRescanReview
+    let onContinue: () -> Void
+    let onSave: () throws -> Void
+    let onApply: () throws -> Void
+
+    @State private var confirmingApply = false
+    @State private var applied = false
+    @State private var exporting = false
+    @State private var exportText = ""
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Before", value: review.expected.formatted())
+                    LabeledContent("Counted", value: review.scanned.formatted()).font(.headline)
+                    LabeledContent("Kept", value: review.kept.formatted())
+                    LabeledContent("Missing", value: review.missing.formatted())
+                        .accessibilityIdentifier("postShow.missing")
+                    LabeledContent("Added", value: review.added.formatted())
+                        .accessibilityIdentifier("postShow.added")
+                } header: {
+                    Text(review.location.title).textCase(nil).font(.headline)
+                } footer: {
+                    Text("Applying this count replaces only this location on your device. Missing copies are removed without recording sales. TCGTracking stays unchanged.")
+                }
+                if !review.missingGames.isEmpty {
+                    Section {
+                        Label("No cards counted for these games", systemImage: "exclamationmark.triangle.fill")
+                            .font(.headline).foregroundStyle(.orange)
+                        ForEach(review.missingGames, id: \.id) { game in
+                            LabeledContent(game.name, value: copies(game.quantity))
+                        }
+                    } footer: {
+                        Text("Continue scanning if you still have cards from any of these games.")
+                    }
+                }
+                Button("Export Comparison CSV", systemImage: "arrow.up.doc") {
+                    exportText = review.csv()
+                    exporting = true
+                }.accessibilityIdentifier("postShow.export")
+                if !review.missingRows.isEmpty {
+                    changes("Missing · Will be removed", rows: review.missingRows)
+                }
+                if !review.addedRows.isEmpty {
+                    changes("New · Will be added", rows: review.addedRows)
+                }
+            }
+            .navigationTitle("Review Count")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Save and Close") {
+                        do { try onSave() }
+                        catch { self.error = error.localizedDescription }
+                    }.disabled(applied).accessibilityIdentifier("postShow.save")
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+            .accessibilityIdentifier("postShow.review")
+            .confirmationDialog("Apply count to \(review.location.title)?", isPresented: $confirmingApply,
+                                titleVisibility: .visible) {
+                Button("Apply Count", role: review.missing > 0 ? .destructive : nil) {
+                    do {
+                        try onApply()
+                        applied = true
+                    } catch { self.error = error.localizedDescription }
+                }.accessibilityIdentifier("postShow.confirmApply")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(confirmationMessage)
+            }
+            .fileExporter(isPresented: $exporting, document: CSVDocument(text: exportText),
+                          contentType: .commaSeparatedText, defaultFilename: "Post-Show Count.csv") { result in
+                if case .failure(let failure) = result { error = failure.localizedDescription }
+            }
+            .failureAlert($error)
+        }
+        .interactiveDismissDisabled()
+    }
+
+    private func copies(_ quantity: Int) -> String {
+        "\(quantity.formatted()) \(quantity == 1 ? "copy" : "copies")"
+    }
+
+    private var confirmationMessage: String {
+        let count = "Replace \(copies(review.expected)) with \(copies(review.scanned)) in this location. This removes \(copies(review.missing)) and adds \(copies(review.added))."
+        guard !review.missingGames.isEmpty else { return count }
+        return count + "\n\nNo cards counted for " + review.missingGames.map(\.name).joined(separator: ", ") + "."
+    }
+
+    private func changes(_ title: String, rows: [ShowRescanReview.Row]) -> some View {
+        Section(title) {
+            ForEach(rows) { row in
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(row.card.name).font(.headline)
+                        Text([row.card.identity.game, row.card.set, row.card.number, row.card.identity.printing,
+                              row.card.identity.condition, row.card.identity.language]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("×\(row.quantity.formatted())").monospacedDigit()
+                        .accessibilityLabel(copies(row.quantity))
+                }.accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private var actions: some View {
+        VStack(spacing: 8) {
+            Button(action: onContinue) {
+                Label("Continue Scanning", systemImage: "viewfinder").frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.bordered).accessibilityIdentifier("postShow.continue")
+            Button {
+                confirmingApply = true
+            } label: {
+                Text("Apply Count").frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.borderedProminent)
+                .disabled(review.scanned == 0)
+                .accessibilityIdentifier("postShow.apply")
+        }
+        .disabled(applied)
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(.bar)
     }

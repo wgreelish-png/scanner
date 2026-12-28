@@ -42,7 +42,7 @@ import XCTest
         }
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO", "--uitest-leftover-stock"]
         app.launch(); defer { app.terminate() }
-        XCTAssertTrue(app.navigationBars["Leftover Stock"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["TCGTracking Comparison"].waitForExistence(timeout: 10))
         let export = app.buttons["leftoverStock.exportReplacement"]
         XCTAssertFalse(export.exists && export.isEnabled, "Counting must be explicitly completed before export")
         let finish = app.buttons["leftoverStock.finish"]

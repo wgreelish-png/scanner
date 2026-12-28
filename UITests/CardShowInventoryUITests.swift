@@ -69,12 +69,8 @@ import XCTest
 
         let checkTags = app.switches["cardShowInventory.checkPriceTags"].firstMatch
         XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
-        let rescan = app.buttons["showInventory.clearAndRescan"]
-        XCTAssertTrue(rescan.isHittable, "Local rescan remains reachable from the fixed footer")
-        XCTAssertTrue(UITestInteraction.tap(rescan, in: app))
-        let rescanAlert = app.alerts.firstMatch
-        XCTAssertTrue(rescanAlert.buttons["Start Rescan"].waitForExistence(timeout: 5))
-        XCTAssertTrue(UITestInteraction.tap(rescanAlert.buttons["Cancel"], in: app))
+        XCTAssertFalse(app.buttons["showInventory.clearAndRescan"].exists)
+        XCTAssertFalse(app.buttons["postShow.start"].exists, "Importing a snapshot should not offer a replacement count")
         XCTAssertFalse(app.buttons["scanner.close"].exists)
 
         reveal(snapshot, in: app, towardTop: true)

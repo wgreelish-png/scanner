@@ -180,7 +180,7 @@ struct ActiveSessionCard: View {
     var body: some View {
         if let list = lists.first(where: { $0.id == session.listID }) {
             if LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true {
-                NavigationLink { LeftoverStockView() } label: { Label("Continue Leftover Count", systemImage: "checklist") }
+                NavigationLink { LeftoverStockView() } label: { Label("Resume TCGTracking Comparison", systemImage: "checklist") }
             } else {
             Text(session.game ?? "Unknown game").font(.title2.bold())
             Text(session.startedAt, format: .dateTime).foregroundStyle(.secondary)

@@ -66,7 +66,7 @@ import SwiftUI
                 Section {
                     action("Scan Cards", icon: "viewfinder", .scan, id: "scanMore")
                     action("Add Manually", icon: "plus.circle", .manual, id: "addCards")
-                    action("Scan Lists and Rescan", icon: "list.bullet.rectangle", .scans, id: "importSnapshot")
+                    action("Scan Lists", icon: "list.bullet.rectangle", .scans, id: "importSnapshot")
                 } header: { Text("Add cards") } footer: {
                     if selectedLocation == nil {
                         Text("New scans and manual entries start in Unassigned. Choose a location while scanning or move cards later.")

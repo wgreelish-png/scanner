@@ -24,11 +24,11 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .stockChanged: return "Local stock changed during this scan. Close the scanner and discard the unfinished count in Source before starting a new rescan."
+        case .stockChanged: return "Stock changed during this count. Close the scanner, then choose Start Over in Post-Show Count to count this location again."
         case .printing: return "Wait for price-tag printing to finish, then try again."
         case .draftExists: return "Resume or discard the existing inventory scan before starting another."
         case .draftInUse: return "This inventory scan is already open. Save and close it before resuming or discarding it here."
-        case .draftUnavailable: return "The saved inventory scan could not be opened. You can retry or discard it from Source."
+        case .draftUnavailable: return "The saved inventory scan could not be opened. Retry or discard the unfinished scan in Post-Show Count."
         case .draftSaveFailed: return "The inventory scan could not be saved. Leave it open and try again."
         case .readingTags: return "Wait for the price tag check to finish, then try again."
         }
@@ -601,29 +601,43 @@ struct InventoryCheckChange: Sendable {
         return result
     }
 
-    /// Replace available stock with a physical count while retaining historical lots and receipts.
-    func replaceWithOwnedCount(_ rows: [ShowIncomingCard], expectedInventory: [ShowInventoryItem],
-                               expectedRescanID: UUID?, tagCheck: ShowRescanTagCheck? = nil,
-                               operationID: UUID = UUID(), sourceListID: UUID? = nil,
-                               sourceListName: String? = nil, sourceGame: String? = nil,
-                               location: ShowInventoryLocation = .legacyDefault) throws {
-        try requireWritable()
-        guard (self.inventory(in: location) == expectedInventory || inventory == expectedInventory),
-              lastInventoryRescanID(in: location) == expectedRescanID else {
-            throw ShowInventoryRescanFailure.stockChanged
-        }
-        guard !rows.isEmpty, rows.count <= ShowBudgetBook.maximumInventoryItems,
+    /// One plan drives both the review and the final stock write. Keep whole
+    /// lots here so that shared costs and quantities in other locations survive.
+    func rescanPlan(for rows: [ShowIncomingCard], in location: ShowInventoryLocation) throws
+        -> (matching: ShowRescanMatching, plan: ShowRescanMatching.Plan) {
+        guard rows.count <= ShowBudgetBook.maximumInventoryItems,
               Set(rows.map(\.id)).count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
                   ShowTransactionMath.validCard($0.card) }) else {
             throw ShowTransactionFailure.invalidInventory
         }
-
-        guard !hasInventoryRescan(operationID) else { throw ShowBudgetStoreFailure.conflictingEntry }
-        let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         let eligible = inventory.filter { $0.quantity(in: location) > 0 }
         let matching = ShowRescanMatching(scanned: rows, inventory: eligible)
         let plan = matching.plan(scanned: rows, inventory: eligible, location: location)
+        guard inventory.count + plan.additions.count <= ShowBudgetBook.maximumInventoryItems else {
+            throw ShowBudgetFailure.capacityExceeded
+        }
+        return (matching, plan)
+    }
+
+    /// Replace available stock with a physical count while retaining historical lots and receipts.
+    func replaceWithOwnedCount(_ rows: [ShowIncomingCard], expectedInventory: [ShowInventoryItem],
+                               expectedRescanID: UUID?, tagCheck: ShowRescanTagCheck? = nil,
+                               operationID: UUID = UUID(), sourceListID: UUID? = nil,
+                               sourceListName: String? = nil, sourceGame: String? = nil,
+                               location: ShowInventoryLocation = .legacyDefault, reviewed: ShowRescanReview? = nil) throws {
+        try requireWritable()
+        guard (self.inventory(in: location) == expectedInventory || inventory == expectedInventory),
+              lastInventoryRescanID(in: location) == expectedRescanID else {
+            throw ShowInventoryRescanFailure.stockChanged
+        }
+        guard !rows.isEmpty else { throw ShowTransactionFailure.invalidInventory }
+        guard !hasInventoryRescan(operationID) else { throw ShowBudgetStoreFailure.conflictingEntry }
+        let (matching, plan) = try rescanPlan(for: rows, in: location)
+        if let reviewed, reviewed != ShowRescanReview(id: operationID, location: location, plan: plan) {
+            throw ShowInventoryRescanFailure.stockChanged
+        }
+        let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         let positions = Dictionary(uniqueKeysWithValues: inventory.indices.map { (inventory[$0].id, $0) })
         var next = book
         var changedIDs: [UUID] = []
@@ -643,7 +657,6 @@ struct InventoryCheckChange: Sendable {
             changedIDs.append(item.id)
         }
         for row in plan.additions {
-            guard next.inventory.count < ShowBudgetBook.maximumInventoryItems else { throw ShowBudgetFailure.capacityExceeded }
             var item = ShowInventoryItem(card: row.card, quantity: row.quantity, acquiredAt: timestamp, location: location)
             item.acquiredByRescanID = operationID
             next.inventory.append(item)
