@@ -485,6 +485,15 @@ class UIRunnerFlowTests(unittest.TestCase):
             "ui": ["CardShowScannerUITests/ShowPickListUITests"],
         })
 
+    def test_inventory_check_runs_counting_commit_and_existing_stock_regressions(self):
+        self.assert_focused_targets("inventory_check", {
+            "native": ["CardShowScannerTests/" + suite for suite in (
+                "InventoryCheckTests", "InventoryCheckCommitTests", "ShowBudgetStoreTests",
+                "ShowTransactionsTests", "ShowCostLedgerTests", "ShowInventoryReconciliationTests")],
+            "ui": ["CardShowScannerUITests/InventoryCheckUITests",
+                   "CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion"],
+        })
+
     def test_inventory_browse_runs_only_page_grouping_source_and_selection_cases(self):
         ledger = "CardShowScannerTests/ShowInventoryReconciliationTests/"
         page = "CardShowScannerUITests/ShowTransactionsUITests/"

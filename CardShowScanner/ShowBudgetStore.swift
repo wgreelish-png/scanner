@@ -35,6 +35,16 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     }
 }
 
+/// A shortage the user explicitly resolved on one physical lot and location.
+struct InventoryCheckChange: Sendable {
+    let lotID: UUID
+    let location: ShowInventoryLocation
+    let expected: Int
+    let version: Int
+    let quantity: Int
+    let action: InventoryCheckAction
+}
+
 /// Independent, versioned financial records. Changes are published only after
 /// an atomic file write. List-outcome commands coordinate their recoverable
 /// SwiftData projection without a second financial charge.
@@ -770,16 +780,24 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
     /// Only remaining stock is corrected. Completed receipts retain their cost.
     func moveInventory(itemID: UUID, quantity: Int, from: ShowInventoryLocation, to: ShowInventoryLocation) throws {
         try requireWritable()
-        guard from != to, quantity > 0, let index = inventory.firstIndex(where: { $0.id == itemID }),
-              inventory[index].quantity(in: from) >= quantity else { throw ShowTransactionFailure.insufficientStock }
+        guard let index = inventory.firstIndex(where: { $0.id == itemID }) else { throw ShowTransactionFailure.insufficientStock }
         var next = book
+        try stageMove(index: index, quantity: quantity, from: from, to: to, operationID: UUID(), at: now(), in: &next)
+        try commit(next)
+    }
+
+    private func stageMove(index: Int, quantity: Int, from: ShowInventoryLocation, to: ShowInventoryLocation,
+                           operationID: UUID, at date: Date, in next: inout ShowBudgetBook) throws {
+        let before = ShowCostStockState(next.inventory[index])
+        guard from != to, quantity > 0, before.quantity(in: from) >= quantity else {
+            throw ShowTransactionFailure.insufficientStock
+        }
         next.inventory[index].changeQuantity(by: -quantity, in: from)
         next.inventory[index].changeQuantity(by: quantity, in: to)
-        var mutation = try ShowCostLedgerMutation.capturing(kind: .move, operationID: UUID(), recordedAt: now(),
-            itemIDs: [itemID], before: inventory, after: next.inventory)
+        var mutation = ShowCostLedgerMutation(kind: .move, operationID: operationID, recordedAt: date,
+            changes: [.init(before: before, after: ShowCostStockState(next.inventory[index]))])
         mutation.location = to
         next.costMutations.append(mutation)
-        try commit(next)
     }
 
     func clearInventory(in location: ShowInventoryLocation) throws {
@@ -822,8 +840,14 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             guard prior.kind == .deletion, prior.deletions == selections else { throw ShowBudgetStoreFailure.conflictingEntry }
             return
         }
-        let byLot = Dictionary(grouping: selections, by: \.lotID)
         var next = book
+        try stageDeletion(selections, operationID: operationID, at: now(), in: &next)
+        try commit(next)
+    }
+
+    private func stageDeletion(_ selections: [ShowCostLedgerMutation.Deletion], operationID: UUID,
+                               at date: Date, in next: inout ShowBudgetBook) throws {
+        let byLot = Dictionary(grouping: selections, by: \.lotID)
         var changes: [ShowCostStockChange] = []
         for index in next.inventory.indices {
             guard let selected = byLot[next.inventory[index].id] else { continue }
@@ -833,9 +857,88 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             changes.append(.init(before: before, after: after))
         }
         guard changes.count == byLot.count else { throw ShowTransactionFailure.insufficientStock }
-        next.costMutations.append(.init(kind: .deletion, operationID: operationID, recordedAt: now(),
+        next.costMutations.append(.init(kind: .deletion, operationID: operationID, recordedAt: date,
             changes: changes, deletions: selections))
-        try commit(next)
+    }
+
+    /// The first operation in a check uses the draft's stable ID. All operations
+    /// share one write, so this marker also covers a crash before draft cleanup.
+    func hasAppliedInventoryCheck(_ id: UUID) -> Bool {
+        book.costMutations.contains { $0.operationID == id }
+    }
+
+    func applyInventoryCheck(_ changes: [InventoryCheckChange], id: UUID, showID: UUID?,
+                             saleCents: Int64?, locations: [ShowInventoryLocation]) throws {
+        try requireWritable()
+        guard !hasAppliedInventoryCheck(id) else { throw ShowBudgetStoreFailure.conflictingEntry }
+        guard !changes.isEmpty else { throw ShowTransactionFailure.invalidDraft }
+        let included = Set(locations)
+        let indices = Dictionary(uniqueKeysWithValues: inventory.enumerated().map { ($0.element.id, $0.offset) })
+        var seen = Set<ShowInventorySelectionKey>()
+        var sold: [ShowTransactionSelection] = []
+        var removed: [ShowCostLedgerMutation.Deletion] = []
+        var moves: [(index: Int, quantity: Int, from: ShowInventoryLocation, to: ShowInventoryLocation)] = []
+        // Check the whole batch against current local stock before any move
+        // can add copies to another row. An undo may have restored a quantity
+        // without restoring the physical copies originally counted.
+        for change in changes {
+            let key = ShowInventorySelectionKey(lotID: change.lotID, location: change.location)
+            guard seen.insert(key).inserted, included.contains(key.location),
+                  let index = indices[key.lotID], change.quantity > 0, change.quantity <= change.expected,
+                  inventory[index].quantity(in: key.location) == change.expected,
+                  labelStockVersion(for: key.lotID, location: key.location).index == change.version else {
+                throw ShowTransactionFailure.insufficientStock
+            }
+            switch change.action {
+            case .review:
+                throw ShowTransactionFailure.invalidDraft
+            case .sold:
+                sold.append(.init(inventoryID: key.lotID, quantity: change.quantity, inventoryLocation: key.location))
+            case .remove:
+                removed.append(.init(lotID: key.lotID, location: key.location, quantity: change.quantity,
+                                     expectedAvailable: change.expected))
+            case .move(let destination):
+                guard destination != key.location, included.contains(destination) else {
+                    throw ShowTransactionFailure.invalidDraft
+                }
+                moves.append((index, change.quantity, key.location, destination))
+            }
+        }
+
+        let timestamp = now()
+        var next = book
+        var operationID = id
+        if let first = sold.first {
+            guard let showID, let saleCents, saleCents > 0 else { throw ShowTransactionFailure.invalidDraft }
+            let draft = ShowTransactionDraft(id: operationID, kind: .sale, outgoing: sold,
+                saleReceivedCents: saleCents, note: "Missed sale recorded during a post-show inventory check",
+                location: first.resolvedLocation())
+            next = try preparingTransaction(draft, showID: showID, at: timestamp, allowEndedSale: true).book
+            operationID = UUID()
+        } else if showID != nil || saleCents != nil {
+            throw ShowTransactionFailure.invalidDraft
+        }
+        if !removed.isEmpty {
+            try stageDeletion(removed, operationID: operationID, at: timestamp, in: &next)
+            operationID = UUID()
+        }
+        for move in moves {
+            try stageMove(index: move.index, quantity: move.quantity, from: move.from, to: move.to,
+                          operationID: operationID, at: timestamp, in: &next)
+            operationID = UUID()
+        }
+        do {
+            try commit(next)
+        } catch ShowBudgetStoreFailure.saveFailed {
+            // A writer can report failure after completing the atomic rename.
+            // Recover that outcome before allowing another inventory operation.
+            reload()
+            guard isLoaded else { throw ShowBudgetStoreFailure.loadFailed }
+            guard hasAppliedInventoryCheck(id) else {
+                error = ShowBudgetStoreFailure.saveFailed.localizedDescription
+                throw ShowBudgetStoreFailure.saveFailed
+            }
+        }
     }
 
     func setInventoryCost(itemID: UUID, totalCostCents: Int64?) throws {
@@ -911,11 +1014,21 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             guard existing.showID == showID, existing.draft == draft else { throw ShowBudgetStoreFailure.conflictingEntry }
             return existing
         }
+        let pending = try preparingTransaction(draft, showID: showID, at: now())
+        try commit(pending.book)
+        return pending.receipt
+    }
+
+    private func preparingTransaction(_ draft: ShowTransactionDraft, showID: UUID, at timestamp: Date,
+                                      allowEndedSale: Bool = false) throws -> (book: ShowBudgetBook, receipt: ShowTransactionReceipt) {
         guard let showIndex = book.shows.firstIndex(where: { $0.id == showID && $0.deletedAt == nil }) else {
             throw ShowBudgetStoreFailure.showNotFound
         }
         let show = book.shows[showIndex]
-        guard show.applies(on: now(), calendar: calendar) else { throw ShowBudgetStoreFailure.outsideShowDates }
+        let status = show.scheduleStatus(on: timestamp, calendar: calendar)
+        guard status.allowsRecording || (allowEndedSale && draft.kind == .sale && status == .ended) else {
+            throw ShowBudgetStoreFailure.outsideShowDates
+        }
         let amounts = try ShowTransactionMath.calculate(draft, saleReinvestmentPercent: show.reinvestmentPercent)
         var accounting = try ShowTransactionMath.preview(draft, inventory: book.inventory,
             saleReinvestmentPercent: show.reinvestmentPercent)
@@ -952,7 +1065,6 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             return ShowTransactionCardLine(inventoryID: item.id, card: item.card, quantity: selection.quantity,
                 inventoryLocation: usesLocatedOutgoing ? selection.resolvedLocation(fallback: draft.location) : nil)
         }
-        let timestamp = now()
         var incoming: [ShowTransactionCardLine] = []
         for (row, cost) in zip(draft.incoming, accounting.incoming) {
             let item = ShowInventoryItem(card: row.card, quantity: row.quantity,
@@ -979,8 +1091,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
             itemIDs: outgoingChanges.map(\.after.id) + incoming.map(\.inventoryID), before: book.inventory, after: next.inventory)
         mutation.location = draft.location
         next.costMutations.append(mutation)
-        try commit(next)
-        return receipt
+        return (next, receipt)
     }
 
     /// Undo is available after show dates and deletion. Lots retain their own

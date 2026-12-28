@@ -44,6 +44,7 @@ on:
           - show_readiness
           - inventory_locations
           - inventory_browse
+          - inventory_check
           - pick_lists
           - graded_research
           - navigation_price
@@ -303,6 +304,14 @@ jobs:
               CardShowScannerTests/ShowPickListTests \
               CardShowScannerTests/ShowPickListStoreTests \
               CardShowScannerTests/ShowPickListTransferCSVTests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_check ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/InventoryCheckTests \
+              CardShowScannerTests/InventoryCheckCommitTests \
+              CardShowScannerTests/ShowBudgetStoreTests \
+              CardShowScannerTests/ShowTransactionsTests \
+              CardShowScannerTests/ShowCostLedgerTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ShowInventorySortTests \
@@ -438,6 +447,10 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
           elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
+          elif [ "$SCANNER_TEST_SCOPE" = inventory_check ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/InventoryCheckUITests \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion
           elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections \
@@ -566,7 +579,7 @@ jobs:
             NativeTests.log
             NativeCrashSummary.log
   research_ui:
-    if: ${{ github.event_name == 'workflow_dispatch' && ((inputs.job_scope == 'all' || inputs.job_scope == 'research_ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'label_preview' && inputs.test_scope != 'label_queue' && inputs.test_scope != 'show_readiness' && inputs.test_scope != 'label_controls' && inputs.test_scope != 'navigation_price') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && ((inputs.job_scope == 'all' || inputs.job_scope == 'research_ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'label_preview' && inputs.test_scope != 'label_queue' && inputs.test_scope != 'inventory_check' && inputs.test_scope != 'show_readiness' && inputs.test_scope != 'label_controls' && inputs.test_scope != 'navigation_price') }}
     runs-on: macos-15-intel
     timeout-minutes: 110
     steps:
@@ -600,7 +613,7 @@ jobs:
             NativeTests.log
             NativeCrashSummary.log
   evidence_ui:
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.job_scope == 'market_activity' || ((inputs.job_scope == 'all' || inputs.job_scope == 'evidence_ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'label_preview' && inputs.test_scope != 'label_queue' && inputs.test_scope != 'show_readiness' && inputs.test_scope != 'label_controls')) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.job_scope == 'market_activity' || ((inputs.job_scope == 'all' || inputs.job_scope == 'evidence_ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'label_preview' && inputs.test_scope != 'label_queue' && inputs.test_scope != 'inventory_check' && inputs.test_scope != 'show_readiness' && inputs.test_scope != 'label_controls')) }}
     runs-on: macos-15-intel
     timeout-minutes: 110
     steps:
@@ -643,7 +656,7 @@ jobs:
             NativeTests.log
             NativeCrashSummary.log
   budget_ui:
-    if: ${{ github.event_name == 'workflow_dispatch' && ((inputs.job_scope == 'all' || inputs.job_scope == 'budget_ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'label_preview' && inputs.test_scope != 'label_queue' && inputs.test_scope != 'show_readiness' && inputs.test_scope != 'label_controls' && inputs.test_scope != 'navigation_price') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && ((inputs.job_scope == 'all' || inputs.job_scope == 'budget_ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'label_preview' && inputs.test_scope != 'label_queue' && inputs.test_scope != 'inventory_check' && inputs.test_scope != 'show_readiness' && inputs.test_scope != 'label_controls' && inputs.test_scope != 'navigation_price') }}
     runs-on: macos-15-intel
     timeout-minutes: 110
     steps:

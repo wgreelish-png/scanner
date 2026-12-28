@@ -133,6 +133,7 @@ private struct ShowHomeRouteCard: View {
     @State private var selectedLocation: ShowInventoryLocation?
     @State private var showingLocationBrowser = false
     @State private var showingSettings = false
+    @State private var checkingInventory = false
     @State private var restoredScope = false
     private let initialLocation: ShowInventoryLocation?
     @State private var selectedSourceID: ShowInventorySource.ID?
@@ -252,6 +253,8 @@ private struct ShowHomeRouteCard: View {
                             selecting = true
                         }.accessibilityIdentifier("showInventory.select")
                     }
+                    Button { endSearchEditing(); checkingInventory = true } label: { Image(systemName: "checklist") }
+                        .accessibilityLabel("Check Inventory").accessibilityIdentifier("showInventory.check")
                     Button { endSearchEditing(); showingSettings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Inventory Settings").accessibilityIdentifier("showInventory.settings")
                 }
@@ -261,6 +264,9 @@ private struct ShowHomeRouteCard: View {
                 Button("Done") { endSearchEditing() }.fixedSize().frame(minWidth: 64, minHeight: 44)
                     .accessibilityIdentifier("showInventory.keyboardDone")
             }
+        }
+        .sheet(isPresented: $checkingInventory) {
+            InventoryCheckView(store: store)
         }
         .navigationDestination(isPresented: $showingSettings) {
             ShowWorkingInventorySettingsView(store: store, selectedLocation: selectedLocation,
@@ -1070,7 +1076,7 @@ private struct ShowHomeRouteCard: View {
     }
 }
 
-private struct ShowInventoryArtwork: View {
+struct ShowInventoryArtwork: View {
     let card: CardCandidate
     let width: CGFloat
     let context: CardImageContext
@@ -1212,7 +1218,7 @@ private enum ShowHistoryReceipt: Identifiable {
     }
 }
 
-private func showCardSetLabel(_ card: CardCandidate) -> String {
+func showCardSetLabel(_ card: CardCandidate) -> String {
     card.number.isEmpty ? card.set : card.set + " · #" + card.number
 }
 

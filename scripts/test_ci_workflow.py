@@ -153,6 +153,13 @@ class CIWorkflowTests(unittest.TestCase):
                     self.assertIn("PhotoScanUITests/testCloudPreview", branch)
         self.assertIn("CODE_SIGNING_ALLOWED=NO", JOBS["release"])
 
+    def test_inventory_check_runs_native_and_inventory_ui_without_unrelated_suites(self):
+        self.assertEqual(selected_jobs(job="all", test="inventory_check"), {"tooling", "native", "ui", "release"})
+        for job in ("native", "ui"):
+            self.assertEqual(selected_jobs(job=job, test="inventory_check"), {"tooling", job})
+            scope = re.search(r"(?m)^          SCANNER_TEST_SCOPE: \$\{\{ (.+) \}\}$", JOBS[job])
+            self.assertEqual(expression(scope.group(1), context(job="all", test="inventory_check")), "inventory_check")
+
     def test_camera_lifecycle_selects_native_without_unrelated_ui_jobs(self):
         options = WORKFLOW.split("      test_scope:\n", 1)[1].split("\n# PRs", 1)[0]
         self.assertIn("          - camera_lifecycle", options.splitlines())

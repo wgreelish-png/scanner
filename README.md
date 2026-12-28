@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (145) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (146) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 146 adds [Check Inventory](docs/InventoryCheck.md) under **Show → Inventory**. Use the checklist icon to count what came home. Review shortfalls, export a CSV and record missed sales or moves without clearing inventory.
 
 Build 145 shows [Print Order](docs/LabelPrintOrder.md) after printing inventory or saved-list tags. Follow the numbered stickers, check off each card and reopen the checklist in **Price Tags → Last Print Order**.
 

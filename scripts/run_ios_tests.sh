@@ -6,6 +6,7 @@ SCANNER_TEST_SELECTION=(-only-testing:"$SCANNER_TEST_TARGET")
 SCANNER_UI_RUN=false
 for SCANNER_ALLOWED_TARGET in "$@"; do
   case "$SCANNER_ALLOWED_TARGET" in
+    CardShowScannerTests/InventoryCheckTests|CardShowScannerTests/InventoryCheckCommitTests|CardShowScannerTests/ShowTransactionsTests|CardShowScannerUITests/InventoryCheckUITests) ;;
     CardShowScannerTests/InventoryProfilesTests|CardShowScannerTests/BetaSetupTests|CardShowScannerTests/BetaFeedbackTests|CardShowScannerTests/TCGTrackingCredentialsTests|CardShowScannerTests/BetaIPAllowlistSyncTests|CardShowScannerUITests/BetaSetupUITests|CardShowScannerUITests/PricingSourceUITests) ;;
     CardShowScannerTests/NSPCatalogTests|CardShowScannerTests/NSPClientTests|CardShowScannerTests/NSPRecognitionTests|CardShowScannerTests/NSPSettingsTests|CardShowScannerTests/NSPPhotoReviewTests) ;;
     CardShowScannerUITests/PhotoScanUITests/testCloudPreviewRequiresConfirmationAndASeparateSave|CardShowScannerUITests/PhotoScanUITests/testHybridCancellationKeepsTheLocalMatch) ;;
