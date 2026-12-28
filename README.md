@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (150) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (151) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 151 adds **Scan Binder Page** to Binder inventory scans and post-show counts with tag reading enabled. Use **Photo Scan** to review up to 20 cards per page. Page scans skip stickers. Single-card photos keep your tag setting.
 
 Build 150 lets you choose **Add to Inventory** or **Replace Inventory** at the end of [Show → Post-Show Count](docs/InventoryCheck.md). Scan just the extra cards to add them, or scan every copy across all games to replace a location. Review shows both resulting totals before confirmation.
 
@@ -77,7 +79,7 @@ and gives the preview time to refocus before enabling the shutter. If there is
 no match, choose **Take Another Photo** or search manually. The capture-mode
 preference is remembered.
 
-**Scan Binder Page** is a second shutter in Photo Scan. Choose the game, condition and scan location, then frame the whole page. The app looks for up to 20 cards in one photo. Compare the count with your page and check each crop, printing and condition before tapping a match. Two copies in separate pockets can both be added. **Skip This Card** moves to the next detection. **Search Manually** lets you correct a card and advances when you close search. **End Binder Scan** keeps saved cards and discards the remaining suggestions. Use **Take Photo** for any missing pockets. Price-tag reading uses single-card scans, so turn it off to see the binder shutter. The shutter uses the location you chose, regardless of its name.
+**Scan Binder Page** is a second shutter in Photo Scan. Choose the game, condition and scan location, then frame the whole page. The app looks for up to 20 cards in one photo. Compare the count with your page and check each crop, printing and condition before tapping a match. Two copies in separate pockets can both be added. **Skip This Card** moves to the next detection. **Search Manually** lets you correct a card and advances when you close search. **End Binder Scan** keeps saved cards and discards the remaining suggestions. Use **Take Photo** for any missing pockets. With **Read printed price tags** on, page scans are available on-device for **Binder** and locations with “Binder” or “Binders” as a whole word, such as “Card Show - Binder”. Each confirmed pocket shows **Price tag skipped**. With tag reading off, page scans remain available for every location.
 
 **Optional New Scan Plus** is in **Settings → New Scan Plus**. Save your separate NSP key, tap **Test Connection**, then choose **Cloud** to preview each Photo Scan or **Hybrid** to check a local match on demand. Only **Upload This Photo** sends the displayed image. NSP stores matched images. Live Scan and show price-tag checks stay on the phone. Hosted binder reviews show the whole page. Check each card before saving it.
 

@@ -10,6 +10,8 @@ Open **Show → Post-Show Count**. The checklist button in **Show → Inventory*
 4. Tap **Review Count** to see the current quantity, this scan and both possible totals. **Continue Scanning** returns to this count. **Export Comparison CSV** saves the differences for a replacement.
 5. Choose how to save and confirm the location and total. Neither option records a sale, changes receipts or touches other locations.
 
+**Counting a binder** — In **Binder** or a location such as **Card Show - Binder**, tap **Use Photo Scan for Binder Pages** in Live Scan or choose **… → Photo Scan**. Frame one page and tap **Scan Binder Page**. Check each detected pocket and confirm or skip it. Count any missing pockets with **Take Photo**. Only confirmed copies enter the count. You can leave **Read printed price tags** on. The page stays on-device and skips sticker checks, and individual photos still read tags.
+
 | Finish option | With 100 in stock and 5 scanned |
 | --- | --- |
 | **Add to Inventory** | 105 copies. Keeps all existing stock and adds every copy in this scan, including matches. Use this only for extra physical copies. |

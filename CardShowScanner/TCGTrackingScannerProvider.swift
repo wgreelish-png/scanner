@@ -622,6 +622,7 @@ enum ScannerResourceMode: String, Equatable {
     private var resourceForeground = true
     private var deliveryDiagnosticsEnabled = true
     @Published private(set) var priceTagCaptureEnabled = false
+    @Published private(set) var allowsPageWithoutTags = false
     private var resourceObservers: [NSObjectProtocol] = []
     private var resourceRequestID = UUID()
     private var resourcePauseDeadline: Task<Void, Never>?
@@ -967,7 +968,8 @@ enum ScannerResourceMode: String, Equatable {
         webView.evaluateJavaScript("window.CardShowBridge?.setSteadyCardBorder(\(enabled ? "true" : "false")); null;", completionHandler: nil)
     }
     var canCapturePhoto: Bool { !textRecognitionBusy && allowsPhotoCommand(retake: false) }
-    var canCaptureBinderPage: Bool { canCapturePhoto && !priceTagCaptureEnabled }
+    var supportsBinderPage: Bool { !priceTagCaptureEnabled || allowsPageWithoutTags }
+    var canCaptureBinderPage: Bool { canCapturePhoto && supportsBinderPage }
     var canRetakePhoto: Bool { !textRecognitionBusy && allowsPhotoCommand(retake: true) }
 
     var canReadCardText: Bool {
@@ -1106,7 +1108,9 @@ enum ScannerResourceMode: String, Equatable {
         status = "Scanner paused. Tap Retry Live Scanner."
     }
 
-    func setPriceTagCaptureEnabled(_ enabled: Bool) {
+    func setPriceTagCaptureEnabled(_ enabled: Bool, allowPageWithoutTags: Bool = false) {
+        let allowPage = enabled && allowPageWithoutTags
+        if allowsPageWithoutTags != allowPage { allowsPageWithoutTags = allowPage }
         guard priceTagCaptureEnabled != enabled else { return }
         priceTagCaptureEnabled = enabled
         if enabled { clearHostedPhoto() }
@@ -1130,6 +1134,12 @@ enum ScannerResourceMode: String, Equatable {
         normalizer = TCGBridgeNormalizer(); manualSearchSuggested = false
         reviewRelease.discardPending(); updatePhotoState(mode == .photo && resourceMode == .cooling ? .cooling : .off)
         DiagnosticLog.shared.record("scanner.capture_mode", ["phase": mode.rawValue])
+        #if DEBUG
+        if usesPhotoLayoutFixture && active && mode == .photo {
+            synchronizePhotoState(.framing)
+            return true
+        }
+        #endif
         guard active, bridgeInstalled, !documentFailed else { return true }
         dispatchPhotoCommand("setCaptureMode", mode: mode)
         return true
@@ -1139,7 +1149,7 @@ enum ScannerResourceMode: String, Equatable {
     func captureBinderPage() { beginPhoto(binder: true) }
 
     private func beginPhoto(binder: Bool) {
-        guard canCapturePhoto, !preparingHostedPhoto, !binder || !priceTagCaptureEnabled else { return }
+        guard canCapturePhoto, !preparingHostedPhoto, !binder || supportsBinderPage else { return }
         lastPhotoWasBinder = binder
         photoTextAttempted = false; recognitionReviewHeld = false; textRecognitionMessage = nil
         photoAwaitingRetake = true; photoRestingState = .failed
@@ -1361,6 +1371,9 @@ enum ScannerResourceMode: String, Equatable {
         case "capturePhoto":
             arguments["includePreview"] = !priceTagCaptureEnabled && NSPAccount.shared.mode == .hybrid
             code = "return await window.CardShowBridge?.capturePhoto(expectedNonce, includePreview);"
+        case "captureBinderPage":
+            arguments["allowPageWithoutTags"] = allowsPageWithoutTags
+            code = "return await window.CardShowBridge?.captureBinderPage(expectedNonce, allowPageWithoutTags);"
         default:
             code = "return await window.CardShowBridge?.\(operation)(expectedNonce);"
         }
@@ -1370,7 +1383,7 @@ enum ScannerResourceMode: String, Equatable {
             if operation == "captureBinderPage" {
                 guard self.captureMode == .photo, self.photoAwaitingRetake, self.resourceForeground,
                       self.resourceMode != .cooling, !self.documentFailed, !self.manualSearchSuspended else { return }
-                guard !self.priceTagCaptureEnabled,
+                guard self.supportsBinderPage,
                       case .success(let reply) = result, let page = reply as? [String: Any] else {
                     self.synchronizePhotoState(.failed)
                     return

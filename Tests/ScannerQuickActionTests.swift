@@ -295,6 +295,122 @@ import SwiftData
         XCTAssertNil(model.selected)
     }
 
+    func testBinderTagExceptionUsesWholeLocationWordsAndExcludesTopLoaders() throws {
+        let suite = "BinderLocation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let ledger = ShowBudgetStore(url: directory.appendingPathComponent("inventory.json"))
+        let locations = ShowWebsiteLocations(defaults: defaults)
+        XCTAssertTrue(locations.isBinderLocation(.binder))
+        XCTAssertFalse(locations.isBinderLocation(.topLoaders))
+        XCTAssertFalse(locations.isBinderLocation(.unassigned))
+        let local = try locations.addLocalLocation(named: "BINDERS")
+        XCTAssertTrue(locations.isBinderLocation(local))
+        XCTAssertFalse(locations.isBinderLocation(try locations.addLocalLocation(named: "Binderless")))
+        try locations.setIncluded(true, destination: .init(id: 721, name: "Card Show - Binder"), store: ledger)
+        XCTAssertTrue(locations.isBinderLocation(.website(721)))
+
+        let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, checkPriceTags: true,
+                                                      mode: .add, location: .topLoaders)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil))
+        model.configureInventoryTags(draft: draft, locations: locations)
+        model.start(game: "Pokémon", list: draft.batch.list, context: draft.container.mainContext,
+                    session: draft.batch.session, draft: draft.batch, inventoryLocation: draft.location)
+        defer { model.stop() }
+        XCTAssertNotNil(model.onPriceTagCapture)
+        model.receive(binderPage([11, 22]))
+        XCTAssertNil(model.selected)
+        XCTAssertTrue(draft.batch.list.cards.isEmpty)
+        try draft.pause()
+    }
+
+    func testBinderPocketsStayUncheckedAfterResumeAlongsideSingleCardTag() async throws {
+        for mode in [ShowInventoryScanDraft.Mode.replace, .add] {
+            let suite = "BinderTagReview-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+            defer {
+                defaults.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            let url = directory.appendingPathComponent("inventory.json")
+            let ledger = ShowBudgetStore(url: url)
+            let locations = ShowWebsiteLocations(defaults: defaults)
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, checkPriceTags: true,
+                                                          mode: mode, location: .binder)
+            let list = draft.batch.list, context = draft.container.mainContext
+            let pricing = QuickActionPricing(quote: nil)
+            let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing,
+                                         quickActionCooldown: .zero, conditionDefaults: defaults,
+                                         inventoryLocationDefaults: defaults)
+            model.configureInventoryTags(draft: draft, locations: locations)
+            model.start(game: "Pokémon", list: list, context: context, session: draft.batch.session,
+                        draft: draft.batch, inventoryLocation: draft.location)
+            defer { model.stop() }
+            XCTAssertNotNil(model.onPriceTagCapture)
+            let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+            let hosted = try hostedDetections([11, 22], pack: pack)
+            let photo = NSPPhoto(jpeg: Data([0xff, 0xd8, 0xff, 0xd9]), binder: true)
+            XCTAssertFalse(model.reviewHosted(hosted, photo: photo, pack: pack, replacing: nil))
+            var mixedPage = binderPage([11, 22])
+            mixedPage.binderRemainder[0].priceTagImageData = photo.jpeg
+            model.receive(mixedPage)
+            XCTAssertNil(model.result, "Reject a whole page if a pocket carries single-card tag evidence")
+
+            model.receive(binderPage([11, 22]))
+            for index in 1...2 {
+                try await waitForIdle(model)
+                let pocket = try XCTUnwrap(model.result)
+                XCTAssertEqual(pocket.binderIndex, index)
+                XCTAssertEqual(list.quantity, index - 1)
+                model.selectAndAdd(try XCTUnwrap(pocket.candidates.first), list: list, context: context, reviewID: pocket.id)
+                try await waitForIdle(model)
+                let row = try XCTUnwrap(list.orderedCards.last)
+                XCTAssertEqual(row.inventoryLocation, .binder)
+                XCTAssertTrue(draft.isTagUnchecked(for: row.id))
+                XCTAssertFalse(draft.hasRecordedTag(for: row.id))
+                XCTAssertFalse(draft.isReadingTags)
+            }
+            // Correcting an accepted pocket restores just that card, without a new photo.
+            model.undoLastAdd(list: list, context: context)
+            try await waitForIdle(model)
+            let correction = try XCTUnwrap(model.result)
+            XCTAssertNil(correction.binderIndex)
+            model.selectAndAdd(try XCTUnwrap(correction.candidates.first), list: list,
+                               context: context, reviewID: correction.id)
+            try await waitForIdle(model)
+            let pocketIDs = list.orderedCards.map(\.id)
+            XCTAssertEqual(pocketIDs.count, 2)
+            XCTAssertTrue(pocketIDs.allSatisfy { draft.isTagUnchecked(for: $0) })
+            await pricing.replaceQuote(.init(marketPrice: 5, skuID: "501"))
+            let single = try await confirm(card(33), model: model, list: list, context: context)
+            let singleID = single.id
+            XCTAssertFalse(draft.isTagUnchecked(for: singleID))
+            try draft.recordTagReading(.detected(.individual(500)), for: singleID)
+            try draft.pause()
+
+            let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: ledger, location: .binder))
+            XCTAssertEqual(try restored.rows().map(\.id), pocketIDs + [singleID])
+            for id in pocketIDs {
+                XCTAssertTrue(restored.isTagUnchecked(for: id))
+                XCTAssertFalse(restored.hasRecordedTag(for: id))
+            }
+            XCTAssertEqual(restored.tagCheck()?.readings, [singleID: .detected(.individual(500))])
+            let review = mode == .replace ? try restored.review(in: ledger) : nil
+            try restored.finish(in: ledger, reviewed: review)
+            let reopened = ShowBudgetStore(url: url)
+            let tags = try XCTUnwrap(reopened.finishedInventoryScan(operationID: restored.id)?.tags)
+            XCTAssertEqual(tags.unchecked, 2)
+            XCTAssertEqual(tags.keep, 1)
+            XCTAssertEqual(tags.replace, 0)
+            XCTAssertEqual(tags.review, 0)
+        }
+    }
+
     func testVisualChoiceTracksCommittedRankAcrossRetryCopyUndoAndCorrection() async throws {
         let suite = "VisualChoice-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

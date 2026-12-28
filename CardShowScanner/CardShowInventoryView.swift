@@ -343,6 +343,9 @@ enum ShowInventorySourceEntry {
                 .accessibilityIdentifier("cardShowInventory.checkPriceTags")
         } footer: {
             if pendingList?.mode != .add {
+                if model.websiteLocations.isBinderLocation(inventoryLocation) {
+                    Text("Use Photo Scan to scan a whole binder page. Only single-card scans read price tags.")
+                }
                 Text("Switch games in the scanner menu. Matches keep their saved condition. If several conditions match, you choose.")
             }
         }

@@ -134,6 +134,7 @@ struct ScannerManualSearchPromptPolicy {
     private var reviewCaptureMode: ScannerCaptureMode?
     private var pendingBinderCards: [ScanResult] = []
     private var lastBinderCaptureID: UUID?
+    private var restoredBinderReviewID: UUID?
     private var lastHostedPhotoID: UUID?
     private var actionList: CardList?
     private struct SavedAddition {
@@ -167,6 +168,18 @@ struct ScannerManualSearchPromptPolicy {
         return last
     }
     @ObservationIgnored var onPriceTagCapture: (@MainActor (UUID, Data) -> Void)?
+    @ObservationIgnored private weak var binderTagDraft: ShowInventoryScanDraft?
+
+    func configureInventoryTags(draft: ShowInventoryScanDraft?, locations: ShowWebsiteLocations) {
+        binderTagDraft = nil
+        if let draft, draft.checkPriceTags {
+            onPriceTagCapture = { [weak draft] id, image in draft?.readTag(for: id, image: image) }
+            if locations.isBinderLocation(draft.location) { binderTagDraft = draft }
+        } else {
+            onPriceTagCapture = nil
+        }
+        liveProvider?.setPriceTagCaptureEnabled(draft?.checkPriceTags == true, allowPageWithoutTags: binderTagDraft != nil)
+    }
     var lastAddedCard: CardCandidate? { currentAddition?.receipt.card }
     var canUndoLastAdd: Bool {
         selected == nil && !manualSearchSuspended && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
@@ -308,7 +321,14 @@ struct ScannerManualSearchPromptPolicy {
         if !scan.visible { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil; return }
         guard !scan.same, let first = scan.candidates.first else { return }
         if scan.binderIndex != nil {
-            guard onPriceTagCapture == nil, scan.id != lastBinderCaptureID else { return }
+            guard scan.id != lastBinderCaptureID else { return }
+            if onPriceTagCapture != nil {
+                guard let draft = binderTagDraft, !draft.isReadingTags,
+                      draft.location == scopedInventoryLocation, draft.batch.list.id == session?.listID,
+                      !scan.hostedBinderPageImage, scan.priceTagImageData == nil,
+                      scan.binderRemainder.allSatisfy({ $0.binderIndex != nil && !$0.hostedBinderPageImage && $0.priceTagImageData == nil })
+                else { return }
+            }
             lastBinderCaptureID = scan.id
             waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil
         } else if waitingForRemoval {
@@ -755,6 +775,7 @@ struct ScannerManualSearchPromptPolicy {
             error = nil; coolDownQuickActions()
             if var review = last.review {
                 // Undo restores one saved card. Its original page is already closed.
+                if review.binderIndex != nil { restoredBinderReviewID = review.id }
                 review.binderIndex = nil
                 review.binderCount = nil
                 if let choiceID = last.choiceID {
@@ -840,7 +861,10 @@ struct ScannerManualSearchPromptPolicy {
             additions[index].review?.capturedImageData = nil
             additions[index].review?.priceTagImageData = nil
         }
-        if let image = review?.priceTagImageData {
+        if let review, review.binderIndex != nil || review.id == restoredBinderReviewID {
+            do { try binderTagDraft?.skipBinderPageTag(for: row.id) }
+            catch { diagnostics.record("show_inventory.draft_tag_save_failed") }
+        } else if let image = review?.priceTagImageData {
             onPriceTagCapture?(row.id, image)
         }
         additions.append(SavedAddition(receipt: ScannerAddReceipt(item: row, session: session, list: list,

@@ -906,6 +906,58 @@ import XCTest
         XCTAssertFalse(app.buttons["showInventory.pendingList"].exists)
     }
 
+    func testBinderLocationCanScanAPageWithTagChecksEnabled() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--scanner-photo-layout-fixture", "-defaultGame", "Pokémon",
+                                     "-scannerCaptureMode", "live", "-scannerDetailsCollapsed", "YES",
+                                     "-scannerTextRecognitionEnabled", "NO", "-showRescanCheckPriceTags", "YES"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("binder", in: app)
+        let stock = app.staticTexts["showInventory.quantity"]
+        assertContains("0 cards available", element: stock)
+        tap(app.buttons["showInventory.check"], app: app)
+        assertContains("Binder", element: app.buttons["postShow.location"])
+        let checkTags = app.switches["cardShowInventory.checkPriceTags"].firstMatch
+        XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
+        XCTAssertEqual(checkTags.value as? String, "1")
+        tap(app.buttons["postShow.start"], app: app)
+
+        tap(app.buttons["scanner.binderPhotoMode"], app: app)
+        let shutter = app.buttons["photoScan.captureBinderPage"]
+        let enabled = NSPredicate(format: "exists == true AND enabled == true")
+        let ready = XCTNSPredicateExpectation(predicate: enabled, object: shutter)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        XCTAssertEqual(app.buttons["scanner.inventoryLocation"].value as? String, "Binder")
+        // Native controls over the WebKit camera surface can fail accessibility hit testing.
+        shutter.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        let progress = app.staticTexts["scanReview.binderProgress"]
+        assertContains("Card 1 of 2", element: progress)
+        tap(app.buttons["scanReview.add.p:88001"], app: app)
+        let next = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", "Card 2 of 2"),
+                                             object: progress)
+        XCTAssertEqual(XCTWaiter.wait(for: [next], timeout: 5), .completed)
+        let skip = app.buttons["scanReview.binderSkip"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: skip)], timeout: 5), .completed)
+        tap(skip, app: app)
+        let feedback = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.priceTagFeedback.")).firstMatch
+        assertContains("Price tag skipped", element: feedback)
+        tap(app.buttons["scanner.finishRescan"], app: app)
+        assertCountReview(missing: 0, added: 1, app: app)
+        applyCount(.add, in: app)
+        closeFinishedScanSummary(copies: 1, app: app)
+        XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
+        XCTAssertEqual(checkTags.value as? String, "1")
+        leavePostShowCount(in: app)
+        assertContains("1 card available", element: stock)
+        assertContains("Qty 1", element: inventory("Binder card 1", app: app))
+        XCTAssertFalse(inventory("Binder card 2", app: app).exists)
+        selectInventoryScope("topLoaders", in: app)
+        assertContains("3 cards available", element: stock)
+        XCTAssertFalse(inventory("Binder card 1", app: app).exists)
+    }
+
     func testPendingReplacementListReviewsBeforeApplyingAndCanContinueScanning() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",

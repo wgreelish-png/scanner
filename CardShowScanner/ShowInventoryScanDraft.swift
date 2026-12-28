@@ -403,6 +403,21 @@ import Observation
         tagReadings[rowID] != nil && batch.list.cards.contains { $0.id == rowID }
     }
 
+    func isTagUnchecked(for rowID: UUID) -> Bool {
+        document.uncheckedRowIDs?.contains(rowID) == true
+    }
+
+    /// A binder pocket has no independent sticker photo. Keep it out of
+    /// automatic repricing without changing the user's single-card preference.
+    func skipBinderPageTag(for rowID: UUID) throws {
+        guard checkPriceTags, !retired, !paused, tagReadings[rowID] == nil,
+              pendingTagReads[rowID] == nil, batch.list.cards.contains(where: { $0.id == rowID }) else { return }
+        document.version = Document.currentVersion
+        document.uncheckedRowIDs = (document.uncheckedRowIDs ?? []).union([rowID])
+        needsReadingSave = true
+        try persistPendingChanges()
+    }
+
     func readTag(for rowID: UUID, image: Data) {
         guard checkPriceTags, !retired, !paused, pendingTagReads[rowID] == nil, pendingTagReads.count < 4 else { return }
         pendingTagReads[rowID] = Task { [weak self] in

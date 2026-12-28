@@ -70,6 +70,7 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerUITests/ScanConfirmationUITests/testTopVisualMatchesShowBothVariantsAndConfirmSecond) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanUsesTheOnlySavedCondition|CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanRequiresChoiceWhenConditionsDiffer) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testPendingReplacementListReviewsBeforeApplyingAndCanContinueScanning) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testBinderLocationCanScanAPageWithTagChecksEnabled) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testPostShowCountCanAddMoreCardsWithoutReplacingEarlierStock) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testMixedScanDestinationsSurviveRelaunchAndAddToTheirInventories|CardShowScannerUITests/ScanConfirmationUITests/testScannerSelectsAndRemembersArbitraryWebsiteDestination) ;;

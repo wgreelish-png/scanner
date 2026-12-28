@@ -142,6 +142,14 @@ import Observation
         localNames[scope] ?? scope.defaultTitle
     }
 
+    /// Linked locations have user-defined names, e.g. "Card Show - Binder".
+    /// This only affects camera options. The original scope still owns the cards.
+    func isBinderLocation(_ location: ShowInventoryLocation) -> Bool {
+        let name = destination(for: location)?.name ?? localTitle(for: location)
+        let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }
+        return words.contains { $0 == "binder" || $0 == "binders" }
+    }
+
     var lastBrowsedInventory: ShowInventoryLocation? {
         guard let browsedInventory, availableLocations.contains(browsedInventory) else { return nil }
         return browsedInventory

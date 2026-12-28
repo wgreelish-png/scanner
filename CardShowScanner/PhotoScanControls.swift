@@ -25,7 +25,7 @@ struct ScannerCaptureModeMenu: View {
     let model: ScannerViewModel
     let game: String
     let enabled: Bool
-    let allowsBinderPage: Bool
+    let isReadingTags: Bool
     let onRetry: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview: NSPPhotoRequest?
@@ -33,7 +33,7 @@ struct ScannerCaptureModeMenu: View {
     private let account = NSPAccount.shared
 
     private var pack: NSPPack? {
-        guard allowsBinderPage, !provider.priceTagCaptureEnabled, account.mode != .onDevice,
+        guard !isReadingTags, !provider.priceTagCaptureEnabled, account.mode != .onDevice,
               let key = TCGGameRegistry.scannerKey(for: game) else { return nil }
         return NSPCatalog.pack(key: key)
     }
@@ -47,9 +47,9 @@ struct ScannerCaptureModeMenu: View {
             PhotoScanActionPanel(state: provider.photoState, enabled: enabled,
                 canCapture: provider.canCapturePhoto, canRetake: provider.canRetakePhoto,
                 onCapture: { capture(binder: false) }, onRetake: provider.retakePhoto, onRetry: onRetry,
-                canCaptureBinderPage: provider.canCaptureBinderPage,
-                onCaptureBinderPage: allowsBinderPage && !provider.priceTagCaptureEnabled ? { capture(binder: true) } : nil,
-                cloudPreview: cloud)
+                canCaptureBinderPage: !isReadingTags && provider.canCaptureBinderPage,
+                onCaptureBinderPage: provider.supportsBinderPage ? { capture(binder: true) } : nil,
+                cloudPreview: cloud, skipsPageTags: provider.allowsPageWithoutTags)
             if provider.photoState == .noMatch, pack != nil, account.mode == .hybrid {
                 Button("Check with NSP", systemImage: "icloud") {
                     provider.prepareHostedPhoto(binder: provider.lastPhotoWasBinder, reuseStill: true)
@@ -135,6 +135,7 @@ struct PhotoScanActionPanel: View {
     var canCaptureBinderPage = false
     var onCaptureBinderPage: (() -> Void)? = nil
     var cloudPreview = false
+    var skipsPageTags = false
 
     private var isRetake: Bool { state == .ready || state == .noMatch || state == .failed }
     private var needsRetry: Bool { state == .failed && !canRetake && onRetry != nil }
@@ -149,6 +150,7 @@ struct PhotoScanActionPanel: View {
         case .off: return "Preparing Photo Scan…"
         case .framing:
             if cloudPreview { return "Cloud · Preview your photo before sending it to NSP." }
+            if skipsPageTags { return "Single photos read price tags. Binder pages skip tags." }
             return onCaptureBinderPage == nil ? "Frame one card, then take a photo." : "Frame one card or a binder page."
         case .processing: return cloudPreview ? "Preparing photo preview…" : "Scanning photo · Camera is off"
         case .ready: return "Photo scanned · Camera is off"

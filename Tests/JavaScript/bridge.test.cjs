@@ -2683,6 +2683,64 @@ test('Binder Scan returns one ordered page, preserves identical cards and re-arm
   assert.equal(h.messages.filter(m => m.kind === 'scan').length, 1);
 });
 
+test('Binder inventory can skip tags for one local page and still read the next single photo', async t => {
+  const nonce = 'binder-inventory';
+  const h = harness({
+    canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==',
+    scanPhoto: (_, { maxCards }) => {
+      if (maxCards > 1) return { w: 1000, h: 1000, cards: [binderPocket(0), binderPocket(1)] };
+      const result = photoResult();
+      result.cards[0].quad = [[225, 140], [1010, 140], [1010, 915], [225, 915]];
+      return { ...result, w: 1920, h: 1080 };
+    }
+  });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', priceTagCaptureEnabled: true });
+  assert.equal(await h.bridge.captureBinderPage('stale', true), false);
+  for (const flag of [undefined, false, 1, 'true']) assert.equal(await h.bridge.captureBinderPage(nonce, flag), false);
+  assert.equal(h.bridge.prepareHostedPhoto(nonce, true, false), false);
+  assert.equal(h.photoCalls.length, 0);
+
+  const page = await h.bridge.captureBinderPage(nonce, true);
+  assert.equal(page.kind, 'binderPage');
+  assert.equal(page.cards.length, 2);
+  assert.ok(page.cards.every(card => card.capturedImageBase64 && !('priceTagImageBase64' in card)));
+  assert.equal(h.photoDraws.length, 1, 'Only the page was frozen, with no sticker crop');
+  assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+  assert.equal(h.bridge.prepareHostedPhoto(nonce, true, true), false);
+
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(await h.bridge.captureBinderPage(nonce), false, 'Each page requires a new opt-in');
+  assert.equal(await h.bridge.capturePhoto(nonce, true), true);
+  assert.deepEqual(h.photoCalls.map(call => call.options.maxCards), [20, 1]);
+  const single = h.messages.find(m => m.kind === 'scan');
+  assert.equal(single.priceTagImageBase64, '/9j/2Q==');
+  assert.equal(single.capturedImageBase64, undefined);
+});
+
+test('Binder inventory pages cannot be reused for upload or delivered after interruption', async t => {
+  const nonce = 'binder-local-only', pending = deferred();
+  const result = { w: 1000, h: 1000, cards: [binderPocket(0)] };
+  let call = 0;
+  const h = harness({ scanPhoto: () => call++ === 0 ? result : pending.promise });
+  t.after(() => h.bridge.stop());
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', priceTagCaptureEnabled: true });
+  assert.equal((await h.bridge.captureBinderPage(nonce, true)).cards.length, 1);
+  assert.equal(h.bridge.setPriceTagCapture(false, nonce), true);
+  assert.equal(h.bridge.prepareHostedPhoto(nonce, true, true), false, 'Turning tags off cannot expose an earlier page');
+  assert.equal(h.bridge.setPriceTagCapture(true, nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  const inflight = h.bridge.captureBinderPage(nonce, true);
+  await finishCameraWork();
+  assert.equal(call, 2);
+  assert.equal(await h.bridge.captureBinderPage(nonce, true), false);
+  h.bridge.setResourceMode('cooling', nonce, true);
+  pending.resolve(result);
+  assert.equal(await inflight, false);
+  assert.equal(h.messages.some(m => m.kind === 'scan'), false);
+  assert.ok(h.bitmaps.every(bitmap => bitmap.closed));
+});
+
 test('Binder Scan respects the tag switch, card cap and interrupted page ownership', async t => {
   const nonce = 'page', pending = deferred();
   const result = { w: 1000, h: 1000, cards: Array.from({ length: 22 }, (_, i) => binderPocket(i)) };

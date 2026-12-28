@@ -606,7 +606,7 @@ struct StockCountPricing: MarketPricing {
             if captureMode == .photo, let live = model.liveProvider {
                 ScannerPhotoCaptureControls(provider: live, model: model, game: session.game ?? game,
                     enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress,
-                    allowsBinderPage: rescanTagCheck?.checkPriceTags != true && rescanTagCheck?.isReadingTags != true,
+                    isReadingTags: rescanTagCheck?.isReadingTags == true,
                     onRetry: {
                         model.stop(); live.preparePhotoRetry(); model.paused = false; startIfReady()
                     })
@@ -799,6 +799,15 @@ struct StockCountPricing: MarketPricing {
                   let price = previousSourcePrices[latest.id] {
             Text("\(latest.card.name) · Tag read \(price.displayText)")
                 .font(.caption.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+        } else if let rescanTagCheck, websiteLocations.isBinderLocation(rescanTagCheck.location) {
+            if captureMode == .live, model.liveProvider != nil {
+                Button("Use Photo Scan for Binder Pages", systemImage: "rectangle.grid.3x2") {
+                    captureMode = .photo
+                }
+                .font(.subheadline.weight(.semibold))
+                .disabled(model.paused || model.selected != nil || model.selectionInProgress || model.saving)
+                .accessibilityIdentifier("scanner.binderPhotoMode")
+            }
         } else if rescanTagCheck?.checkPriceTags == true {
             Text("Include the whole holder in the frame to check its price tag.")
                 .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
@@ -1326,14 +1335,7 @@ struct StockCountPricing: MarketPricing {
         guard !model.paused else { return }
         model.liveProvider?.setCaptureMode(captureMode)
         model.liveProvider?.setTextRecognitionEnabled(textRecognitionEnabled)
-        if let rescanTagCheck, rescanTagCheck.checkPriceTags {
-            model.onPriceTagCapture = { [weak rescanTagCheck] id, image in
-                rescanTagCheck?.readTag(for: id, image: image)
-            }
-        } else {
-            model.onPriceTagCapture = nil
-        }
-        model.liveProvider?.setPriceTagCaptureEnabled(rescanTagCheck?.checkPriceTags == true)
+        model.configureInventoryTags(draft: rescanTagCheck, locations: websiteLocations)
         model.updateAvailableInventoryLocations(availableScanLocations)
         model.start(game: session.game ?? game, list: list, context: context, session: session, draft: draft,
             inventoryLocation: rescanTagCheck?.location ?? leftoverStockInventoryScope)
@@ -1502,6 +1504,7 @@ private struct ScannerRecentCardRow: View {
     var includesCardName = false
 
     private var message: String {
+        if draft.isTagUnchecked(for: item.id) { return "Price tag skipped" }
         switch draft.tagReading(for: item.id) {
         case let .detected(tag)?:
             let price = item.quantity > 1 ? "First copy’s tag reads \(tag.displayText)" : "Tag reads \(tag.displayText)"

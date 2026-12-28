@@ -572,6 +572,7 @@ jobs:
               CardShowScannerUITests/PhotoScanUITests/testHybridCancellationKeepsTheLocalMatch \
               CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode \
               CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch \
+              CardShowScannerUITests/ShowTransactionsUITests/testBinderLocationCanScanAPageWithTagChecksEnabled \
               CardShowScannerUITests/PhotoScanUITests/testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview
           elif [ "$SCANNER_TEST_SCOPE" = leftover_stock ]; then
             bash scripts/run_ios_tests.sh \

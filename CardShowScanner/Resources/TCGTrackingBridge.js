@@ -927,8 +927,10 @@
         stopCamera(true); photoState = 'failed'; return false;
       }
     };
-    capturePhoto = async (expectedNonce, binder = false, includePreview = false) => {
-      if (binder && priceTagCaptureEnabled) return false;
+    capturePhoto = async (expectedNonce, { binder = false, includePreview = false, allowPageWithoutTags = false }) => {
+      // Native Binder inventory may request one local page without sticker reads.
+      // Keep the tag setting for single shots and the restriction on hosted photos.
+      if (binder && priceTagCaptureEnabled && !allowPageWithoutTags) return false;
       if (!running || expectedNonce !== config.nonce || captureMode !== 'photo' || !eligible() || starting ||
           photoOperation || !photoFramingRequested || !stream || photoState !== 'framing' || !backend || !imageCandidates) return false;
       const token = ++photoGeneration, sourcePack = pack, owner = { backend, cancelled: false }; photoOperation = owner;
@@ -947,7 +949,7 @@
         if (!photoCurrent(token, sourcePack)) return false;
         if (binder) {
           const images = await import('/newscanplus/assets/js/app/desk-images.js');
-          if (!photoCurrent(token, sourcePack) || priceTagCaptureEnabled) return false;
+          if (!photoCurrent(token, sourcePack) || (priceTagCaptureEnabled && !allowPageWithoutTags)) return false;
           const cards = binderCards(result, sourcePack, images);
           // Consecutive scan events can coalesce. Return one page directly to
           // the current shutter command and let native review own the queue.
@@ -1482,5 +1484,8 @@
     if (captureMode === 'photo') emitPhotoState(cooling() ? 'cooling' : (photoFramingRequested ? 'off' : photoRestState));
     if (config.autoStart) await button.onclick();
   }
-  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce), capturePhoto: (nonce, includePreview) => capturePhoto(nonce, false, includePreview === true), captureBinderPage: nonce => capturePhoto(nonce, true), prepareHostedPhoto: (nonce, binder, reuseStill) => prepareHostedPhoto(nonce, binder, reuseStill), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
+  globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce),
+    capturePhoto: (nonce, includePreview) => capturePhoto(nonce, { includePreview: includePreview === true }),
+    captureBinderPage: (nonce, allowPageWithoutTags) => capturePhoto(nonce, { binder: true, allowPageWithoutTags: allowPageWithoutTags === true }),
+    prepareHostedPhoto: (nonce, binder, reuseStill) => prepareHostedPhoto(nonce, binder, reuseStill), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };
 })();

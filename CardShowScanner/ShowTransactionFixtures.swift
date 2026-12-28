@@ -8,6 +8,11 @@ import SwiftData
     private var fixture: ShowTransactionFixtureStore { Self.isolatedStore }
 
     static func inventorySourceScannerModel(draft: ShowInventoryScanDraft) -> ScannerViewModel? {
+        if ProcessInfo.processInfo.arguments.contains("--scanner-photo-layout-fixture") {
+            let provider = TCGTrackingScannerProvider()
+            provider.usesPhotoLayoutFixture = true
+            return ScannerViewModel(provider: provider, pricing: ShowInventorySourceFixturePricing())
+        }
         if let card = ShowTransactionFixtureStore.rescanConditionCard {
             return ScannerViewModel(provider: ShowInventorySourceFixtureProvider(card: card), pricing: ShowInventorySourceFixturePricing())
         }

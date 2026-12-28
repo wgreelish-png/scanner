@@ -436,6 +436,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                 "CardShowScannerUITests/PhotoScanUITests/testHybridCancellationKeepsTheLocalMatch",
                 "CardShowScannerUITests/PhotoScanUITests/testUnmatchedPhotoOffersRetakeAndRemembersMode",
                 "CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch",
+                "CardShowScannerUITests/ShowTransactionsUITests/testBinderLocationCanScanAPageWithTagChecksEnabled",
                 "CardShowScannerUITests/PhotoScanUITests/testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview",
             )
         }
@@ -458,9 +459,10 @@ class UIRunnerFlowTests(unittest.TestCase):
                                  ["-only-testing:" + target for target in targets])
                 self.assertFalse(any(value.startswith("-skip-testing:") for value in test))
                 if name == "ui": self.assert_shutdown(commands)
-        source = (root / "UITests/PhotoScanUITests.swift").read_text()
         for target in expected["ui"]:
-            self.assertRegex(source, r"\bfunc\s+" + target.rsplit("/", 1)[1] + r"\s*\(")
+            _, suite, method = target.split("/")
+            source = (root / "UITests" / f"{suite}.swift").read_text()
+            self.assertRegex(source, r"\bfunc\s+" + method + r"\s*\(")
         for target in ("CardShowScannerTests/PhotoScanStateTestsTypo", expected["ui"][0] + "Typo"):
             rejected, commands, _ = self.run_flow(target=target)
             self.assertEqual(rejected.returncode, 2); self.assertFalse(commands)
