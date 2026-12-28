@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 147 • TestFlight submission text
+# PokeDen Collectibles • Build 148 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -14,7 +14,8 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
 5. If you have a supported printer, scan three cards in the order A, B, A. Try **Add & Prepare Price Tags** from the saved list. Check the logo and order on the strip against **Print Order** and mark one sticker applied. Tap **Done**, then reopen **Price Tags → Last Print Order** to check your progress.
 6. Open **Show → Inventory** and tap the checklist icon. Try a partial count, undo a swipe, close and resume. Open **Review** and verify the missing copies. Cancel before confirming changes to live stock.
-7. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
+7. In a practice location, save one Near Mint and one Lightly Played copy of the same printing. Try **Clear and Rescan**. Choose the Lightly Played copy, pause and resume. Check that the next copy starts at Near Mint and that the preferred condition for ordinary scans stays unchanged. Finishing a rescan replaces stock in that location, so use test cards.
+8. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
 
 ## Beta App Review notes
 

@@ -86,6 +86,7 @@ struct StockCountPricing: MarketPricing {
     private let rescanTagCheck: ShowInventoryScanDraft?
     private let leftoverStockWebsiteLocation: CardShowInventoryLocation?
     private let leftoverStockInventoryScope: ShowInventoryLocation?
+    private let leftoverCount: LeftoverStockSession?
     private let websiteLocations: ShowWebsiteLocations
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -134,12 +135,14 @@ struct StockCountPricing: MarketPricing {
          savedScanModeAtLocation: ((ShowInventoryLocation) -> ShowInventoryScanDraft.Mode?)? = nil,
          onSwitchInventoryLocation: ((ShowInventoryLocation, ShowInventoryScanDraft.Mode) throws -> Void)? = nil,
          leftoverStockWebsiteLocation: CardShowInventoryLocation? = nil,
-         leftoverStockInventoryScope: ShowInventoryLocation? = nil, websiteLocations: ShowWebsiteLocations? = nil) {
+         leftoverStockInventoryScope: ShowInventoryLocation? = nil, leftoverCount: LeftoverStockSession? = nil,
+         websiteLocations: ShowWebsiteLocations? = nil) {
         self.session = session; self.list = list; self.draft = draft
-        let savedCount = LeftoverStockStore.shared.active
+        let savedCount = leftoverCount ?? LeftoverStockStore.shared.active
         let continuingCount = savedCount?.countListIDs.contains(list.id) == true
         let purpose: ScannerPurpose = continuingCount ? .leftoverStock : purpose
         self.purpose = purpose
+        self.leftoverCount = continuingCount && purpose == .leftoverStock ? savedCount : nil
         self.onReturnToList = onReturnToList
         self.leftoverStockWebsiteLocation = purpose == .leftoverStock
             ? (leftoverStockWebsiteLocation ?? (continuingCount ? savedCount?.baseline.location : nil)) : nil
@@ -174,6 +177,27 @@ struct StockCountPricing: MarketPricing {
     private var scannerPricing: any MarketPricing {
         if purpose == .leftoverStock { return StockCountPricing() }
         return StandardMarketPricing()
+    }
+    private func prepareRescanConditions() {
+        if purpose == .inventoryRescan {
+            model.useRescanConditions(rescanTagCheck?.rescanConditions)
+        } else if let count = leftoverCount, count.baseline.location.id == leftoverStockWebsiteLocation?.id {
+            // A website count may have a separate saved list for each game.
+            // Never consult local show stock or another website location.
+            let ids = Set(count.countListIDs).subtracting([list.id])
+            var otherLists: [CardList] = []
+            if !ids.isEmpty {
+                guard let lists = try? context.fetch(FetchDescriptor<CardList>()) else { return }
+                otherLists = lists.filter { ids.contains($0.id) }
+                guard otherLists.count == ids.count else { return }
+            }
+            model.useRescanConditions(RescanConditionIndex(baseline: count.baseline, otherLists: otherLists))
+        }
+    }
+
+    private var manualConditionLookup: (@MainActor (CardCandidate) -> [RescanConditionOption])? {
+        guard let index = model.rescanConditions else { return nil }
+        return { index.options(for: $0) }
     }
     private var activityState: DiagnosticActivityState {
         .init(selectedCount: min(5, model.result?.candidates.count ?? 0), isPreparing: model.saving || model.selectionInProgress,
@@ -289,8 +313,9 @@ struct StockCountPricing: MarketPricing {
             ManualCardSearchView(list: list, game: session.game ?? game, allowsGameChange: false, draft: draft,
                                  focusSearchOnAppear: true, pricing: scannerPricing,
                                  usesIsolatedDraft: purpose.updatesShowInventory,
-                                 initialCondition: manualSearchReviewCondition ?? model.scanCondition,
-                                 inventoryLocation: manualSearchReviewCondition == nil ? scanInventoryLocation : manualSearchReviewLocation)
+                                 initialCondition: model.rescanConditions == nil ? (manualSearchReviewCondition ?? model.scanCondition) : model.scanCondition,
+                                 inventoryLocation: manualSearchReviewCondition == nil ? scanInventoryLocation : manualSearchReviewLocation,
+                                 rescanConditions: manualConditionLookup)
         }
         .sheet(item: $selectedRecentCard, onDismiss: finishRecentCard) { item in
             NavigationStack { CardEditorView(item: item) }
@@ -301,6 +326,7 @@ struct StockCountPricing: MarketPricing {
         scannerPresentations
         .onAppear {
             visible = true
+            prepareRescanConditions()
             model.updateAvailableInventoryLocations(availableScanLocations)
             DiagnosticLog.shared.activity(.screen, screen: .scanner, state: activityState)
             DiagnosticLog.shared.record("navigation.scanner_appeared")
@@ -712,7 +738,7 @@ struct StockCountPricing: MarketPricing {
         } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Scan condition").font(.caption2)
+                        Text(model.rescanConditions == nil ? "Scan condition" : "Default condition").font(.caption2)
                     ViewThatFits(in: .horizontal) {
                         Text(model.scanCondition).fixedSize()
                         Text(InventoryLabelDraft.shortCondition(model.scanCondition))
@@ -724,7 +750,8 @@ struct StockCountPricing: MarketPricing {
         }.buttonStyle(.plain)
             .accessibilityLabel("Preferred scan condition")
             .accessibilityValue(model.scanCondition)
-            .accessibilityHint("Sets the starting condition for new scans.")
+            .accessibilityHint(model.rescanConditions == nil ? "Sets the starting condition for new scans."
+                : "Used when no remaining copy matches this printing.")
             .accessibilityIdentifier("scanner.preferredCondition")
             .disabled(!session.isActive || model.selected != nil || model.saving || model.selectionInProgress)
     }
@@ -839,7 +866,11 @@ struct StockCountPricing: MarketPricing {
                 if dynamicTypeSize.isAccessibilitySize {
                     Image(systemName: "plus.square.on.square").frame(minWidth: 44, minHeight: 44)
                 } else {
-                    Label("Another Copy", systemImage: "plus.square.on.square")
+                    if model.rescanConditions != nil, let card = model.lastAddedCard {
+                        Label("Another \(InventoryLabelDraft.shortCondition(card.identity.condition)) Copy", systemImage: "plus.square.on.square")
+                    } else {
+                        Label("Another Copy", systemImage: "plus.square.on.square")
+                    }
                 }
             }.buttonStyle(.borderedProminent).tint(.blue).frame(minHeight: 44)
                 .disabled(!model.canAddAnotherCopy)
@@ -926,7 +957,58 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
-    private var confirmationReview: some View {
+    @ViewBuilder private var confirmationReview: some View {
+        if let request = model.conditionRequest {
+            NavigationStack {
+                List {
+                    Section {
+                        Text(request.card.name).font(.headline)
+                        Text([request.card.set, request.card.number, request.card.identity.printing, request.card.identity.language]
+                            .filter { !$0.isEmpty }.joined(separator: " · ")).font(.subheadline)
+                    }
+                    Section {
+                        RescanConditionChoices(options: request.options, identifier: "scanReview.conditionChoice") { condition in
+                            model.confirmCondition(condition, request: request, list: list, context: context)
+                        }
+                    } header: { Text("Choose a condition to add this copy") } footer: {
+                        Text("Counts show the copies still to check in this location.")
+                    }
+                }
+                .navigationTitle("Choose Condition").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { model.cancelConditionChoice() }
+                    }
+                }
+            }
+        } else {
+            matchReview
+        }
+    }
+
+    @ViewBuilder private func conditionControl(_ card: CardCandidate) -> some View {
+        let options = model.conditionOptions(for: card)
+        ScanReviewDropdown(title: "Condition", value: options.count > 1 ? "Choose condition" : card.identity.condition,
+            options: CatalogOptions.conditions, accessibilityID: "scanReview.condition", onChange: {
+                DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .changeCondition, state: activityState)
+                model.changeCondition($0)
+            })
+            .disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
+        if options.count == 1, let only = options.first {
+            Text("Saved as \(only.condition) · \(only.quantity) remaining")
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("scanReview.inheritedCondition")
+        } else if options.count > 1 {
+            Text("Multiple conditions remaining. Tap the match to choose this copy.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text(model.rescanConditions == nil ? "Applies to this card only. New scans start at \(model.scanCondition)."
+                 : "Applies to this copy. Rescans use saved conditions when available.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var matchReview: some View {
         let binder = binderPosition
         return NavigationStack {
             ScrollView {
@@ -960,7 +1042,7 @@ struct StockCountPricing: MarketPricing {
                             Text(metadata.summary).font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("scanReview.priceMetadata")
                         }
-                        if binder == nil {
+                        if binder == nil && model.conditionOptions(for: card).count <= 1 {
                             Text(captureMode == .photo
                                  ? "Tap the correct match to add it. The camera reopens after review."
                                  : "Tap the correct match to add it, then scan the next card.")
@@ -1001,14 +1083,7 @@ struct StockCountPricing: MarketPricing {
                 .safeAreaInset(edge: .top) {
                     if let card = model.selected {
                         VStack(alignment: .leading, spacing: 6) {
-                            ScanReviewDropdown(title: "Condition", value: card.identity.condition, options: CatalogOptions.conditions,
-                                accessibilityID: "scanReview.condition", onChange: {
-                                    DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .changeCondition, state: activityState)
-                                    model.changeCondition($0)
-                                })
-                                .disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
-                            Text("Applies to this card only. New scans start at \(model.scanCondition).")
-                                .font(.caption).foregroundStyle(.secondary)
+                            conditionControl(card)
                             if let leftoverStockWebsiteLocation {
                                 LabeledContent("Website location", value: leftoverStockWebsiteLocation.name)
                                     .font(.caption).accessibilityIdentifier("scanReview.leftoverStockLocation")
@@ -1065,6 +1140,7 @@ struct StockCountPricing: MarketPricing {
             ForEach(candidates) { candidate in
                 let draft = model.reviewCandidate(candidate)
                 let productID = candidate.identity.productID
+                let needsCondition = model.conditionOptions(for: draft).count > 1
                 let matchRank = showsRank ? (candidate.id == candidates.first?.id ? "Closest match" : "Second match") : nil
                 VStack(alignment: .leading, spacing: 8) {
                     if let result = model.result, result.source == .hosted {
@@ -1084,11 +1160,22 @@ struct StockCountPricing: MarketPricing {
                         model.selectAndAdd(candidate, list: list, context: context, reviewID: reviewID)
                     } label: {
                         CandidateMatchTile(card: draft, matchRank: matchRank, artwork: model.matchArtwork ?? .shared,
-                            isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading)
+                            isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading,
+                            needsCondition: needsCondition)
                     }.buttonStyle(.plain)
                         .accessibilityIdentifier("scanReview.add." + productID)
                         .accessibilityElement(children: .combine)
-                        .accessibilityHint("Adds this match using its displayed printing and condition. Use the dropdowns to change them first.")
+                        .accessibilityHint(needsCondition ? "Choose this copy’s condition before adding."
+                            : "Adds this match using its displayed printing and condition. Use the dropdowns to change them first.")
+                    if model.rescanConditions != nil, model.selected?.identity.productID != productID {
+                        Menu("Change Condition") {
+                            ForEach(CatalogOptions.conditions, id: \.self) { value in
+                                Button(value) { model.changeCondition(value, for: candidate) }
+                            }
+                        }.font(.subheadline).frame(minHeight: 44)
+                            .accessibilityLabel("Change condition for " + draft.name)
+                            .accessibilityIdentifier("scanReview.changeCondition." + productID)
+                    }
                 }.disabled(model.selectionInProgress || model.saving || model.quickActionCoolingDown || !session.isActive)
             }
         }
@@ -1226,7 +1313,8 @@ struct StockCountPricing: MarketPricing {
         model.stop()
         let provider: any ScannerProvider
         if mode == "Live" { provider = TCGTrackingScannerProvider() } else { provider = MockScannerProvider() }
-        model = ScannerViewModel(provider: provider)
+        model = ScannerViewModel(provider: provider, pricing: scannerPricing)
+        prepareRescanConditions()
         startIfReady()
     }
 }
@@ -1405,6 +1493,32 @@ private struct ScannerRecentCardRow: View {
     }
 }
 
+struct RescanConditionChoices: View {
+    let options: [RescanConditionOption]
+    let identifier: String
+    let onChoose: (String) -> Void
+
+    var body: some View {
+        ForEach(options, id: \.condition) { option in
+            Button {
+                onChoose(option.condition)
+            } label: {
+                HStack {
+                    Text(option.condition).fontWeight(.medium)
+                    Spacer()
+                    Text("\(option.quantity) left").monospacedDigit().foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityIdentifier(identifier + "." + option.condition)
+        }
+        let others = CatalogOptions.conditions.filter { value in !options.contains { $0.condition == value } }
+        if !others.isEmpty {
+            Menu("Other Condition") {
+                ForEach(others, id: \.self) { value in Button(value) { onChoose(value) } }
+            }.accessibilityIdentifier(identifier + ".other")
+        }
+    }
+}
+
 /// A separate menu button keeps opening an option from confirming the card.
 private struct ScanReviewDropdown: View {
     let title: String
@@ -1415,9 +1529,13 @@ private struct ScanReviewDropdown: View {
     let onChange: (String) -> Void
     var body: some View {
         Menu {
-            Picker(title, selection: Binding(get: { value }, set: onChange)) {
-                ForEach(options, id: \.self) { Text($0) }
-            }.pickerStyle(.inline)
+            if options.contains(value) {
+                Picker(title, selection: Binding(get: { value }, set: onChange)) {
+                    ForEach(options, id: \.self) { Text($0) }
+                }.pickerStyle(.inline)
+            } else {
+                ForEach(options, id: \.self) { option in Button(option) { onChange(option) } }
+            }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -1441,6 +1559,7 @@ private struct ScanReviewDropdown: View {
     let artwork: ScannerMatchArtworkCache
     let isSelected: Bool
     let priceLoading: Bool
+    let needsCondition: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1455,16 +1574,16 @@ private struct ScanReviewDropdown: View {
             VStack(alignment: .leading, spacing: 2) {
                 if !card.set.isEmpty { Text(card.set) }
                 if !card.number.isEmpty { Text(card.number).monospacedDigit() }
-                Text("\(card.identity.printing) • \(card.identity.condition)")
+                Text("\(card.identity.printing) • \(needsCondition ? "Choose condition" : card.identity.condition)")
             }.font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if isSelected {
+            if isSelected && !needsCondition {
                 Text(priceLoading ? "Checking market value…" : (card.marketPrice?.money ?? "Price unavailable"))
                     .font(.caption.bold()).foregroundStyle(.primary)
             }
             HStack {
                 if matchRank != nil {
-                    Text("Add").font(.subheadline.weight(.semibold))
+                    Text(needsCondition ? "Choose" : "Add").font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
                 }
                 Spacer()

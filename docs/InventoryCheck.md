@@ -4,6 +4,21 @@ Open **Show → Inventory** and tap the **checklist** in the top bar. Start with
 
 Choose an order that matches how you packed. **Scan / Added Order** follows the original local inventory entries within each location. Imports and cards retained by a later rescan keep their original positions. A grouped card appears at its first position. Other choices include name, game, set and collector number, and market price.
 
+## Rescan with the camera
+
+For a complete recount, choose the inventory location, then **Inventory Settings → Scan Lists and Rescan → Clear and Rescan**. Count every copy in that location before tapping **Finish Rescan**. Finishing replaces the location’s stock. If you just want to record missed sales, use the checklist instead.
+
+The camera and manual search look for remaining copies of the same game, product, printing and language. They use saved conditions, without trying to grade wear from the photo.
+
+- If all remaining copies have the same condition, review the preselected condition and tap the match. Change it first if necessary.
+- If you have both Near Mint and Lightly Played copies, tap the match and choose which one you are holding. When only one condition remains, the next scan will use it automatically. **Other Condition** lets you record a correction.
+- When no matching copies remain, the scanner uses your usual default. An override changes only the current copy. The duplicate button deliberately repeats the previous copy including its condition.
+- A saved count resumes with the copies already counted deducted. Undo, deletion and changes to a row’s quantity update the remaining choices.
+
+A confirmed match can retain the original inventory entry, acquisition cost and approved price. An unchanged lot can also keep its confirmed sticker history if you skip tag checking. New tag readings take priority. A different condition, a conflicting SKU or a change in quantity can require fresh review.
+
+**Count Leftover Stock** uses the downloaded website snapshot for that count. It keeps its separate review and export process. **Add Cards**, **Scan into Inventory** and regular list scans keep using your preferred condition.
+
 ## Count what came home
 
 - Swipe right for **Still Have** if all expected copies are there.

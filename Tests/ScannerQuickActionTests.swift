@@ -550,6 +550,148 @@ import SwiftData
         XCTAssertTrue(Set(original.orderedCards.map(\.id)).isDisjoint(with: duplicate.orderedCards.map(\.id)))
     }
 
+    func testRescanPreselectsOnlyRemainingVariantAtThisLocationBeforePricing() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let suite = "RescanConditions-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pricing = QuickActionPricing(quote: .init(marketPrice: 7, skuID: "501"))
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing,
+            quickActionCooldown: .zero, conditionDefaults: defaults)
+        model.setScanCondition("Moderately Played")
+        let scan = card(101), played = scan.withCondition("Lightly Played")
+        var japanese = scan, differentGame = scan, holo = scan.withCondition("Damaged")
+        japanese.identity.language = "Japanese"
+        differentGame.identity.game = "Magic: The Gathering"
+        holo.identity.printing = "Holofoil"
+        let index = RescanConditionIndex(inventory: [
+            .init(card: played, quantity: 1, location: .binder),
+            .init(card: played, quantity: 2, location: .binder),
+            .init(card: scan, quantity: 3, location: .topLoaders),
+            .init(card: japanese, quantity: 1, location: .binder),
+            .init(card: differentGame, quantity: 1, location: .binder),
+            .init(card: holo, quantity: 1, location: .binder)
+        ], location: .binder)
+        model.useRescanConditions(index)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+
+        XCTAssertEqual(index.options(for: scan), [.init(condition: "Lightly Played", quantity: 3)])
+        let first = try await confirm(scan, model: model, list: list, context: context)
+        XCTAssertEqual(first.snapshot.identity.condition, "Lightly Played")
+        XCTAssertEqual(first.snapshot.identity.skuID, "501")
+        let quoted = await pricing.identities
+        XCTAssertEqual(quoted.map(\.condition), ["Lightly Played"])
+        XCTAssertEqual(model.scanCondition, "Moderately Played")
+        XCTAssertEqual(defaults.string(forKey: ScannerViewModel.scanConditionDefaultsKey), "Moderately Played")
+
+        model.receive(.init(id: UUID(), candidates: [scan, card(102)], accepted: true, same: false))
+        XCTAssertEqual(model.conditionOptions(for: scan).first?.quantity, 2)
+        XCTAssertEqual(model.reviewCandidate(card(102)).identity.condition, "Moderately Played")
+        model.changePrinting("Holofoil")
+        XCTAssertEqual(model.selected?.identity.condition, "Damaged")
+        model.changeCondition("Heavily Played")
+        model.changePrinting("Normal")
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        model.changePrinting("Holofoil")
+        XCTAssertEqual(model.selected?.identity.condition, "Heavily Played")
+        model.selectAndAdd(scan, list: list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.orderedCards.last?.snapshot.identity.condition, "Heavily Played")
+        model.receive(.init(id: UUID(), candidates: [card(102), scan], accepted: true, same: false))
+        XCTAssertEqual(model.selected?.identity.condition, "Moderately Played")
+        XCTAssertEqual(model.reviewCandidate(scan).identity.condition, "Lightly Played")
+        model.selectAndAdd(scan, list: list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.orderedCards.last?.snapshot.identity.condition, "Lightly Played")
+    }
+
+    func testMixedRescanBlocksSaveAndQuotesUntilChoiceThenUsesOnlyRemainingCopies() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let suite = "RescanChoices-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pricing = QuickActionPricing(quote: nil)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing,
+            quickActionCooldown: .zero, conditionDefaults: defaults)
+        let scan = card(123)
+        model.useRescanConditions(RescanConditionIndex(inventory: [
+            .init(card: scan, quantity: 1), .init(card: scan.withCondition("Lightly Played"), quantity: 1)
+        ], location: .topLoaders))
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        model.receive(.init(id: UUID(), candidates: [scan], accepted: true, same: false))
+        XCTAssertFalse(model.confirmed)
+        model.confirmPrinting()
+        model.addSelected(list: list, context: context)
+        model.selectAndAdd(scan, list: list, context: context)
+        let cancelled = try XCTUnwrap(model.conditionRequest)
+        XCTAssertEqual(cancelled.options.map(\.condition), ["Near Mint", "Lightly Played"])
+        XCTAssertTrue(list.cards.isEmpty)
+        let calls = await pricing.count
+        XCTAssertEqual(calls, 0)
+        model.cancelConditionChoice()
+        model.selectAndAdd(scan, list: list, context: context)
+        let request = try XCTUnwrap(model.conditionRequest)
+        model.confirmCondition("Lightly Played", request: cancelled, list: list, context: context)
+        XCTAssertTrue(list.cards.isEmpty)
+        model.confirmCondition("Near Mint", request: request, list: list, context: context)
+        model.confirmCondition("Near Mint", request: request, list: list, context: context)
+        try await waitForIdle(model)
+        let first = try XCTUnwrap(list.orderedCards.first)
+        XCTAssertEqual(list.quantity, 1)
+        XCTAssertEqual(first.snapshot.identity.condition, "Near Mint")
+        let second = try await confirm(scan, model: model, list: list, context: context)
+        XCTAssertEqual(second.snapshot.identity.condition, "Lightly Played")
+        let extra = try await confirm(scan, model: model, list: list, context: context)
+        XCTAssertEqual(extra.snapshot.identity.condition, "Near Mint")
+        XCTAssertTrue(model.conditionOptions(for: scan).isEmpty)
+        let quotes = await pricing.identities
+        XCTAssertEqual(quotes.map(\.condition), ["Near Mint", "Lightly Played", "Near Mint"])
+        XCTAssertTrue(model.deleteScannedRow(second, session: session, list: list, context: context))
+        let rescanned = try await confirm(scan, model: model, list: list, context: context)
+        XCTAssertEqual(rescanned.snapshot.identity.condition, "Lightly Played")
+        try await waitForQuickActions(model)
+        model.undoLastAdd(list: list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        model.scanNextCard()
+        let restored = try await confirm(scan, model: model, list: list, context: context)
+        XCTAssertEqual(restored.snapshot.identity.condition, "Lightly Played")
+    }
+
+    func testWebsiteCountMatchesFrozenStockAcrossBinderPocketsWithoutCarryingACondition() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let scan = card(180)
+        var played = scan.withCondition("Lightly Played")
+        played.identity.skuID = "1201"
+        let baseline = LeftoverStockBaseline(location: .init(id: 81, name: "Shelf"), fetchedAt: Date(),
+            rows: [.init(inventoryID: 9, card: played, quantity: 1)])
+        let suite = "WebsiteCount-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: StockCountPricing(),
+            quickActionCooldown: .zero, conditionDefaults: defaults)
+        model.useRescanConditions(RescanConditionIndex(baseline: baseline))
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        model.receive(binderPage([180, 180]))
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        model.selectAndAdd(scan, list: list, context: context)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.selected?.identity.condition, "Near Mint")
+        model.skipBinderCard()
+        let comparison = LeftoverStockReconciliation.compare(baseline: baseline, counts: list.cards.map {
+            .init(id: $0.id, card: $0.snapshot, quantity: $0.quantity)
+        })
+        XCTAssertTrue(comparison.canExport)
+        XCTAssertEqual(comparison.rows.first?.skuID, "1201")
+        XCTAssertTrue(RescanConditionIndex(baseline: baseline, otherLists: [list]).options(for: scan).isEmpty)
+    }
+
     func testScanConditionAppliesToNewReviewsAndPersistsWithoutSavingOrOverridingAPerCardChoice() async throws {
         let suite = "ScannerConditions-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

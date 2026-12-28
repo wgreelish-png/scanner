@@ -735,11 +735,14 @@ extension TagApprovalStore {
     }
 
     private static func stockVersion(in stock: ShowBudgetStore, id: UUID, location: ShowInventoryLocation?,
-                                     occupied: Set<ShowInventoryLocation>? = nil) -> (index: Int, date: Date?) {
-        if let location { return stock.labelStockVersion(for: id, location: location) }
+                                     occupied: Set<ShowInventoryLocation>? = nil,
+                                     forConfirmedStickers: Bool = false) -> (index: Int, date: Date?) {
+        if let location {
+            return stock.labelStockVersion(for: id, location: location, forConfirmedStickers: forConfirmedStickers)
+        }
         let places = occupied ?? stock.inventory.first(where: { $0.id == id })?.allocatedLocations ?? []
-        return places.lazy.map { stock.labelStockVersion(for: id, location: $0) }
-            .max(by: { $0.index < $1.index }) ?? stock.labelStockVersion(for: id)
+        return places.lazy.map { stock.labelStockVersion(for: id, location: $0, forConfirmedStickers: forConfirmedStickers) }
+            .max(by: { $0.index < $1.index }) ?? stock.labelStockVersion(for: id, forConfirmedStickers: forConfirmedStickers)
     }
 
     func ordinaryLabelCoverage(in stock: ShowBudgetStore, scopeID: ShowInventorySource.ID?,
@@ -764,16 +767,26 @@ extension TagApprovalStore {
             let record = record(for: item.id)
             let occupied = item.allocatedLocations
             let combinedVersion = Self.stockVersion(in: stock, id: item.id, location: nil, occupied: occupied)
+            let confirmedVersion = Self.stockVersion(in: stock, id: item.id, location: nil, occupied: occupied,
+                                                     forConfirmedStickers: true)
+            func stickerBoundary(_ place: ShowInventoryLocation?) -> (index: Int, date: Date?) {
+                place.map { stock.labelStockVersion(for: item.id, location: $0, forConfirmedStickers: true) } ?? confirmedVersion
+            }
             let sourceQuantity = stock.availableInventoryQuantity(forLotID: item.id, source: scopeID)
             let proofs = (byLot[item.id] ?? []).compactMap { run -> (run: OrdinaryLabelPrintRun, current: Bool)? in
                 let basis = run.basis
                 let version = basis.inventoryLocation.map { stock.labelStockVersion(for: item.id, location: $0) } ?? combinedVersion
                 let quantity = basis.inventoryLocation.map { item.quantity(in: $0) } ?? item.quantity
-                let current = basis.stockQuantity == quantity && basis.stockVersion == version.index
+                // A completed whole-lot run must have been acknowledged while its
+                // stock was current. Late queue replay cannot establish a new proof.
+                let confirmed = record?.ordinaryPrintBatchID == basis.id && record?.lastPrintedTag != nil &&
+                    record?.lastPrintedTag == run.sticker && basis.stockVersion < version.index &&
+                    basis.stockVersion >= stickerBoundary(basis.inventoryLocation).index
+                let current = basis.stockQuantity == quantity && (basis.stockVersion == version.index || confirmed)
                 return current || basis.priorWholeStockVersion != nil ? (run, current) : nil
             }
             func projected(_ place: ShowInventoryLocation?, cap: Int) -> OrdinaryLabelCoverage {
-                let version = place.map { stock.labelStockVersion(for: item.id, location: $0) } ?? combinedVersion
+                let version = stickerBoundary(place)
                 let previous = Self.legacyPrintedTag(record, stockChange: version.date)
                 var result = OrdinaryLabelCoverage(printed: previous == nil ? 0 : cap,
                     currentPrice: previous != nil && previous == record?.approvedTag ? cap : 0)
@@ -858,7 +871,9 @@ extension TagApprovalStore {
                 }
                 scanOperation = scansByLocation[scanLocation]?[item.id]
             } else { scanOperation = nil }
-            let priorWhole = Self.legacyPrintedTag(record, stockChange: wholeVersion.date)
+            let confirmedVersion = Self.stockVersion(in: stock, id: item.id, location: nil, occupied: occupied,
+                                                     forConfirmedStickers: true)
+            let priorWhole = Self.legacyPrintedTag(record, stockChange: confirmedVersion.date)
             bases[item.id] = .init(id: UUID(), inventoryID: item.id, preparedAt: now(), scopeID: scopeID, stockVersion: version.index,
                 stockQuantity: location.map { item.quantity(in: $0) } ?? item.quantity, scopedQuantity: cap,
                 priorWholeLotTag: priorWhole,

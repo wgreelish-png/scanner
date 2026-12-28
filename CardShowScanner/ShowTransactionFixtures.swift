@@ -8,6 +8,9 @@ import SwiftData
     private var fixture: ShowTransactionFixtureStore { Self.isolatedStore }
 
     static func inventorySourceScannerModel(draft: ShowInventoryScanDraft) -> ScannerViewModel? {
+        if let card = ShowTransactionFixtureStore.rescanConditionCard {
+            return ScannerViewModel(provider: ShowInventorySourceFixtureProvider(card: card), pricing: ShowInventorySourceFixturePricing())
+        }
         guard ProcessInfo.processInfo.arguments.contains("--show-inventory-source-price-fixture") else { return nil }
         let name = draft.continuedSourceID == nil ? "Appended Show Card" : "Continued Show Card"
         let card = ShowTransactionFixtureStore.card(name, price: 8)
@@ -67,6 +70,17 @@ import SwiftData
             for location in [Self.exportDisplay, Self.exportTrades, Self.exportVintage] {
                 try! ShowWebsiteLocations.shared.setIncluded(true, destination: location, store: store)
             }
+        } else if let scan = Self.rescanConditionCard, store.inventorySourceLocationID == nil {
+            var played = scan
+            played.identity.condition = "Lightly Played"
+            played.identity.skuID = "841"
+            var inventory = [ShowInventorySeed(sourceInventoryID: 1, card: played, quantity: 1)]
+            if ProcessInfo.processInfo.arguments.contains("--show-rescan-mixed-conditions") {
+                var mint = scan
+                mint.identity.skuID = "842"
+                inventory.append(.init(sourceInventoryID: 2, card: mint, quantity: 1))
+            }
+            try! store.seedInventory(inventory, sourceLocationID: 9001)
         } else if store.inventorySourceLocationID == nil {
             var inventory: [ShowInventorySeed] = [
                 .init(sourceInventoryID: 1, card: Self.card("Stock A", price: 35), quantity: 2),
@@ -171,6 +185,15 @@ import SwiftData
                 }
             }
         }
+    }
+
+    /// The simulated camera identifies the product and printing only. A matching
+    /// inventory lot supplies its condition and the original condition-specific SKU.
+    fileprivate static var rescanConditionCard: CardCandidate? {
+        guard ProcessInfo.processInfo.arguments.contains("--show-rescan-condition-fixture") else { return nil }
+        var scan = card("Returned Show Card", price: 8)
+        scan.identity.productID = "p:2841"
+        return scan
     }
 
     private func seedScopedLabelSources() {

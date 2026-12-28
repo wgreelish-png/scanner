@@ -758,6 +758,56 @@ import XCTest
         assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
     }
 
+    func testClearAndRescanUsesTheOnlySavedCondition() {
+        assertRescanKeepsPlayedCopy(mixed: false)
+    }
+
+    func testClearAndRescanRequiresChoiceWhenConditionsDiffer() {
+        assertRescanKeepsPlayedCopy(mixed: true)
+    }
+
+    private func assertRescanKeepsPlayedCopy(mixed: Bool) {
+        continueAfterFailure = false
+        var arguments = ["--show-rescan-condition-fixture", "-defaultGame", "Pokémon",
+                         "-scannerDefaultCondition", "Near Mint", "-scannerDetailsCollapsed", "NO"]
+        if mixed { arguments.append("--show-rescan-mixed-conditions") }
+        let app = launch(arguments: arguments)
+        defer { app.terminate() }
+
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+        let played = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+            "showInventory.item.", "Lightly Played")).firstMatch
+        assertContains("Returned Show Card", element: played)
+        let originalLot = played.identifier
+        openInventorySource(app)
+        tap(app.buttons["showInventory.clearAndRescan"], app: app)
+        tap(app.alerts.buttons["Start Rescan"], app: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
+        if !mixed {
+            assertContains("Lightly Played", element: app.staticTexts["scanReview.inheritedCondition"])
+            XCTAssertEqual(app.buttons["scanReview.condition"].value as? String, "Lightly Played")
+        }
+
+        tap(app.buttons["scanReview.add.p:2841"], app: app)
+        if mixed {
+            let choosePlayed = app.buttons["scanReview.conditionChoice.Lightly Played"]
+            XCTAssertTrue(choosePlayed.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["scanReview.conditionChoice.Near Mint"].exists)
+            tap(choosePlayed, app: app)
+        }
+        let added = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.recentCard.")).firstMatch
+        assertContains("Lightly Played", element: added)
+        XCTAssertEqual(app.buttons["scanner.preferredCondition"].value as? String, "Near Mint")
+        tap(app.buttons["scanner.finishRescan"], app: app)
+        closeFinishedScanSummary(copies: 1, app: app)
+        XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Scan Lists and Rescan"].buttons.element(boundBy: 0),
+                                                    in: app, identifier: "navigation.back"))
+        UITestInteraction.closeInventorySettings(in: app)
+        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("Lightly Played", element: app.buttons[originalLot])
+    }
+
     func testFinishingReplacementScanShowsSummaryBeforeReturningToShowInventory() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",

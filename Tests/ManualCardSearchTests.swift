@@ -223,6 +223,86 @@ import SwiftData
         XCTAssertNil(saved.marketPrice); XCTAssertNil(saved.identity.skuID)
     }
 
+    func testManualRescanUsesTheSavedConditionAndAllowsAnOverrideBeforeAdding() async throws {
+        let container = try store(), context = container.mainContext
+        let draft = try SessionService.prepareDraft(game: "Pokémon", rememberGame: false)
+        var candidate = card(99)
+        candidate.identity.skuID = "111"
+        candidate.marketPrice = 10
+        candidate.printingQuotes = [.init(label: "Normal", skuID: "111", marketPrice: 10)]
+        let model = ManualCardAddModel(card: candidate, pricing: ExactManualPricing(), rescanConditions: { _ in
+            [.init(condition: "Lightly Played", quantity: 3)]
+        })
+        XCTAssertEqual(model.pricing.card.identity.condition, "Lightly Played")
+        XCTAssertNil(model.pricing.card.identity.skuID)
+        XCTAssertNil(model.pricing.card.printingQuotes)
+        XCTAssertFalse(model.needsConditionChoice)
+        model.loadInitialPrice()
+        await priceIdle(model.pricing)
+        XCTAssertEqual(model.pricing.card.identity.skuID, "222")
+        model.chooseCondition("Near Mint")
+        await priceIdle(model.pricing)
+        XCTAssertTrue(model.add(to: draft.list, context: context, draft: draft, usesIsolatedDraft: true))
+        let added = try XCTUnwrap(draft.list.orderedCards.first?.snapshot)
+        XCTAssertEqual(added.identity.condition, "Near Mint")
+        XCTAssertEqual(added.identity.skuID, "111")
+        XCTAssertEqual(added.marketPrice, 10)
+    }
+
+    func testManualRescanRechecksPrintingAndRequiresExplicitChoiceEvenForDefaultCondition() async throws {
+        let container = try store(), context = container.mainContext
+        let draft = try SessionService.prepareDraft(game: "Pokémon", rememberGame: false)
+        var candidate = card(99)
+        candidate.printings = ["Normal", "Reverse Holofoil", "Holofoil"]
+        var holo = candidate
+        holo.identity.printing = "Holofoil"
+        let stock = RescanConditionIndex(inventory: [
+            ShowInventoryItem(card: candidate.withCondition("Lightly Played"), quantity: 1),
+            ShowInventoryItem(card: holo.withCondition("Lightly Played"), quantity: 1),
+            ShowInventoryItem(card: holo, quantity: 1)
+        ], location: .topLoaders)
+        let model = ManualCardAddModel(card: candidate, pricing: ExactManualPricing(), rescanConditions: stock.options(for:))
+        model.loadInitialPrice()
+        await priceIdle(model.pricing)
+        XCTAssertEqual(model.pricing.card.identity.skuID, "222")
+        model.changePrinting("Reverse Holofoil")
+        await priceIdle(model.pricing)
+        XCTAssertEqual(model.pricing.card.identity.condition, "Near Mint")
+        XCTAssertEqual(model.pricing.card.identity.skuID, "111")
+        model.changePrinting("Holofoil")
+        model.loadInitialPrice()
+        XCTAssertTrue(model.needsConditionChoice)
+        XCTAssertFalse(model.pricing.priceLoading)
+        XCTAssertNil(model.pricing.card.identity.skuID)
+        XCTAssertNil(model.pricing.card.marketPrice)
+        XCTAssertFalse(model.add(to: draft.list, context: context, draft: draft, usesIsolatedDraft: true))
+        XCTAssertFalse(draft.isCommitted)
+        model.chooseCondition("Near Mint")
+        await priceIdle(model.pricing)
+        XCTAssertFalse(model.needsConditionChoice)
+        XCTAssertTrue(model.add(to: draft.list, context: context, draft: draft, usesIsolatedDraft: true))
+        let added = try XCTUnwrap(draft.list.orderedCards.first?.snapshot)
+        XCTAssertEqual(added.identity.printing, "Holofoil")
+        XCTAssertEqual(added.identity.condition, "Near Mint")
+        XCTAssertEqual(added.identity.skuID, "111")
+        XCTAssertEqual(added.marketPrice, 10)
+        stock.refresh(from: draft.list)
+        let next = ManualCardAddModel(card: holo, pricing: ExactManualPricing(), rescanConditions: stock.options(for:))
+        XCTAssertFalse(next.needsConditionChoice)
+        XCTAssertEqual(next.pricing.card.identity.condition, "Lightly Played")
+    }
+
+    func testManualPrintingEditOutsideRescanKeepsOwnersChoice() async {
+        var candidate = card(99)
+        candidate.printings = ["Normal", "Holofoil"]
+        let model = ManualCardAddModel(card: candidate, pricing: ExactManualPricing())
+        model.chooseCondition("Moderately Played")
+        model.changePrinting("Holofoil")
+        await priceIdle(model.pricing)
+        XCTAssertEqual(model.pricing.card.identity.condition, "Moderately Played")
+        XCTAssertFalse(model.needsConditionChoice)
+    }
+
     func testSearchingAndReviewingForAnUncommittedScanDoNotCreateSavedModels() async throws {
         let container = try store(), context = container.mainContext
         let draft = try SessionService.prepareDraft(game: "Pokémon")

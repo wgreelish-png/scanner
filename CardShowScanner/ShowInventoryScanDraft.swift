@@ -126,6 +126,7 @@ import Observation
     let container: ModelContainer
     let batch: ScanBatchDraft
     let mode: Mode
+    let rescanConditions: RescanConditionIndex?
     let checkPriceTags: Bool
     let location: ShowInventoryLocation
     private let directory: URL
@@ -139,13 +140,15 @@ import Observation
     var isReadingTags: Bool { !pendingTagReads.isEmpty }
     var continuedSourceID: UUID? { document.continuationOf }
 
-    private init(directory: URL, container: ModelContainer, batch: ScanBatchDraft, document: Document) {
+    private init(directory: URL, container: ModelContainer, batch: ScanBatchDraft, document: Document, store: ShowBudgetStore) {
         self.directory = directory
         self.container = container
         self.batch = batch
         self.document = document
         id = document.id
         mode = document.mode
+        rescanConditions = document.mode == .replace && store.isLoaded
+            ? RescanConditionIndex(inventory: store.inventory, location: document.effectiveLocation) : nil
         checkPriceTags = document.checkPriceTags
         location = document.effectiveLocation
         let currentIDs = Set(batch.list.cards.map(\.id))
@@ -187,7 +190,7 @@ import Observation
             try context.save()
             let batch = try SessionService.restoreStagedDraft(session: template.session, list: template.list, context: context)
             try save(document, in: directory)
-            return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document)
+            return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document, store: store)
         } catch {
             try? retire(at: directory)
             throw ShowInventoryRescanFailure.draftSaveFailed
@@ -225,7 +228,7 @@ import Observation
                 needsSave = true
             }
             if needsSave { try save(document, in: directory) }
-            return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document)
+            return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document, store: store)
         } catch {
             throw ShowInventoryRescanFailure.draftUnavailable
         }

@@ -417,7 +417,7 @@ enum ShowInventorySourceEntry {
             Button("Cancel", role: .cancel) {}
             Button("Start Rescan") { openScan(mode: .replace) }
         } message: {
-            Text("Finish Rescan replaces stock and clears outdated print labels only in \(locationName). You can save the count and finish later.")
+            Text("Scan every copy in \(locationName). Matching cards use their saved condition. If several conditions remain, you’ll choose one. Finish Rescan replaces stock and clears outdated print labels only in this location.")
         }
         .confirmationDialog("Discard this unfinished scan?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard Unfinished Scan", role: .destructive) {

@@ -44,6 +44,103 @@ import XCTest
         }
     }
 
+    func testConditionMatchedRecountRetainsConfirmedLabelsCostAndPriceWithoutRetainingOldQueue() throws {
+        let clock = TagApprovalTestClock(), approvals = store(TagApprovalTestStorage(), clock: clock)
+        var bytes: Data?
+        let stock = ShowBudgetStore(read: { _ in bytes }, write: { data, _ in bytes = data }, now: { clock.date })
+        var played = item().card
+        played.identity.condition = "Lightly Played"
+        played.identity.skuID = "521"
+        try stock.addOwnedInventory(listID: UUID(), listName: "Show", rows: [.init(card: played, quantity: 2)], location: .binder)
+        let lot = try XCTUnwrap(stock.inventory.first)
+        try stock.setInventoryCost(itemID: lot.id, totalCostCents: 750)
+        try approvals.approve([request(lot.id, manual: true)])
+        let revision = try XCTUnwrap(approvals.record(for: lot.id)?.priceRevisionID)
+        let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
+            scopedQuantities: [lot.id: 2], mode: .all, location: .binder)[lot.id])
+        var draft = InventoryLabelDraft(item: lot)
+        draft.askingPriceText = "10"
+        draft.copies = 2
+        let raster = try InventoryLabelRenderer.renderRaster(draft)
+        var entries = try (1...2).map {
+            try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0,
+                pricingRevisionID: revision, ordinaryPrint: basis)
+        }
+        for index in entries.indices { entries[index].state = .completed }
+        try approvals.observeCompletedQueue(entries, stock: stock)
+        let confirmed = try XCTUnwrap(approvals.record(for: lot.id))
+        XCTAssertEqual(confirmed.lastPrintedTag, .individual(1_000))
+
+        clock.date.addTimeInterval(10)
+        var incoming = played
+        incoming.marketPrice = 12
+        let rows = [ShowIncomingCard(card: incoming, quantity: 2), ShowIncomingCard(card: item().card)]
+        try stock.replaceWithOwnedCount(rows, expectedInventory: stock.inventory, expectedRescanID: nil, location: .binder)
+        stock.reload()
+        approvals.reload()
+        let inventory = stock.inventory(in: .binder)
+        let retained = try XCTUnwrap(inventory.first { $0.id == lot.id })
+        let added = try XCTUnwrap(inventory.first { $0.id != lot.id })
+        XCTAssertEqual(retained.card.identity.condition, "Lightly Played")
+        XCTAssertEqual(retained.remainingCostCents, 750)
+        XCTAssertEqual(approvals.record(for: retained.id), confirmed)
+        XCTAssertEqual(added.card.identity.condition, "Near Mint")
+        XCTAssertNil(added.remainingCostCents)
+        XCTAssertNil(approvals.record(for: added.id))
+        XCTAssertTrue(entries[0].isStaleInventoryLabel(currentRescanID: stock.lastInventoryRescanID(in: .binder)))
+        XCTAssertNotEqual(stock.labelStockVersion(for: lot.id, location: .binder).index, basis.stockVersion)
+        for mode in [InventoryLabelBatchMode.unprinted, .priceChanged] {
+            let requirements = InventoryLabelBatch.requirements(mode: mode, inventory: inventory, inventoryStore: stock,
+                sourceID: nil, inventoryLocation: .binder, approvals: approvals, queueEntries: [])
+            let copies = InventoryLabelBatch.selectedCopies(mode: mode, inventory: inventory, store: approvals,
+                scannedLabels: requirements.scannedLabels, unprintedCopies: requirements.unprintedCopies,
+                changedCopies: requirements.changedCopies)
+            XCTAssertEqual(copies, [added.id: 1])
+        }
+
+        clock.date.addTimeInterval(1)
+        try approvals.approve([request(lot.id, cents: 1_200)])
+        let lastPrinted = InventoryLabelBatch.lastPrintedTexts(in: stock, location: .binder, sourceID: nil,
+            items: inventory, approvals: approvals, queueEntries: [])
+        XCTAssertEqual(lastPrinted, [lot.id: "$10"], "A new asking price does not change the sticker in hand")
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [lot.id: 2],
+            location: .binder)[lot.id], .init(printed: 2, currentPrice: 0))
+
+        clock.date.addTimeInterval(10)
+        try stock.replaceWithOwnedCount(rows, expectedInventory: stock.inventory,
+            expectedRescanID: stock.lastInventoryRescanID(in: .binder),
+            tagCheck: .init(readings: [:], approvedTags: [:]), location: .binder)
+        let missing = InventoryLabelBatch.requirements(mode: .unprinted, inventory: stock.inventory(in: .binder),
+            inventoryStore: stock, sourceID: nil, inventoryLocation: .binder, approvals: approvals, queueEntries: entries)
+        XCTAssertEqual(missing.unprintedCopies[lot.id], 2, "A new check without readable tags must take priority")
+    }
+
+    func testUncheckedRecountRetainsExplicitStickerButCannotConfirmLateQueueOutput() throws {
+        let clock = TagApprovalTestClock(), approvals = store(TagApprovalTestStorage(), clock: clock)
+        var bytes: Data?
+        let stock = ShowBudgetStore(read: { _ in bytes }, write: { data, _ in bytes = data }, now: { clock.date })
+        let card = item().card
+        try stock.addOwnedInventory(listID: UUID(), listName: "Local", rows: [.init(card: card)])
+        let id = try XCTUnwrap(stock.inventory.first?.id)
+        try approvals.approve([request(id)])
+        let basis = try XCTUnwrap(approvals.ordinaryPrintBases(in: stock, scopeID: nil,
+            scopedQuantities: [id: 1], mode: .all)[id])
+        let revision = try XCTUnwrap(approvals.record(for: id)?.priceRevisionID)
+        var late = try XCTUnwrap(labels(for: id, copies: 1, pricingRevisionID: revision, ordinaryPrint: basis).first)
+        clock.date.addTimeInterval(10)
+        try stock.replaceWithOwnedCount([.init(card: card)], expectedInventory: stock.inventory, expectedRescanID: nil)
+        late.state = .completed
+        try approvals.observeCompletedQueue([late], stock: stock)
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 1])[id], .init())
+        clock.date.addTimeInterval(10)
+        try approvals.prepareForPrinting([request(id)], keepingExistingStickerIDs: [id], stock: stock)
+        clock.date.addTimeInterval(10)
+        try stock.replaceWithOwnedCount([.init(card: card)], expectedInventory: stock.inventory,
+            expectedRescanID: stock.lastInventoryRescanID)
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 1])[id],
+                       .init(printed: 1, currentPrice: 1))
+    }
+
     func testOrdinaryProofSurvivesQueueReplayButNotSaleAndUndoAtTheSameQuantity() throws {
         let clock = TagApprovalTestClock(), storage = TagApprovalTestStorage(), approvals = store(storage, clock: clock)
         var stockBytes: Data?
@@ -69,6 +166,9 @@ import XCTest
         approvals.reload()
         let old = approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 2], queueEntries: entries)
         XCTAssertEqual(old[id], .init())
+        try stock.replaceWithOwnedCount([.init(card: item().card, quantity: 2)], expectedInventory: stock.inventory,
+            expectedRescanID: nil)
+        XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 2])[id], .init())
         clock.date.addTimeInterval(1)
         try approvals.prepareForPrinting([request(id)], keepingExistingStickerIDs: [id], stock: stock)
         XCTAssertEqual(approvals.ordinaryLabelCoverage(in: stock, scopeID: nil, scopedQuantities: [id: 2])[id],

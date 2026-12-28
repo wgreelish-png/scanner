@@ -630,7 +630,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
                 return (item.id, record.approvedTag.displayText)
             }
             let wholeLot = stock.availableInventoryQuantity(forLotID: item.id, source: nil) == item.quantity
-            let version = stock.labelStockVersion(for: item.id, location: location)
+            let version = stock.labelStockVersion(for: item.id, location: location, forConfirmedStickers: true)
             let knownApproval = record.flatMap { approval -> TagApprovalRecord? in
                 guard wholeLot, let printedAt = approval.lastPrintedAt,
                       version.date.map({ $0 <= printedAt }) ?? true else { return nil }

@@ -4,6 +4,70 @@ import Observation
 import UIKit
 import AudioToolbox
 
+struct RescanConditionOption: Equatable, Sendable {
+    let condition: String
+    let quantity: Int
+}
+
+/// Frozen stock for a single count. Use the same product, game, printing and
+/// language rules as reconciliation. The condition is what we are looking up.
+@MainActor final class RescanConditionIndex {
+    private typealias Variant = LeftoverStockReconciliation.Identity
+    private let purpose: LeftoverStockReconciliation.Purpose
+    private var stock: [Variant: [String: Int]] = [:]
+    private var counted: [Variant: [String: Int]] = [:]
+
+    init(inventory: [ShowInventoryItem], location: ShowInventoryLocation) {
+        purpose = .workingInventory
+        for lot in inventory {
+            include(lot.card.identity, quantity: lot.quantity(in: location))
+        }
+    }
+
+    init(baseline: LeftoverStockBaseline, otherLists: [CardList] = []) {
+        purpose = .leftoverCount
+        for row in baseline.rows { include(row.card.identity, quantity: row.quantity) }
+        for list in otherLists {
+            for row in list.cards { include(row.snapshot.identity, quantity: -row.quantity) }
+        }
+    }
+
+    private func key(_ identity: CardIdentity) -> Variant {
+        var base = identity
+        base.condition = ""
+        return Variant(base, purpose: purpose)
+    }
+
+    private func include(_ identity: CardIdentity, quantity: Int) {
+        guard quantity != 0 else { return }
+        let variant = Variant(identity, purpose: purpose)
+        guard variant.isComplete else { return }
+        stock[key(identity), default: [:]][variant.condition, default: 0] += quantity
+    }
+
+    /// A resume or editor can change arbitrary rows. Normal camera captures
+    /// update one entry after a successful save, even on long binder runs.
+    func refresh(from list: CardList) {
+        counted.removeAll(keepingCapacity: true)
+        for row in list.cards { record(row) }
+    }
+
+    fileprivate func record(_ row: InventoryCard) {
+        let identity = row.snapshot.identity
+        counted[key(identity), default: [:]][Variant(identity, purpose: purpose).condition, default: 0] += row.quantity
+    }
+
+    func options(for card: CardCandidate) -> [RescanConditionOption] {
+        let variant = key(card.identity)
+        guard let available = stock[variant] else { return [] }
+        return CatalogOptions.conditions.compactMap { condition in
+            let code = condition.lowercased()
+            let remaining = (available[code] ?? 0) - (counted[variant]?[code] ?? 0)
+            return remaining > 0 ? RescanConditionOption(condition: condition, quantity: remaining) : nil
+        }
+    }
+}
+
 /// Declining a modal suggestion keeps scanning quiet for this scan session.
 /// This policy uses uptime so clock/time-zone changes cannot shorten the pause.
 struct ScannerManualSearchPromptPolicy {
@@ -32,6 +96,15 @@ struct ScannerManualSearchPromptPolicy {
     var result: ScanResult?
     var selected: CardCandidate?
     private(set) var scanCondition: String
+    struct ConditionRequest: Identifiable {
+        let id = UUID()
+        let reviewID: UUID
+        let card: CardCandidate
+        let options: [RescanConditionOption]
+    }
+    private(set) var conditionRequest: ConditionRequest?
+    private(set) var rescanConditions: RescanConditionIndex?
+    private var conditionOverrides: [CardIdentity: String] = [:]
     var confirmed = false
     var paused = false
     private(set) var manualSearchSuspended = false
@@ -143,6 +216,52 @@ struct ScannerManualSearchPromptPolicy {
         conditionDefaults.set(condition, forKey: Self.scanConditionDefaultsKey)
     }
 
+    func useRescanConditions(_ index: RescanConditionIndex?) {
+        guard selected == nil, !saving, !selectionInProgress else { return }
+        rescanConditions = index
+        refreshRescanCount()
+    }
+
+    private func refreshRescanCount() {
+        if let rescanConditions, let list = scanDraft?.list ?? actionList {
+            rescanConditions.refresh(from: list)
+        }
+    }
+
+    // A manual correction applies only to this candidate and finish, and
+    // must survive late price responses that supply a condition-specific SKU.
+    private func conditionKey(_ card: CardCandidate) -> CardIdentity {
+        var key = card.identity
+        key.skuID = nil
+        key.condition = ""
+        return key
+    }
+
+    func conditionOptions(for card: CardCandidate) -> [RescanConditionOption] {
+        guard let rescanConditions, conditionOverrides[conditionKey(card)] == nil else { return [] }
+        return rescanConditions.options(for: card)
+    }
+
+    private func applyingCondition(to card: CardCandidate) -> CardCandidate {
+        guard rescanConditions != nil else { return card.withCondition(selected?.identity.condition ?? scanCondition) }
+        if let corrected = conditionOverrides[conditionKey(card)] { return card.withCondition(corrected) }
+        let options = conditionOptions(for: card)
+        return card.withCondition(options.count == 1 ? options[0].condition : scanCondition)
+    }
+
+    func cancelConditionChoice() { conditionRequest = nil }
+
+    func confirmCondition(_ condition: String, request: ConditionRequest, list: CardList, context: ModelContext) {
+        guard request.id == conditionRequest?.id, request.reviewID == result?.id,
+              !selectionInProgress, !saving, CatalogOptions.conditions.contains(condition),
+              let selected, conditionKey(selected) == conditionKey(request.card) else { return }
+        conditionRequest = nil
+        conditionOverrides[conditionKey(request.card)] = condition
+        // Even if this is the normal scanner default, the unresolved match
+        // never had a usable quote. Always request this condition's price.
+        selectAndAdd(request.card, list: list, context: context, reviewID: request.reviewID, resolvingCondition: true)
+    }
+
     private static func savedInventoryLocation(from defaults: UserDefaults) -> ShowInventoryLocation {
         defaults.string(forKey: scanInventoryLocationDefaultsKey).flatMap(ShowInventoryLocation.init(rawValue:)) ?? .unassigned
     }
@@ -169,6 +288,7 @@ struct ScannerManualSearchPromptPolicy {
         preferredInventoryLocation = Self.savedInventoryLocation(from: inventoryLocationDefaults)
         scopedInventoryLocation = inventoryLocation
         self.session = session; actionList = list; scanDraft = draft
+        refreshRescanCount()
         diagnostics.record("scanner.start", ["provider": liveProvider == nil ? "mock" : "live"])
         if selected == nil { waitingForRemoval = false; savedRecognitionRef = nil; savedRecognitionEpisode = nil }
         Task { [pricing] in await pricing.prepare() }
@@ -213,7 +333,7 @@ struct ScannerManualSearchPromptPolicy {
     /// path remains responsible for pricing and adding each physical card.
     @discardableResult
     func reviewHosted(_ detections: [NSPDetection], photo: NSPPhoto, pack: NSPPack, replacing reviewID: UUID?) -> Bool {
-        guard consumer != nil, !paused, !manualSearchSuspended, !saving, !selectionInProgress,
+        guard consumer != nil, !paused, !manualSearchSuspended, !saving, !selectionInProgress, conditionRequest == nil,
               onPriceTagCapture == nil, liveProvider?.priceTagCaptureEnabled != true,
               let session = scanDraft?.session ?? self.session, session.isActive, let game = session.game,
               session.listID == (scanDraft?.list ?? actionList)?.id, pack.localGame != nil,
@@ -256,7 +376,7 @@ struct ScannerManualSearchPromptPolicy {
             if let suggested = local.candidates.first, suggested.identity.productID != selected.identity.productID {
                 let next = reviewCandidate(suggested)
                 self.selected = next
-                confirmed = next.requiresPrintingSelection != true
+                confirmed = next.requiresPrintingSelection != true && conditionOptions(for: next).count <= 1
                 refreshPrice(forceRefresh: false)
             }
         } else {
@@ -272,9 +392,11 @@ struct ScannerManualSearchPromptPolicy {
     private func presentReview(_ scan: ScanResult, first: CardCandidate) {
         matchArtwork?.prefetch(scan.candidates, quality: CardImageQuality.current())
         result = scan; candidatePrintings = [:]; chosenPrintings = [:]; restoredInventoryLocation = nil
-        let card = first.withCondition(scanCondition)
+        conditionOverrides = [:]
+        conditionRequest = nil
+        let card = rescanConditions == nil ? first.withCondition(scanCondition) : applyingCondition(to: first)
         selected = card
-        confirmed = !card.requiresPrintingSelection.orFalse
+        confirmed = !card.requiresPrintingSelection.orFalse && conditionOptions(for: card).count <= 1
         error = nil
         refreshPrice(forceRefresh: false)
         diagnostics.record("recognition.result", ["episode": scan.id.uuidString, "candidates": String(scan.candidates.count), "accepted": String(scan.accepted), "confidence": String(Int(first.confidence)), "source": scan.source.rawValue])
@@ -289,6 +411,7 @@ struct ScannerManualSearchPromptPolicy {
     @discardableResult func suspendForManualSearch(discardSelection: Bool = false) -> Bool {
         guard !saving, !selectionInProgress, !manualSearchSuspended,
               selected == nil || discardSelection else { return false }
+        conditionRequest = nil
         manualSearchSuspended = true
         priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
         printingOptionsTask?.cancel(); printingOptionsTask = nil
@@ -305,11 +428,13 @@ struct ScannerManualSearchPromptPolicy {
     }
     @discardableResult func resumeBinderAfterManualSearch() -> Bool {
         guard manualSearchSuspended, !pendingBinderCards.isEmpty else { return false }
+        refreshRescanCount()
         manualSearchSuspended = false
         return advanceBinderReview()
     }
     func resumeAfterManualSearch() {
         guard manualSearchSuspended, pendingBinderCards.isEmpty else { return }
+        refreshRescanCount()
         manualSearchSuspended = false
         // A background stop requires start's session validation and a new
         // stream; dismissing catalog entry alone cannot resurrect capture.
@@ -322,17 +447,17 @@ struct ScannerManualSearchPromptPolicy {
                      session: scanDraft?.session ?? session, draft: scanDraft, inventoryLocation: scopedInventoryLocation) }
     }
     func choose(_ candidate: CardCandidate) {
-        guard !selectionInProgress else { return }
+        guard !selectionInProgress, conditionRequest == nil else { return }
         guard result?.candidates.contains(where: { $0.id == candidate.id }) == true || result == nil else { return }
         let card = reviewCandidate(candidate)
-        selected = card; confirmed = card.requiresPrintingSelection != true
+        selected = card; confirmed = card.requiresPrintingSelection != true && conditionOptions(for: card).count <= 1
         refreshPrice(forceRefresh: false)
     }
 
     /// The frozen match order stays intact while printing choices follow each product.
     func reviewCandidate(_ candidate: CardCandidate) -> CardCandidate {
         if let selected, selected.identity.productID == candidate.identity.productID { return selected }
-        var card = candidate.withCondition(selected?.identity.condition ?? scanCondition)
+        var card = candidate
         if let printing = chosenPrintings[candidate.identity.productID] {
             card.identity.printing = printing
             card.identity.skuID = nil
@@ -340,19 +465,33 @@ struct ScannerManualSearchPromptPolicy {
             card.marketPriceMetadata = nil
             card.requiresPrintingSelection = false
         }
-        return card
+        return applyingCondition(to: card)
     }
 
     func selectAndAdd(_ candidate: CardCandidate, list: CardList, context: ModelContext, reviewID: UUID? = nil) {
-        guard !selectionInProgress, !saving, (scanDraft?.session ?? session)?.isActive == true,
+        selectAndAdd(candidate, list: list, context: context, reviewID: reviewID, resolvingCondition: false)
+    }
+
+    private func selectAndAdd(_ candidate: CardCandidate, list: CardList, context: ModelContext,
+                              reviewID: UUID?, resolvingCondition: Bool) {
+        guard !selectionInProgress, !saving, conditionRequest == nil, (scanDraft?.session ?? session)?.isActive == true,
               reviewID == nil || reviewID == result?.id,
-              let candidates = result?.candidates,
-              let index = candidates.firstIndex(where: { $0.identity.productID == candidate.identity.productID }) else { return }
+              let result,
+              let index = result.candidates.firstIndex(where: { $0.identity.productID == candidate.identity.productID }) else { return }
         // Printing and a returned SKU change the draft's Identifiable ID. Match
         // its stable product to the frozen result, then keep the user's edits.
-        var card = reviewCandidate(candidates[index])
+        var card = reviewCandidate(result.candidates[index])
+        if resolvingCondition { card = applyingCondition(to: card) }
+        let choices = conditionOptions(for: card)
+        if choices.count > 1 {
+            selected = card
+            confirmed = false
+            conditionRequest = ConditionRequest(reviewID: result.id, card: card, options: choices)
+            refreshPrice(forceRefresh: false)
+            return
+        }
         card.requiresPrintingSelection = false
-        let alreadyQuoted = !priceLoading && selected?.identity.productID == card.identity.productID &&
+        let alreadyQuoted = !resolvingCondition && !priceLoading && selected?.identity.productID == card.identity.productID &&
             selected?.identity.printing == card.identity.printing && selected?.identity.condition == card.identity.condition
         selected = card; confirmed = true; selectionInProgress = true
         diagnostics.record("recognition.selected", ["candidate_index": String(index)])
@@ -383,7 +522,10 @@ struct ScannerManualSearchPromptPolicy {
         pendingConfirmation = nil
         confirmation?()
     }
-    func confirmPrinting() { selected?.requiresPrintingSelection = false; confirmed = selected != nil }
+    func confirmPrinting() {
+        selected?.requiresPrintingSelection = false
+        confirmed = selected.map { conditionOptions(for: $0).count <= 1 } ?? false
+    }
     func changePrinting(_ printing: String) {
         guard let selected else { return }
         changePrinting(printing, for: selected)
@@ -398,18 +540,30 @@ struct ScannerManualSearchPromptPolicy {
     /// A visible match menu edits that candidate without confirming or saving it.
     /// Printing labels belong to a product; never carry a finish to another match.
     func changePrinting(_ printing: String, for candidate: CardCandidate) {
-        guard !selectionInProgress, !saving,
+        guard !selectionInProgress, !saving, conditionRequest == nil,
               result == nil || result?.candidates.contains(where: { $0.identity.productID == candidate.identity.productID }) == true else { return }
         var card = reviewCandidate(candidate)
         card.printings = printings(for: candidate)
         guard card.printings.contains(printing) || printing == card.identity.printing else { return }
         card.identity.printing = printing
         card.identity.skuID = nil; card.marketPrice = nil; card.requiresPrintingSelection = false
+        if rescanConditions != nil { card = applyingCondition(to: card) }
         chosenPrintings[candidate.identity.productID] = printing
-        selected = card; confirmed = true; refreshPrice(forceRefresh: false)
+        selected = card; confirmed = conditionOptions(for: card).count <= 1; refreshPrice(forceRefresh: false)
     }
-    func changeCondition(_ condition: String) {
-        guard !selectionInProgress, !saving, let card = selected, CatalogOptions.conditions.contains(condition) else { return }
+    func changeCondition(_ condition: String, for candidate: CardCandidate? = nil) {
+        if let candidate {
+            guard rescanConditions != nil, !selectionInProgress, !saving, conditionRequest == nil,
+                  CatalogOptions.conditions.contains(condition),
+                  result?.candidates.contains(where: { $0.id == candidate.id }) == true else { return }
+            selected = reviewCandidate(candidate)
+        }
+        guard !selectionInProgress, !saving, conditionRequest == nil, let card = selected,
+              CatalogOptions.conditions.contains(condition) else { return }
+        if rescanConditions != nil {
+            conditionOverrides[conditionKey(card)] = condition
+            confirmed = card.requiresPrintingSelection != true
+        }
         selected = card.withCondition(condition)
         refreshPrice(forceRefresh: false)
     }
@@ -432,6 +586,10 @@ struct ScannerManualSearchPromptPolicy {
         guard var card = selected else { return }
         // Never retain a quote for a previous printing or condition.
         card.marketPrice = nil; card.identity.skuID = nil; card.marketPriceMetadata = nil; selected = card
+        guard conditionOptions(for: card).count <= 1 else {
+            priceLoading = false; priceMessage = nil
+            return
+        }
         let requestID = priceRequestID
         let requestCard = card
         let frozenCandidates = result?.candidates ?? [requestCard]
@@ -511,7 +669,7 @@ struct ScannerManualSearchPromptPolicy {
 
     private func addSelected(list: CardList, context: ModelContext, inventoryLocation: ShowInventoryLocation?) {
         let list = scanDraft?.list ?? list
-        guard confirmed, !saving, !priceLoading, let selected,
+        guard confirmed, !saving, !priceLoading, conditionRequest == nil, let selected, conditionOptions(for: selected).count <= 1,
               let session = scanDraft?.session ?? self.session else { return }
         saving = true
         defer { saving = false }
@@ -592,6 +750,7 @@ struct ScannerManualSearchPromptPolicy {
         defer { saving = false }
         do {
             try undoCard(last.receipt, session, list, context)
+            refreshRescanCount()
             additions.removeLast()
             error = nil; coolDownQuickActions()
             if var review = last.review {
@@ -605,6 +764,10 @@ struct ScannerManualSearchPromptPolicy {
                 matchArtwork?.prefetch(review.candidates, quality: CardImageQuality.current())
                 confirmationDeadline?.cancel(); confirmationDeadline = nil; pendingConfirmation = nil
                 priceTask?.cancel(); priceRequestID = UUID(); priceLoading = false
+                conditionRequest = nil; conditionOverrides = [:]
+                if rescanConditions != nil {
+                    conditionOverrides[conditionKey(last.receipt.card)] = last.receipt.card.identity.condition
+                }
                 result = review; selected = last.receipt.card; confirmed = true
                 restoredInventoryLocation = .some(last.receipt.inventoryLocation)
                 candidatePrintings = last.printings
@@ -630,6 +793,7 @@ struct ScannerManualSearchPromptPolicy {
         defer { saving = false }
         do {
             try SessionService.removeScannedRow(item, from: list, session: session, context: context)
+            refreshRescanCount()
             // Older quick actions rely on a contiguous chain of saved additions.
             // Newer rows keep their own Undo and Add Another Copy actions.
             if let index = additions.firstIndex(where: { $0.receipt.inventoryID == rowID }) {
@@ -666,7 +830,11 @@ struct ScannerManualSearchPromptPolicy {
     private func rememberAddition(previousIDs: Set<UUID>, previousRef: String?, list: CardList,
                                   session: ScanSession, review: ScanResult?, printings: [String: [String]], choiceID: UUID? = nil) {
         actionList = list
-        guard let row = list.orderedCards.last, !previousIDs.contains(row.id), row.quantity == 1 else { return }
+        guard let row = list.orderedCards.last, !previousIDs.contains(row.id), row.quantity == 1 else {
+            refreshRescanCount()
+            return
+        }
+        rescanConditions?.record(row)
         // Keep a small undo history without retaining a JPEG for every scanned card.
         for index in additions.indices {
             additions[index].review?.capturedImageData = nil
@@ -711,6 +879,7 @@ struct ScannerManualSearchPromptPolicy {
 
     func scanNextCard() {
         pendingBinderCards.removeAll()
+        conditionRequest = nil; conditionOverrides = [:]
         confirmationDeadline?.cancel(); confirmationDeadline = nil
         pendingConfirmation = nil; selectionInProgress = false
         // Intentional re-arm allows a second identical physical copy without identity merging.

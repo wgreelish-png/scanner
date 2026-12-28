@@ -84,7 +84,12 @@ import SwiftData
 
 /// Search and pricing are drafts. Only an explicit Add commits a quantity-one row.
 @MainActor @Observable final class ManualCardAddModel {
-    let pricing: CardEditorPricingModel
+    private(set) var pricing: CardEditorPricingModel
+    private let provider: any MarketPricing
+    private let initialCondition: String
+    private let rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])?
+    private(set) var rescanOptions: [RescanConditionOption]
+    var needsConditionChoice: Bool { rescanOptions.count > 1 }
     private(set) var isSaving = false
     private(set) var isSaved = false
     private(set) var error: String?
@@ -92,20 +97,68 @@ import SwiftData
     private let saveCard: SessionService.CardSave
 
     init(card: CardCandidate, pricing: any MarketPricing = StandardMarketPricing(), initialCondition: String = "Near Mint",
+         rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])? = nil,
          saveCard: @escaping SessionService.CardSave = {
              try SessionService.add($0, session: $1, list: $2, context: $3, recognitionRef: $4, inventoryLocation: $5)
          }) {
-        let condition = CatalogOptions.conditions.contains(initialCondition) ? initialCondition : "Near Mint"
+        let fallback = CatalogOptions.conditions.contains(initialCondition) ? initialCondition : "Near Mint"
+        let matches = rescanConditions?(card) ?? []
+        self.initialCondition = fallback
+        self.rescanConditions = rescanConditions
+        self.rescanOptions = matches
+        self.provider = pricing
+        self.pricing = Self.makePricing(card: card, provider: pricing, fallback: fallback, matches: matches)
+        self.saveCard = saveCard
+    }
+
+    private static func makePricing(card: CardCandidate, provider: any MarketPricing, fallback: String,
+                                    matches: [RescanConditionOption]) -> CardEditorPricingModel {
+        let condition = matches.count == 1 ? matches[0].condition : fallback
         var draft = card.withCondition(condition)
         draft.marketPrice = nil
         draft.identity.skuID = nil
         draft.marketPriceMetadata = nil
-        self.pricing = CardEditorPricingModel(card: draft, pricing: pricing, manualPriceAllowed: false); self.saveCard = saveCard
+        return CardEditorPricingModel(card: draft, pricing: provider, manualPriceAllowed: false)
     }
+
+    func loadInitialPrice() {
+        if !needsConditionChoice { pricing.loadInitialPrice() }
+    }
+
+    func changePrinting(_ printing: String) {
+        guard !isSaving, !isSaved, pricing.card.identity.printing != printing else { return }
+        guard let rescanConditions else {
+            pricing.changeIdentity { $0.printing = printing }
+            return
+        }
+        // A different printing can have a different set of surviving copies.
+        // Discard the previous quote and SKU even if the new choice is pending.
+        pricing.cancelLookup()
+        var card = pricing.card
+        card.identity.printing = printing
+        card.identity.skuID = nil
+        card.printingQuotes = nil
+        rescanOptions = rescanConditions(card)
+        pricing = Self.makePricing(card: card, provider: provider, fallback: initialCondition, matches: rescanOptions)
+        loadInitialPrice()
+    }
+
+    func chooseCondition(_ condition: String) {
+        guard !isSaving, !isSaved, CatalogOptions.conditions.contains(condition) else { return }
+        let pending = needsConditionChoice
+        rescanOptions = []
+        if pending && pricing.card.identity.condition == condition {
+            // Confirming the scanner default is still an explicit selection.
+            pricing.loadInitialPrice()
+        } else {
+            pricing.changeIdentity { $0.condition = condition }
+        }
+    }
+
     @discardableResult func add(to list: CardList, context: ModelContext, finishingOtherSession: Bool = false,
                                draft: ScanBatchDraft? = nil, usesIsolatedDraft: Bool = false,
                                inventoryLocation: ShowInventoryLocation? = nil) -> Bool {
-        guard !isSaving, !isSaved, !pricing.priceLoading else { return false }
+        guard !isSaving, !isSaved, !needsConditionChoice, !pricing.priceLoading else { return false }
         isSaving = true; error = nil
         defer { isSaving = false }
         do {
@@ -147,7 +200,7 @@ import SwiftData
 
     @discardableResult func addToInventory(quantity: Int,
                                           save: @MainActor (CardCandidate, Int) throws -> Void) -> Bool {
-        guard !isSaving, !isSaved, !pricing.priceLoading,
+        guard !isSaving, !isSaved, !needsConditionChoice, !pricing.priceLoading,
               (1...ShowBudgetBook.maximumQuantity).contains(quantity) else { return false }
         isSaving = true; error = nil
         defer { isSaving = false }

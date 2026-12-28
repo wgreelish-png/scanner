@@ -317,6 +317,12 @@ jobs:
               CardShowScannerTests/ShowPickListTransferCSVTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_check ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ScannerQuickActionTests \
+              CardShowScannerTests/ManualCardSearchTests \
+              CardShowScannerTests/TagApprovalStoreTests \
+              CardShowScannerTests/InventoryLabelBatchTests \
+              CardShowScannerTests/LeftoverStockReconciliationTests \
+              CardShowScannerTests/LeftoverStockModelTests \
               CardShowScannerTests/InventoryCheckTests \
               CardShowScannerTests/InventoryCheckCommitTests \
               CardShowScannerTests/ShowBudgetStoreTests \
@@ -466,6 +472,10 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_check ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanUsesTheOnlySavedCondition \
+              CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanRequiresChoiceWhenConditionsDiffer \
+              CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \
+              CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory \
               CardShowScannerUITests/InventoryCheckUITests \
               CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion
           elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then

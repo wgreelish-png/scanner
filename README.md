@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (147) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (148) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 148 [reuses saved conditions during post-show rescans](docs/InventoryCheck.md#rescan-with-the-camera). Clear and Rescan and Count Leftover Stock ask you to choose when different conditions remain for the same printing. Regular scans still start with your scanner preference.
 
 Build 147 starts new inventory scans in **Unassigned**. Standalone users also get **Toploaders** and **Binder**. Add categories under **Show → Inventory → Inventory Settings → Add Local Location**. [Price tags](docs/LabelPrintOrder.md) now default to scan order and the PokéDen logo. Match each printed sticker to its card, or make a graded tag from Research or an eBay sold-listings search.
 

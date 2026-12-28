@@ -485,12 +485,18 @@ class UIRunnerFlowTests(unittest.TestCase):
             "ui": ["CardShowScannerUITests/ShowPickListUITests"],
         })
 
-    def test_inventory_check_runs_counting_commit_and_existing_stock_regressions(self):
+    def test_inventory_check_runs_counting_commit_rescan_conditions_and_existing_stock_regressions(self):
         self.assert_focused_targets("inventory_check", {
             "native": ["CardShowScannerTests/" + suite for suite in (
+                "ScannerQuickActionTests", "ManualCardSearchTests", "TagApprovalStoreTests", "InventoryLabelBatchTests",
+                "LeftoverStockReconciliationTests", "LeftoverStockModelTests",
                 "InventoryCheckTests", "InventoryCheckCommitTests", "ShowBudgetStoreTests",
                 "ShowTransactionsTests", "ShowCostLedgerTests", "ShowInventoryReconciliationTests")],
-            "ui": ["CardShowScannerUITests/InventoryCheckUITests",
+            "ui": ["CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanUsesTheOnlySavedCondition",
+                   "CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanRequiresChoiceWhenConditionsDiffer",
+                   "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",
+                   "CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory",
+                   "CardShowScannerUITests/InventoryCheckUITests",
                    "CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion"],
         })
 

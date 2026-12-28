@@ -1462,6 +1462,40 @@ import XCTest
         XCTAssertNil(ledger.lastInventoryRescanID)
     }
 
+    func testResumedRescanDeductsEditedCountsAndNeverInfersForAdditions() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let location = ShowInventoryLocation.local(UUID())
+        let mint = card("p:410", sku: "4101")
+        let played = card("p:410", condition: "Lightly Played", sku: "4102")
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Stock",
+            rows: [.init(card: mint, quantity: 2), .init(card: played)], location: location)
+        let originalIDs = ledger.inventory.map(\.id)
+        let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, location: location)
+        XCTAssertEqual(draft.rescanConditions?.options(for: mint).map(\.quantity), [2, 1])
+        let context = draft.container.mainContext
+        try SessionService.commitDraft(draft.batch, card: mint, context: context, inventoryLocation: location)
+        let row = try XCTUnwrap(draft.batch.list.cards.first)
+        try CardListService.edit(row, card: mint, quantity: 2, cashOverride: nil, tradeOverride: nil,
+                                 maximumOverride: nil, context: context)
+        try draft.pause()
+        let reopened = store(disk)
+        let resumed = try XCTUnwrap(ShowInventoryScanDraft.restore(store: reopened, location: location))
+        let matches = try XCTUnwrap(resumed.rescanConditions)
+        matches.refresh(from: resumed.batch.list)
+        let scan = card("p:410", sku: nil)
+        let option = try XCTUnwrap(matches.options(for: scan).first)
+        XCTAssertEqual(matches.options(for: scan), [.init(condition: "Lightly Played", quantity: 1)])
+        try SessionService.commitDraft(resumed.batch, card: scan.withCondition(option.condition),
+            context: resumed.container.mainContext, inventoryLocation: location)
+        try resumed.finish(in: reopened)
+        XCTAssertEqual(reopened.inventory(in: location).map(\.id), originalIDs)
+        XCTAssertEqual(reopened.inventory(in: location).map(\.quantity), [2, 1])
+        let additive = try ShowInventoryScanDraft.start(game: "Pokémon", store: reopened, mode: .add, location: location)
+        XCTAssertNil(additive.rescanConditions)
+        try additive.pause()
+    }
+
     func testRescanRestoresStagedCopyIdentifiersCardEditsAndTagReadsAfterReopen() throws {
         let disk = Disk(), ledger = store(disk)
         defer { try? FileManager.default.removeItem(at: disk.directory) }

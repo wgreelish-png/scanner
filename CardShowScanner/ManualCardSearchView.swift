@@ -19,6 +19,7 @@ struct ManualCardSearchView: View {
     private let pricing: any MarketPricing
     private let usesIsolatedDraft: Bool
     private let initialCondition: String
+    private let rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])?
     private let inventoryLocation: ShowInventoryLocation?
     private let inventoryDestination: ManualCardInventoryDestination?
     @Environment(\.dismiss) private var dismiss
@@ -36,12 +37,14 @@ struct ManualCardSearchView: View {
          pricing: any MarketPricing = StandardMarketPricing(),
          usesIsolatedDraft: Bool = false, initialCondition: String = "Near Mint",
          inventoryLocation: ShowInventoryLocation? = nil,
-         inventoryDestination: ManualCardInventoryDestination? = nil) {
+         inventoryDestination: ManualCardInventoryDestination? = nil,
+         rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])? = nil) {
         self.list = list; self.allowsGameChange = allowsGameChange; self.draft = draft
         self.focusSearchOnAppear = focusSearchOnAppear
         self.pricing = pricing
         self.usesIsolatedDraft = usesIsolatedDraft
         self.initialCondition = initialCondition
+        self.rescanConditions = rescanConditions
         self.inventoryLocation = inventoryLocation
         self.inventoryDestination = inventoryDestination
         _model = State(initialValue: ManualCardSearchModel(game: TCGGameRegistry.scannerKey(for: game) != nil ? game : "Pokémon", catalog: catalog))
@@ -131,7 +134,7 @@ struct ManualCardSearchView: View {
                 .navigationDestination(item: $selection) { selected in
                     ManualCardConfirmationView(card: selected.card, list: list, draft: draft, pricing: pricing,
                         usesIsolatedDraft: usesIsolatedDraft, initialCondition: initialCondition, inventoryLocation: inventoryLocation,
-                        inventoryDestination: inventoryDestination,
+                        inventoryDestination: inventoryDestination, rescanConditions: rescanConditions,
                         onBack: { selection = nil }) { _ in
                             didAddCard = true; focusedField = nil; closeSearch()
                         }
@@ -218,12 +221,14 @@ private struct ManualCardConfirmationView: View {
     init(card: CardCandidate, list: CardList?, draft: ScanBatchDraft?, pricing: any MarketPricing,
          usesIsolatedDraft: Bool, initialCondition: String, inventoryLocation: ShowInventoryLocation?,
          inventoryDestination: ManualCardInventoryDestination?,
+         rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])?,
          onBack: @escaping () -> Void, onAdded: @escaping (CardCandidate) -> Void) {
         self.list = list; self.draft = draft; self.onAdded = onAdded; self.onBack = onBack
         self.usesIsolatedDraft = usesIsolatedDraft
         self.inventoryLocation = inventoryLocation
         self.inventoryDestination = inventoryDestination
-        _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing, initialCondition: initialCondition))
+        _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing, initialCondition: initialCondition,
+                                                       rescanConditions: rescanConditions))
     }
     private var validPrinting: Bool {
         model.pricing.card.printings.isEmpty || model.pricing.card.printings.contains(model.pricing.card.identity.printing)
@@ -235,7 +240,7 @@ private struct ManualCardConfirmationView: View {
     }
 
     private var canAdd: Bool {
-        hasRequestedPrice && !model.isSaving && !model.isSaved && !model.pricing.priceLoading && validPrinting &&
+        hasRequestedPrice && !model.needsConditionChoice && !model.isSaving && !model.isSaved && !model.pricing.priceLoading && validPrinting &&
             (inventoryDestination == nil || quantity != nil)
     }
 
@@ -243,31 +248,36 @@ private struct ManualCardConfirmationView: View {
         .init(isPreparing: model.isSaving,
               canProceed: canAdd,
               blockReason: model.isSaving ? .saving : (!hasRequestedPrice || model.pricing.priceLoading ? .preparing
-                  : (!validPrinting ? .invalidInput : (model.isSaved ? .unavailable : .ready))),
+                  : (!validPrinting || model.needsConditionChoice ? .invalidInput : (model.isSaved ? .unavailable : .ready))),
               cardCount: (draft?.list ?? list)?.quantity ?? 0)
     }
     var body: some View {
             Form {
                 Section { CatalogCardPreview(card: model.pricing.card) }
                 Section("Printing & condition") {
-                    Picker("Type / printing", selection: identityBinding(\.printing)) {
+                    Picker("Type / printing", selection: Binding(get: { model.pricing.card.identity.printing }, set: { printing in
+                        DiagnosticLog.shared.activity(.action, screen: .manualConfirmation, action: .changePrinting, state: activityState)
+                        model.changePrinting(printing)
+                    })) {
                         ForEach(Array(Set(model.pricing.card.printings + [model.pricing.card.identity.printing])).sorted(), id: \.self) { Text($0) }
                     }.pickerStyle(.menu)
-                    Picker("Condition", selection: identityBinding(\.condition)) {
-                        ForEach(CatalogOptions.conditions, id: \.self) { Text($0) }
-                    }.accessibilityIdentifier("catalog.confirmCondition")
                     if !validPrinting { Text("Choose a printing returned for this card.").foregroundStyle(.orange) }
-                    LabeledContent("Market value", value: model.pricing.priceLoading ? "Checking…" : (model.pricing.card.marketPrice?.money ?? "Price unavailable"))
-                    if let metadata = model.pricing.card.marketPriceMetadata {
-                        Text(metadata.summary).font(.caption).foregroundStyle(.secondary)
+                    if !model.needsConditionChoice {
+                        Picker("Condition", selection: Binding(get: { model.pricing.card.identity.condition }, set: chooseCondition)) {
+                            ForEach(CatalogOptions.conditions, id: \.self) { Text($0) }
+                        }.accessibilityIdentifier("catalog.confirmCondition")
+                        if let match = model.rescanOptions.first {
+                            Text("Using the saved condition for this printing. \(match.quantity) remaining.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        marketDetails
                     }
-                    if let message = model.pricing.priceMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
-                    Button("Retry Market Price") {
-                        DiagnosticLog.shared.activity(.action, screen: .manualConfirmation, action: .retryPrice, state: activityState)
-                        model.pricing.refreshPrice()
-                    }.disabled(model.pricing.priceLoading)
-                    Text("Recent quotes are cached. You can add this card unpriced when a quote is unavailable.").font(.caption).foregroundStyle(.secondary)
                 }.disabled(model.isSaving || model.isSaved)
+                if model.needsConditionChoice {
+                    Section("Choose this copy’s condition") {
+                        RescanConditionChoices(options: model.rescanOptions, identifier: "manual.conditionChoice", onChoose: chooseCondition)
+                    }.disabled(model.isSaving || model.isSaved)
+                }
                 if let error = model.error { Section { Text(error).foregroundStyle(.red) } }
                 addActions
             }.navigationTitle("Confirm Card").navigationBarTitleDisplayMode(.inline)
@@ -293,7 +303,7 @@ private struct ManualCardConfirmationView: View {
                 }
                 .task {
                     guard !hasRequestedPrice else { return }
-                    hasRequestedPrice = true; model.pricing.loadInitialPrice()
+                    hasRequestedPrice = true; model.loadInitialPrice()
                 }
                 .onDisappear {
                     DiagnosticLog.shared.activity(.exit, screen: .manualConfirmation, state: activityState)
@@ -303,6 +313,19 @@ private struct ManualCardConfirmationView: View {
                     Button("Finish & Add to This List") { add(finishingOtherSession: true) }
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("Its list and saved offers will be kept. This card will be added to \(list?.name ?? "this list").") }
+    }
+
+    @ViewBuilder private var marketDetails: some View {
+        LabeledContent("Market value", value: model.pricing.priceLoading ? "Checking…" : (model.pricing.card.marketPrice?.money ?? "Price unavailable"))
+        if let metadata = model.pricing.card.marketPriceMetadata {
+            Text(metadata.summary).font(.caption).foregroundStyle(.secondary)
+        }
+        if let message = model.pricing.priceMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
+        Button("Retry Market Price") {
+            DiagnosticLog.shared.activity(.action, screen: .manualConfirmation, action: .retryPrice, state: activityState)
+            model.pricing.refreshPrice()
+        }.disabled(model.pricing.priceLoading)
+        Text("Recent quotes are cached. You can add this card unpriced when a quote is unavailable.").font(.caption).foregroundStyle(.secondary)
     }
 
     private var addActions: some View {
@@ -329,12 +352,9 @@ private struct ManualCardConfirmationView: View {
             }
         }
     }
-    private func identityBinding(_ keyPath: WritableKeyPath<CardIdentity, String>) -> Binding<String> {
-        Binding(get: { model.pricing.card.identity[keyPath: keyPath] }, set: { value in
-            DiagnosticLog.shared.activity(.action, screen: .manualConfirmation,
-                action: keyPath == \CardIdentity.printing ? .changePrinting : .changeCondition, state: activityState)
-            model.pricing.changeIdentity { $0[keyPath: keyPath] = value }
-        })
+    private func chooseCondition(_ condition: String) {
+        DiagnosticLog.shared.activity(.action, screen: .manualConfirmation, action: .changeCondition, state: activityState)
+        model.chooseCondition(condition)
     }
     private func add(finishingOtherSession: Bool = false) {
         guard canAdd else { return }

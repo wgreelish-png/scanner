@@ -61,25 +61,41 @@ struct InventoryCheckChange: Sendable {
     }
     @ObservationIgnored private var scanNamesByLot: [UUID: String]?
     @ObservationIgnored private var cachedSourceCatalog: ShowInventorySourceCatalog?
-    @ObservationIgnored private var labelStockVersions: [ShowInventoryLocation: (rescan: Int, lots: [UUID: Int])] = [:]
+    @ObservationIgnored private var labelStockVersions: [ShowInventoryLocation: (rescan: Int, stickerReset: Int, lots: [UUID: Int])] = [:]
 
     /// A sale followed by Undo can restore the number without restoring the
-    /// identity of the physical copies. A full count starts a new proof period
-    /// even for lots whose quantity happened to stay the same.
-    func labelStockVersion(for id: UUID, location: ShowInventoryLocation = .legacyDefault) -> (index: Int, date: Date?) {
+    /// identity of the physical copies. A full count always invalidates a
+    /// pending queue. Previously confirmed stickers can survive a count if
+    /// the lot matched, its copies stayed unchanged and no tag was rechecked.
+    func labelStockVersion(for id: UUID, location: ShowInventoryLocation = .legacyDefault,
+                           forConfirmedStickers: Bool = false) -> (index: Int, date: Date?) {
         let mutations = book.costMutations
         if labelStockVersions[location] == nil {
             var rescan = 0
+            var stickerReset = 0
             var lots: [UUID: Int] = [:]
+            let report = book.rescanTagReport(in: location)
             for (index, mutation) in mutations.enumerated() {
-                if mutation.kind.resetsInventory && mutation.location == location { rescan = index + 1 }
+                if mutation.kind.resetsInventory && mutation.location == location {
+                    rescan = index + 1
+                    if mutation.kind != .rescan || mutation.scanSource?.matchingPolicy != .skuAware {
+                        stickerReset = rescan
+                    } else if let report, report.rescanID == mutation.operationID {
+                        for row in report.rows where row.checkedQuantity > 0 { lots[row.inventoryID] = rescan }
+                    } else if mutation.finishedScan.map({ $0.tags.totalCopies == $0.tags.unchecked }) != true {
+                        // Historical mixed checks no longer identify all rechecked copies.
+                        stickerReset = rescan
+                    }
+                }
                 for change in mutation.changes where change.changesQuantity(in: location) {
                     lots[change.after.id] = index + 1
                 }
             }
-            labelStockVersions[location] = (rescan, lots)
+            labelStockVersions[location] = (rescan, stickerReset, lots)
         }
-        let index = max(labelStockVersions[location]?.rescan ?? 0, labelStockVersions[location]?.lots[id] ?? 0)
+        let versions = labelStockVersions[location]
+        let boundary = forConfirmedStickers ? versions?.stickerReset : versions?.rescan
+        let index = max(boundary ?? 0, versions?.lots[id] ?? 0)
         return (index, index > 0 ? mutations[index - 1].recordedAt : nil)
     }
     private(set) var error: String?

@@ -128,7 +128,7 @@ import UniformTypeIdentifiers
             NavigationStack {
                 ScannerView(session: route.draft?.session ?? route.session, list: route.draft?.list ?? route.list,
                             draft: route.draft, purpose: .leftoverStock, leftoverStockWebsiteLocation: route.websiteLocation,
-                            leftoverStockInventoryScope: route.inventoryScope)
+                            leftoverStockInventoryScope: route.inventoryScope, leftoverCount: model.session)
             }
         }
         .sheet(item: $editingCard, onDismiss: { model.refresh(context: context) }) { card in
@@ -232,7 +232,7 @@ import UniformTypeIdentifiers
                 }
             }
         } header: { Text("Count every remaining card") } footer: {
-            Text("Each confirmed scan adds one copy. Use Review and Edit for quantity, printing, condition or language corrections. Set Count below enters an absolute quantity for that exact SKU.")
+            Text("Each scan adds one copy. Matching cards use the website’s saved condition. Choose one if several remain. Use Review and Edit for corrections or Set Count for the total quantity of an exact SKU.")
         }
     }
 
