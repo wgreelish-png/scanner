@@ -469,7 +469,7 @@ import Observation
 
     private static func draftDirectory(store: ShowBudgetStore, location: ShowInventoryLocation) -> URL {
         if location == .legacyDefault { return store.rescanDraftDirectory }
-        let suffix = location.websiteID.map { "website-\($0)" } ?? location.rawValue
+        let suffix = location.rawValue.replacingOccurrences(of: ":", with: "-")
         return store.rescanDraftDirectory.appendingPathExtension(suffix)
     }
 

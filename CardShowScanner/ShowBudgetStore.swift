@@ -542,8 +542,9 @@ struct InventoryCheckChange: Sendable {
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         var next = book
         var addedQuantities: [ShowInventoryLocation: Int] = [:]
-        // Each destination receives its own receipt. All receipts share the source
-        // list and commit together with their stock.
+        // Receipts group destinations. Append the physical stock separately so
+        // a combined label run follows the list even when destinations alternate.
+        var stockByRow: [UUID: ShowInventoryItem] = [:]
         for destination in groups.keys.filter({ $0 != location }).sorted(by: { $0.rawValue < $1.rawValue }) + [location] {
             guard let group = groups[destination] else { continue }
             let additionID = addedQuantities.isEmpty ? (operationID ?? UUID()) : UUID()
@@ -561,7 +562,7 @@ struct InventoryCheckChange: Sendable {
             try addition.validate()
             let stock = addition.rows.map { ShowInventoryItem(id: $0.inventoryID, card: $0.card, quantity: $0.quantity,
                 acquiredAt: timestamp, acquiredByListAdditionID: addition.id, location: destination) }
-            next.inventory.append(contentsOf: stock)
+            for (row, lot) in zip(addition.rows, stock) { stockByRow[row.sourceRowID] = lot }
             next.inventoryListAdditions.append(addition)
             var mutation = try ShowCostLedgerMutation.capturing(kind: .listAddition, operationID: addition.id,
                 recordedAt: timestamp, itemIDs: stock.map(\.id), before: [], after: stock)
@@ -572,6 +573,10 @@ struct InventoryCheckChange: Sendable {
             }
             next.costMutations.append(mutation)
             addedQuantities[destination] = group.reduce(0) { $0 + $1.quantity }
+        }
+        for row in newRows {
+            guard let item = stockByRow[row.id] else { throw ShowBudgetFailure.invalidBook }
+            next.inventory.append(item)
         }
         try commit(next)
         let result = ShowOwnedInventoryAdditionSummary(addedQuantitiesByLocation: addedQuantities, addedLots: newRows.count,

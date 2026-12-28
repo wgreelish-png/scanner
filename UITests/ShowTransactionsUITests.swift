@@ -130,7 +130,7 @@ import XCTest
         reveal(splitLot, app: app)
         assertContains("Qty 2", element: splitLot)
         assertContains("Binder × 1", element: splitLot)
-        assertContains("Top Loaders × 1", element: splitLot)
+        assertContains("Toploaders × 1", element: splitLot)
         tap(splitLot, app: app)
         tap(app.buttons["showInventory.combined.open." + lotID + ".binder"], app: app)
         XCTAssertTrue(app.navigationBars["Inventory Lot"].waitForExistence(timeout: 5))
@@ -513,7 +513,7 @@ import XCTest
         assertRevealedContains("Trade box", identifier: "showExport.websiteDestination", app: app)
         let additions = app.buttons["showExport.additionsOnly"]
         XCTAssertTrue(additions.waitForExistence(timeout: 5))
-        XCTAssertFalse(additions.isEnabled, "Top Loaders' saved counts cannot enable Binder additions")
+        XCTAssertFalse(additions.isEnabled, "Toploaders' saved counts cannot enable Binder additions")
         XCTAssertTrue(app.buttons["showExport.allStock"].isSelected)
         assertExportTotals(available: 4, copies: 4, skus: 2, app: app)
         XCTAssertFalse(app.descendants(matching: .any)["showExport.websiteCopies"].firstMatch.exists)
@@ -620,14 +620,14 @@ import XCTest
         let picker = app.buttons["priceTags.inventoryPicker"]
         tap(picker, app: app)
         app.buttons["Vintage"].tap()
-        assertContains("Vintage", element: app.staticTexts["priceTags.inventoryLocation"])
+        assertContains("Vintage", element: picker)
         let missing = app.buttons["priceTags.unprinted"]
         XCTAssertTrue(missing.waitForExistence(timeout: 5))
         XCTAssertFalse(missing.isEnabled)
         tap(picker, app: app)
         app.buttons["Trade box"].tap()
-        assertContains("Trade box", element: app.staticTexts["priceTags.inventoryLocation"])
-        XCTAssertTrue(app.staticTexts["6 cards · 3 inventory entries"].exists)
+        assertContains("Trade box", element: picker)
+        XCTAssertTrue(app.staticTexts["6 cards"].exists)
         XCTAssertTrue(missing.isEnabled)
     }
 
@@ -801,7 +801,7 @@ import XCTest
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
 
         let destination = app.buttons["scanner.inventoryLocation"]
-        XCTAssertEqual(destination.value as? String, "Top Loaders")
+        XCTAssertEqual(destination.value as? String, "Toploaders")
         tap(destination, app: app)
         tap(app.buttons["Binder"], app: app)
         if replacing { tap(app.buttons["Switch to Binder"], app: app) }
@@ -884,7 +884,7 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [optedOut], timeout: 5), .completed)
 
         tap(rescan, app: app)
-        let rescanAlert = app.alerts.containing(.staticText, identifier: "Clear and rescan Top Loaders?").firstMatch
+        let rescanAlert = app.alerts.containing(.staticText, identifier: "Clear and rescan Toploaders?").firstMatch
         let start = rescanAlert.buttons["Start Rescan"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         tap(start, app: app)
@@ -933,14 +933,14 @@ import XCTest
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         tap(app.buttons["list.addOwnedInventory"], app: app)
         tap(app.buttons["list.confirmAddOwnedInventory"], app: app)
-        assertContains("1 card added to Top Loaders", element: app.staticTexts["list.inventoryAdded"])
+        assertContains("1 card added to Unassigned", element: app.staticTexts["list.inventoryAdded"])
         assertContains("1 cards", element: app.staticTexts["list.quantity"])
         assertContains("Added to Inventory", element: app.staticTexts["list.outcomeValue"])
         XCTAssertFalse(app.buttons["list.addOwnedInventory"].exists)
         assertContains("View Inventory", element: app.buttons["list.recordTransaction"])
         tap(app.buttons["list.recordTransaction"], app: app)
         assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
-        XCTAssertEqual(app.buttons["showInventory.chooseLocation"].value as? String, "Top Loaders")
+        XCTAssertEqual(app.buttons["showInventory.chooseLocation"].value as? String, "Unassigned")
         UITestInteraction.openInventorySettings(in: app)
         XCTAssertTrue(app.buttons["showInventory.game"].label.contains("All Games") ||
                       (app.buttons["showInventory.game"].value as? String)?.contains("All Games") == true)

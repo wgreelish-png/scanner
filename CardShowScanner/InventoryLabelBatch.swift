@@ -1,12 +1,12 @@
 import Foundation
-import Observation
 
 enum LabelPrintOrder: String, CaseIterable, Identifiable, Sendable {
-    case cardName, priceAscending, priceDescending
+    case scanOrder, cardName, priceAscending, priceDescending
 
     var id: Self { self }
     var title: String {
         switch self {
+        case .scanOrder: return "Scan Order"
         case .cardName: return "Card Name"
         case .priceAscending: return "Price: Low to High"
         case .priceDescending: return "Price: High to Low"
@@ -14,11 +14,31 @@ enum LabelPrintOrder: String, CaseIterable, Identifiable, Sendable {
     }
 
     func orderedDrafts(_ drafts: [InventoryLabelDraft]) -> [InventoryLabelDraft] {
-        ordered(drafts, name: { $0.cardName }, price: { Self.price($0.isBlankPrice ? nil : $0.tag) })
+        guard self != .scanOrder else { return drafts }
+        return ordered(drafts, name: { $0.cardName }, price: { Self.price($0.isBlankPrice ? nil : $0.tag) })
+    }
+
+    func orderedRuns(_ runs: [InventoryLabelScanOrder.Run]) -> [InventoryLabelScanOrder.Run] {
+        guard self != .scanOrder else { return runs }
+        return ordered(runs, name: { $0.draft.cardName }, price: { Self.price($0.draft.isBlankPrice ? nil : $0.draft.tag) })
+    }
+
+    /// Stamp the physical sequence before applying a one-batch override.
+    /// Keep the position in the saved snapshot so a pending sort is reversible.
+    func prepare(_ entries: [LabelQueueEntry]) -> [LabelQueueEntry] {
+        let positioned = entries.enumerated().map { index, entry in
+            entry.withScanPosition(index)
+        }
+        return self == .scanOrder ? positioned : orderedEntries(positioned)
     }
 
     func orderedEntries(_ entries: [LabelQueueEntry]) -> [LabelQueueEntry] {
-        ordered(entries, name: { $0.cardName }, price: { Self.price($0.stickerTag) })
+        if self == .scanOrder {
+            // Legacy jobs carry no evidence for undoing a sort.
+            guard entries.allSatisfy({ $0.scanPosition != nil }) else { return entries }
+            return entries.sorted { ($0.scanPosition ?? 0) < ($1.scanPosition ?? 0) }
+        }
+        return ordered(entries, name: { $0.cardName }, price: { Self.price($0.stickerTag) })
     }
 
     /// Sort the actual printed amount, keeping write-in and invalid amounts
@@ -52,32 +72,135 @@ enum LabelPrintOrder: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// This preference changes only label ordering. It never starts printing or
-/// rearranges an existing queue until the user explicitly chooses an order.
-@MainActor @Observable final class LabelPrintOrderPreferences {
-    static let shared: LabelPrintOrderPreferences = {
-        let arguments = ProcessInfo.processInfo.arguments
-        let token = arguments.first(where: { $0.hasPrefix("--show-transactions-fixture-id=") })
-            .map { String($0.dropFirst("--show-transactions-fixture-id=".count)) }
-        let fixture = arguments.contains("--show-transactions-ui-fixture")
-            ? token.flatMap { UUID(uuidString: $0)?.uuidString } : nil
-        let key = "labelPrintOrder" + (fixture.map { ".fixture." + $0 } ?? "")
-        return LabelPrintOrderPreferences(defaults: .standard, key: key)
-    }()
+/// A recount can keep an existing inventory lot with several copies even when
+/// its scans were separated by other cards. Keep editing/approval per lot and
+/// project the selected copies back into the physical rows for review and print.
+struct InventoryLabelScanOrder {
+    struct Run: Identifiable {
+        let id: Int
+        let draft: InventoryLabelDraft
+        let count: Int
+    }
 
-    @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let key: String
-    var order: LabelPrintOrder {
-        didSet {
-            guard order != oldValue else { return }
-            defaults.set(order.rawValue, forKey: key)
+    private var positions: [(lot: UUID, count: Int)] = []
+    var hasRecount: Bool { !positions.isEmpty }
+
+    @MainActor init(stock: ShowBudgetStore, sourceID: ShowInventorySource.ID?,
+                    locations: [ShowInventoryLocation], mode: InventoryLabelBatchMode,
+                    scannedLabels: [UUID: InventoryScannedLabelPlan] = [:]) {
+        switch sourceID {
+        case .list(let id):
+            if let recount = stock.book.costMutations.last(where: { $0.scanSource?.listID == id }) {
+                add(recount, stock: stock, locations: locations, mode: mode, scannedLabels: scannedLabels)
+            }
+        case nil:
+            // Keep the latest physical count per selected location. A later
+            // clear supersedes a count, even when other locations still use it.
+            var remaining = Set(locations)
+            var recounts: [ShowCostLedgerMutation] = []
+            for change in stock.book.costMutations.reversed() where change.kind.resetsInventory {
+                if remaining.remove(change.location) != nil, change.scanSource != nil { recounts.append(change) }
+                if remaining.isEmpty { break }
+            }
+            for recount in recounts.reversed() {
+                add(recount, stock: stock, locations: [recount.location], mode: mode, scannedLabels: scannedLabels)
+            }
+        default: break
         }
     }
 
-    init(defaults: UserDefaults = .standard, key: String = "labelPrintOrder") {
-        self.defaults = defaults
-        self.key = key
-        order = defaults.string(forKey: key).flatMap(LabelPrintOrder.init(rawValue:)) ?? .cardName
+    @MainActor private mutating func add(_ recount: ShowCostLedgerMutation, stock: ShowBudgetStore,
+                                        locations: [ShowInventoryLocation], mode: InventoryLabelBatchMode,
+                                        scannedLabels: [UUID: InventoryScannedLabelPlan]) {
+        guard let source = recount.scanSource else { return }
+        let lots: [ShowInventoryItem]
+        if let report = stock.book.rescanTagReport(in: recount.location), report.rescanID == recount.operationID {
+            // Use historical counts, including now-sold lots, so removing the
+            // first A in A/B/A never moves the surviving A ahead of B.
+            let items = Dictionary(uniqueKeysWithValues: stock.inventory.map { ($0.id, $0) })
+            lots = report.rows.compactMap { row in
+                guard var item = items[row.inventoryID], row.stockQuantity > 0 else { return nil }
+                item.restrict(to: recount.location, quantity: row.stockQuantity)
+                return item
+            }
+        } else {
+            // New rows appended on resume follow the snapshot in stock order.
+            let appended = Set(stock.inventoryListAdditions.lazy.filter { $0.listID == source.listID }.map(\.id))
+            lots = stock.availableInventory(forSource: .list(source.listID), in: locations).filter {
+                $0.acquiredByListAdditionID.map { !appended.contains($0) } ?? true
+            }
+        }
+        let matching = ShowRescanMatching(scanned: source.rows, inventory: lots)
+        var pending = Dictionary(grouping: lots.reversed(), by: { matching.key(for: $0.recountMatchingCard) })
+        let rank = Dictionary(uniqueKeysWithValues: source.rows.enumerated().map { ($1.id, $0) })
+        var matches: [(index: Int, lot: UUID, count: Int)] = []
+        // Apply SKU priority while assigning lots, then restore camera order.
+        for scan in matching.orderedScans(source.rows) {
+            let key = matching.key(for: scan.card)
+            var left = scan.quantity
+            while left > 0, var lot = pending[key]?.popLast() {
+                let count = min(left, lot.quantity)
+                var needed = count
+                if let price = source.printedPrices?[scan.id], left == scan.quantity {
+                    if mode == .unprinted { needed -= 1 }
+                    if mode == .priceChanged, scannedLabels[lot.id]?.result.operationID == recount.operationID {
+                        let read = ShowMarketStickerRead(reading: .detected(price), marketPrice: scan.card.marketPrice)
+                        needed = read?.disposition == .replace ? 1 : 0
+                    }
+                } else if mode == .priceChanged, scannedLabels[lot.id]?.result.operationID == recount.operationID {
+                    needed = 0
+                }
+                if needed > 0, let index = rank[scan.id] { matches.append((index, lot.id, needed)) }
+                left -= count
+                lot.quantity -= count
+                if lot.quantity > 0 { pending[key]?.append(lot) }
+            }
+        }
+        for match in matches.sorted(by: { $0.index < $1.index }) {
+            positions.append((lot: match.lot, count: match.count))
+        }
+    }
+
+    func orderedInventory(_ items: [ShowInventoryItem]) -> [ShowInventoryItem] {
+        guard hasRecount else { return items }
+        var available = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let scanned = positions.compactMap { available.removeValue(forKey: $0.lot) }
+        return scanned + items.filter { available[$0.id] != nil }
+    }
+
+    /// Counts are authoritative. Unmatched stock and extra reprints follow in
+    /// acquisition order. No scan metadata may add or remove a label.
+    func runs(_ drafts: [InventoryLabelDraft], copies: (InventoryLabelDraft) -> Int) -> [Run] {
+        guard hasRecount else {
+            return drafts.enumerated().map { Run(id: $0.offset, draft: $0.element, count: copies($0.element)) }
+        }
+        var result: [Run] = []
+        var remaining = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, copies($0)) })
+        let byID = Dictionary(uniqueKeysWithValues: drafts.map { ($0.id, $0) })
+        for (lot, count) in positions {
+            guard let draft = byID[lot], let available = remaining[lot], available > 0 else { continue }
+            let take = min(count, available)
+            result.append(.init(id: result.count, draft: draft, count: take))
+            remaining[lot] = available - take
+        }
+        for draft in drafts {
+            guard let count = remaining[draft.id], count > 0 else { continue }
+            result.append(.init(id: result.count, draft: draft, count: count))
+        }
+        return result
+    }
+
+    func entries(_ entries: [LabelQueueEntry], runs: [Run]) throws -> [LabelQueueEntry] {
+        var byLot = Dictionary(grouping: entries.reversed(), by: \.inventoryID)
+        var ordered: [LabelQueueEntry] = []
+        for run in runs {
+            for _ in 0..<run.count {
+                guard let entry = byLot[run.draft.id]?.popLast() else { throw LabelPrintQueueFailure.invalidEntry }
+                ordered.append(entry)
+            }
+        }
+        guard ordered.count == entries.count else { throw LabelPrintQueueFailure.invalidEntry }
+        return ordered
     }
 }
 
@@ -163,8 +286,8 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
         }
         allocations = byLot
         locations = orderedLocations
-        inventory = try byLot.values.compactMap { parts -> ShowInventoryItem? in
-            guard var item = parts.first?.item else { return nil }
+        inventory = try stock.inventory.compactMap { lot -> ShowInventoryItem? in
+            guard let parts = byLot[lot.id], var item = parts.first?.item else { return nil }
             item.setAllocation(Dictionary(uniqueKeysWithValues: parts.map { ($0.key.location, $0.copies) }))
             if item.remainingCostCents != nil {
                 item.remainingCostCents = try parts.reduce(Int64(0)) { sum, part in
@@ -176,7 +299,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
                 }
             }
             return item
-        }.sorted { $0.id.uuidString < $1.id.uuidString }
+        }
         self.sourceID = sourceID
     }
 
@@ -290,10 +413,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
         let store = store ?? .shared
         let counts = selectedCopies(mode: mode, inventory: inventory, store: store, scannedLabels: scannedLabels,
                                     unprintedCopies: unprintedCopies, changedCopies: changedCopies)
-        return inventory.filter { counts[$0.id] != nil }.sorted { left, right in
-            let names = left.card.name.localizedStandardCompare(right.card.name)
-            return names == .orderedSame ? left.id.uuidString < right.id.uuidString : names == .orderedAscending
-        }.map { item in
+        return inventory.filter { counts[$0.id] != nil }.map { item in
             var draft = draft(for: item, mode: mode, marketQuotes: marketQuotes, store: store, scannedLabel: scannedLabels[item.id])
             draft.copies = counts[item.id] ?? item.quantity
             return draft

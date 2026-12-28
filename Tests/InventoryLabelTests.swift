@@ -115,32 +115,24 @@ import UIKit
                        "Equal names and prices preserve input copy order, identifiers and exact raster bytes")
     }
 
-    func testLabelOrderPreferencePersistsInItsOwnNamespaceAndMalformedValuesDoNotRewriteSettings() throws {
-        let suite = "LabelPrintOrderPreferencesTests." + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let key = "isolated.labelPrintOrder"
-        defaults.set("transparent", forKey: "niimbotPaperMode")
-        defaults.set("left", forKey: "niimbotLabelPricePosition")
-        defaults.set(Data([1, 2, 3]), forKey: "inventory.fixture")
-        let preferences = LabelPrintOrderPreferences(defaults: defaults, key: key)
-        XCTAssertEqual(preferences.order, .cardName)
-        XCTAssertNil(defaults.object(forKey: key), "Opening the preference does not write a new setting")
-        for order in [LabelPrintOrder.cardName, .priceAscending, .priceDescending] {
-            preferences.order = order
-            XCTAssertEqual(LabelPrintOrderPreferences(defaults: defaults, key: key).order, order)
+    func testSavedListScanOrderCanBeRestoredAcrossRelaunchWithoutAStickySort() throws {
+        let first = stock(price: 17, quantity: 2, name: "Zubat")
+        let middle = stock(price: 4, quantity: 1, name: "Alakazam")
+        let repeatScan = stock(price: 17, quantity: 1, name: "Zubat")
+        let raster = LabelRaster(width: 96, height: 240, data: Data(repeating: 0x80, count: 12 * 240))
+        let entries = try [first, middle, repeatScan].flatMap { row -> [LabelQueueEntry] in
+            var draft = InventoryLabelDraft(savedRowID: row.id, card: row.card)
+            draft.copies = row.quantity
+            return try (1...draft.copies).map { try LabelQueueEntry(savedListDraft: draft, raster: raster, copyNumber: $0) }
         }
-        let malformed: [Any] = ["unknown", "", 7, true]
-        for invalid in malformed {
-            defaults.set(invalid, forKey: key)
-            let before = defaults.persistentDomain(forName: suite) as NSDictionary?
-            XCTAssertEqual(LabelPrintOrderPreferences(defaults: defaults, key: key).order, .cardName)
-            XCTAssertEqual(defaults.persistentDomain(forName: suite) as NSDictionary?, before)
-        }
-        XCTAssertEqual(defaults.string(forKey: "niimbotPaperMode"), "transparent")
-        XCTAssertEqual(defaults.string(forKey: "niimbotLabelPricePosition"), "left")
-        XCTAssertEqual(defaults.data(forKey: "inventory.fixture"), Data([1, 2, 3]))
-        XCTAssertNil(defaults.object(forKey: "labelPrintOrder"), "An injected fixture cannot write the app's normal key")
+        let sorted = LabelPrintOrder.priceAscending.prepare(entries)
+        XCTAssertEqual(sorted.compactMap(\.savedListRowID), [middle.id, first.id, first.id, repeatScan.id])
+        let reopened = try JSONDecoder().decode([LabelQueueEntry].self, from: JSONEncoder().encode(sorted))
+        let restored = LabelPrintOrder.scanOrder.orderedEntries(reopened)
+        XCTAssertEqual(restored.map(\.id), entries.map(\.id))
+        XCTAssertEqual(restored.map(\.copyNumber), [1, 2, 1, 1])
+        XCTAssertEqual(LabelPrintOrder.scanOrder.prepare(entries), restored)
+        XCTAssertEqual(LabelPrintOrder.scanOrder.orderedEntries(entries), entries, "Legacy queues keep their existing sequence")
     }
 
     func testDefaultsUseOneCopyAndWholeDollarSavedMarketWithoutMutatingStockOrActualCost() throws {

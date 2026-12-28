@@ -50,7 +50,10 @@ import SwiftUI
 
     var body: some View {
         List {
-            if !standalone { Section { websiteLocations } }
+            Section("Locations") {
+                AddLocalInventoryLocation(registry: .shared)
+                if !standalone { websiteLocations }
+            }
             if !locations.isEmpty {
                 Section("Display") { displayOptions }
                 ForEach(scope.filter { pendingScans[$0] != nil }) { location in
@@ -60,10 +63,14 @@ import SwiftUI
                     if !standalone { action("From TCGTracking", icon: "arrow.down.circle", .website, id: "fromWebsite") }
                     action("From Saved List", icon: "list.bullet", .list, id: "fromList")
                 }
-                Section("Add cards") {
+                Section {
                     action("Scan Cards", icon: "viewfinder", .scan, id: "scanMore")
                     action("Add Manually", icon: "plus.circle", .manual, id: "addCards")
                     action("Scan Lists and Rescan", icon: "list.bullet.rectangle", .scans, id: "importSnapshot")
+                } header: { Text("Add cards") } footer: {
+                    if selectedLocation == nil {
+                        Text("New scans and manual entries start in Unassigned. Choose a location while scanning or move cards later.")
+                    }
                 }
                 Section("Tags and exports") {
                     action(sourceID == nil ? "Print Price Tags" : "Print Tags for This Source", icon: "printer",
@@ -104,7 +111,7 @@ import SwiftUI
             if let target = afterChoice { afterChoice = nil; perform(target) }
         }) { operation in
             NavigationStack {
-                ShowInventoryLocationBrowser(store: store, locations: locations, selected: nil,
+                ShowInventoryLocationBrowser(store: store, locations: choices(for: operation), selected: nil,
                                              title: operation.prompt, onSelectAll: nil) { location in
                     afterChoice = Route(action: operation, location: location)
                     chooseLocation = nil
@@ -171,9 +178,20 @@ import SwiftUI
         }
     }
 
+    private func choices(for action: Action) -> [ShowInventoryLocation] {
+        guard action == .website || action == .websiteCSV else { return locations }
+        let included = ShowWebsiteLocations.shared.includedDestinations
+        return locations.filter { included[$0] != nil }
+    }
+
     private func begin(_ action: Action) {
-        if let selectedLocation { perform(Route(action: action, location: selectedLocation)) }
-        else { chooseLocation = action }
+        if let selectedLocation, action == .website || choices(for: action).contains(selectedLocation) {
+            perform(Route(action: action, location: selectedLocation))
+        } else if action == .scan || action == .manual {
+            perform(Route(action: action, location: .unassigned))
+        } else {
+            chooseLocation = action
+        }
     }
 
     private func perform(_ target: Route) {
@@ -230,5 +248,61 @@ import SwiftUI
             }
         }
         pendingScans = counts
+    }
+}
+
+/// Available without a website account, including from the inventory browser.
+@MainActor struct AddLocalInventoryLocation: View {
+    let registry: ShowWebsiteLocations
+    @State private var editing = false
+    @State private var name = ""
+    @State private var validationError: String?
+    @State private var added: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if editing {
+            TextField("Location name", text: $name)
+                .focused($focused)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(save)
+                .onAppear { focused = true }
+                .onChange(of: name) { _, _ in validationError = nil }
+                .accessibilityIdentifier("showInventory.localName")
+            if let validationError {
+                Text(validationError).font(.footnote).foregroundStyle(.red)
+            }
+            HStack {
+                Button("Cancel") { editing = false }
+                Spacer()
+                Button("Add Location", action: save)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("showInventory.saveLocalLocation")
+            }.buttonStyle(.borderless)
+        } else {
+            Button("Add Local Location", systemImage: "folder.badge.plus") {
+                name = ""
+                validationError = nil
+                added = nil
+                editing = true
+            }.accessibilityIdentifier("showInventory.addLocalLocation")
+            if let added {
+                Label("Added \(added) on this iPhone", systemImage: "checkmark.circle")
+                    .font(.footnote)
+                    .accessibilityIdentifier("showInventory.localLocationAdded")
+            }
+        }
+    }
+
+    private func save() {
+        guard editing else { return }
+        do {
+            let scope = try registry.addLocalLocation(named: name)
+            added = registry.localTitle(for: scope)
+            editing = false
+        } catch {
+            validationError = error.localizedDescription
+        }
     }
 }

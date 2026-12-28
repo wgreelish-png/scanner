@@ -133,15 +133,29 @@ struct ShowInventoryLocation: RawRepresentable, Codable, Hashable, CaseIterable,
     let rawValue: String
     static let topLoaders = Self(stored: "topLoaders")
     static let binder = Self(stored: "binder")
+    static let unassigned = Self(stored: "unassigned")
+    /// Older books encode Toploaders as a missing allocation. Never reinterpret those copies.
     static let legacyDefault = Self.topLoaders
-    /// These two persisted legacy identifiers exist independently of the user's selected website locations.
-    static let allCases = [topLoaders, binder]
+    static let allCases = [topLoaders, binder, unassigned]
     var id: Self { self }
 
     private init(stored: String) { rawValue = stored }
     init?(rawValue: String) {
         self.init(stored: rawValue)
-        guard self == .topLoaders || self == .binder || websiteID != nil else { return nil }
+        guard Self.allCases.contains(self) || websiteID != nil || localID != nil else { return nil }
+    }
+    static func local(_ id: UUID) -> Self { Self(stored: "local:" + id.uuidString) }
+    var localID: UUID? {
+        guard rawValue.hasPrefix("local:"), let id = UUID(uuidString: String(rawValue.dropFirst(6))),
+              self == .local(id) else { return nil }
+        return id
+    }
+    /// Dynamic keys share the existing dictionary encoding for quantities, tags and journal replay.
+    var usesAllocationKey: Bool { self != .topLoaders && self != .binder }
+
+    /// Only the two pre-existing physical scopes can have legacy website bindings.
+    func permitsWebsite(_ id: Int) -> Bool {
+        id > 0 && (!usesAllocationKey || websiteID == id)
     }
     static func website(_ id: Int) -> Self { Self(stored: "website:" + String(id)) }
     var websiteID: Int? {
@@ -154,7 +168,9 @@ struct ShowInventoryLocation: RawRepresentable, Codable, Hashable, CaseIterable,
     }
     var defaultTitle: String {
         if let websiteID { return "Location #\(websiteID)" }
-        return self == .topLoaders ? "Top Loaders" : "Binder"
+        if let localID { return "Local " + String(localID.uuidString.prefix(8)) }
+        if self == .unassigned { return "Unassigned" }
+        return self == .topLoaders ? "Toploaders" : "Binder"
     }
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -181,7 +197,7 @@ extension ShowLocatedStock {
               websiteQuantities?.isEmpty != true else { return false }
         var unassigned = quantity - (binderQuantity ?? 0)
         for (key, count) in websiteQuantities ?? [:] {
-            guard ShowInventoryLocation(rawValue: key)?.websiteID != nil, count > 0, count <= unassigned else { return false }
+            guard ShowInventoryLocation(rawValue: key)?.usesAllocationKey == true, count > 0, count <= unassigned else { return false }
             unassigned -= count
         }
         return true

@@ -369,9 +369,9 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     var usesDynamicInventories: Bool {
         inventory.contains { $0.websiteQuantities != nil } || costLedgerBaseline.contains { $0.websiteQuantities != nil } ||
             websiteRescanReports != nil || websiteRetainedTags != nil ||
-            costMutations.contains { $0.kind == .clear || $0.location.websiteID != nil ||
+            costMutations.contains { $0.kind == .clear || $0.location.usesAllocationKey ||
                 $0.changes.contains { $0.after.websiteQuantities != nil || $0.before?.websiteQuantities != nil } } ||
-            stockLocations.contains { $0.websiteID != nil }
+            stockLocations.contains { $0.usesAllocationKey }
     }
 
     func rescanTagReport(in location: ShowInventoryLocation) -> ShowRescanTagReport? {
@@ -530,7 +530,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             legacyReversedTransactionIDs = try values.decode([UUID].self, forKey: .legacyReversedTransactionIDs)
         } else {
             let unsupportedJournal = try values.decodeIfPresent([ShowCostLedgerMutation].self, forKey: .costMutations) ?? []
-            guard !unsupportedJournal.contains(where: { $0.kind == .reconciliation || $0.kind == .listAddition || $0.kind == .clear || $0.kind == .deletion || $0.location.websiteID != nil }) else {
+            guard !unsupportedJournal.contains(where: { $0.kind == .reconciliation || $0.kind == .listAddition || $0.kind == .clear || $0.kind == .deletion || $0.location.usesAllocationKey }) else {
                 throw ShowBudgetFailure.invalidVersion
             }
             costLedgerBaseline = inventory.map(ShowCostStockState.init)
@@ -619,8 +619,8 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private func validateTransactions() throws {
-        guard websiteRescanReports.map({ !$0.isEmpty && $0.keys.allSatisfy { ShowInventoryLocation(rawValue: $0)?.websiteID != nil } }) ?? true,
-              websiteRetainedTags.map({ !$0.isEmpty && $0.keys.allSatisfy { ShowInventoryLocation(rawValue: $0)?.websiteID != nil } }) ?? true else {
+        guard websiteRescanReports.map({ !$0.isEmpty && $0.keys.allSatisfy { ShowInventoryLocation(rawValue: $0)?.usesAllocationKey == true } }) ?? true,
+              websiteRetainedTags.map({ !$0.isEmpty && $0.keys.allSatisfy { ShowInventoryLocation(rawValue: $0)?.usesAllocationKey == true } }) ?? true else {
             throw ShowBudgetFailure.invalidBook
         }
         guard inventorySourceLocationID.map({ $0 > 0 }) ?? true else { throw ShowTransactionFailure.invalidInventory }
@@ -640,7 +640,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
             guard snapshotIDs[event.scope, default: []].insert(event.snapshotID).inserted else { throw ShowBudgetFailure.duplicateIdentity }
             if let scope = event.scope {
                 guard websiteIDs[scope].map({ $0 == event.sourceLocationID }) ?? true,
-                      scope.websiteID.map({ $0 == event.sourceLocationID }) ?? true,
+                      scope.permitsWebsite(event.sourceLocationID),
                       boundLocations[event.sourceLocationID].map({ $0 == scope }) ?? true else { throw ShowTransactionFailure.inventoryLocationConflict }
                 websiteIDs[scope] = event.sourceLocationID
                 boundLocations[event.sourceLocationID] = scope

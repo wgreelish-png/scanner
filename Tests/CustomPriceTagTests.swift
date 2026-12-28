@@ -153,6 +153,93 @@ import XCTest
         }
     }
 
+    func testManualGradedStickerPreservesTheCardAndGradeInPrintOrderWithoutChangingTheLogo() throws {
+        var bytes: Data?
+        let queue = LabelPrintQueue(read: { _ in bytes }, write: { data, _ in bytes = data })
+        let model = CustomPriceTagModel(queue: queue, graded: .manual)
+        model.price = "225"
+        XCTAssertNil(model.draft)
+        model.cardDescription = "Blastoise Base Set 2 002/130"
+        XCTAssertNil(model.draft)
+        XCTAssertNil(model.soldListingsURL)
+        model.grade = "PSA 8"
+        XCTAssertTrue(model.prepare())
+        let entry = try XCTUnwrap(queue.entries.first)
+        XCTAssertEqual(entry.source, .custom)
+        XCTAssertEqual(entry.isGraded, true)
+        XCTAssertEqual(entry.cardName, "Blastoise Base Set 2 002/130 · PSA 8")
+        XCTAssertNil(entry.inventoryID)
+        XCTAssertNil(entry.pricingRevisionID)
+        let ordinary = CustomPriceTagDraft(priceCents: 22_500, copies: 1, paperSize: entry.paperSize)
+        XCTAssertEqual(entry.raster, try InventoryLabelRenderer.renderRaster(ordinary))
+        let restored = LabelPrintQueue(read: { _ in bytes }, write: { _, _ in XCTFail("Opening never prints") })
+        var copy = try XCTUnwrap(restored.entries.first)
+        XCTAssertEqual(copy, entry)
+        copy.state = .completed
+        let order = try XCTUnwrap(LabelPrintReceipt(id: UUID(), entries: [copy], requestedIDs: [copy.id]))
+        XCTAssertEqual(order.confirmed.first?.cardName, entry.cardName)
+        model.grade = "PSA 9"
+        XCTAssertFalse(model.hasPreparedQueue)
+        XCTAssertTrue(model.prepare(replacingUnprinted: true))
+        XCTAssertEqual(queue.entries.first?.cardName, "Blastoise Base Set 2 002/130 · PSA 9")
+        XCTAssertNotEqual(queue.entries.first?.id, entry.id)
+        XCTAssertFalse(queue.isPrinting)
+    }
+
+    func testSoldListingSearchEscapesUserTextAndSendsOnlyTheRequestedSearch() throws {
+        let queue = LabelPrintQueue(read: { _ in nil }, write: { _, _ in XCTFail("Searching never prepares labels") })
+        let tag = CustomPriceTagModel(queue: queue, graded: .manual)
+        tag.cardDescription = "Pokémon + B&W #5/10?x=y&LH_Sold=0"
+        tag.grade = "CGC 9.5"
+        tag.price = "538"
+        let url = try XCTUnwrap(tag.soldListingsURL)
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, "https")
+        XCTAssertEqual(components.host, "www.ebay.com")
+        XCTAssertEqual(components.path, "/sch/i.html")
+        XCTAssertNil(components.fragment)
+        XCTAssertTrue(url.absoluteString.contains("%2B"))
+        XCTAssertEqual(components.queryItems, [
+            URLQueryItem(name: "_nkw", value: tag.cardDescription + " CGC 9.5"),
+            URLQueryItem(name: "LH_Sold", value: "1"),
+            URLQueryItem(name: "LH_Complete", value: "1")
+        ])
+        tag.grade = "   "
+        XCTAssertNil(tag.soldListingsURL)
+        XCTAssertNil(tag.draft)
+    }
+
+    func testEditorNeverReusesItsOwnPartiallyPrintedOrUncertainQueue() throws {
+        struct SavedJob: Encodable {
+            let version = 1
+            let entries: [LabelQueueEntry]
+        }
+        var bytes: Data?
+        let queue = LabelPrintQueue(read: { _ in bytes }, write: { data, _ in bytes = data })
+        let model = CustomPriceTagModel(queue: queue, render: raster)
+        model.price = "26"
+        model.copies = "2"
+        XCTAssertTrue(model.prepare())
+        let original = queue.entries
+        for state in [LabelQueueState.completed, .uncertain, .failed] {
+            var next = original
+            next[0].state = state
+            next[0].lastIssue = state == .completed ? nil : .writeFailed
+            bytes = try JSONEncoder().encode(SavedJob(entries: next))
+            queue.reload()
+            XCTAssertTrue(queue.isLoaded)
+            XCTAssertFalse(model.hasPreparedQueue)
+            if state == .failed {
+                XCTAssertTrue(model.prepare(replacingUnprinted: true))
+                XCTAssertEqual(queue.pendingCount, 2)
+                XCTAssertNotEqual(queue.entries.first?.id, original.first?.id)
+            } else {
+                XCTAssertFalse(model.prepare(replacingUnprinted: true))
+                XCTAssertEqual(queue.entries, next)
+            }
+        }
+    }
+
     func testManualDraftAcceptsZeroAndWholeDollarsWithoutInventoryOrMarket() throws {
         for price in [Int64(0), 100, 500, 11_000] {
             let draft = CustomPriceTagDraft(priceCents: price, copies: 3, paperSize: .small30x14)

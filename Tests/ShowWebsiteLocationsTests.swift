@@ -142,7 +142,7 @@ import XCTest
         let vault = CardShowInventoryLocation(id: 723, name: "Binder")
         registry.updateNames(from: [top, binder, vault])
         for destination in [top, binder, vault] { try registry.setIncluded(true, destination: destination, store: store) }
-        XCTAssertEqual(Set(registry.availableLocations), Set([.website(721), .website(722), .website(723)]))
+        XCTAssertEqual(Set(registry.availableLocations), Set([.website(721), .website(722), .website(723), .unassigned]))
         XCTAssertEqual(registry.verifiedDestination(for: .website(721))?.name, "Card Show - TopLoaders")
         XCTAssertTrue(registry.hasDuplicateWebsiteName(binder))
         try registry.setIncluded(false, destination: vault, store: store)
@@ -154,9 +154,9 @@ import XCTest
         XCTAssertTrue(reopened.hasDuplicateWebsiteName(binder))
         XCTAssertFalse(reopened.availableLocations.contains(.website(723)))
         try reopened.setIncluded(true, destination: vault, store: store)
-        XCTAssertEqual(reopened.availableLocations.count, 3)
+        XCTAssertEqual(reopened.availableLocations.count, 4)
         for destination in [renamed, binder, vault] { try reopened.setIncluded(false, destination: destination, store: store) }
-        XCTAssertEqual(ShowWebsiteLocations(defaults: defaults).availableLocations, [])
+        XCTAssertEqual(ShowWebsiteLocations(defaults: defaults).availableLocations, [.unassigned])
     }
 
     func testExistingTopLoadersStockKeepsItsInventoryWhenWebsiteCapitalizationChanges() throws {
@@ -176,20 +176,20 @@ import XCTest
         XCTAssertNil(registry.verifiedDestination(for: .topLoaders))
         let renamed = CardShowInventoryLocation(id: 41, name: "Card Show - TopLoaders")
         registry.updateNames(from: [renamed])
-        XCTAssertEqual(registry.availableLocations, [.topLoaders])
+        XCTAssertEqual(registry.availableLocations, [.topLoaders, .unassigned])
         XCTAssertEqual(registry.verifiedDestination(for: .topLoaders), renamed)
         try registry.setIncluded(false, destination: renamed, store: store)
         registry.restoreBindings(store: store)
-        XCTAssertTrue(registry.availableLocations.isEmpty)
+        XCTAssertEqual(registry.availableLocations, [.unassigned])
         registry.setKeepsLocalInventories(true)
         let reopened = ShowWebsiteLocations(defaults: defaults)
         reopened.restoreBindings(store: store)
-        XCTAssertEqual(reopened.availableLocations, [.binder])
+        XCTAssertEqual(reopened.availableLocations, [.binder, .unassigned])
         XCTAssertNil(reopened.destination(for: .topLoaders))
         XCTAssertFalse(reopened.includes(websiteID: renamed.id))
         registry.setKeepsLocalInventories(false)
         try registry.setIncluded(true, destination: renamed, store: store)
-        XCTAssertEqual(registry.availableLocations, [.topLoaders])
+        XCTAssertEqual(registry.availableLocations, [.topLoaders, .unassigned])
         XCTAssertEqual(store.inventory(in: .topLoaders).first?.id, lot.id)
         XCTAssertEqual(store.inventory(in: .topLoaders).first?.quantity, 2)
     }

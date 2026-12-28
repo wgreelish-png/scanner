@@ -120,6 +120,24 @@ import XCTest
         XCTAssertFalse(restored.canReorder)
     }
 
+    func testRestoreScanOrderAfterRelaunchOnlyMovesPendingLabelsAndSendsInThatOrder() async throws {
+        let first = try pricedLabels(30, name: "Zubat", marker: 0x80)[0]
+        let second = try pricedLabels(5, name: "Alakazam", marker: 0x40)[0]
+        let last = try pricedLabels(30, name: "Zubat", marker: 0x01)[0]
+        var sorted = LabelPrintOrder.priceAscending.prepare([first, second, last])
+        XCTAssertEqual(sorted.map(\.id), [second.id, first.id, last.id])
+        sorted[2].state = .completed
+        let storage = LabelQueueTestStorage(entries: sorted)
+        try queue(storage).reorderPending(using: .scanOrder)
+        let restored = queue(storage)
+        XCTAssertEqual(restored.entries.map(\.id), [first.id, second.id, last.id])
+        XCTAssertEqual(restored.entries[2], sorted[2])
+        let printer = LabelQueueTestBatchPrinter()
+        await restored.start(using: printer)
+        XCTAssertEqual(printer.batches, [[first.raster, second.raster]])
+        XCTAssertEqual(restored.printReceipts.first?.confirmed.map(\.id), [first.id, second.id])
+    }
+
     func testReorderPendingWithEqualNamesAndPricesKeepsCopyOrderAndSkipsUnneededSaves() throws {
         let copies = try labels(copies: 3)
         let original = [copies[2], copies[0], copies[1]]
@@ -1172,6 +1190,46 @@ import XCTest
         queue.reload()
         XCTAssertTrue(queue.isLoaded)
         XCTAssertEqual(queue.entries, entries)
+    }
+
+    func testNewBatchReplacesOnlyEntirelyUnsentDraftInOneWrite() throws {
+        var previous = try labels(copies: 2)
+        previous[1].state = .failed
+        previous[1].lastIssue = .notConnected
+        let storage = LabelQueueTestStorage(entries: previous)
+        let current = queue(storage)
+        let replacement = try labels(copies: 1, name: "New labels")
+        XCTAssertTrue(current.canPrepareNewBatch)
+        XCTAssertThrowsError(try current.replace(with: replacement))
+        XCTAssertThrowsError(try current.replaceForNewBatch(with: []))
+        XCTAssertThrowsError(try current.replaceForNewBatch(with: replacement + replacement))
+        XCTAssertEqual(storage.writeAttempts, 0)
+        storage.failOnWrite = 1
+        XCTAssertThrowsError(try current.replaceForNewBatch(with: replacement))
+        XCTAssertEqual(try storage.entries(), previous)
+        XCTAssertFalse(current.canPrepareNewBatch)
+        current.reload()
+        try current.replaceForNewBatch(with: replacement)
+        XCTAssertEqual(storage.writeAttempts, 2)
+        XCTAssertEqual(queue(storage).entries, replacement)
+        XCTAssertFalse(current.isPrinting)
+    }
+
+    func testNewBatchPreservesPartialAndAmbiguousStripsIncludingRelaunch() throws {
+        for state in [LabelQueueState.completed, .uncertain, .sending] {
+            var previous = try labels(copies: 2)
+            previous[0].state = state
+            if state == .uncertain { previous[0].lastIssue = .connectionLost }
+            let storage = LabelQueueTestStorage(entries: previous)
+            let current = queue(storage)
+            let snapshot = storage.bytes
+            XCTAssertFalse(current.canPrepareNewBatch)
+            XCTAssertThrowsError(try current.replaceForNewBatch(with: labels(copies: 1))) {
+                XCTAssertEqual($0 as? LabelPrintQueueFailure, .unfinishedQueue)
+            }
+            XCTAssertEqual(storage.bytes, snapshot)
+            XCTAssertEqual(current.entries.map(\.id), previous.map(\.id))
+        }
     }
 
     func testClearIfUnprintedDurablyClearsPendingAndKnownUnsentFailures() throws {

@@ -245,8 +245,9 @@ enum BetaSetupCredentialStatus: Equatable {
             } else if ShowWebsiteLocations.shared.hasConfiguredWebsiteLocations {
                 Text("Your saved inventories and website settings will stay in place. Manage sign-in separately in Settings → Inventory Profiles.")
             } else {
-                Label("Top Loaders and Binder", systemImage: "shippingbox")
+                Label("Toploaders, Binder and Unassigned", systemImage: "shippingbox")
                     .accessibilityIdentifier("betaSetup.localInventories")
+                Text("Scans start in Unassigned. Choose a destination while scanning or add local locations in Inventory Settings.")
             }
         }
         Section("At the show") {

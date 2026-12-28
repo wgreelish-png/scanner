@@ -59,7 +59,7 @@ final class BetaSetupTests: XCTestCase {
         let reopened = ProfileResources(profile: one)
         XCTAssertTrue(reopened.locations.usesStandaloneInventory)
         XCTAssertTrue(reopened.locations.keepsLocalInventories)
-        XCTAssertEqual(reopened.locations.availableLocations, [.topLoaders, .binder])
+        XCTAssertEqual(reopened.locations.availableLocations, [.topLoaders, .binder, .unassigned])
         XCTAssertNil(second.locations.setupPath)
         XCTAssertFalse(second.locations.keepsLocalInventories)
         reopened.locations.completeSetup(.tcgTracking)
@@ -68,7 +68,7 @@ final class BetaSetupTests: XCTestCase {
         XCTAssertTrue(reopened.locations.keepsLocalInventories)
         let afterConnection = ProfileResources(profile: one)
         XCTAssertEqual(afterConnection.locations.setupPath, .tcgTracking)
-        XCTAssertEqual(afterConnection.locations.availableLocations, [.topLoaders, .binder])
+        XCTAssertEqual(afterConnection.locations.availableLocations, [.topLoaders, .binder, .unassigned])
     }
 
     func testCredentialsDoNotGrantVerifiedAccessOnRead() {

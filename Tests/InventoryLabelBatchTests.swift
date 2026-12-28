@@ -119,15 +119,106 @@ import XCTest
         }
     }
 
-    func testAllUsesAvailableStockQuantitiesInDeterministicOrderWithoutChangingSource() {
+    func testSelectedInventoryKeepsInterleavedDestinationsAndDuplicateScansAcrossResume() throws {
+        var bytes: Data?
+        let ledger = ShowBudgetStore(read: { _ in bytes }, write: { data, _ in bytes = data })
+        let list = UUID()
+        let first = item(1, name: "Zubat").card
+        let second = item(2, name: "Alakazam").card
+        let initial = [ShowIncomingCard(card: first, quantity: 2, inventoryLocation: .topLoaders),
+                       ShowIncomingCard(card: second, quantity: 1, inventoryLocation: .binder)]
+        try ledger.addOwnedInventory(listID: list, listName: "Intake", rows: initial)
+        try ledger.addOwnedInventory(listID: list, listName: "Intake",
+            rows: initial + [ShowIncomingCard(card: first, inventoryLocation: .topLoaders)])
+        ledger.reload()
+        XCTAssertTrue(ledger.isLoaded)
+        let source = ShowInventorySource.ID.list(list)
+        let available = ledger.availableInventory(forSource: source)
+        XCTAssertEqual(available.map(\.card), [first, second, first])
+        let selection = Dictionary(uniqueKeysWithValues: try available.reversed().map { lot in
+            let key = ShowInventorySelectionKey(lotID: lot.id, location: try XCTUnwrap(lot.allocatedLocations.first))
+            return (key, lot.quantity)
+        })
+        let batch = try SelectedInventoryLabelBatch(quantities: selection, stock: ledger, sourceID: source,
+            includedLocations: [.binder, .topLoaders])
+        XCTAssertEqual(batch.inventory.map(\.id), available.map(\.id))
+        XCTAssertEqual(batch.inventory.map(\.quantity), [2, 1, 1])
+        XCTAssertEqual(Set(batch.inventory.map(\.id)).count, 3)
+    }
+
+    func testRecountInterleavesCopiesOfOneRetainedLotAndKeepsOnlyMismatchedScansInPlace() throws {
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let approvals = store(), list = UUID()
+        let a = item(1, name: "Zubat").card
+        var b = item(2, name: "Alakazam").card
+        b.identity.productID = "p:43"
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Before", rows: [
+            .init(card: b), .init(card: a, quantity: 2)
+        ])
+        let oldLots = ledger.inventory.map(\.id)
+        let scans = [ShowIncomingCard(card: a), ShowIncomingCard(card: b), ShowIncomingCard(card: a)]
+        try ledger.replaceWithOwnedCount(scans, expectedInventory: ledger.inventory, expectedRescanID: nil,
+            tagCheck: .init(readings: [scans[0].id: .detected(.individual(1_000)),
+                                       scans[1].id: .detected(.individual(500)),
+                                       scans[2].id: .detected(.individual(500))], approvedTags: [:]),
+            sourceListID: list)
+        XCTAssertEqual(ledger.inventory.map(\.id), oldLots)
+        let source = ShowInventorySource.ID.list(list)
+        let stock = ledger.availableInventory(forSource: source)
+        let drafts = InventoryLabelBatch.drafts(mode: .all, inventory: stock, store: approvals)
+        let plan = InventoryLabelScanOrder(stock: ledger, sourceID: source, locations: [.topLoaders], mode: .all)
+        let runs = plan.runs(drafts, copies: { $0.copies })
+        XCTAssertEqual(plan.orderedInventory(stock).map(\.card.name), ["Zubat", "Alakazam"])
+        XCTAssertEqual(runs.map(\.draft.cardName), ["Zubat", "Alakazam", "Zubat"])
+        XCTAssertEqual(runs.map(\.count), [1, 1, 1])
+        let entries = try drafts.flatMap { draft -> [LabelQueueEntry] in
+            let raster = try InventoryLabelRenderer.renderRaster(draft)
+            return try (1...draft.copies).map { try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0) }
+        }
+        let ordered = LabelPrintOrder.scanOrder.prepare(try plan.entries(entries, runs: runs))
+        XCTAssertEqual(ordered.map(\.cardName), runs.map(\.draft.cardName))
+        XCTAssertEqual(ordered.map(\.copyNumber), [1, 1, 2])
+        XCTAssertEqual(Set(ordered.map(\.id)), Set(entries.map(\.id)))
+        let printed = ordered.map { entry -> LabelQueueEntry in
+            var confirmed = entry
+            confirmed.state = .completed
+            return confirmed
+        }
+        let receipt = try XCTUnwrap(LabelPrintReceipt(id: UUID(), entries: printed, requestedIDs: Set(entries.map(\.id))))
+        XCTAssertEqual(receipt.confirmed.map(\.id), ordered.map(\.id))
+        let requirements = InventoryLabelBatch.requirements(mode: .priceChanged, inventory: stock, inventoryStore: ledger,
+            sourceID: source, approvals: approvals, queueEntries: [])
+        let changed = InventoryLabelBatch.drafts(mode: .priceChanged, inventory: stock, store: approvals,
+            scannedLabels: requirements.scannedLabels, changedCopies: requirements.changedCopies)
+        let replacements = InventoryLabelScanOrder(stock: ledger, sourceID: nil, locations: [.topLoaders],
+            mode: .priceChanged, scannedLabels: requirements.scannedLabels)
+        XCTAssertEqual(replacements.runs(changed, copies: { $0.copies }).map(\.draft.cardName), ["Alakazam", "Zubat"])
+    }
+
+    func testRemovingFirstIdenticalScanDoesNotMoveLaterCopyAheadOfInterveningCards() throws {
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let repeated = item(1, name: "Zubat").card
+        var middle = item(2, name: "Alakazam").card
+        middle.identity.productID = "p:43"
+        try ledger.replaceWithOwnedCount([.init(card: repeated), .init(card: middle), .init(card: repeated)],
+            expectedInventory: [], expectedRescanID: nil, tagCheck: .init(readings: [:], approvedTags: [:]))
+        let first = try XCTUnwrap(ledger.inventory.first)
+        let key = ShowInventorySelectionKey(lotID: first.id, location: .topLoaders)
+        try ledger.deleteInventory([key: 1], expectedAvailable: [key: 1], operationID: UUID())
+        let plan = InventoryLabelScanOrder(stock: ledger, sourceID: nil, locations: [.topLoaders], mode: .all)
+        let visible = ledger.availableInventory(forSource: nil)
+        XCTAssertEqual(plan.orderedInventory(visible).map(\.card.name), ["Alakazam", "Zubat"])
+    }
+
+    func testAllUsesAvailableStockQuantitiesInSourceOrderWithoutChangingSource() {
         let store = store(), first = item(1, quantity: 3), second = item(2, quantity: 4)
         let later = item(3, name: "Zubat", quantity: 101), soldOut = item(4, quantity: 0)
         let source = [later, second, soldOut, first]
         XCTAssertEqual(InventoryLabelBatch.selectedIDs(mode: .all, inventory: source, store: store),
                        Set([first.id, second.id, later.id]))
         let drafts = InventoryLabelBatch.drafts(mode: .all, inventory: source, store: store)
-        XCTAssertEqual(drafts.map(\.id), [first.id, second.id, later.id])
-        XCTAssertEqual(drafts.map(\.copies), [3, 4, 101], "Oversized quantities must reach the existing validation unchanged")
+        XCTAssertEqual(drafts.map(\.id), [later.id, second.id, first.id])
+        XCTAssertEqual(drafts.map(\.copies), [101, 4, 3], "Oversized quantities must reach the existing validation unchanged")
         XCTAssertEqual(source, [later, second, soldOut, first])
         XCTAssertTrue(store.records.isEmpty)
         XCTAssertTrue(InventoryLabelBatch.selectedIDs(mode: .custom, inventory: source, store: store).isEmpty)
@@ -148,8 +239,8 @@ import XCTest
         XCTAssertEqual(InventoryLabelBatch.selectedIDs(mode: .all, inventory: filtered, store: store),
                        Set([known.id, missing.id, zero.id]))
         let drafts = InventoryLabelBatch.drafts(mode: .all, inventory: filtered, store: store)
-        XCTAssertEqual(drafts.map(\.id), [known.id, missing.id, zero.id])
-        XCTAssertEqual(drafts.map(\.copies), [2, 3, 4])
+        XCTAssertEqual(drafts.map(\.id), [zero.id, known.id, missing.id])
+        XCTAssertEqual(drafts.map(\.copies), [4, 2, 3])
         XCTAssertEqual(drafts.reduce(0) { $0 + $1.copies }, 9)
         XCTAssertTrue(try XCTUnwrap(drafts.first { $0.id == missing.id }).isBlankPrice)
         XCTAssertTrue(try XCTUnwrap(drafts.first { $0.id == zero.id }).isBlankPrice)
@@ -177,8 +268,8 @@ import XCTest
         XCTAssertEqual(InventoryLabelBatch.selectedIDs(mode: .priceChanged, inventory: filtered, store: store),
                        Set([unprinted.id, changed.id, missing.id]))
         let drafts = InventoryLabelBatch.drafts(mode: .priceChanged, inventory: filtered, store: store)
-        XCTAssertEqual(drafts.map(\.id), [unprinted.id, changed.id, missing.id])
-        XCTAssertEqual(drafts.map(\.copies), [3, 2, 4])
+        XCTAssertEqual(drafts.map(\.id), [changed.id, missing.id, unprinted.id])
+        XCTAssertEqual(drafts.map(\.copies), [2, 4, 3])
         XCTAssertEqual(drafts.first { $0.id == changed.id }?.tag, .individual(1_200))
         XCTAssertTrue(try XCTUnwrap(drafts.first { $0.id == missing.id }).isBlankPrice)
         XCTAssertEqual(store.records, records)

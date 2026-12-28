@@ -360,7 +360,7 @@ enum LeftoverStockReconciliation {
 
     static func validate(baseline: LeftoverStockBaseline) throws {
         guard baseline.location.id > 0, validText(baseline.location.name, maximum: 200),
-              baseline.scope?.websiteID.map({ $0 == baseline.location.id }) ?? true,
+              baseline.scope?.permitsWebsite(baseline.location.id) ?? true,
               baseline.fetchedAt.timeIntervalSince1970.isFinite
         else { throw LeftoverStockFailure.invalidBaseline }
         try validateSourceRows(baseline.rows)

@@ -169,8 +169,12 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
     struct PendingPlacements {
         var assigned: [ShowInventoryLocation: Int] = [:]
         var unassigned = 0
+        var largestRow = 0
 
         var quantity: Int { assigned.values.reduce(unassigned, +) }
+        @MainActor var fitsLabelBatch: Bool {
+            (1...LabelPrintQueue.maximumLabels).contains(quantity) && largestRow <= InventoryLabelDraft.maximumCopies
+        }
 
         func quantities(using fallback: ShowInventoryLocation) -> [ShowInventoryLocation: Int] {
             var quantities = assigned
@@ -183,6 +187,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
         let acquiredRows = Set(additions(for: list.id, store: store).flatMap { $0.rows.map(\.sourceRowID) })
         return list.cards.reduce(into: PendingPlacements()) { totals, row in
             guard !acquiredRows.contains(row.id), (1...ShowBudgetBook.maximumQuantity).contains(row.quantity) else { return }
+            totals.largestRow = max(totals.largestRow, row.quantity)
             if let location = row.inventoryLocation {
                 totals.assigned[location, default: 0] += row.quantity
             } else {

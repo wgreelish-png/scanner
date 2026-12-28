@@ -414,6 +414,10 @@ import UIKit
     }
 
     static func image(raster: LabelRaster, paper: InventoryLabelSize? = nil) throws -> UIImage {
+        try image(raster: raster, rotated: paper?.geometry?.contentRotation == 180)
+    }
+
+    static func image(raster: LabelRaster, rotated: Bool) throws -> UIImage {
         try raster.validate()
         let landscapeWidth = raster.height, landscapeHeight = raster.width
         let packed = Array(raster.data)
@@ -426,7 +430,7 @@ import UIKit
         }
         // The 270-degree stock uses the opposite feed orientation. The saved
         // printer bits stay untouched; only its decoded preview turns upright.
-        if paper?.geometry?.contentRotation == 180 { preview.reverse() }
+        if rotated { preview.reverse() }
         guard let provider = CGDataProvider(data: Data(preview) as CFData),
               let image = CGImage(width: landscapeWidth, height: landscapeHeight, bitsPerComponent: 8,
                 bitsPerPixel: 8, bytesPerRow: landscapeWidth, space: CGColorSpaceCreateDeviceGray(),

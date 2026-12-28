@@ -665,7 +665,7 @@ struct StockCountPricing: MarketPricing {
                     guard canChangeScanLocation, let location else { return }
                     model.setScanInventoryLocation(location)
                 })) {
-                    if scanInventoryLocation == nil { Text("Unassigned").tag(nil as ShowInventoryLocation?) }
+                    if scanInventoryLocation == nil { Text("No destination").tag(nil as ShowInventoryLocation?) }
                     ForEach(scanLocationOptions) { Text(locationTitle($0)).tag(Optional($0)) }
                 }.pickerStyle(.inline)
             }

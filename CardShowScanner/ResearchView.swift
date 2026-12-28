@@ -41,6 +41,16 @@ struct GradedResearchContent: View {
                     Text("Raw research combines conditions.").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if model.selectedGrader != "RAW", !model.loading {
+                NavigationLink {
+                    CustomPriceTagView(graded: GradedTagContext(research: model))
+                } label: {
+                    Label(model.selectedGrade?.preferredValuation == nil ? "Create a Manual Graded Tag" : "Create Graded Price Tag",
+                          systemImage: "tag")
+                }
+                .accessibilityIdentifier("research.gradedTag")
+                .accessibilityHint("Review sold listings or edit the price before printing. Inventory stays unchanged.")
+            }
         }
         if let grade = model.selectedGrade {
             valuationDetails(grade)

@@ -35,6 +35,7 @@ enum SavedListLabelSource: Equatable {
     @State private var queue = LabelPrintQueue.shared
     @State private var printer = NiimbotPrinter.shared
     @State private var paper = LabelPaperPreferences.shared
+    @State private var style: InventoryLabelStyle = .priceOnly
     @State private var printing = LabelDirectPrintController()
     @State private var rows: [Row] = []
     @State private var loaded = false
@@ -57,8 +58,8 @@ enum SavedListLabelSource: Equatable {
     }
 
     private var canPrepare: Bool {
-        (1...LabelPrintQueue.maximumLabels).contains(selectedCount) && preparation == nil && queue.isLoaded &&
-            !queue.isPrinting && !printing.isBusy && !printer.isReadingRoll && queue.entries.allSatisfy { $0.state == .completed }
+        (1...LabelPrintQueue.maximumLabels).contains(selectedCount) && preparation == nil && queue.canPrepareNewBatch &&
+            !printing.isBusy && !printer.isReadingRoll
     }
 
     private var matchingIndices: [Int] {
@@ -75,19 +76,27 @@ enum SavedListLabelSource: Equatable {
         return List {
             Section {
                 Text(list.name).font(.headline)
-                Text("These labels use the prices saved in this list. Preparing them leaves show inventory and its print history unchanged.")
+                Text("Print in scan order using list prices. Show inventory stays unchanged.")
                     .font(.footnote).foregroundStyle(.secondary)
+                Picker("Style", selection: $style) {
+                    ForEach(InventoryLabelStyle.allCases) { value in Text(value.title).tag(value) }
+                }.pickerStyle(.menu)
+                    .accessibilityValue(style.title)
+                    .accessibilityIdentifier("savedListTags.style")
                 Picker("Physical paper", selection: Binding(get: { paper.size }, set: { paper.select($0) })) {
                     ForEach(paper.availableSizes) { size in Text(size.title).tag(size) }
                 }.disabled(paper.detectedProduct != nil)
-            }
-            if !queue.isLoaded || queue.entries.contains(where: { $0.state != .completed }) {
-                Section {
-                    Text(queue.error ?? "Review the saved print queue before preparing another batch.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button("Review Saved Queue") { showingQueue = true }
+                if style == .priceOnly {
+                    LabelPricePositionPicker(selection: Binding(get: { paper.pricePosition }, set: { paper.selectPricePosition($0) }),
+                        identifier: "savedListTags.pricePosition")
+                }
+                if let first = rows.first(where: { $0.selected }), previewID == nil {
+                    InventoryLabelPreview(draft: configured(first.draft))
+                        .frame(maxHeight: 112)
                 }
             }
+            LabelQueueNotice(queue: queue, identifier: "savedListTags.reviewQueue") { showingQueue = true }
+            LabelEditorPrinterStatus(controller: printing, printer: printer)
             Section {
                 HStack {
                     Button(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Select All" : "Select Results") {
@@ -131,7 +140,7 @@ enum SavedListLabelSource: Equatable {
                     Button("Review Queue") { prepare(directPrint: false) }
                         .buttonStyle(.bordered).disabled(!canPrepare)
                         .accessibilityIdentifier("savedListTags.prepare")
-                    Button("Print Labels") { prepare(directPrint: true) }
+                    Button(selectedCount == 1 ? "Print 1 Label" : "Print \(selectedCount) Labels") { prepare(directPrint: true) }
                         .buttonStyle(.borderedProminent).disabled(!canPrepare || !printing.printerReady(printer))
                         .accessibilityIdentifier("savedListTags.print")
                 }.controlSize(.large)
@@ -211,6 +220,7 @@ enum SavedListLabelSource: Equatable {
 
     private func configured(_ draft: InventoryLabelDraft) -> InventoryLabelDraft {
         var result = draft
+        result.style = style
         result.paperSize = paper.size
         result.pricePosition = paper.pricePosition
         return result
@@ -220,6 +230,7 @@ enum SavedListLabelSource: Equatable {
         guard canPrepare, !directPrint || printing.printerReady(printer) else { return }
         let selected = rows.filter(\.selected)
         let drafts = selected.map { configured($0.draft) }
+        let previousQueue = queue.entries
         preparation = Task {
             defer { preparation = nil }
             do {
@@ -248,7 +259,11 @@ enum SavedListLabelSource: Equatable {
                     error = "The list or paper changed. Reopen List Price Tags and review the current copies."
                     return
                 }
-                try queue.replace(with: entries)
+                guard queue.entries == previousQueue else {
+                    error = "The print queue changed. Check the saved labels and try again."
+                    return
+                }
+                try queue.replaceForNewBatch(with: LabelPrintOrder.scanOrder.prepare(entries))
                 if directPrint && printing.printerReady(printer), printing.start(queue: queue, printer: printer) { return }
                 showingQueue = true
             } catch is CancellationError {

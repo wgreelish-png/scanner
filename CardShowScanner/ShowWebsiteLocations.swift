@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// A location ID identifies a website inventory. Its display name can change at any time.
+/// Stable inventory identities are separate from local and website display names.
 @MainActor @Observable final class ShowWebsiteLocations {
     static var shared: ShowWebsiteLocations { InventoryProfiles.shared.resources.locations }
     static func forProfile(_ profile: InventoryProfile) -> ShowWebsiteLocations {
@@ -23,6 +23,7 @@ import Observation
     private static let catalogKey = "show.lastWebsiteLocationCatalog.v1"
     private static let browsedInventoryKey = "show.lastBrowsedInventory.v1"
     private static let keepLocalKey = "show.keepLocalInventories.v1"
+    private static let localNamesKey = "show.localInventoryNames.v1"
     private static let setupPathKey = "scanner.setup.path.v1"
     private(set) var keepsLocalInventories: Bool
     private(set) var setupPath: BetaSetupPath?
@@ -30,6 +31,7 @@ import Observation
     private var browsedInventory: ShowInventoryLocation?
     private let publishesNames: Bool
     private var records: [Record]
+    private var localNames: [ShowInventoryLocation: String]
     private var localInventories: Set<ShowInventoryLocation> = []
 
     private struct Record: Codable, Equatable {
@@ -60,8 +62,14 @@ import Observation
         setupPath = defaults.string(forKey: Self.setupPathKey).flatMap(BetaSetupPath.init(rawValue:))
         lastCatalog = defaults.data(forKey: Self.catalogKey).flatMap { try? JSONDecoder().decode([CardShowInventoryLocation].self, from: $0) }
         browsedInventory = defaults.string(forKey: Self.browsedInventoryKey).flatMap(ShowInventoryLocation.init(rawValue:))
-        records = defaults.data(forKey: Self.storageKey)
+        let saved = defaults.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+        records = saved.filter { $0.scope.permitsWebsite($0.destination.id) }
+        localNames = (defaults.dictionary(forKey: Self.localNamesKey) ?? [:]).reduce(into: [:]) { result, entry in
+            guard let scope = ShowInventoryLocation(rawValue: entry.key), scope.localID != nil,
+                  let value = entry.value as? String, Self.validLocalName(value) else { return }
+            result[scope] = value
+        }
         publishNames()
     }
 
@@ -85,15 +93,53 @@ import Observation
     }
 
     private var unlinkedLocations: Set<ShowInventoryLocation> {
-        let local = keepsLocalInventories || records.isEmpty ? Set(ShowInventoryLocation.allCases) : localInventories
+        var local = localInventories.union(localNames.keys)
+        if keepsLocalInventories || records.isEmpty { local.formUnion(ShowInventoryLocation.allCases) }
+        // A scanned card can always wait here, including after linking a website.
+        local.insert(.unassigned)
         // A previously bound scope still belongs to its website ID, even when excluded.
         return local.subtracting(records.map(\.scope))
     }
 
     var availableLocations: [ShowInventoryLocation] {
-        if records.isEmpty { return ShowInventoryLocation.allCases }
         let selected = includedDestinations
-        return sorted(Array(selected.keys) + Array(unlinkedLocations), names: selected)
+        let unlinked = unlinkedLocations
+        if records.isEmpty {
+            return ShowInventoryLocation.allCases + sorted(Array(unlinked.subtracting(ShowInventoryLocation.allCases)), names: [:])
+        }
+        return sorted(Array(selected.keys) + Array(unlinked.subtracting([.unassigned])), names: selected) + [.unassigned]
+    }
+
+    private static func validLocalName(_ name: String) -> Bool {
+        (1...60).contains(name.count) && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    enum LocalNameFailure: LocalizedError {
+        case invalid, duplicate
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return "Enter a location name up to 60 characters long."
+            case .duplicate: return "That name is already in use. Choose another name."
+            }
+        }
+    }
+
+    @discardableResult func addLocalLocation(named input: String) throws -> ShowInventoryLocation {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.validLocalName(name) else { throw LocalNameFailure.invalid }
+        let reserved = ShowInventoryLocation.allCases.map(\.defaultTitle) + ["All Inventory", "Top Loaders"]
+        guard !reserved.contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }),
+              !matchesLocalName(name) else { throw LocalNameFailure.duplicate }
+        let scope = ShowInventoryLocation.local(UUID())
+        localNames[scope] = name
+        defaults.set(Dictionary(uniqueKeysWithValues: localNames.map { ($0.key.rawValue, $0.value) }),
+                     forKey: Self.localNamesKey)
+        publishNames()
+        return scope
+    }
+
+    func localTitle(for scope: ShowInventoryLocation) -> String {
+        localNames[scope] ?? scope.defaultTitle
     }
 
     var lastBrowsedInventory: ShowInventoryLocation? {
@@ -125,7 +171,7 @@ import Observation
     /// Only the display label needs an ID when the other location is local.
     /// Name-based CSV exports still compare website locations exclusively.
     func matchesLocalName(_ name: String) -> Bool {
-        unlinkedLocations.contains { $0.defaultTitle.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        unlinkedLocations.contains { localTitle(for: $0).localizedCaseInsensitiveCompare(name) == .orderedSame }
     }
 
     func displayName(for destination: CardShowInventoryLocation) -> String {
@@ -143,8 +189,8 @@ import Observation
 
     private func sorted(_ scopes: [ShowInventoryLocation], names: [ShowInventoryLocation: CardShowInventoryLocation]) -> [ShowInventoryLocation] {
         scopes.sorted {
-            let left = names[$0]?.name ?? $0.title
-            let right = names[$1]?.name ?? $1.title
+            let left = names[$0]?.name ?? localTitle(for: $0)
+            let right = names[$1]?.name ?? localTitle(for: $1)
             let comparison = left.localizedStandardCompare(right)
             return comparison == .orderedSame ? $0.rawValue < $1.rawValue : comparison == .orderedAscending
         }
@@ -222,7 +268,7 @@ import Observation
     func restoreBindings(store: ShowBudgetStore, mirrors: [CardList] = []) {
         var next = records
         func restore(_ scope: ShowInventoryLocation, id: Int, name: String?) {
-            guard id > 0, !next.contains(where: { $0.scope == scope || $0.destination.id == id }) else { return }
+            guard scope.permitsWebsite(id), !next.contains(where: { $0.scope == scope || $0.destination.id == id }) else { return }
             let verified = name.flatMap { CardShowInventoryDecoder.isValidLocationName($0) ? $0 : nil }
             next.append(.init(scope: scope, destination: .init(id: id, name: verified ?? "Location #\(id)"),
                               nameVerified: verified != nil, included: true))
@@ -246,9 +292,16 @@ import Observation
     }
 
     private func refreshLocalInventories(_ store: ShowBudgetStore) {
-        let locations = Set([ShowInventoryLocation.topLoaders, .binder].filter { scope in
+        var locations = Set([ShowInventoryLocation.topLoaders, .binder].filter { scope in
             store.inventory.contains { $0.quantity(in: scope) > 0 } || ShowInventoryScanDraft.hasSavedDraft(store: store, location: scope)
         })
+        // Recover stock by its stable ID even if the local name preference is unavailable.
+        for item in store.inventory where item.quantity > 0 {
+            guard let quantities = item.websiteQuantities else { continue }
+            for key in quantities.keys {
+                if let scope = ShowInventoryLocation(rawValue: key), scope.localID != nil { locations.insert(scope) }
+            }
+        }
         if locations != localInventories {
             localInventories = locations
             publishNames()
@@ -265,11 +318,11 @@ import Observation
     private func publishNames() {
         guard publishesNames, profileID == InventoryProfile.current.id else { return }
         let byName = Dictionary(grouping: records, by: { $0.destination.name })
-        let localNames = unlinkedLocations.map(\.defaultTitle)
-        var titles: [ShowInventoryLocation: String] = [:]
+        let localTitles = unlinkedLocations.map { localTitle(for: $0) }
+        var titles = localNames
         for record in records {
             let destination = record.destination
-            let collides = localNames.contains { $0.localizedCaseInsensitiveCompare(destination.name) == .orderedSame }
+            let collides = localTitles.contains { $0.localizedCaseInsensitiveCompare(destination.name) == .orderedSame }
             titles[record.scope] = collides || (byName[destination.name]?.count ?? 0) > 1
                 ? "\(destination.name) (#\(destination.id))" : destination.name
         }

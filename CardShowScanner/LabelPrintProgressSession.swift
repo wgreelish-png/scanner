@@ -4,6 +4,16 @@ import Observation
 /// A snapshot of one printer run. The checklist has no role in deciding which
 /// labels may be sent, or whether a sticker price counts as printed.
 struct LabelPrintReceipt: Codable, Equatable, Identifiable {
+    struct Artwork: Codable, Equatable {
+        let raster: LabelRaster
+        let rotated: Bool
+
+        init(_ entry: LabelQueueEntry) {
+            raster = entry.raster
+            rotated = entry.paperSize.geometry?.contentRotation == 180
+        }
+    }
+
     struct Row: Codable, Equatable, Identifiable {
         let id: UUID
         let cardName: String
@@ -33,7 +43,7 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
         // Pending entries were sent in queue order. Earlier runs may have
         // completed copies interleaved with this run after a retry or sort.
         let run = entries.filter { requestedIDs.contains($0.id) }
-        guard run.contains(where: { $0.source != .custom || $0.savedListRowID != nil }) else { return nil }
+        guard run.contains(where: { $0.source != .custom || $0.savedListRowID != nil || $0.isGraded == true }) else { return nil }
         self.id = id
         finishedAt = Date()
         total = requestedIDs.count

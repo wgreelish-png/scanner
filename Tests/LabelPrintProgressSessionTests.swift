@@ -191,6 +191,9 @@ import XCTest
         XCTAssertEqual(saved.id, receipt.id)
         XCTAssertEqual(saved.confirmed.map(\.id), rows.map(\.id))
         XCTAssertEqual(saved.applied, [rows[1].id])
+        let stickers = reopened.artwork(for: saved)
+        XCTAssertEqual(stickers[rows[0].id]?.raster, rows[0].raster)
+        XCTAssertEqual(stickers[rows[1].id]?.raster, rows[1].raster)
         let row = try XCTUnwrap(saved.confirmed.first)
         XCTAssertEqual(row.cardName, "Blastoise")
         XCTAssertEqual(row.priceText, rows[0].priceText)
@@ -203,6 +206,31 @@ import XCTest
         XCTAssertEqual(sender.sends, 2)
     }
 
+    func testPrintedBitmapHistoryStaysBoundedAndMissingArtNeverRequeuesLabels() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("queue.json")
+        let queue = LabelPrintQueue(url: url), printer = ProgressImmediateSender()
+        for _ in 1...7 {
+            try queue.replaceForNewBatch(with: savedListCopies(1))
+            await queue.start(using: printer)
+        }
+        try queue.clear()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "labels" }
+        XCTAssertEqual(files.count, 5)
+        let current = try XCTUnwrap(queue.printReceipts.first)
+        let file = try XCTUnwrap(files.first { $0.lastPathComponent.contains(current.id.uuidString) })
+        try Data("damaged".utf8).write(to: file)
+        let restored = LabelPrintQueue(url: url)
+        XCTAssertEqual(restored.printReceipts.count, 5)
+        XCTAssertEqual(restored.printReceipts.first, current)
+        XCTAssertTrue(restored.artwork(for: current).isEmpty)
+        XCTAssertEqual(restored.artwork(for: try XCTUnwrap(restored.printReceipts.last)).count, 1)
+        XCTAssertFalse(restored.canStart)
+        XCTAssertEqual(printer.sends, 7)
+    }
+
     func testInterruptedReceiptSeparatesUncertainFromPendingAndRetryUsesOnlyRemainingCopies() async throws {
         let rows = try savedListCopies(3), queue = try queue(rows)
         let sender = ProgressImmediateSender(), session = LabelPrintProgressSession()
@@ -213,6 +241,7 @@ import XCTest
         XCTAssertEqual(first.total, 3)
         XCTAssertEqual(first.confirmed.map(\.id), [rows[0].id])
         XCTAssertEqual(first.uncertain.map(\.id), [rows[1].id])
+        XCTAssertEqual(Set(queue.artwork(for: first).keys), [rows[0].id])
         XCTAssertEqual(queue.pendingCount, 1)
         queue.toggleApplied(entryID: rows[1].id, receiptID: first.id)
         XCTAssertTrue(try XCTUnwrap(queue.printReceipts.first).applied.isEmpty)

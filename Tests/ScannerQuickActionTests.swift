@@ -388,6 +388,28 @@ import SwiftData
         XCTAssertEqual(correction["selected_confidence"], "95")
     }
 
+    func testFreshScanUsesUnassignedUntilAnExplicitProfileDestinationIsChosen() async throws {
+        let suite = "FreshScanInventoryLocation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let locations = ShowWebsiteLocations(defaults: defaults)
+        let custom = try locations.addLocalLocation(named: "Front table")
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: StockCountPricing(),
+                                     inventoryLocationDefaults: defaults)
+        model.updateAvailableInventoryLocations(locations.availableLocations)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        try await confirm(card(601), model: model, list: list, context: context)
+        model.setScanInventoryLocation(custom)
+        try await confirm(card(602), model: model, list: list, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [.unassigned, custom])
+        let reopened = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: StockCountPricing(),
+                                        inventoryLocationDefaults: defaults)
+        XCTAssertEqual(reopened.scanInventoryLocation, custom)
+    }
+
     func testUpcomingScanDestinationAndQuickActionsKeepEachRowsAssignment() async throws {
         let suite = "ScanInventoryLocation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -399,7 +421,7 @@ import SwiftData
             inventoryLocationDefaults: defaults)
         model.start(game: "Pokémon", list: draft.list, context: context, session: draft.session, draft: draft)
         defer { model.stop() }
-        XCTAssertEqual(model.scanInventoryLocation, .topLoaders)
+        XCTAssertEqual(model.scanInventoryLocation, .unassigned)
 
         let first = card(101)
         model.setScanInventoryLocation(.binder)
@@ -460,6 +482,10 @@ import SwiftData
         XCTAssertEqual(list.orderedCards.first?.inventoryLocationRaw, display.rawValue)
 
         model.stop()
+        reopened.updateAvailableInventoryLocations([.binder, .unassigned])
+        XCTAssertEqual(reopened.scanInventoryLocation, .unassigned)
+        reopened.updateAvailableInventoryLocations([display, .unassigned])
+        XCTAssertEqual(reopened.scanInventoryLocation, display)
         reopened.updateAvailableInventoryLocations([.binder])
         XCTAssertNil(reopened.scanInventoryLocation, "Removing a saved preference cannot silently select another destination")
         reopened.updateAvailableInventoryLocations([])

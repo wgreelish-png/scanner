@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (146) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (147) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 147 starts new inventory scans in **Unassigned**. Standalone users also get **Toploaders** and **Binder**. Add categories under **Show → Inventory → Inventory Settings → Add Local Location**. [Price tags](docs/LabelPrintOrder.md) now default to scan order and the PokéDen logo. Match each printed sticker to its card, or make a graded tag from Research or an eBay sold-listings search.
 
 Build 146 adds [Check Inventory](docs/InventoryCheck.md) under **Show → Inventory**. Use the checklist icon to count what came home. Review shortfalls, export a CSV and record missed sales or moves without clearing inventory.
 
@@ -8,7 +10,7 @@ Build 145 shows [Print Order](docs/LabelPrintOrder.md) after printing inventory 
 
 On a new iPhone choose **Use Standalone** for local inventory or **Connect TCGTracking** for website locations, imports and pick lists. You can reopen either path in **Settings → Review Scanner Setup**. Skipping setup remains available. Each installation stores its own inventory and transactions. Installing on another phone does not copy the first phone’s records.
 
-In standalone setup, choose a game, then **Go to Scan → Scan into Inventory → Top Loaders** or **Binder**. Confirm matches and tap **Add to Inventory**. For a list you want to review first, use **Start New Scan → Finish & Keep List**, then **Add to Inventory** from the saved list. A list is separate from stock until you confirm. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
+In standalone setup, choose a game, then **Go to Scan → Scan into Inventory** for Unassigned, or use the folder button to pick a destination. Confirm matches and tap **Add to Inventory**. For a list you want to review first, use **Start New Scan → Finish & Keep List**, then **Add to Inventory** from the saved list. A list is separate from stock until you confirm. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
 
 Connecting later keeps the standalone destinations available alongside selected website locations. Local stock stays separate even if a website location has the same name. Website IDs distinguish matching names. A location previously bound by ID keeps that binding. Setup never deletes stock, signs out a user or grants premium access. **Feature Access** shows connection options. **Send Feedback** previews a report before you share it.
 

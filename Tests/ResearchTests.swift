@@ -166,6 +166,39 @@ import XCTest
         XCTAssertNil(model.selectedGrade, "Special grade labels must remain distinct")
     }
 
+    func testGradedTagKeepsTheExactMarketOrGuideAndLeavesUnpricedGradesManual() async throws {
+        let response = try details(fixture(grades: [
+            ["grader": "PSA", "grade": "10", "market_value": "196.14", "guide_value": "200.00"],
+            ["grader": "PSA", "grade": "8", "guide_value": "227.98"],
+            ["grader": "PSA", "grade": "7", "market_value": 0, "guide_value": "10.00"]
+        ]))
+        let original = card()
+        let research = ResearchModel(card: original, provider: ImmediateResearch(response), grader: "PSA", grade: "10")
+        research.refresh()
+        try await waitUntil { !research.loading }
+        let market = GradedTagContext(research: research)
+        XCTAssertEqual(market.valuation, .market(try XCTUnwrap(Decimal(string: "196.14"))))
+        XCTAssertEqual(market.suggestedPrice, "195")
+        research.selectGrade(grader: "PSA", grade: "8")
+        let guide = GradedTagContext(research: research)
+        XCTAssertEqual(guide.valuation, .guide(try XCTUnwrap(Decimal(string: "227.98"))))
+        let queue = LabelPrintQueue(read: { _ in nil }, write: { _, _ in XCTFail("Editing must not queue a label") })
+        let tag = CustomPriceTagModel(queue: queue, graded: guide)
+        XCTAssertEqual(tag.gradedCardName, "Fixture card Fixture set 42 · PSA 8 · Holofoil · English")
+        XCTAssertEqual(tag.price, "225")
+        tag.price = "230"
+        XCTAssertEqual(tag.draft?.priceCents, 23_000)
+        XCTAssertEqual(research.card, original)
+        XCTAssertEqual(market.grade, "PSA 10")
+        for unavailable in ["7", "8 OC", ""] {
+            research.selectGrade(grader: "PSA", grade: unavailable)
+            let snapshot = GradedTagContext(research: research)
+            XCTAssertEqual(snapshot.suggestedPrice, "", "Never assign a bulk sticker, raw price or another grade")
+        }
+        XCTAssertEqual(tag.graded?.grade, "PSA 8")
+        XCTAssertEqual(tag.price, "230")
+    }
+
     func testMissingLanguagePrintingAndAmbiguousExactGradesStayUnavailable() async throws {
         let response = try details()
         for saved in [card(printing: "Normal"), card(language: "Japanese"), card(printing: "1st Edition Holofoil")] {

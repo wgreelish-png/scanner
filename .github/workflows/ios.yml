@@ -192,6 +192,17 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerTests/InventoryLabelTests CardShowScannerTests/AdaptiveLabelRenderingTests CardShowScannerTests/CustomPriceTagTests CardShowScannerTests/CustomLabelQueueTests CardShowScannerTests/LabelPrintQueueTests CardShowScannerTests/NiimbotImageTransferPreferencesTests CardShowScannerTests/NiimbotRollReadCoordinatorTests CardShowScannerTests/NiimbotLabelCatalogTests CardShowScannerTests/ScannerDiagnosticsTests CardShowScannerTests/NiimbotLabelProductResolverTests CardShowScannerTests/ShowInventorySortTests CardShowScannerTests/InventoryLabelBatchTests CardShowScannerTests/TagApprovalStoreTests CardShowScannerTests/ShowInventoryReconciliationTests
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/InventoryLabelBatchTests \
+              CardShowScannerTests/ResearchTests \
+              CardShowScannerTests/InventoryProfilesTests \
+              CardShowScannerTests/ShowWebsiteLocationsTests \
+              CardShowScannerTests/OwnedListInventoryTests \
+              CardShowScannerTests/ScannerQuickActionTests \
+              CardShowScannerTests/InventoryCheckTests \
+              CardShowScannerTests/BetaSetupTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/ShowInventoryCSVExportTests \
+              CardShowScannerTests/ShowTransactionListServiceTests \
               CardShowScannerTests/LabelPrintQueueTests \
               CardShowScannerTests/LabelPrintRunOutcomeTests \
               CardShowScannerTests/LabelPrintProgressSessionTests \
@@ -437,6 +448,12 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/InventoryLabelsUITests/testAddAndPrepareOpensOnlyNewCopiesAndReturnsToTheList \
+              CardShowScannerUITests/InventoryLabelsUITests/testGradedTagKeepsCardAndGradeInPrintOrderWithoutResearchAccount \
+              CardShowScannerUITests/BetaSetupUITests/testAddingLocalLocationMakesItAvailableToTheScannerAfterRelaunch \
+              CardShowScannerUITests/BetaSetupUITests/testStandaloneScanDefaultsToUnassignedAndSurvivesRestart \
+              CardShowScannerUITests/BetaSetupUITests/testStandaloneScanGoesOnlyToBinderAndSurvivesRestart \
+              CardShowScannerUITests/InventoryLabelsUITests/testInventoryPrintOrderSortsNumericPricesAndRemembersSelection \
               CardShowScannerUITests/InventoryLabelsUITests/testQueuedPrintOrderMatchesSortedCopiesAndKeepsAppliedLabelsAcrossRelaunch \
               CardShowScannerUITests/InventoryLabelsUITests/testSelectedInventoryPrintsDirectlyAndCompletedReceiptsDoNotBlockCustomTags \
               CardShowScannerUITests/InventoryLabelsUITests/testSavedListPrintShowsCardAndStickerBeforeReturningToList \

@@ -1,4 +1,5 @@
 import SwiftUI
+import SafariServices
 
 /// Standalone stickers work without stock, a saved show or tag approvals.
 @MainActor struct CustomPriceTagView: View {
@@ -10,17 +11,18 @@ import SwiftUI
     @State private var printer = NiimbotPrinter.shared
     @State private var printing = LabelDirectPrintController()
     @State private var showingQueue = false
+    @State private var showingSoldListings = false
     @State private var bitmap: InventoryLabelBitmap?
     @State private var previewDraft: CustomPriceTagDraft?
     @State private var previewError: String?
     @FocusState private var focused: Field?
-    private enum Field { case price, copies }
+    private enum Field { case price, copies, card, grade }
 
     private var activityState: DiagnosticActivityState {
         let blocked: DiagnosticActivityBlockReason = !queue.isLoaded ? .queueUnavailable
             : queue.isPrinting || printing.isBusy ? .printerBusy
             : model.preparing ? .preparing
-            : (queue.entries.contains { $0.state != .completed } && !model.hasPreparedQueue) ? .unfinishedQueue
+            : (!queue.canPrepareNewBatch && !model.hasPreparedQueue) ? .unfinishedQueue
             : (!model.hasPreparedQueue && printer.isReadingRoll) ? .rollReading
             : model.draft == nil ? .invalidInput
             : !printing.printerReady(printer) ? .printerDisconnected : .ready
@@ -34,23 +36,34 @@ import SwiftUI
 
     private let inventoryLocation: ShowInventoryLocation?
 
-    init(isBulk: Bool = false, paperPreferences: LabelPaperPreferences = .shared,
+    init(isBulk: Bool = false, graded: GradedTagContext? = nil, paperPreferences: LabelPaperPreferences = .shared,
          inventoryLocation: ShowInventoryLocation? = nil, onPrintingCompleted: (() -> Void)? = nil) {
         self.onPrintingCompleted = onPrintingCompleted
         self.inventoryLocation = inventoryLocation
         _paperPreferences = State(initialValue: paperPreferences)
-        let model = CustomPriceTagModel(paperSize: paperPreferences.size, pricePosition: paperPreferences.pricePosition)
-        model.isBulk = isBulk
+        let model = CustomPriceTagModel(paperSize: paperPreferences.size, pricePosition: paperPreferences.pricePosition,
+                                        graded: graded)
+        model.isBulk = graded == nil && isBulk
         _model = State(initialValue: model)
     }
 
     var body: some View {
         Form {
+            if !model.hasPreparedQueue {
+                LabelQueueNotice(queue: queue, identifier: "customLabels.reviewQueue") {
+                    DiagnosticLog.shared.activity(.action, screen: .customLabels, action: .openQueue, state: activityState)
+                    focused = nil
+                    showingQueue = true
+                }
+            }
+            if let graded = model.graded { gradedSection(graded) }
             Section("Tag") {
-                Picker("Tag", selection: $model.isBulk) {
-                    Text("Individual price").tag(false)
-                    Text("2 for $1").tag(true)
-                }.pickerStyle(.segmented).accessibilityIdentifier("customLabels.tag")
+                if model.graded == nil {
+                    Picker("Tag", selection: $model.isBulk) {
+                        Text("Individual price").tag(false)
+                        Text("2 for $1").tag(true)
+                    }.pickerStyle(.segmented).accessibilityIdentifier("customLabels.tag")
+                }
                 if model.isBulk {
                     Text("Print extra PokéDen 2 for $1 tags for cards or bins. Inventory batches also label each selected 2 for $1 card.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -60,7 +73,9 @@ import SwiftUI
                         TextField("Whole-dollar price", text: $model.price).keyboardType(.numberPad)
                             .focused($focused, equals: .price).accessibilityIdentifier("customLabels.price")
                     }
-                    Text("PokéDen logo and price. Enter 0 to leave the price area blank for writing in. Inventory prices stay unchanged.")
+                    Text(model.graded == nil
+                         ? "PokéDen logo and price. Enter 0 to leave the price area blank for writing in. Inventory prices stay unchanged."
+                         : "Only the logo and price print. The card and grade appear in Print Order. Enter 0 for a write-in price.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -104,36 +119,25 @@ import SwiftUI
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            if !queue.isLoaded || (queue.entries.contains { $0.state != .completed } && !model.hasPreparedQueue) {
-                Section("Saved print queue") {
-                    Text(queue.isLoaded
-                         ? "Review or clear the saved queue before preparing new labels."
-                         : (queue.error ?? "Your saved queue needs attention."))
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button("Review Saved Queue") {
-                        DiagnosticLog.shared.activity(.action, screen: .customLabels, action: .openQueue, state: activityState)
-                        focused = nil; showingQueue = true
-                    }
-                        .accessibilityIdentifier("customLabels.reviewQueue")
-                    if !queue.isLoaded {
-                        Button("Reload Queue") { queue.reload() }.accessibilityIdentifier("customLabels.reloadQueue")
-                    }
-                }
-            }
             if let error = model.error {
                 Section { Text(error).font(.footnote).foregroundStyle(.orange) }
             }
             LabelEditorPrinterStatus(controller: printing, printer: printer)
         }
-        .navigationTitle("Custom Price Tag").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(model.graded == nil ? "Custom Price Tag" : "Graded Price Tag").navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .navigationDestination(isPresented: $showingQueue) {
-            LabelPrintQueueView(inventoryLocation: inventoryLocation, onPrintingCompleted: onPrintingCompleted)
+            LabelPrintQueueView(onPrintingCompleted: onPrintingCompleted)
+        }
+        .sheet(isPresented: $showingSoldListings, onDismiss: { focused = .price }) {
+            if let url = model.soldListingsURL {
+                SoldListingsBrowser(url: url).ignoresSafeArea()
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 HStack {
-                    Text("\(model.copies) labels").font(.subheadline).monospacedDigit()
+                    Text(model.copies == "1" ? "1 label" : "\(model.copies) labels").font(.subheadline).monospacedDigit()
                     Spacer(minLength: 12)
                     Button("Review Queue") {
                         DiagnosticLog.shared.activity(.action, screen: .customLabels,
@@ -142,7 +146,7 @@ import SwiftUI
                         focused = nil
                         model.paperSize = paperPreferences.size
                         model.pricePosition = paperPreferences.pricePosition
-                        let prepared = model.prepare()
+                        let prepared = model.prepare(replacingUnprinted: true)
                         if prepared { showingQueue = true }
                         DiagnosticLog.shared.activity(.outcome, screen: .customLabels, action: .prepareLabels,
                             state: DiagnosticActivityState(labelCount: model.draft?.copies,
@@ -153,14 +157,14 @@ import SwiftUI
                     .font(.subheadline).buttonStyle(.plain)
                     .disabled(model.draft == nil || model.preparing || queue.isPrinting || printing.isBusy || !queue.isLoaded
                               || (!model.hasPreparedQueue && printer.isReadingRoll)
-                              || (queue.entries.contains { $0.state != .completed } && !model.hasPreparedQueue))
+                              || (!queue.canPrepareNewBatch && !model.hasPreparedQueue))
                     .accessibilityIdentifier("customLabels.prepare")
                 }
-                Button("Print \(model.draft?.copies ?? 0) Labels") { startPrinting() }
+                Button(model.draft?.copies == 1 ? "Print 1 Label" : "Print \(model.draft?.copies ?? 0) Labels") { startPrinting() }
                     .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity)
                     .disabled(model.draft == nil || model.preparing || queue.isPrinting || printing.isBusy || !queue.isLoaded
                               || printer.isReadingRoll || !printing.printerReady(printer)
-                              || (model.hasPreparedQueue ? !queue.canStart : queue.entries.contains { $0.state != .completed }))
+                              || (model.hasPreparedQueue ? !queue.canStart : !queue.canPrepareNewBatch))
                     .accessibilityIdentifier("customLabels.print")
             }.padding(16).background(.bar)
         }
@@ -209,13 +213,73 @@ import SwiftUI
         }
     }
 
+    private func gradedSection(_ context: GradedTagContext) -> some View {
+        Section("Graded card") {
+            if context.card.isEmpty {
+                NavigationLink {
+                    // Research can push its own prefilled editor. Keep this manual draft on the stack.
+                    AnyView(PSAResearchFlow())
+                } label: {
+                    Label("Scan or Look Up a PSA Slab", systemImage: "barcode.viewfinder")
+                }
+                .accessibilityIdentifier("customLabels.psaResearch")
+                TextField("Card, set and number", text: $model.cardDescription)
+                    .autocorrectionDisabled().focused($focused, equals: .card)
+                    .submitLabel(.next).onSubmit { focused = .grade }
+                    .accessibilityIdentifier("customLabels.gradedCard")
+            } else {
+                Text(context.card).font(.headline).accessibilityIdentifier("customLabels.gradedCard")
+                if !context.variant.isEmpty {
+                    Text(context.variant).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if context.grade.isEmpty {
+                TextField("Grader and grade, e.g. PSA 8", text: $model.grade)
+                    .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    .submitLabel(.next).onSubmit { focused = .price }
+                    .focused($focused, equals: .grade).accessibilityIdentifier("customLabels.grade")
+            } else {
+                LabeledContent("Grade", value: context.grade).accessibilityIdentifier("customLabels.grade")
+            }
+            if let valuation = context.valuation {
+                LabeledContent(valuation.title, value: valuation.amount.money)
+                    .accessibilityIdentifier("customLabels.valuation")
+                if !context.suggestedPrice.isEmpty {
+                    Text("Suggested tag $\(context.suggestedPrice) · Edit below")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Button("Check eBay Sold Listings", systemImage: "safari") {
+                focused = nil
+                showingSoldListings = true
+            }
+            .disabled(model.soldListingsURL == nil)
+            .accessibilityIdentifier("customLabels.soldListings")
+            if !model.cardDescription.isEmpty && !model.grade.isEmpty && model.gradedCardName == nil {
+                Text("Use a shorter card name and grade for the print order.").font(.caption).foregroundStyle(.orange)
+            } else {
+                Text("Search sends the card and grade to eBay. Check the variant, then tap Done to set your price.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func startPrinting() {
         guard !printing.isBusy,
               printing.printerReady(printer), !printer.isReadingRoll else { return }
         focused = nil
         model.paperSize = paperPreferences.size; model.pricePosition = paperPreferences.pricePosition
         DiagnosticLog.shared.activity(.action, screen: .customLabels, action: .printLabels, state: activityState)
-        guard model.prepare() else { return }
+        guard model.prepare(replacingUnprinted: true) else { return }
         if !printing.start(queue: queue, printer: printer) { showingQueue = true }
     }
+}
+
+/// Keep eBay's pages, login and browsing history in the system browser.
+private struct SoldListingsBrowser: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

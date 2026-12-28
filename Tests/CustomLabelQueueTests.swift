@@ -110,9 +110,12 @@ import XCTest
         var draft = InventoryLabelDraft(savedRowID: rowID, card: card)
         draft.copies = 2
         XCTAssertEqual(draft.cardNumber, "17")
-        XCTAssertEqual(draft.style, .cardDetails)
+        XCTAssertEqual(draft.style, .priceOnly)
         XCTAssertNotNil(draft.tag)
         let raster = try InventoryLabelRenderer.renderRaster(draft)
+        let inventory = InventoryLabelDraft(item: ShowInventoryItem(card: card, quantity: 1))
+        XCTAssertEqual(raster, try InventoryLabelRenderer.renderRaster(inventory),
+                       "A saved list uses the same logo and price as a stock label.")
         let entries = try (1...2).map { try LabelQueueEntry(savedListDraft: draft, raster: raster, copyNumber: $0) }
         let storage = CustomLabelQueueStorage()
         try queue(storage, approvals: approvals).replace(with: entries)
@@ -121,7 +124,7 @@ import XCTest
         for entry in reopened.entries {
             XCTAssertEqual(entry.source, .custom)
             XCTAssertEqual(entry.savedListRowID, rowID)
-            XCTAssertEqual(entry.style, .cardDetails)
+            XCTAssertEqual(entry.style, .priceOnly)
             XCTAssertEqual(entry.cardName, card.name)
             XCTAssertEqual(entry.stickerTag, draft.tag)
             XCTAssertNil(entry.inventoryID)
@@ -133,6 +136,21 @@ import XCTest
         XCTAssertEqual(printer.sent, 2)
         XCTAssertEqual(reopened.completedCount, 2)
         XCTAssertEqual(approvals.records, originalRecords)
+    }
+
+    func testExplicitCardDetailsAndPreviouslySavedListArtworkRemainReadable() throws {
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Normal"),
+            name: "List card", set: "Fixture set", number: "42", marketPrice: 9, confidence: 100, printings: ["Normal"])
+        var draft = InventoryLabelDraft(savedRowID: UUID(), card: card)
+        let branded = try InventoryLabelRenderer.renderRaster(draft)
+        draft.style = .cardDetails
+        let details = try InventoryLabelRenderer.renderRaster(draft)
+        XCTAssertNotEqual(details, branded)
+        let entry = try LabelQueueEntry(savedListDraft: draft, raster: details, copyNumber: 1)
+        let restored = try decodedEntry(document(entry))
+        XCTAssertNoThrow(try restored.validate())
+        XCTAssertEqual(restored.raster, details)
+        XCTAssertEqual(restored.style, .cardDetails)
     }
 
     func testSavedListWriteInLabelAndMalformedQueueMetadata() throws {

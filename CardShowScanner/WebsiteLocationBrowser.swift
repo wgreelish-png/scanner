@@ -188,7 +188,7 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
         let counts = Dictionary(grouping: destinations, by: { $0.name.localizedLowercase }).mapValues(\.count)
         let unlinked = locations.filter { included[$0] == nil }
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localMatches = unlinked.filter { term.isEmpty || $0.title.localizedStandardContains(term) }
+        let localMatches = unlinked.filter { term.isEmpty || registry.localTitle(for: $0).localizedStandardContains(term) }
         let showsAll = onSelectAll != nil && (term.isEmpty || "All Inventory".localizedStandardContains(term))
         return List {
             if showsAll, let onSelectAll {
@@ -216,7 +216,7 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
                         if let scope = scopes[location.id] {
                             let matchesAll = showsAll && title.localizedCaseInsensitiveCompare("All Inventory") == .orderedSame
                             let duplicate = matchesAll || counts[location.name.localizedLowercase, default: 0] > 1 ||
-                                unlinked.contains { $0.defaultTitle.localizedCaseInsensitiveCompare(location.name) == .orderedSame }
+                                registry.matchesLocalName(location.name)
                             selectionRow(scope, title: title, duplicateID: duplicate ? location.id : nil)
                         }
                     }
@@ -224,7 +224,8 @@ struct WebsiteLocationBrowserRows<Leaf: View>: View {
             }
             if !localMatches.isEmpty && (path.isEmpty || !term.isEmpty) {
                 Section("Local inventories") {
-                    ForEach(localMatches) { location in selectionRow(location, title: location.title, duplicateID: nil) }
+                    ForEach(localMatches) { location in selectionRow(location, title: registry.localTitle(for: location), duplicateID: nil) }
+                    if onSelectAll != nil && term.isEmpty { AddLocalInventoryLocation(registry: registry) }
                 }
             }
             if destinations.isEmpty && localMatches.isEmpty && !locations.isEmpty && !showsAll {

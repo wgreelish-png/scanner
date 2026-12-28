@@ -4,8 +4,8 @@ import SwiftData
 
 /// Explicit, isolated UI-test data. No camera, website or provider request runs.
 @MainActor struct ShowTransactionFixtureScreen: View {
-    @State private var fixture: ShowTransactionFixtureStore
-    init() { _fixture = State(initialValue: ShowTransactionFixtureStore()) }
+    private static let isolatedStore = ShowTransactionFixtureStore()
+    private var fixture: ShowTransactionFixtureStore { Self.isolatedStore }
 
     static func inventorySourceScannerModel(draft: ShowInventoryScanDraft) -> ScannerViewModel? {
         guard ProcessInfo.processInfo.arguments.contains("--show-inventory-source-price-fixture") else { return nil }
@@ -50,6 +50,9 @@ import SwiftData
         let schema = Schema([CardList.self, InventoryCard.self, ScanSession.self])
         container = try! ModelContainer(for: schema, configurations: [ModelConfiguration(url: directory.appendingPathComponent("scans.store"))])
         store = ShowBudgetStore(url: directory.appendingPathComponent("budget.json"))
+        // Printer preflight and completion tracking read the active profile's
+        // store. They must see the very same isolated stock as the editor.
+        InventoryProfiles.shared.resources.shows = store
         if store.book.shows.isEmpty {
             if ProcessInfo.processInfo.arguments.contains("--show-recording-setup-fixture") {
                 let future = store.calendar.date(byAdding: .day, value: 7, to: store.currentDate)!

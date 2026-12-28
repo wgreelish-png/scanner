@@ -391,11 +391,15 @@ private struct CheckProgress: Codable {
         }
         guard !previous.isEmpty else { return }
         do {
-            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            // URL resource values can remain cached after a failed save and
+            // restore. Check the file currently on disk before every edit.
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
                 throw InventoryCheckFailure.storage
             }
             try write(CheckProgress(id: draft.id, rows: next), to: progressURL)
             rows = next
+            error = nil
             if undoing { undoStack.removeLast() }
             else {
                 undoStack.append(previous)

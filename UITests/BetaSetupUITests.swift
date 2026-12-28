@@ -71,22 +71,58 @@ import XCTest
         }
         UITestInteraction.tap(app.buttons["showInventory.fromList"], in: app)
         XCTAssertTrue(app.buttons["showInventory.location.topLoaders"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["showInventory.location.unassigned"].exists)
         UITestInteraction.tap(app.buttons["showInventory.location.binder"], in: app)
         XCTAssertTrue(app.navigationBars["Source from List"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
     }
 
+    func testAddingLocalLocationMakesItAvailableToTheScannerAfterRelaunch() {
+        let app = launch()
+        defer { app.terminate() }
+        choose("standalone", expecting: "Set up your scanner", in: app)
+        choose("next", expecting: "Ready to scan", in: app)
+        UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
+        UITestInteraction.tap(app.tabBars.buttons["Show"], in: app)
+        UITestInteraction.tap(app.buttons["show.inventory"], in: app)
+        UITestInteraction.openInventorySettings(in: app)
+        UITestInteraction.tap(app.buttons["showInventory.addLocalLocation"], in: app)
+        let name = app.textFields["showInventory.localName"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("Slabs")
+        UITestInteraction.tap(app.buttons["showInventory.saveLocalLocation"], in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["showInventory.localLocationAdded"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["home.scanInventoryLocation"].waitForExistence(timeout: 10))
+        UITestInteraction.tap(app.buttons["home.scanInventoryLocation"], in: app)
+        XCTAssertTrue(app.buttons["Slabs"].waitForExistence(timeout: 5))
+    }
+
     func testStandaloneScanGoesOnlyToBinderAndSurvivesRestart() {
+        assertStandaloneScan(to: "binder")
+    }
+
+    func testStandaloneScanDefaultsToUnassignedAndSurvivesRestart() {
+        assertStandaloneScan(to: "unassigned")
+    }
+
+    private func assertStandaloneScan(to destination: String) {
         let app = launch(arguments: ["--uitest-beta-setup", "--show-inventory-source-price-fixture",
                                      "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
         defer { app.terminate() }
         choose("standalone", expecting: "Set up your scanner", in: app)
         choose("next", expecting: "Ready to scan", in: app)
         UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
-        UITestInteraction.tap(app.buttons["home.scanInventory"], in: app)
-        let binder = app.buttons["Binder"]
-        XCTAssertTrue(binder.waitForExistence(timeout: 5))
-        binder.tap()
+        if destination == "binder" {
+            UITestInteraction.tap(app.buttons["home.scanInventoryLocation"], in: app)
+            let binder = app.buttons["Binder"]
+            XCTAssertTrue(binder.waitForExistence(timeout: 5))
+            binder.tap()
+        } else {
+            UITestInteraction.tap(app.buttons["home.scanInventory"], in: app)
+        }
         XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
         UITestInteraction.tap(app.buttons["scanReview.add.mock:Appended Show Card"], in: app)
         let add = app.buttons["scanner.addToInventory"]
@@ -101,7 +137,7 @@ import XCTest
         XCTAssertTrue(app.tabBars.buttons["Show"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Show"].tap()
         UITestInteraction.tap(app.buttons["show.inventory"], in: app)
-        UITestInteraction.selectInventoryScope("binder", in: app)
+        UITestInteraction.selectInventoryScope(destination, in: app)
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
                                                      "showInventory.item.", "Appended Show Card")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))

@@ -125,7 +125,7 @@ struct ShowInventoryCSVExport: Sendable {
     }
 
     static func isVerifiedDestination(_ destination: CardShowInventoryLocation, for scope: ShowInventoryLocation) -> Bool {
-        destination.id > 0 && (scope.websiteID.map { $0 == destination.id } ?? true)
+        scope.permitsWebsite(destination.id)
             && CardShowInventoryDecoder.isValidLocationName(destination.name)
     }
 

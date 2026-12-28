@@ -94,7 +94,7 @@ import WebKit
         let locations = ShowWebsiteLocations(defaults: profile.defaults)
         locations.restoreBindings(store: store)
         XCTAssertFalse(locations.hasConfiguredWebsiteLocations)
-        XCTAssertEqual(locations.availableLocations, [.topLoaders, .binder])
+        XCTAssertEqual(locations.availableLocations, [.topLoaders, .binder, .unassigned])
 
         let session = try SessionService.start(game: "Pokémon", context: context, defaults: profile.defaults)
         let list = try XCTUnwrap(SessionService.list(for: session, context: context))
@@ -125,6 +125,102 @@ import WebKit
         XCTAssertTrue(separate.transactions.isEmpty)
     }
 
+    func testNewLocalLocationsAreProfileScopedAndNeverBindToSameNamedWebsiteInventories() throws {
+        let profile = freshProfile("First seller")
+        let other = freshProfile("Second seller")
+        let store = ShowBudgetStore(url: try directory().appendingPathComponent("show-budgets.json"))
+        let registry = ShowWebsiteLocations(defaults: profile.defaults)
+        XCTAssertEqual(registry.availableLocations.map(\.defaultTitle), ["Toploaders", "Binder", "Unassigned"])
+        registry.completeSetup(.standalone)
+        let caseID = try registry.addLocalLocation(named: "  Display case  ")
+        let overflow = try registry.addLocalLocation(named: "Overflow")
+        XCTAssertNotEqual(caseID, overflow)
+        XCTAssertEqual(ShowInventoryLocation(rawValue: caseID.rawValue), caseID)
+        XCTAssertNil(ShowInventoryLocation(rawValue: "local:../other"))
+        for invalid in ["", "   ", " All inventory ", "BINDER", "unAssigned", "Top Loaders", "DISPLAY CASE",
+                        "bad\nname", String(repeating: "a", count: 61)] {
+            XCTAssertThrowsError(try registry.addLocalLocation(named: invalid))
+        }
+        registry.rememberBrowsedInventory(caseID)
+        let website = CardShowInventoryLocation(id: 32, name: "Display Case")
+        try registry.setIncluded(true, destination: website, store: store)
+        let restored = ShowWebsiteLocations(defaults: profile.defaults)
+        restored.restoreBindings(store: store)
+        XCTAssertEqual(restored.localTitle(for: caseID), "Display case")
+        XCTAssertEqual(restored.lastBrowsedInventory, caseID)
+        XCTAssertEqual(restored.displayName(for: website), "Display Case (#32)")
+        XCTAssertEqual(restored.verifiedDestination(for: .website(32)), website)
+        XCTAssertEqual(Set(restored.availableLocations), Set([.topLoaders, .binder, .unassigned, caseID, overflow, .website(32)]))
+        for scope in [caseID, .unassigned] {
+            XCTAssertNil(restored.destination(for: scope))
+            XCTAssertFalse(ShowInventoryCSVExport.isVerifiedDestination(website, for: scope))
+            XCTAssertThrowsError(try store.book.validateInventorySource(website.id, scope: scope))
+        }
+        restored.setKeepsLocalInventories(false)
+        try restored.setIncluded(false, destination: website, store: store)
+        XCTAssertEqual(Set(restored.availableLocations), Set([.unassigned, caseID, overflow]))
+        XCTAssertEqual(ShowWebsiteLocations(defaults: other.defaults).availableLocations, [.topLoaders, .binder, .unassigned])
+    }
+
+    func testMovingUnassignedCopiesToLocalLocationPreservesExistingStockAndSurvivesReload() throws {
+        let file = try directory().appendingPathComponent("show-budgets.json")
+        let store = ShowBudgetStore(url: file)
+        let profile = freshProfile("First seller")
+        let registry = ShowWebsiteLocations(defaults: profile.defaults)
+        let destination = try registry.addLocalLocation(named: "Slabs")
+        try store.addOwnedInventory(listID: UUID(), listName: "Legacy", rows: [.init(card: standaloneCard, quantity: 2)])
+        let legacy = try XCTUnwrap(store.inventory(in: .topLoaders).first)
+        let listID = UUID()
+        try store.addOwnedInventory(listID: listID, listName: "New",
+            rows: [.init(card: standaloneCard, quantity: 3, inventoryLocation: .unassigned)])
+        let item = try XCTUnwrap(store.inventory(in: .unassigned).first)
+        try store.moveInventory(itemID: item.id, quantity: 2, from: .unassigned, to: destination)
+        let reopened = ShowBudgetStore(url: file)
+        XCTAssertTrue(reopened.isLoaded)
+        XCTAssertEqual(reopened.inventory(in: .topLoaders), [legacy])
+        XCTAssertEqual(reopened.inventory(in: .unassigned).map(\.quantity), [1])
+        XCTAssertEqual(reopened.inventory(in: destination).map(\.quantity), [2])
+        XCTAssertEqual(reopened.availableInventory(forSource: .list(listID), in: registry.availableLocations).map(\.quantity), [3])
+        try reopened.clearInventory(in: .unassigned)
+        let final = ShowBudgetStore(url: file)
+        XCTAssertTrue(final.isLoaded)
+        XCTAssertTrue(final.inventory(in: .unassigned).isEmpty)
+        XCTAssertEqual(final.inventory(in: destination).map(\.quantity), [2])
+        XCTAssertEqual(final.inventory(in: .topLoaders), [legacy])
+        XCTAssertTrue(final.book.websiteScopeBindings.isEmpty)
+    }
+
+    func testLocalDraftAndTagReportSurviveRestartWithoutOverwritingAnUnassignedScan() throws {
+        let storeURL = try directory().appendingPathComponent("show-budgets.json")
+        let store = ShowBudgetStore(url: storeURL)
+        let scope = ShowInventoryLocation.local(UUID())
+        for location in [scope, .unassigned] {
+            let draft = try ShowInventoryScanDraft.start(game: "Pokémon", store: store,
+                checkPriceTags: true, mode: .replace, location: location)
+            try SessionService.commitDraft(draft.batch, card: standaloneCard, context: draft.container.mainContext,
+                inventoryLocation: location)
+            let row = try XCTUnwrap(draft.batch.list.cards.first)
+            try draft.recordTagReading(.detected(.individual(500)), for: row.id)
+            try draft.pause()
+        }
+        for location in [scope, .unassigned] {
+            let reopened = ShowBudgetStore(url: storeURL)
+            let draft = try XCTUnwrap(ShowInventoryScanDraft.restore(store: reopened, location: location))
+            XCTAssertEqual(draft.batch.list.cards.first?.inventoryLocation, location)
+            try draft.finish(in: reopened)
+        }
+        let final = ShowBudgetStore(url: storeURL)
+        XCTAssertTrue(final.isLoaded)
+        for location in [scope, .unassigned] {
+            XCTAssertEqual(final.inventory(in: location).map(\.quantity), [1])
+            XCTAssertTrue(final.hasInventoryTagResults(in: location))
+        }
+        XCTAssertTrue(final.inventory(in: .topLoaders).isEmpty)
+        let restored = ShowWebsiteLocations(defaults: freshProfile("Seller").defaults)
+        restored.restoreBindings(store: final)
+        XCTAssertTrue(restored.availableLocations.contains(scope), "Missing preferences must never hide stock")
+    }
+
     func testKeepingStandaloneDestinationsIsProfileSpecificEvenBeforeFirstScan() throws {
         let profile = freshProfile("First seller")
         let other = freshProfile("Second seller")
@@ -139,7 +235,7 @@ import WebKit
         let restored = ShowWebsiteLocations(defaults: profile.defaults)
         restored.restoreBindings(store: store)
         XCTAssertTrue(restored.keepsLocalInventories)
-        XCTAssertEqual(Set(restored.availableLocations), Set([.topLoaders, .binder, .website(32)]))
+        XCTAssertEqual(Set(restored.availableLocations), Set([.topLoaders, .binder, .unassigned, .website(32)]))
         XCTAssertEqual(restored.lastBrowsedInventory, .binder)
         XCTAssertTrue(restored.matchesLocalName(website.name))
         XCTAssertTrue(restored.matchesLocalName("BINDER"))
@@ -173,7 +269,7 @@ import WebKit
         let reopened = ShowBudgetStore(url: file)
         let restored = ShowWebsiteLocations(defaults: profile.defaults)
         restored.restoreBindings(store: reopened)
-        XCTAssertEqual(Set(restored.availableLocations), Set([.topLoaders, .binder, .website(32)]))
+        XCTAssertEqual(Set(restored.availableLocations), Set([.topLoaders, .binder, .unassigned, .website(32)]))
         XCTAssertEqual(restored.lastBrowsedInventory, .binder)
         XCTAssertNil(restored.destination(for: .binder))
         XCTAssertEqual(restored.destination(for: .website(32)), website)

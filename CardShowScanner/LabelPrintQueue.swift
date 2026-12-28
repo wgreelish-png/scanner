@@ -35,6 +35,14 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     /// Zero is only a storage sentinel when blankPrice is true, not a price.
     let priceCents: Int64
     let copyNumber: Int
+    private(set) var scanPosition: Int? = nil
+
+    func withScanPosition(_ position: Int) -> Self {
+        var result = self
+        result.scanPosition = position
+        return result
+    }
+
     let paperSize: InventoryLabelSize
     let style: InventoryLabelStyle
     let raster: LabelRaster
@@ -45,6 +53,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     let customBulk: Bool?
     /// A standalone saved-list label keeps its row as provenance, separate from inventory approvals.
     private(set) var savedListRowID: UUID? = nil
+    /// Graded stickers carry a card and grade in the checklist, without linking inventory.
+    private(set) var isGraded: Bool? = nil
     /// A saved inventory deal is distinct from an ordinary zero-dollar sticker.
     /// Missing/false preserves the interpretation of all older queue entries.
     let inventoryBulk: Bool?
@@ -133,27 +143,30 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     init(customPriceCents: Int64, raster: LabelRaster, copyNumber: Int,
-         paperSize: InventoryLabelSize, isBulk: Bool = false) throws {
-        try self.init(standaloneName: isBulk ? "Bulk price tag" : "Custom price tag", priceCents: customPriceCents,
-                      raster: raster, copyNumber: copyNumber, paper: paperSize, style: .priceOnly, isBulk: isBulk, savedRowID: nil)
+         paperSize: InventoryLabelSize, isBulk: Bool = false, gradedCardName: String? = nil) throws {
+        try self.init(standaloneName: gradedCardName ?? (isBulk ? "Bulk price tag" : "Custom price tag"),
+                      priceCents: customPriceCents, raster: raster, copyNumber: copyNumber,
+                      paper: paperSize, style: .priceOnly, isBulk: isBulk, savedRowID: nil,
+                      isGraded: gradedCardName != nil)
     }
 
     init(savedListDraft draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int) throws {
         try draft.validate()
-        guard draft.style == .cardDetails, draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
+        guard draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
             throw LabelPrintQueueFailure.invalidEntry
         }
         try self.init(standaloneName: draft.cardName, priceCents: draft.tag?.integerPriceCents ?? 0,
-                      raster: raster, copyNumber: copyNumber, paper: draft.paperSize, style: .cardDetails,
+                      raster: raster, copyNumber: copyNumber, paper: draft.paperSize, style: draft.style,
                       isBulk: draft.isBulk, savedRowID: draft.id, cardDetails: draft.cardDetails)
     }
 
     private init(standaloneName: String, priceCents: Int64, raster: LabelRaster, copyNumber: Int,
                  paper: InventoryLabelSize, style: InventoryLabelStyle, isBulk: Bool, savedRowID: UUID?,
-                 cardDetails: LabelCardDetails? = nil) throws {
+                 cardDetails: LabelCardDetails? = nil, isGraded: Bool = false) throws {
         self.id = UUID()
         self.source = .custom
         self.savedListRowID = savedRowID
+        self.isGraded = isGraded ? true : nil
         self.inventoryID = nil
         self.cardName = standaloneName
         self.cardDetails = cardDetails
@@ -176,6 +189,12 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     func validate() throws {
+        if let scanPosition, !(0..<LabelPrintQueue.maximumLabels).contains(scanPosition) {
+            throw LabelPrintQueueFailure.invalidEntry
+        }
+        guard isGraded != true || (source == .custom && savedListRowID == nil && customBulk != true) else {
+            throw LabelPrintQueueFailure.invalidEntry
+        }
         guard (1...InventoryLabelDraft.maximumCopies).contains(copyNumber) else {
             throw LabelPrintQueueFailure.invalidEntry
         }
@@ -228,7 +247,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         }
         if source == .custom {
             guard inventoryID == nil, pricingRevisionID == nil,
-                  style == (savedListRowID == nil ? .priceOnly : .cardDetails), priceCents % 100 == 0,
+                  (savedListRowID != nil || style == .priceOnly), priceCents % 100 == 0,
                   inventoryRescanID == nil, showScanOperationID == nil, isRescanReplacement != true,
                   inventoryBulk != true,
                   customBulk != true || priceCents == 0 else {
@@ -367,7 +386,7 @@ private struct LabelQueueFile: Codable {
         }
     }
 
-    static let maximumLabels = 250
+    nonisolated static let maximumLabels = 250
     static let maximumBytes = 8 * 1_024 * 1_024
     private static let maximumContinuousGroup = 8
     private static let maximumInFlightLabels = 16
@@ -382,8 +401,15 @@ private struct LabelQueueFile: Codable {
     private(set) var printReceipts: [LabelPrintReceipt] = []
     private(set) var receiptSaveFailed = false
     private static let receiptLimit = 5
+    @ObservationIgnored private var artworkCache: [UUID: [UUID: LabelPrintReceipt.Artwork]] = [:]
 
     var canStart: Bool { isLoaded && !isPrinting && pendingCount > 0 }
+    /// A new explicit Print or Review action can supersede an abandoned draft.
+    /// A partially printed strip or ambiguous output still needs review.
+    var canPrepareNewBatch: Bool {
+        isLoaded && !isPrinting && (entries.allSatisfy { $0.state == .completed }
+            || entries.allSatisfy { $0.state == .pending || $0.state == .failed })
+    }
     var canReorder: Bool { isLoaded && !isPrinting && pendingCount > 1 }
     var pendingCount: Int { entryCount(in: .pending) }
     var completedCount: Int { entryCount(in: .completed) }
@@ -441,6 +467,49 @@ private struct LabelQueueFile: Codable {
         savePrintReceipts()
     }
 
+    /// Store the exact printer bits once per run, separately from checkmarks.
+    /// Older receipts and unreadable previews still work as text checklists.
+    func artwork(for receipt: LabelPrintReceipt) -> [UUID: LabelPrintReceipt.Artwork] {
+        guard printReceipts.contains(where: { $0.id == receipt.id }) else { return [:] }
+        if let cached = artworkCache[receipt.id] { return cached }
+        guard let url = artworkURL(receipt.id), let bytes = try? Self.readFile(url),
+              let saved = try? PropertyListDecoder().decode([UUID: LabelPrintReceipt.Artwork].self, from: bytes),
+              saved.count <= Self.maximumLabels else { return [:] }
+        let confirmed = Set(receipt.confirmed.map(\.id))
+        let valid = saved.filter { confirmed.contains($0.key) && (try? $0.value.raster.validate()) != nil }
+        artworkCache[receipt.id] = valid
+        return valid
+    }
+
+    private func artworkURL(_ id: UUID) -> URL? {
+        receiptURL?.appendingPathExtension(id.uuidString + ".labels")
+    }
+
+    private func remember(_ receipt: LabelPrintReceipt) {
+        let confirmed = Set(receipt.confirmed.map(\.id))
+        let artwork = Dictionary(uniqueKeysWithValues: entries.filter { confirmed.contains($0.id) }
+            .map { ($0.id, LabelPrintReceipt.Artwork($0)) })
+        artworkCache[receipt.id] = artwork
+        printReceipts.insert(receipt, at: 0)
+        if printReceipts.count > Self.receiptLimit {
+            let expired = printReceipts.removeLast()
+            artworkCache[expired.id] = nil
+            if let url = artworkURL(expired.id) { try? FileManager.default.removeItem(at: url) }
+        }
+        savePrintReceipts()
+        guard !receiptSaveFailed, !artwork.isEmpty, let url = artworkURL(receipt.id) else { return }
+        do {
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let data = try encoder.encode(artwork)
+            guard data.count <= Self.maximumBytes else { return }
+            try Self.writeFile(data, url)
+        } catch {
+            // A preview is optional and must never affect acknowledgement or retry.
+            DiagnosticLog.shared.record("label.preview_save_failed")
+        }
+    }
+
     /// Checklist storage is separate from the durable printer journal. A
     /// failure here must never mark a physical copy for another print.
     private func savePrintReceipts() {
@@ -496,6 +565,19 @@ private struct LabelQueueFile: Codable {
     func replace(with next: [LabelQueueEntry]) throws {
         try requireWritable()
         guard entries.allSatisfy({ $0.state == .completed }) else { throw LabelPrintQueueFailure.unfinishedQueue }
+        try installPending(next)
+    }
+
+    /// Replace in one atomic write. Rendering, validation or storage failure
+    /// must never leave a previously saved draft cleared or partially replaced.
+    func replaceForNewBatch(with next: [LabelQueueEntry]) throws {
+        try requireWritable()
+        guard canPrepareNewBatch else { throw LabelPrintQueueFailure.unfinishedQueue }
+        guard !next.isEmpty else { throw LabelPrintQueueFailure.invalidEntry }
+        try installPending(next)
+    }
+
+    private func installPending(_ next: [LabelQueueEntry]) throws {
         guard next.allSatisfy({ $0.state == .pending && $0.lastIssue == nil }) else {
             throw LabelPrintQueueFailure.invalidEntry
         }
@@ -538,9 +620,7 @@ private struct LabelQueueFile: Codable {
                 && !stopRequested && !Task.isCancelled && !requestedIDs.isEmpty
                 && requestedIDs.isSubset(of: completedIDs) && entries.allSatisfy { $0.state == .completed }
             if let receipt = LabelPrintReceipt(id: sessionID, entries: entries, requestedIDs: requestedIDs) {
-                printReceipts.insert(receipt, at: 0)
-                if printReceipts.count > Self.receiptLimit { printReceipts.removeLast() }
-                savePrintReceipts()
+                remember(receipt)
             }
             activePrinter = nil
             activeSessionID = nil

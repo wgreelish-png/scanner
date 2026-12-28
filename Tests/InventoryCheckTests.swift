@@ -247,6 +247,7 @@ import XCTest
         try files.removeItem(at: url)
         try files.moveItem(at: backup, to: url)
         model.setCount(0, for: row.id)
+        XCTAssertNil(model.error)
         XCTAssertEqual(model.totals.missing, 1)
         XCTAssertEqual(store.inventory.first?.quantity, 1)
     }

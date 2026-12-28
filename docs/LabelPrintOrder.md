@@ -1,57 +1,32 @@
-# Label print order
+# Price tags and print order
 
-## Match printed stickers to cards
+## Get from a scan to labels
 
-When an inventory or saved-list job finishes, **Print Order** shows one numbered
-row per confirmed label. Start with the first sticker that came out of the
-printer. Check the price, card name, set, collector number, printing, condition
-and location when available. Two copies of the same card have separate rows.
-Tap a row to check off its sticker or undo the checkmark. Tap **Done** to return.
+- To add stock and print, open your saved list, tap **Add to Inventory** and choose **Add & Prepare Price Tags**. Review the prices and press Print. Resuming a list includes only the copies added this time. This shortcut supports up to 250 labels and 100 copies per entry. Split larger jobs using Price Tags.
+- To label a list without adding stock, use the saved list’s price tag action. Both paths start with **PokéDen price**, which includes the logo. Choose **Card details** for the text layout. Check the paper and preview before printing.
+- For existing stock, select specific cards in Inventory, or use **Price Tags** to narrow the job by location, game and source. Review the selected copies before sending them to the printer.
 
-Open **Price Tags → Last Print Order** to continue. The clock menu switches
-between the five most recent card jobs on this device. Checkmarks survive
-closing the app and clearing the print queue. They have no effect on stock,
-prices or eligibility for printing. Generic custom and bulk jobs finish as
-before and leave the last card job available.
+New batches start in **Scan Order**, even if you sorted the inventory or a previous batch by price. Copies from separate scans stay in sequence, including A, B, A. Stock without a scan sequence uses its stored order. You can choose a different order for a single job. **Sort Labels** moves only pending queue entries. Older saved queues retain their stored sequence because they lack the original positions.
 
-For a paused or interrupted run, physically check any **Unconfirmed** labels
-before using **Review Queue**. Skipped or unsent labels have no number. A
-retry starts at label 1 for the new strip. The original checklist stays
-available in history.
+## Make a graded tag
 
-## Choose the order before printing
+Open **Price Tags → Graded**. Enter a card name and grade, then tap **Check eBay Sold Listings** to compare similar sales in the browser sheet. Only this action sends the search to eBay. Verify the set, number, printing and grade. Tap **Done** and set your own price. The app does not import eBay prices.
 
-Use **Print order** in Label Details or Review Labels to choose **Card Name**,
-**Price: Low to High** or **Price: High to Low** before preparing the queue.
-Card Name is the existing preparation default. The selected label order is
-remembered for later preparation independently of inventory sorting and printer
-transfer preferences.
+For supported PSA cards, choose **Scan or Look Up a PSA Slab**. You can also start from a Research result and choose **Create Graded Price Tag**. With an exact grade match, review the suggested sticker price based on the market value or the labeled guide estimate. Enter a price manually when there is no usable value. The card and grade appear in Print Order. The sticker shows your price and logo.
 
-Price order uses numeric sticker prices. A **2 for $1** tag sorts as **$0.50 per
-card**, while its printed wording stays the same. Blank/write-in prices are
-always last in both price directions. Equal prices use card name as the next
-sort key; equal names and repeated copies retain their relative order.
+## Match the strip to the cards
 
-For example, the same priced tags sort as:
+**Print Order** opens after printing inventory, saved-list or graded tags. Start with the first sticker that came out of the printer. Each confirmed label has its own numbered row, with the printed image and available card details. Tap the row to check it off or undo the checkmark. Tap **Done** to return.
 
-- Ascending: 2 for $1, $1, $4, $28, blank.
-- Descending: $28, $4, $1, 2 for $1, blank.
+Reopen **Price Tags → Last Print Order** and use the clock menu to switch between the five most recent card jobs on this device. Clearing the queue leaves these checklists intact. Checkmarks have no effect on stock, prices or reprint eligibility. Older jobs may only have text details. Generic custom and bulk tags without card identities leave the last card checklist available.
 
-An existing queue changes only through its explicit **Sort Labels** menu.
-That action sorts pending entries; printed receipts, failed and uncertain
-entries keep their positions and review state. Sorting is disabled during an
-active print job. Opening the queue or starting printing does not sort it again.
-The next pending labels are sent in their displayed row order.
+## Recover a print job
 
-Sorting preserves each prepared raster, price, copy number, paper size and price
-position. It does not change inventory, financial records or Bluetooth settings.
+Starting a fresh batch can replace a completed queue or a draft that never printed. If the printer stopped after part of the strip or the app cannot confirm output, use **Review Queue**. Physically check **Unconfirmed** labels before retrying. Skipped or unsent labels receive no number. A retry starts at label 1 for the new strip and leaves the previous checklist in history.
 
-To check the feature, prepare differently priced inventory tags, including an
-equal-price pair, bulk and blank tags. Select each order, inspect preparation and
-review, and compare the pending queue rows with physical output. Reopen
-preparation to check the saved choice. On a queue containing existing receipts
-or review entries, confirm that explicitly sorting moves only pending rows.
+## Check on an iPhone
 
-The existing manual `label_preview` CI scope already includes InventoryLabelTests
-and LabelPrintQueueTests for the ordering checks. Native, UI and Release checks
-run in the background after implementation is complete.
+1. Scan A, B, A with different prices for A and B. Add and prepare tags. Compare the preview, the physical logo and the numbered strip with the scan sequence.
+2. Check off one label, close the app and reopen the checklist. Resume the scan, add a card and verify only the new copy is prepared.
+3. Start a new batch after dismissing an unprinted draft. Then pause a test print partway through and verify the remaining labels require review.
+4. Make a graded tag and compare its price and card details in Print Order. Try a one-time price sort and verify the next job starts in Scan Order.

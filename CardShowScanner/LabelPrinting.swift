@@ -270,7 +270,6 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
 
     init(savedRowID: UUID, card: CardCandidate, preferences: TagPricingPreferences = .init()) {
         self.init(id: savedRowID, card: card, inputs: preferences.profitInputs(acquisitionCost: nil), approval: nil)
-        style = .cardDetails
     }
 
     private init(id: UUID, card: CardCandidate, inputs: TagProfitInputs, approval: TagApprovalRecord?) {

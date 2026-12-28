@@ -93,7 +93,7 @@ struct CardShowInventoryLink: Codable, Equatable, Sendable {
         case 3:
             guard let websiteLocation, workingDestination == websiteLocation,
                   CardShowInventoryDecoder.isValidLocationName(locationName),
-                  websiteLocation.websiteID.map({ $0 == locationID }) ?? true else { return false }
+                  websiteLocation.permitsWebsite(locationID) else { return false }
             return syncID != nil && pendingWorkingSync != nil && workingImportMode != nil && (workingRevision?.isValid ?? true)
         default: return false
         }
@@ -168,7 +168,7 @@ extension CardList {
         save: (@MainActor (ModelContext) throws -> Void)? = nil) throws -> CardList {
         guard snapshot.location.id > 0, snapshot.location.name.count <= 200,
               CardShowInventoryDecoder.isValidLocationName(snapshot.location.name),
-              (websiteLocation?.websiteID).map({ $0 == snapshot.location.id }) ?? true,
+              websiteLocation?.permitsWebsite(snapshot.location.id) ?? true,
               websiteLocation == nil || workingDestination == nil || websiteLocation == workingDestination, snapshot.fetchedAt.timeIntervalSince1970.isFinite,
               snapshot.rows.count <= 10_000 else { throw CardShowInventoryFailure.invalidResponse }
         var identifiers = Set<Int>()

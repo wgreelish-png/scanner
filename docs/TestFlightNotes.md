@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 146 • TestFlight submission text
+# PokeDen Collectibles • Build 147 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,11 +8,11 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory → Binder** on Wi-Fi. Confirm one card and tap **Add to Inventory**. Reopen the app and check **Show → Inventory**. Confirm that the card is in Binder only.
+1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Add to Inventory**. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that the folder beside Scan into Inventory offers it after relaunch.
 2. Optionally open **Settings → Review Scanner Setup → Connect TCGTracking**. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.
 3. Start a scan and download a game database. Choose Photo Scan, add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
 4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
-5. If you have a supported printer, print a small batch with two copies of one card. Check **Print Order** against the strip and mark one sticker applied. Tap **Done**, then reopen **Price Tags → Last Print Order** to check your progress.
+5. If you have a supported printer, scan three cards in the order A, B, A. Try **Add & Prepare Price Tags** from the saved list. Check the logo and order on the strip against **Print Order** and mark one sticker applied. Tap **Done**, then reopen **Price Tags → Last Print Order** to check your progress.
 6. Open **Show → Inventory** and tap the checklist icon. Try a partial count, undo a swipe, close and resume. Open **Review** and verify the missing copies. Cancel before confirming changes to live stock.
 7. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
 

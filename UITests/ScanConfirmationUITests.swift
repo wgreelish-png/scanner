@@ -345,9 +345,10 @@ import XCTest
             XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 8), .completed)
             XCTAssertTrue(waitForValue(location, of: destination))
         }
-        choose("Top Loaders")
-        scan(1, into: "Top Loaders")
-        scan(2, into: "Top Loaders")
+        XCTAssertTrue(waitForValue("Unassigned", of: destination))
+        choose("Toploaders")
+        scan(1, into: "Toploaders")
+        scan(2, into: "Toploaders")
         choose("Binder")
         app.terminate()
         app.launch()
@@ -365,7 +366,7 @@ import XCTest
         XCTAssertTrue(count.waitForExistence(timeout: 10))
         XCTAssertEqual(count.label, "3 cards")
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.card."))
-        for (set, place) in [("Alpha Set", "Top Loaders"), ("Beta Set", "Top Loaders"), ("Gamma Set", "Binder")] {
+        for (set, place) in [("Alpha Set", "Toploaders"), ("Beta Set", "Toploaders"), ("Gamma Set", "Binder")] {
             let row = rows.matching(NSPredicate(format: "label CONTAINS %@", set)).firstMatch
             XCTAssertTrue(UITestInteraction.reveal(row, in: app))
             XCTAssertTrue(displayed(row).contains(place), "Expected \(set) in \(place). Received \(displayed(row))")
@@ -391,7 +392,7 @@ import XCTest
         XCTAssertTrue(quantity.waitForExistence(timeout: 5))
         XCTAssertTrue(quantity.label.hasPrefix("1 "))
         XCTAssertTrue(UITestInteraction.selectInventoryScope("topLoaders", in: app))
-        XCTAssertTrue(waitForValue("Top Loaders", of: scope))
+        XCTAssertTrue(waitForValue("Toploaders", of: scope))
         XCTAssertTrue(quantity.label.hasPrefix("2 "))
     }
 

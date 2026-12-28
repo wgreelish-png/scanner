@@ -102,7 +102,10 @@ struct ScannerManualSearchPromptPolicy {
     var scanInventoryLocation: ShowInventoryLocation? {
         if let scopedInventoryLocation { return scopedInventoryLocation }
         if let restoredInventoryLocation { return restoredInventoryLocation }
-        return availableInventoryLocations?.contains(preferredInventoryLocation) == false ? nil : preferredInventoryLocation
+        if let availableInventoryLocations, !availableInventoryLocations.contains(preferredInventoryLocation) {
+            return availableInventoryLocations.contains(.unassigned) ? .unassigned : nil
+        }
+        return preferredInventoryLocation
     }
     init(provider: (any ScannerProvider)? = nil, pricing: any MarketPricing = StandardMarketPricing(),
          confirmationTimeout: Duration = .seconds(4),
@@ -141,7 +144,7 @@ struct ScannerManualSearchPromptPolicy {
     }
 
     private static func savedInventoryLocation(from defaults: UserDefaults) -> ShowInventoryLocation {
-        defaults.string(forKey: scanInventoryLocationDefaultsKey).flatMap(ShowInventoryLocation.init(rawValue:)) ?? .legacyDefault
+        defaults.string(forKey: scanInventoryLocationDefaultsKey).flatMap(ShowInventoryLocation.init(rawValue:)) ?? .unassigned
     }
 
     func updateAvailableInventoryLocations(_ locations: [ShowInventoryLocation]) {

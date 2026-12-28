@@ -525,7 +525,7 @@ extension ShowBudgetBook {
         if let scope { existingSource = inventorySourceLocationID(in: scope) }
         else { existingSource = inventorySourceLocationID }
         guard sourceLocationID > 0, existingSource.map({ $0 == sourceLocationID }) ?? true,
-              scope.flatMap(\.websiteID).map({ $0 == sourceLocationID }) ?? true,
+              scope?.permitsWebsite(sourceLocationID) ?? true,
               scope.map({ bin in boundInventoryLocation(forWebsiteID: sourceLocationID).map { $0 == bin } ?? true }) ?? true else {
             throw ShowTransactionFailure.inventoryLocationConflict
         }

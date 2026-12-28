@@ -817,8 +817,6 @@ private struct ShowHomeRouteCard: View {
     @State private var tagApprovals = TagApprovalStore.shared
     @State private var showingCostEditor = false
     @State private var showingLabel = false
-    @State private var returnToPriceTagsAfterPrinting = false
-    @State private var showingPriceTagsAfterPrinting = false
     private var item: ShowInventoryItem? { store.inventory.first { $0.id == itemID } }
     private var location: ShowInventoryLocation {
         if let inventoryLocation { return inventoryLocation }
@@ -917,21 +915,13 @@ private struct ShowHomeRouteCard: View {
                     .accessibilityLabel("Card options").accessibilityIdentifier("inventory.options")
             }
         }
-        .sheet(isPresented: $showingLabel, onDismiss: {
-            guard returnToPriceTagsAfterPrinting else { return }
-            returnToPriceTagsAfterPrinting = false
-            showingPriceTagsAfterPrinting = true
-        }) {
+        .sheet(isPresented: $showingLabel) {
             let stock = store.inventory(in: location)
             InventoryLabelFlowView(inventory: stock, initialInventoryID: itemID,
                 marketQuotes: TagPricingContext.currentQuotes(inventory: stock, context: context, location: location, store: store),
                 inventoryStore: store, inventoryLocation: location,
-                onPrintingCompleted: {
-                    returnToPriceTagsAfterPrinting = true
-                    showingLabel = false
-                })
+                onPrintingCompleted: { showingLabel = false })
         }
-        .navigationDestination(isPresented: $showingPriceTagsAfterPrinting) { PriceTagsView(store: store, inventoryLocation: location) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ShowInventoryQuickSellAction(itemID: itemID, store: store, inventoryLocation: location)
         }

@@ -207,25 +207,39 @@ private struct ScanHomeView: View {
 
     private var inventoryScanMenu: some View {
         let stock = ShowBudgetStore.shared
-        return Menu {
-            ForEach(ShowWebsiteLocations.shared.availableLocations) { location in
-                Button(location.title) {
-                    guard ShowWebsiteLocations.shared.availableLocations.contains(location) else { return }
-                    inventoryTarget = location
+        return HStack(spacing: 12) {
+            Button {
+                inventoryTarget = .unassigned
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Scan into Inventory").font(.headline)
+                        Text("Unassigned").font(.caption).foregroundStyle(.secondary)
+                    }
+                } icon: { Image(systemName: "shippingbox") }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.scanInventory")
+            Menu {
+                ForEach(ShowWebsiteLocations.shared.availableLocations) { location in
+                    Button(location.title) {
+                        guard ShowWebsiteLocations.shared.availableLocations.contains(location) else { return }
+                        inventoryTarget = location
+                    }
                 }
+            } label: {
+                Image(systemName: "folder").frame(width: 44, height: 44)
+                    .background(.indigo.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
             }
-        } label: {
-            HStack {
-                Label("Scan into Inventory", systemImage: "shippingbox")
-                Spacer()
-                Image(systemName: "chevron.down").font(.caption.bold())
-            }
-            .font(.headline).padding(18)
-            .background(.background, in: RoundedRectangle(cornerRadius: 18))
+            .accessibilityLabel("Scan into a different location")
+            .accessibilityIdentifier("home.scanInventoryLocation")
         }
+        .padding(.horizontal, 18).padding(.vertical, 12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 18))
         .disabled(!stock.isLoaded || stock.isSaving || LabelPrintQueue.shared.isPrinting ||
                   NiimbotPrinter.shared.isPrinting || NiimbotPrinter.shared.isConfiguringPaper)
-        .accessibilityIdentifier("home.scanInventory")
     }
 
     private var newScanCard: some View {
