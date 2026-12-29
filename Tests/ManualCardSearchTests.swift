@@ -32,6 +32,39 @@ import SwiftData
         XCTAssertTrue(results.allSatisfy { $0.marketPrice == nil && $0.identity.skuID == nil })
         XCTAssertEqual(results.first?.printings, ["Normal", "Reverse Holofoil"])
     }
+    func testHostedLookupUsesExactProductIDsAndOnlyLocalFinishMetadata() async throws {
+        let (cache, directory) = try cache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let catalog = CachedCardCatalog(cache: cache)
+        let unavailable = await catalog.hostedProducts(game: "Pokémon", ids: [8])
+        XCTAssertTrue(unavailable.isEmpty)
+
+        var rows = (1...8).map { row($0, "Same art", "\($0)/102") }
+        rows.append(row(8, "Same art", "8/102", "Triumphant", "Reverse Holofoil"))
+        rows.append(["p:9", "No known finish", "9/102", "TM", "Triumphant"])
+        rows.append(["t:10", "Another namespace", "10/102", "TM", "Triumphant"])
+        try await install(rows, in: cache)
+        let resolved = await catalog.hostedProducts(game: "Pokémon", ids: [1, 2, 3, 4, 5, 6, 8, 9, 10, 11])
+        XCTAssertEqual(Set(resolved.keys), [1, 2, 3, 4, 5, 6, 8, 9])
+        let exact = try XCTUnwrap(resolved[8])
+        XCTAssertEqual(exact.identity.productID, "p:8")
+        XCTAssertEqual(exact.number, "8/102")
+        XCTAssertEqual(exact.printings, ["Normal", "Reverse Holofoil"])
+        XCTAssertEqual(resolved[9]?.printings, [])
+        XCTAssertTrue(resolved.values.allSatisfy { $0.identity.printing.isEmpty && $0.requiresPrintingSelection == true })
+        XCTAssertTrue(resolved.values.allSatisfy { $0.marketPrice == nil && $0.identity.skuID == nil })
+        let missingPack = await catalog.hostedProducts(game: "Magic: The Gathering", ids: [8])
+        XCTAssertTrue(missingPack.isEmpty)
+
+        // Clearing the default for hosted review must not alter ordinary search.
+        let search = try await catalog.search("Same art", game: "Pokémon", filters: CardCatalogFilters(number: "8"))
+        XCTAssertEqual(search.first?.identity.printing, "Normal")
+        try await install([row(8, "Updated", "8/102", "New set", "Holofoil")], in: cache, version: "second")
+        let updated = await catalog.hostedProducts(game: "Pokémon", ids: [8, 9])
+        XCTAssertEqual(updated[8]?.printings, ["Holofoil"])
+        XCTAssertNil(updated[9])
+    }
+
     func testWhiteFlareMienfooBallPatternsKeepTheirOwnProductsAndPrintings() async throws {
         let (cache, directory) = try cache()
         defer { try? FileManager.default.removeItem(at: directory) }

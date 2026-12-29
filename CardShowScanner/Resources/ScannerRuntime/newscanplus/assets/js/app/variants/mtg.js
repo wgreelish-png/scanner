@@ -216,7 +216,8 @@ export function detectMtgCollectorStar(rgba, w, h) {
     sorted.sort();
     const bg = sorted[Math.floor(sorted.length * 0.25)];
     const hi = sorted[Math.floor(sorted.length * 0.985)];
-    if (hi - bg < 58) return null;
+    const isDarkDim = bg <= 38 && hi - bg >= 42;
+    if (hi - bg < 58 && !isDarkDim) return null;
     if (bg > 78 && (bg > 165 || hi - bg < 72)) return null;
 
     const minLineH = Math.max(4, Math.round(h * 0.008));
@@ -307,7 +308,7 @@ export function detectMtgCollectorStar(rgba, w, h) {
     const thr = bg + Math.max(28, (hi - bg) * 0.36);
 
     // 1. Preserve strict baseline pass first so previously-correct calls are never lost.
-    if (bg <= 78) {
+    if (hi - bg >= 58 && bg <= 78) {
         const base = extractLineBlobs(L, thr, false);
         if (base) {
             const { blobs, lineH } = base;
@@ -352,10 +353,7 @@ export function detectMtgCollectorStar(rgba, w, h) {
 
     // 2. Relaxed pass (handles bright/sleeved borders up to bg<=165, merged two-line blocks,
     //    single left-edge speck s0=1, and letter-anchored paintbrush sizing).
-    const tryRelaxed = (F, thrVal, isColFallback) => {
-        const extracted = extractLineBlobs(F, thrVal, true);
-        if (!extracted) return null;
-        const { blobs } = extracted;
+    const checkRelaxedBlobs = (blobs, isColFallback) => {
         for (const s0 of [0, 1]) {
             if (blobs.length < s0 + 7) continue;
             if (s0 === 1 && blobs[0].x0 > 6) continue;
@@ -392,25 +390,216 @@ export function detectMtgCollectorStar(rgba, w, h) {
         return null;
     };
 
-    const relaxedRes = tryRelaxed(L, thr, false);
-    if (relaxedRes) return relaxedRes;
+    const tryRelaxed = (F, thrVal, isColFallback) => {
+        const extracted = extractLineBlobs(F, thrVal, true);
+        if (!extracted) return null;
+        return checkRelaxedBlobs(extracted.blobs, isColFallback);
+    };
 
-    // 3. Per-column 25th-percentile background-subtracted fallback for foil border lighting gradients.
-    const D = new Float32Array(rw * rh);
-    const colBuf = new Float32Array(rh);
-    let maxD = 0;
-    for (let x = 0; x < rw; x++) {
-        for (let y = 0; y < rh; y++) colBuf[y] = L[y * rw + x];
-        colBuf.sort();
-        const cbg = colBuf[Math.floor(rh * 0.25)];
-        for (let y = 0; y < rh; y++) {
-            const d = Math.max(0, L[y * rw + x] - cbg);
-            D[y * rw + x] = d;
-            if (d > maxD) maxD = d;
+    if (hi - bg >= 58) {
+        const relaxedRes = tryRelaxed(L, thr, false);
+        if (relaxedRes) return relaxedRes;
+
+        // 3. Per-column 25th-percentile background-subtracted fallback for foil border lighting gradients.
+        const D = new Float32Array(rw * rh);
+        const colBuf = new Float32Array(rh);
+        let maxD = 0;
+        for (let x = 0; x < rw; x++) {
+            for (let y = 0; y < rh; y++) colBuf[y] = L[y * rw + x];
+            colBuf.sort();
+            const cbg = colBuf[Math.floor(rh * 0.25)];
+            for (let y = 0; y < rh; y++) {
+                const d = Math.max(0, L[y * rw + x] - cbg);
+                D[y * rw + x] = d;
+                if (d > maxD) maxD = d;
+            }
+        }
+        if (maxD >= 58) {
+            const colRes = tryRelaxed(D, Math.max(28, maxD * 0.34), true);
+            if (colRes) return colRes;
         }
     }
-    if (maxD < 58) return null;
-    return tryRelaxed(D, Math.max(28, maxD * 0.34), true);
+
+    // 4. Dark-border fallback for dim phone lighting (hi-bg 42..57) or bottom edge glints
+    //    that created a short (<7 blob) false run below the true collector line.
+    if (isDarkDim) {
+        const darkThr = bg + Math.max(16, (hi - bg) * 0.36);
+        const rowCnt = new Int32Array(rh);
+        for (let y = 0; y < rh; y++) {
+            let c = 0;
+            const row = y * rw;
+            for (let x = 0; x < rw; x++) if (L[row + x] >= darkThr) c++;
+            rowCnt[y] = c;
+        }
+        const rowRuns = [];
+        let rs = -1;
+        for (let y = 0; y < rh; y++) {
+            if (rowCnt[y] >= 3) {
+                if (rs < 0) rs = y;
+            } else if (rs >= 0) {
+                if (y - rs >= 3) rowRuns.push([rs, y - 1]);
+                rs = -1;
+            }
+        }
+        if (rs >= 0 && rh - rs >= 3) rowRuns.push([rs, rh - 1]);
+
+        const candLines = [];
+        for (let i = rowRuns.length - 1; i >= 0; i--) {
+            const [y0, y1] = rowRuns[i];
+            const lh = y1 - y0 + 1;
+            if (lh >= minLineH && lh <= maxLineH && y0 >= Math.floor(rh * 0.20)) {
+                candLines.push([y0, y1]);
+            } else if (lh > maxLineH && lh <= maxLineH * 2.2) {
+                let minV = 1e9;
+                let minY = -1;
+                for (let yy = y0 + Math.floor(lh * 0.30); yy <= y0 + Math.floor(lh * 0.70); yy++) {
+                    if (rowCnt[yy] < minV) { minV = rowCnt[yy]; minY = yy; }
+                }
+                if (minY > y0 && minV <= Math.max(6, Math.round(rw * 0.08))) {
+                    const subH = y1 - (minY + 1) + 1;
+                    if (subH >= minLineH && subH <= maxLineH && (minY + 1) >= Math.floor(rh * 0.20)) {
+                        candLines.push([minY + 1, y1]);
+                    }
+                }
+            }
+        }
+        const colCnt = new Int32Array(rw);
+        for (const [ly0, ly1] of candLines) {
+            for (let x = 0; x < rw; x++) {
+                let c = 0;
+                for (let y = ly0; y <= ly1; y++) if (L[y * rw + x] >= darkThr) c++;
+                colCnt[x] = c;
+            }
+            const blobs = [];
+            let bs = -1;
+            for (let x = 0; x < rw; x++) {
+                if (colCnt[x] >= 1) {
+                    if (bs < 0) bs = x;
+                } else if (bs >= 0) {
+                    const x0 = bs;
+                    const x1 = x - 1;
+                    let by0 = ly1;
+                    let by1 = ly0;
+                    let ink = 0;
+                    for (let yy = ly0; yy <= ly1; yy++) {
+                        const row = yy * rw;
+                        for (let xx = x0; xx <= x1; xx++) {
+                            if (L[row + xx] >= darkThr) {
+                                if (yy < by0) by0 = yy;
+                                if (yy > by1) by1 = yy;
+                                ink++;
+                            }
+                        }
+                    }
+                    if (ink >= 2) blobs.push({ x0, x1, bw: x1 - x0 + 1, by0, by1, bh: by1 - by0 + 1, ink });
+                    bs = -1;
+                }
+            }
+            if (blobs.length < 7) continue;
+            const res = checkRelaxedBlobs(blobs, false);
+            if (res) return res;
+        }
+    }
+
+    // 5. Star-only word-grouped fallback for soft live/webcam M15+ scans where intra-word letters merge
+    //    (SET -> 1 word, LANG -> 1 word, so blobs.length < 7). Emits 'star' only, never 'dot'.
+    if (bg <= 95 && hi - bg >= 45) {
+        const wMinH = Math.max(4, Math.round(h * 0.0085));
+        const wMaxH = Math.max(12, Math.round(h * 0.032));
+        const rowCnt = new Int32Array(rh);
+        for (const frac of [0.54, 0.48, 0.42]) {
+            const wThr = bg + Math.max(20, (hi - bg) * frac);
+            for (let y = 0; y < rh; y++) {
+                let c = 0;
+                const row = y * rw;
+                for (let x = 0; x < rw; x++) if (L[row + x] >= wThr) c++;
+                rowCnt[y] = c;
+            }
+            const runs = [];
+            let rs = -1;
+            for (let y = 0; y < rh; y++) {
+                if (rowCnt[y] >= 3) {
+                    if (rs < 0) rs = y;
+                } else if (rs >= 0) {
+                    if (y - rs >= wMinH && y - rs <= wMaxH) runs.push([rs, y - 1]);
+                    rs = -1;
+                }
+            }
+            if (rs >= 0 && rh - rs >= wMinH && rh - rs <= wMaxH) runs.push([rs, rh - 1]);
+            for (let ri = runs.length - 1; ri >= Math.max(0, runs.length - 2); ri--) {
+                const [ly0, ly1] = runs[ri];
+                if (ly0 < Math.floor(rh * 0.20)) continue;
+                const lineH = ly1 - ly0 + 1;
+                const blobs = [];
+                let bs = -1;
+                for (let x = 0; x < rw; x++) {
+                    let c = 0;
+                    for (let y = ly0; y <= ly1; y++) if (L[y * rw + x] >= wThr) c++;
+                    if (c >= 1) {
+                        if (bs < 0) bs = x;
+                    } else if (bs >= 0) {
+                        const x0 = bs;
+                        const x1 = x - 1;
+                        let by0 = ly1, by1 = ly0, ink = 0, pk = 0;
+                        for (let yy = ly0; yy <= ly1; yy++) {
+                            const row = yy * rw;
+                            for (let xx = x0; xx <= x1; xx++) {
+                                const v = L[row + xx];
+                                if (v >= wThr) {
+                                    if (yy < by0) by0 = yy;
+                                    if (yy > by1) by1 = yy;
+                                    ink++;
+                                    if (v > pk) pk = v;
+                                }
+                            }
+                        }
+                        if (ink >= 2) blobs.push({ x0, x1, bw: x1 - x0 + 1, by0, by1, bh: by1 - by0 + 1, ink, pk });
+                        bs = -1;
+                    }
+                }
+                if (blobs.length < 3 || blobs.length >= 16) continue;
+                const words = [];
+                const mergeGap = Math.max(2, Math.round(lineH * 0.35));
+                for (const b of blobs) {
+                    const prev = words[words.length - 1];
+                    if (prev && (b.x0 - prev.x1 - 1) <= mergeGap) {
+                        prev.x1 = b.x1;
+                        prev.bw = prev.x1 - prev.x0 + 1;
+                        if (b.by0 < prev.by0) prev.by0 = b.by0;
+                        if (b.by1 > prev.by1) prev.by1 = b.by1;
+                        prev.bh = prev.by1 - prev.by0 + 1;
+                        prev.ink += b.ink;
+                        if (b.pk > prev.pk) prev.pk = b.pk;
+                    } else {
+                        words.push({ ...b });
+                    }
+                }
+                const k0 = (words.length >= 4 && words[0].bw < lineH * 0.55 && words[0].x0 < rw * 0.08) ? 1 : 0;
+                if (k0 + 2 >= words.length) continue;
+                const wSet = words[k0];
+                const wSep = words[k0 + 1];
+                const wLang = words[k0 + 2];
+                if (wSet.bw < lineH * 1.2 || wSet.bw > lineH * 4.0) continue;
+                if (wLang.bw < lineH * 0.8 || wLang.bw > lineH * 4.5) continue;
+                const gL = wSep.x0 - wSet.x1 - 1;
+                const gR = wLang.x0 - wSep.x1 - 1;
+                if (gL < 1 || gR < 1 || gL > lineH * 2.0 || gR > lineH * 2.0) continue;
+                const refH = (wSet.bh + wLang.bh) * 0.5;
+                const refPk = Math.max(wSet.pk, wLang.pk);
+                const hRatio = wSep.bh / Math.max(1, refH);
+                const wRatio = wSep.bw / Math.max(1, refH);
+                const pkRatio = (wSep.pk - bg) / Math.max(1, refPk - bg);
+                const fillRatio = wSep.ink / Math.max(1, wSep.bw * wSep.bh);
+                const charInk = (wSet.ink + wLang.ink) / 5;
+                const inkRatio = wSep.ink / Math.max(1, charInk);
+                if (hRatio >= 0.60 && hRatio <= 1.25 && wRatio >= 0.48 && wRatio <= 1.10
+                    && pkRatio >= 0.90 && fillRatio >= 0.58 && inkRatio >= 0.50 && inkRatio <= 1.30) {
+                    return { isFoil: true, kind: 'star', inkRatio, hRatio, wRatio };
+                }
+            }
+        }
+    }
+    return null;
 }
 
 function meanLumaRectSurf(surf, x0, y0, x1, y1) {
@@ -742,9 +931,15 @@ export function resolveMtgVariant({
             const sameCollectorNum = !top.num || !specSibling.num || listOrCollectorNumbersMatch(top.num, specSibling.num);
             const baseOffersFoil = (baseCand.variants || []).some((v) => /foil/i.test(String(v?.label || '')));
             if (specKind === 'Surge Foil') {
-                // Surge Foil has diagonal ripple energy across the card AND real foil chroma in the text box,
-                // or strong body/card chroma. Art-box diagonal strokes alone on flat cards leave fb.chromaP90 < 18.
-                isSpecial = (fc.diagExcess >= 28.0 && fb.chromaP90 >= 20.0) || fb.chromaP90 >= 38.0 || (fc.chromaP90 >= 45.0 && fb.chromaP90 >= 30.0);
+                // Surge Foil has diagonal ripple energy across the card AND real foil chroma in the text box.
+                // When the Surge sibling has a different collector number than a Traditional-Foil-capable base
+                // (e.g. LTR #717 Surge Foil vs #276 Traditional Foil), never promote from base on diagonal/chroma
+                // alone (ordinary full-art/map Traditional Foils exceed diagExcess 28); collector OCR decides those.
+                if (!sameCollectorNum && baseOffersFoil && !topSpec) {
+                    isSpecial = false;
+                } else {
+                    isSpecial = (fc.diagExcess >= 28.0 && fb.chromaP90 >= 20.0) || fb.chromaP90 >= 38.0 || (fc.chromaP90 >= 45.0 && fb.chromaP90 >= 30.0);
+                }
             } else if (specKind === 'Foil Etched') {
                 // Foil Etched cards have a distinctly darker metallic outer frame (`qFrame` much lower than
                 // aligned base `bFrame`) while the inner text box remains readable. A confirmed collector dot
@@ -782,10 +977,11 @@ export function resolveMtgVariant({
             } else {
                 // Rainbow Foil (Secret Lair) / Galaxy Foil / Halo Foil / other special finishes.
                 // When the special sibling has a different collector number than a Traditional-Foil-capable
-                // base printing (e.g. MUL #138 Halo Foil vs #8, EOS #179 Galaxy Foil vs #89), normal
-                // Traditional Foil sheen (fb.chromaP90 ~17-18, fc.chromaP90 ~31-36) must not hijack the base.
+                // base printing (e.g. MUL #138 Halo Foil vs #8, EOS #179 Galaxy Foil vs #89, LTR #451 Surge vs #1),
+                // ordinary Traditional Foil phone photos routinely reach fb.chromaP90 40..168 and waveAB 26+,
+                // so never promote from base to a different-collector-number special sibling on chroma alone.
                 if (!sameCollectorNum && baseOffersFoil) {
-                    isSpecial = fb.chromaP90 >= 26.0 || (fc.chromaP90 >= 44.0 && fb.chromaP90 >= 20.0) || fb.waveAB >= 26.0;
+                    isSpecial = topSpec ? (fb.chromaP90 >= 26.0 || (fc.chromaP90 >= 44.0 && fb.chromaP90 >= 20.0) || fb.waveAB >= 26.0) : false;
                 } else {
                     isSpecial = fb.chromaP90 >= 16.0 && (fc.chromaP90 >= 25.0 || fb.chromaP90 >= 20.0 || fc.waveAB >= 11.5);
                 }
@@ -797,18 +993,51 @@ export function resolveMtgVariant({
             // A flat non-foil scan can leave a special-finish lead even when OCR is set,
             // unless that OCR string matched the special's collector number and not the base.
             const clearlyFlat = fc.diagExcess < 18 && fb.chromaP90 < 20;
+            const threeDigitCanon = (v) => {
+                const m = String(v || '').trim().match(/^0*(\d{3})$/);
+                return m ? m[1] : '';
+            };
+            const hamming3 = (a, b) => (a[0] !== b[0] ? 1 : 0) + (a[1] !== b[1] ? 1 : 0) + (a[2] !== b[2] ? 1 : 0);
+            const ocrNearUnique3 = (ocrVal, targetNum, otherNum) => {
+                const o = threeDigitCanon(ocrVal);
+                const t = threeDigitCanon(targetNum);
+                const x = threeDigitCanon(otherNum);
+                if (!o || !t || !x || hamming3(o, t) !== 1 || hamming3(o, x) < 2) return false;
+                // Ensure no other candidate in the pool also sits within Hamming <= 1 of the OCR read.
+                for (const c of candidates) {
+                    const cn = threeDigitCanon(c?.num);
+                    if (!cn || cn === t) continue;
+                    if (hamming3(o, cn) <= 1) return false;
+                }
+                return true;
+            };
+            const specOcrVal = specCand.ocr || specCand.rowOcr || '';
+            const baseOcrVal = baseCand.ocr || baseCand.rowOcr || '';
             const ocrMatchedSpecOnly = !!(
-                specCand.ocr
-                && listOrCollectorNumbersMatch(specCand.ocr, specCand.num)
-                && !listOrCollectorNumbersMatch(specCand.ocr, baseCand.num)
+                specOcrVal
+                && (
+                    (listOrCollectorNumbersMatch(specOcrVal, specCand.num) && !listOrCollectorNumbersMatch(specOcrVal, baseCand.num))
+                    || ocrNearUnique3(specOcrVal, specCand.num, baseCand.num)
+                )
             );
             const ocrMatchedBaseOnly = !!(
-                baseCand.ocr
-                && listOrCollectorNumbersMatch(baseCand.ocr, baseCand.num)
-                && !listOrCollectorNumbersMatch(baseCand.ocr, specCand.num)
+                baseOcrVal
+                && (
+                    (listOrCollectorNumbersMatch(baseOcrVal, baseCand.num) && !listOrCollectorNumbersMatch(baseOcrVal, specCand.num))
+                    || ocrNearUnique3(baseOcrVal, baseCand.num, specCand.num)
+                )
+            );
+            const baseStrictlyCloserHash = (
+                !sameCollectorNum
+                && baseOffersFoil
+                && !ocrMatchedSpecOnly
+                && Number.isFinite(Number(top.d))
+                && Number.isFinite(Number(baseCand.d))
+                && Number(baseCand.d) <= Number(top.d) - 0.35
             );
             const canDemoteTopSpec = topSpec && (
                 ocrMatchedBaseOnly
+                || baseStrictlyCloserHash
                 || (!isSpecial && ((!top.ocr || sameCollectorNum) || (clearlyFlat && !ocrMatchedSpecOnly)))
             );
             const canPromoteToSpec = !topSpec && isSpecial && !ocrMatchedBaseOnly && (!top.ocr || sameCollectorNum);
@@ -1257,7 +1486,9 @@ export function judgeMtgCollectorOcr(meta, ocr = {}) {
     const fracs = fractionsIn(text);
     // One "150/280" is the collector number. A higher-conf bare "280" or "201" is the set size or a year shard.
     const fracNum = fracs.length === 1 ? fracs[0] : '';
-    const numOk = !!(parsed && (conf >= 0.75 || (rarityZeroPad && conf >= 0.65)));
+    // engine.js zeroes conf when parseNumber misses O-for-0 zero-padded codes (e.g. "MOO05");
+    // still require collector-line set code on same-set switches below.
+    const numOk = !!(parsed && (conf >= 0.75 || (rarityZeroPad && (conf >= 0.65 || (!ocr.number && mtgCodesIn(text, pool).size >= 1)))));
     const useNum = fracNum || (numOk ? parsed : '');
     const codes = mtgCodesIn(text, pool);
 
@@ -1643,9 +1874,76 @@ function mtgListIconCheckPortrait(qRgba, rListRgba, rBaseRgba) {
     let bestHit = null;
     let bestOld = null;
     const consider = (qx, qy) => {
-        if (qx < 1 || qy < 0 || qx + bw > CARD_W || qy >= CARD_H) return;
+        if (qx < -2 || qy < 0 || qx + bw > CARD_W || qy >= CARD_H) return;
         const visH = Math.min(bh, CARD_H - qy);
         if (visH < 3) return;
+        // Left-edge tight-crop List icon (upload/phone crop trims 5-8px off the left border, placing the
+        // Planeswalker glyph at x=0..5 with clean black border strictly above AND below all the way to y=279).
+        if (qx < 1) {
+            if (frameMismatch || visH < bh || cardLeft > 0 || qy < 252 || qy > 269) return;
+            const xStart = Math.max(0, -qx);
+            const visW = bw - xStart;
+            if (visW < 6) return;
+            const avgBoxL = (xa, ya, xb, yb) => {
+                let rs = 0, rc = 0, mx = 0;
+                for (let y = Math.max(0, ya); y < Math.min(CARD_H, yb); y++) {
+                    for (let x = Math.max(0, xa); x < Math.min(CARD_W, xb); x++) {
+                        const lv = pxLuma(qRgba, x, y);
+                        rs += lv; rc++;
+                        if (lv > mx) mx = lv;
+                    }
+                }
+                return { mean: rc ? rs / rc : 0, max: mx };
+            };
+            // Strict black-border isolation above, below, and at the actual bottom-left card corner (y=273..279)
+            // completely excludes rounded white card-corner bleed.
+            const topB = avgBoxL(0, qy - 3, qx + bw, qy);
+            const botB = avgBoxL(0, qy + bh, qx + bw, Math.min(CARD_H, qy + bh + 4));
+            const cornerB = avgBoxL(0, 273, 3, CARD_H);
+            const rightB = avgBoxL(qx + bw, qy, qx + bw + 1, qy + bh);
+            if (topB.mean > 48 || topB.max > 95 || botB.mean > 48 || botB.max > 90 || cornerB.mean > 48 || cornerB.max > 90) return;
+            const vn = visW * bh;
+            const qRaw = new Float32Array(vn);
+            const lRaw = new Float32Array(vn);
+            const bRaw = new Float32Array(vn);
+            let sQ = 0, mnQ = 999, mxQ = -999, sL = 0, sB = 0, k = 0;
+            for (let y = 0; y < bh; y++) {
+                for (let x = xStart; x < bw; x++) {
+                    const lq = pxLuma(qRgba, qx + x, qy + y);
+                    const ll = lRefRaw[y * bw + x];
+                    const lb = pxLuma(rBaseRgba, Math.min(CARD_W - 1, bx + x), Math.min(CARD_H - 1, by + y));
+                    qRaw[k] = lq; lRaw[k] = ll; bRaw[k] = lb;
+                    sQ += lq; sL += ll; sB += lb;
+                    if (lq < mnQ) mnQ = lq;
+                    if (lq > mxQ) mxQ = lq;
+                    k++;
+                }
+            }
+            const rngQ = mxQ - mnQ;
+            if (rngQ < 110) return;
+            const mQ = sQ / vn, mL = sL / vn, mB = sB / vn;
+            let vQ = 0, vL = 0, vB = 0, dot = 0, dotB = 0;
+            for (let i = 0; i < vn; i++) {
+                const dq = qRaw[i] - mQ, dl = lRaw[i] - mL, db = bRaw[i] - mB;
+                vQ += dq * dq; vL += dl * dl; vB += db * db; dot += dq * dl; dotB += dq * db;
+            }
+            const stdQ = Math.sqrt(vQ / vn);
+            if (stdQ < 28) return;
+            const cL = dot / (Math.sqrt(vQ * vL) + 1e-6);
+            const cB = vB > 1e-6 ? dotB / (Math.sqrt(vQ * vB) + 1e-6) : 0;
+            const gain = cL - Math.max(0, cB);
+            const rel = rngQ / Math.max(18, mQ);
+            const sortedQ = Array.from(qRaw).sort((a, b) => b - a);
+            const topK = Math.min(6, vn);
+            let topS = 0; for (let i = 0; i < topK; i++) topS += sortedQ[i];
+            const innerTop = topS / topK;
+            if (rightB.mean >= innerTop - 25) return;
+            if (cL >= 0.78 && gain >= 0.45 && rel >= 0.65 && innerTop >= 140) {
+                const row = { cL, stdQ, rngQ, stdL: lRef.std, stdB: bRef.std, gain, rel, cCanon: cL, hit: true };
+                if (!bestHit || gain > bestHit.gain || (gain === bestHit.gain && cL > bestHit.cL)) bestHit = row;
+            }
+            return;
+        }
         if (visH === bh) {
             const qS = patchStats(qRgba, qx, qy);
             let dotP = 0;
@@ -1685,7 +1983,7 @@ function mtgListIconCheckPortrait(qRgba, rListRgba, rBaseRgba) {
                 }
             }
             const relOk = qS.rel >= 0.60 && qS.std >= 20 && qS.rng >= 70;
-            const canonOk = cCanon >= 0.55 || (cL >= 0.69 && gain >= 0.48 && qS.std >= 30 && qS.rng >= 115);
+            const canonOk = cCanon >= 0.55 || (cL >= 0.67 && gain >= 0.42 && qS.std >= 27 && qS.rng >= 100);
             const newOk = !frameMismatch && !leftEdgeBleed && relOk && darkRing && gain >= 0.32 && canonOk
                 && (cL >= 0.68 || (cL >= 0.62 && gain >= 0.50));
             const row = { cL, stdQ: qS.std, rngQ: qS.rng, stdL: lRef.std, stdB: bRef.std, gain, rel: qS.rel, cCanon, hit: newOk };
@@ -1775,7 +2073,7 @@ function mtgListIconCheckPortrait(qRgba, rListRgba, rBaseRgba) {
         for (let ix = -2; ix <= 2; ix++) consider(bx + adx + ix, by + ady + iy);
     }
     for (let qy = 248; qy <= 274; qy++) {
-        for (let qx = 2; qx <= 10; qx++) consider(qx, qy);
+        for (let qx = (cardLeft === 0 ? -2 : 2); qx <= 10; qx++) consider(qx, qy);
     }
     if (bestHit) return bestHit;
     if (!bestOld) return null;
@@ -2561,7 +2859,8 @@ function mtgPrereleaseDateBoxCheckUncached(qRgba, rPreRgba, rBaseRgba, cardName 
         let resSnr = 0;
         let resFgD = 0;
         let bestLoc = -2;
-        if (!clearBase && bestAl >= 0.65 && rb.refDiff >= 12.0 && cB < 0.75) {
+        const highBaseCorr = clearBase || cB >= 0.75;
+        if (bestAl >= 0.65 && rb.refDiff >= 12.0 && cB < 0.92) {
             let ldx = adx, ldy = ady;
             for (let dy = ady - 2; dy <= ady + 2; dy++) {
                 for (let dx = adx - 2; dx <= adx + 2; dx++) {
@@ -2663,7 +2962,11 @@ function mtgPrereleaseDateBoxCheckUncached(qRgba, rPreRgba, rBaseRgba, cardName 
                             if (ac > resAbsC) { resAbsC = ac; resFgD = fgD; resSnr = snr; }
                         }
                     }
-                    if (resAbsC >= 0.34 && resSnr >= 0.90 && resFgD >= 6.0) resHit = true;
+                    if (highBaseCorr) {
+                        if (bestLoc >= 0.90 && resAbsC >= 0.50 && resSnr >= 1.50 && resFgD >= 15.0) resHit = true;
+                    } else if (resAbsC >= 0.34 && resSnr >= 0.90 && resFgD >= 6.0) {
+                        resHit = true;
+                    }
                 }
             }
         }
@@ -2672,7 +2975,7 @@ function mtgPrereleaseDateBoxCheckUncached(qRgba, rPreRgba, rBaseRgba, cardName 
         // yet scan correlates poorly with BOTH base art AND stamped art (and is NOT a dark foil stamp)!
         const occluded = !resHit && bestAl >= 0.55 && rb.refDiff >= 10 && cB < 0.65 && cP < 0.65;
         if (occluded) anyOccluded = true;
-        const rec = { tag: rb.tag, refDiff: rb.refDiff, bestAl, bestLoc, cB, cP, gainB, madB, occluded, clearBase: !occluded && clearBase, resHit, resAbsC, resSnr, resFgD };
+        const rec = { tag: rb.tag, refDiff: rb.refDiff, bestAl, bestLoc, cB, cP, gainB, madB, occluded, clearBase: !occluded && !resHit && clearBase, resHit, resAbsC, resSnr, resFgD };
         if (resHit && (!bestResHit || rec.resAbsC > bestResHit.resAbsC)) bestResHit = rec;
         if (rec.clearBase && (!bestClear || rec.gainB > bestClear.gainB)) bestClear = rec;
         if (!bestOverall || Math.abs(rec.gainB) > Math.abs(bestOverall.gainB)) bestOverall = rec;
@@ -2874,11 +3177,11 @@ export function mtgPromoArtStampCheck(qRgba, rPromoRgba, rBaseRgba) {
     resAl = bestAl;
     let surroundNcc = 0;
     if (ncvPromo?.mtgPromoResidual200) {
-        const rr = ncvPromo.mtgPromoResidual200(qRgba, rBaseRgba, rDx, rDy, bestAl >= 0.65);
+        const rr = ncvPromo.mtgPromoResidual200(qRgba, rBaseRgba, rDx, rDy, bestAl >= 0.52);
         resHit = rr.resHit; resC = rr.resC; resFgD = rr.resFgD; resSnr = rr.resSnr;
         surroundNcc = rr.surroundNcc;
     } else {
-        if (bestAl >= 0.65) {
+        if (bestAl >= 0.52) {
             let sB = 0, sQ = 0, sBB = 0, sBQ = 0, fitN = 0;
             for (let y = 100; y < 156; y++) {
                 for (let x = 116; x < 150; x++) {
@@ -3325,6 +3628,12 @@ export function decideMtgReprintStage3(qFeat, pool, refFeats, details = {}, ocrD
             );
             const hashPromoteOk = curIsList || !qFeat.rgba || !rf0.rgba || !rfX.rgba || Boolean(listBoxPre && listBoxPre.hit);
             if (!listPromoteDark && hashPromoteOk && numsOk && rr >= 0.50 && hashGain >= hashNeed) {
+                // If the visual Planeswalker glyph detector already confirmed a hit on this List candidate,
+                // never downgrade it below the live 0.25 threshold via `c.fromPack ? hashGain` — return the
+                // icon-confirmed promotion directly (otherwise a better hashGain paradoxically killed a confirmed icon hit).
+                if (!curIsList && cIsList && listBoxPre && listBoxPre.hit) {
+                    return { sc: 0.45, ref: c.ref, stage: 'the_list', sub: 'icon', verifiedGlyph: isVerifiedListGlyph(listBoxPre) };
+                }
                 // Live capture rejects a List promotion under sc 0.25. The hash gate already
                 // required a separated icon (rr >= 0.50, gain >= 0.07) on a candidate the scan
                 // itself returned. A pack-expanded List printing keeps the raw gap so a 0.1
@@ -3452,12 +3761,26 @@ export function decideMtgReprintStage3(qFeat, pool, refFeats, details = {}, ocrD
             (promoBox.cB - promoBox.cP >= 0.20 && promoBox.cB >= 0.70)
             || (promoBox.stdP >= 30 && promoBox.stdB <= 15 && promoBox.stdQ <= 12 && promoBox.cP <= 0.55)
         ));
-        const okPromoPromote = !!(promoBoxP && promoBoxP.resAl >= 0.65 && promoBoxP.surroundNcc >= 0.35 && (
-            (promoBoxP.promCP >= 0.70
-                && (promoBoxP.promCP - promoBoxP.promCB) >= 0.35
+        const okPromoPromote = !!(promoBoxP && promoBoxP.surroundNcc >= 0.35 && (
+            (promoBoxP.resAl >= 0.65 && (
+                (promoBoxP.promCP >= 0.70
+                    && (promoBoxP.promCP - promoBoxP.promCB) >= 0.35
+                    && promoBoxP.promStdQ >= 25
+                    && promoBoxP.stdP >= 40)
+                || promoBoxP.resHit
+            ))
+            || (promoBoxP.resAl >= 0.52
+                && promoBoxP.surroundNcc >= 0.45
+                && promoBoxP.resHit
+                && promoBoxP.resC >= 0.60
+                && ((promoBoxP.resSnr >= 1.50 && promoBoxP.resFgD >= 40)
+                    || (promoBoxP.surroundNcc >= 0.55 && promoBoxP.resSnr >= 1.40 && promoBoxP.resFgD >= 25)))
+            || (promoBoxP.resAl >= 0.38
+                && promoBoxP.surroundNcc >= 0.55
+                && promoBoxP.promCP >= 0.70
+                && (promoBoxP.promCP - promoBoxP.promCB) >= 0.45
                 && promoBoxP.promStdQ >= 25
                 && promoBoxP.stdP >= 40)
-            || promoBoxP.resHit
         ));
         // Pure Promo Pack vs Base: if neither okPromoDemote nor okPromoPromote triggers, none of the
         // 6 stamp/dg vote objects can ever produce a match — skip them completely!
@@ -3516,6 +3839,7 @@ export function decideMtgReprintStage3(qFeat, pool, refFeats, details = {}, ocrD
             || okPromoPromote
             || (!cIsPP && okDatePromote)
             || (!cIsPP && okPreStampPromote)
+            || (!curHasStamp && cIsPre && Boolean(preDatePromoteBox?.resHit))
             || okPreDateDemote
             || (curHasStamp && !cHasStamp && baseCorroborated && (
                 (svMtg.v >= 0.25 && svMtg.frac >= 0.75 && vsMtgArt.v3 >= 0.10)
@@ -3530,6 +3854,7 @@ export function decideMtgReprintStage3(qFeat, pool, refFeats, details = {}, ocrD
                 isMtgStamp ? vsMtgArt.v3 : 0,
                 okPromoDemote ? 0.50 : 0,
                 okPromoPromote ? 0.55 : 0,
+                (!curHasStamp && cIsPre && preDatePromoteBox?.resHit) ? 0.55 : 0,
                 okPreDateDemote ? Math.max(0.55, 0.45 + preDateDemoteBox.gainB) : 0,
             );
             if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: c.ref, stage: 'stamp', dateBoxConfirmed: okPreDateBoxConfirm };

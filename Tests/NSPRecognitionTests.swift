@@ -34,6 +34,7 @@ final class NSPRecognitionTests: XCTestCase {
         let detection = try XCTUnwrap(detections.first)
         XCTAssertTrue(detection.accepted)
         XCTAssertEqual(detection.confidence, 97)
+        XCTAssertFalse(detection.needsVariantReview)
         let match = try XCTUnwrap(detection.matches.first)
         XCTAssertEqual(match.productID, 633018)
         XCTAssertEqual(match.groupID, 24269)
@@ -72,6 +73,110 @@ final class NSPRecognitionTests: XCTestCase {
         XCTAssertEqual(detection.matches.first?.name, "Ethan's Ho-Oh ex - 230/182")
     }
 
+    func testTiedProductsStayReviewableEvenWithoutPrintings() throws {
+        let selectedPack = try pack()
+        let top: [[String: Any]] = (100...104).map { id in
+            ["product_id": id, "name": "Example", "set": "Set \(id)", "number": "007",
+             "d": Double(id - 100) * 0.25, "confidence": id <= 101 ? 97 : 60,
+             "printing": NSNull(), "sku_id": 999, "nm_market": 45]
+        }
+        let row: [String: Any] = [
+            "accepted": true, "confidence": 97, "name": "Example", "set": "Set 100",
+            "best": top[0], "top": top,
+            "printing": ["state": "single", "label": "Holofoil"]
+        ]
+        let result = try XCTUnwrap(NSPRecognition.decode(response([row]), pack: selectedPack, maxCards: 1).first)
+        XCTAssertTrue(result.accepted)
+        XCTAssertTrue(result.hasConfidenceTie)
+        XCTAssertTrue(result.needsVariantReview)
+        XCTAssertFalse(try XCTUnwrap(result.matches.first).hasAmbiguousPrinting)
+        XCTAssertEqual(result.matches.map(\.productID), [100, 101, 102, 103, 104])
+        let suggestions = result.matches.compactMap { $0.reviewSuggestion(game: "Pokémon", pack: selectedPack) }
+        XCTAssertEqual(suggestions.map(\.identity.productID), ["p:100", "p:101", "p:102", "p:103", "p:104"])
+        XCTAssertEqual(suggestions.map(\.identity.printing), ["Holofoil", "", "", "", ""])
+        XCTAssertTrue(suggestions.allSatisfy { $0.number == "007" && $0.requiresPrintingSelection == true })
+        XCTAssertTrue(suggestions.allSatisfy { $0.marketPrice == nil && $0.identity.skuID == nil && $0.printingQuotes == nil })
+        let alternative = try XCTUnwrap(result.matches.dropFirst().first)
+        XCTAssertEqual(alternative.distance, 0.25)
+        XCTAssertTrue(alternative.printings.isEmpty)
+        XCTAssertNil(alternative.candidate(game: "Pokémon", pack: selectedPack))
+        XCTAssertNil(alternative.reviewSuggestion(game: "Magic: The Gathering", pack: selectedPack))
+        XCTAssertNil(try alternative.reviewSuggestion(game: "Magic: The Gathering", pack: pack("tcgp:1")))
+    }
+
+    func testAmbiguousStateRequiresReviewEvenWithOneFinishAndNoTie() throws {
+        var row = card()
+        row["best"] = ["product_id": 633018, "printing_state": "ambiguous"] as [String: Any]
+        row["printing"] = ["label": "Holofoil", "options": [["label": "Holofoil"]]] as [String: Any]
+        let result = try XCTUnwrap(NSPRecognition.decode(response([row]), pack: pack(), maxCards: 1).first)
+        XCTAssertEqual(result.matches.first?.printings, ["Holofoil"])
+        XCTAssertEqual(result.matches.first?.printingState, "ambiguous")
+        XCTAssertFalse(result.hasConfidenceTie)
+        XCTAssertTrue(result.needsVariantReview)
+    }
+
+    func testOptionsAndPriceKeysDoNotImplyDetectedFinishOrCrossProducts() throws {
+        let selectedPack = try pack()
+        var row = card()
+        let options: [[String: Any]] = [
+            ["label": " Normal ", "product_id": 633018, "market_price": 50],
+            ["label": "normal"], ["label": "Other product", "product_id": 2],
+            ["label": "Other set", "group_id": 1], ["label": "Other game", "category_id": 1],
+            ["label": "Unknown\nlabel"], ["label": "Holofoil"]
+        ]
+        row["printing"] = ["options": options]
+        row["printing_prices"] = ["Foreign": ["product_id": 1], "Other": ["category_id": 2]]
+        let match = try XCTUnwrap(NSPRecognition.decode(response([row]), pack: selectedPack, maxCards: 1).first?.matches.first)
+        XCTAssertTrue(match.hasAmbiguousPrinting)
+        XCTAssertNil(match.candidate(game: "Pokémon", pack: selectedPack))
+        let review = try XCTUnwrap(match.reviewSuggestion(game: "Pokémon", pack: selectedPack))
+        XCTAssertEqual(review.identity.printing, "")
+        XCTAssertEqual(review.printings, ["Normal", "Holofoil", "Reverse Holofoil"])
+        XCTAssertNil(review.marketPrice)
+        XCTAssertNil(review.printingQuotes)
+        XCTAssertNil(review.identity.skuID)
+    }
+
+    func testConflictingLabelsDoNotSilentlySelectAFinish() throws {
+        var row = card()
+        row["best"] = ["product_id": 633018, "printing": ["label": "Normal"]] as [String: Any]
+        let match = try XCTUnwrap(NSPRecognition.decode(response([row]), pack: pack(), maxCards: 1).first?.matches.first)
+        XCTAssertNil(match.printing)
+        XCTAssertTrue(match.hasAmbiguousPrinting)
+        XCTAssertEqual(match.printings, ["Holofoil", "Normal"])
+    }
+
+    // Synthetic 3 × 5 page with the two product ties and 60 unlabelled
+    // alternatives observed in the browser. This does not assert v1 parity.
+    func testFullPageKeepsAllFiveSuggestionsPerPocketAndFlagsOnlyTies() throws {
+        let game = try pack()
+        var cards: [[String: Any]] = []
+        for position in 0..<15 {
+            let product = 1000 + 10 * position
+            let x = position % 5 * 100, y = position / 5 * 140
+            var lead = card(productID: product)
+            lead["quad"] = [[x, y], [x + 98, y], [x + 98, y + 138], [x, y + 138]]
+            var ranked: [[String: Any]] = []
+            for rank in 0..<5 {
+                let tied = rank == 1 && (position == 2 || position == 11)
+                ranked.append(["product_id": product + rank, "name": "Card \(position)", "set": "Example",
+                               "confidence": tied ? 97 : 97 - rank])
+            }
+            lead["top"] = ranked
+            cards.append(lead)
+        }
+        let envelope: [String: Any] = ["ok": true, "game": game.key, "w": 500, "h": 420, "cards": cards]
+        let data = try JSONSerialization.data(withJSONObject: envelope)
+        let page = try NSPRecognition.decode(data, pack: game, maxCards: 20)
+        XCTAssertEqual(Set(page.map(\.id)).count, 15)
+        XCTAssertTrue(page.allSatisfy { $0.outline != nil && $0.matches.count == 5 })
+        XCTAssertEqual(page.filter(\.needsVariantReview).count, 2)
+        let options = page.flatMap(\.matches).compactMap { $0.reviewSuggestion(game: "Pokémon", pack: game) }
+        XCTAssertEqual(options.count, 75)
+        XCTAssertEqual(options.filter { $0.identity.printing.isEmpty }.count, 60)
+        XCTAssertTrue(options.allSatisfy { $0.identity.skuID == nil && $0.marketPrice == nil })
+    }
+
     func testPhysicalDuplicatesKeepDistinctIDsAndCardLimit() throws {
         let row = card()
         let detections = try NSPRecognition.decode(response([row, row, row]), pack: pack(), maxCards: 2)
@@ -82,6 +187,22 @@ final class NSPRecognitionTests: XCTestCase {
         XCTAssertThrowsError(try NSPRecognition.decode(response([]), pack: pack(), maxCards: 21)) {
             XCTAssertEqual($0 as? NSPRecognitionFailure, .invalidLimit)
         }
+    }
+
+    func testOutlineNeedsExplicitDimensionsAndDoesNotChangePocketOrder() throws {
+        let row = card()
+        var badQuad = card(productID: 101)
+        badQuad["quad"] = [[0, 0], [9999, 0], [0, 100], [80, 100]]
+        let payload: [String: Any] = [
+            "ok": true, "game": "tcgp:3", "w": 896, "h": 1200, "cards": [row, badQuad]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let detections = try NSPRecognition.decode(data, pack: pack(), maxCards: 2)
+        XCTAssertEqual(detections.compactMap { $0.matches.first?.productID }, [633018, 101])
+        let outline = try XCTUnwrap(detections.first?.outline)
+        XCTAssertEqual(outline.points.first?.x, 0.125)
+        XCTAssertNil(detections.last?.outline)
+        XCTAssertNil(try NSPRecognition.decode(response([row]), pack: pack(), maxCards: 1).first?.outline)
     }
 
     func testMismatchedPackAndConflictingLeadIdentitiesAreRejected() throws {
@@ -127,6 +248,8 @@ final class NSPRecognitionTests: XCTestCase {
         XCTAssertEqual(chineseMatch.productID, known.productID)
         XCTAssertNil(chineseMatch.candidate(game: hosted.name, pack: hosted))
         XCTAssertNil(chineseMatch.candidate(game: "Pokémon", pack: selectedPack))
+        XCTAssertNil(chineseMatch.reviewSuggestion(game: hosted.name, pack: hosted))
+        XCTAssertNil(chineseMatch.reviewSuggestion(game: "Pokémon", pack: selectedPack))
 
         let newer = try pack("tcgp:94")
         let newerMatch = try XCTUnwrap(NSPRecognition.decode(response([card(categoryID: 94)], game: newer.key), pack: newer, maxCards: 1).first?.matches.first)

@@ -101,11 +101,14 @@ import SwiftData
 
 @MainActor enum CardListService {
     static func add(_ card: CardCandidate, to list: CardList, context: ModelContext,
-                    inventoryLocation: ShowInventoryLocation? = nil) throws {
+                    inventoryLocation: ShowInventoryLocation? = nil, scannedAt: Date? = nil) throws {
         guard !list.isCardShowInventory else { throw CardShowInventoryFailure.readOnlyList }
         // Every confirmation is a physical card, including exact duplicates.
         let item = try InventoryCard(card: card, inventoryLocation: inventoryLocation)
-        if let last = list.orderedCards.last {
+        if let scannedAt {
+            // One photo has a fixed reading order, regardless of tap order.
+            item.addedAt = scannedAt
+        } else if let last = list.orderedCards.last {
             item.addedAt = max(Date.now, last.addedAt.addingTimeInterval(0.001))
         }
         context.insert(item); list.cards.append(item)

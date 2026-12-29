@@ -195,3 +195,45 @@ test('cancellation during artwork lookup returns the original order before a pen
   try { assert.strictEqual(await result, candidates); }
   finally { release(); }
 });
+
+test('Magic checks its high-resolution collector symbol only on the settled scan', async t => {
+  const { refineVariants } = await variantModule;
+  const { getArtwork, requested } = fixture(t, { sameImages: true });
+  const previous = globalThis.nspNativeCv;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.nspNativeCv;
+    else globalThis.nspNativeCv = previous;
+  });
+  const reads = [];
+  globalThis.nspNativeCv = { detectMtgCollectorStar(_rgba, w, h) { reads.push([w, h]); return null; } };
+  const candidates = [candidate(PLAIN, 'Island', '12', 4, 'DMR', 'Dominaria Remastered'),
+    candidate(STAMPED, 'Island (Surge Foil)', '12', 4.3, 'DMR', 'Dominaria Remastered')];
+  const input = { mode: 'photo', pack: { game: 'tcgp:1' }, getArtwork, candidates };
+  const data = cardArtwork();
+  await refineVariants({ ...input, thumb: { width: 1000, height: 1400, data } });
+  assert.deepEqual(reads, [[857, 1200]]);
+  assert.deepEqual(requested, [PLAIN, STAMPED]);
+  await refineVariants({ ...input, thumb: { width: 200, height: 280, data } });
+  assert.equal(reads.length, 1);
+});
+
+test('December game modules avoid inferring rare variants from incomplete evidence', async () => {
+  const runtime = path.resolve(__dirname, '../../CardShowScanner/Resources/ScannerRuntime/newscanplus/assets/js');
+  const load = file => import(pathToFileURL(path.join(runtime, file)));
+  const { setPenalty } = await load('core/setrank.js');
+  const { pokemonBasicEnergyType, isSwshSeamCombReverse } = await load('app/variants/pokemon.js');
+  const { resolveOnePieceVariant } = await load('app/variants/onepiece.js');
+  const { detectMtgCollectorStar } = await load('app/variants/mtg.js');
+  assert.ok(setPenalty(['p:1', 'Island (Surge Foil)']) > setPenalty(['p:2', 'Island']));
+  assert.ok(setPenalty(['p:1', 'Island', '1', 'WHO', 'Doctor Who']) > setPenalty(['p:2', 'Island']));
+  assert.equal(pokemonBasicEnergyType('Basic Water Energy - 003'), 'water');
+  assert.equal(pokemonBasicEnergyType('Double Colorless Energy'), '');
+  assert.equal(pokemonBasicEnergyType('Pikachu (Water Energy Pattern)'), '');
+  const signal = { t4: 3, tTrim: 3, ratio: 4.6, score: 15 };
+  assert.equal(isSwshSeamCombReverse(signal), true);
+  assert.equal(isSwshSeamCombReverse({ ...signal, score: 14.9 }), false);
+  assert.equal(detectMtgCollectorStar(cardArtwork(), 200, 280), null);
+  assert.equal(resolveOnePieceVariant({ scanRgba: cardArtwork(),
+    candidates: [{ ref: PLAIN, name: 'Sabo' }, { ref: STAMPED, name: 'Sabo (Pirate Foil)' }],
+    refImages: null }), null);
+});

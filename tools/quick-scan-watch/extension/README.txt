@@ -1,4 +1,4 @@
-Quick Scan Watch 1.3.0
+Quick Scan Watch 1.3.1
 For CardShowScanner • Chrome or Edge on a computer
 
 Set up once
@@ -28,8 +28,8 @@ December checkpoint history and reviewed alerts.
 The December 15, 2026 checkpoint contains verified hashes for 96 public
 script paths. Review compares a file with its most recent verified copy, or
 with the checkpoint on its first check. All tracked also shows the separate
-comparison with the 55 vendor scripts pinned in CardShowScanner Build 140.
-Seven scripts have iPhone-specific changes. Their comparison uses the
+comparison with the 55 vendor scripts pinned in CardShowScanner Build 156.
+Eight scripts have iPhone-specific changes. Their comparison uses the
 original vendor hashes. Saved observations can be checked against these
 pins offline. Each pinned script in the report includes its iOS feature.
 

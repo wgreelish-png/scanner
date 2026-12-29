@@ -58,6 +58,7 @@
         AE20F0C1B16D6AEF95248411 /* InventoryProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5409457CAF914FA3C967FF; };
         C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667B0BFF64475D76A9F3D259; };
         F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F86C22B; };
+        F458CCDAF0ADC9A2049BB101 /* BinderReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F8BB101; };
         4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE65E6FCCEC40F5B44431DD; };
         1B12CD3D6F2558BF07093D6C /* NSPPhotoReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6095DA14FB3677A6E3EEE84A; };
         E33F36F44A9692E78F612A17 /* ScannerGameCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A61C1F93E239C17ECAC08A5; };
@@ -392,6 +393,7 @@
         2A5409457CAF914FA3C967FF /* InventoryProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryProfiles.swift; sourceTree = "<group>"; };
         667B0BFF64475D76A9F3D259 /* NSPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClient.swift; sourceTree = "<group>"; };
         C9FE22422E6C49706F86C22B /* NSPRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPRecognition.swift; sourceTree = "<group>"; };
+        C9FE22422E6C49706F8BB101 /* BinderReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinderReview.swift; sourceTree = "<group>"; };
         0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPSettings.swift; sourceTree = "<group>"; };
         6095DA14FB3677A6E3EEE84A /* NSPPhotoReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPPhotoReview.swift; sourceTree = "<group>"; };
         6A61C1F93E239C17ECAC08A5 /* ScannerGameCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerGameCatalog.swift; sourceTree = "<group>"; };
@@ -853,6 +855,7 @@
                 2A5409457CAF914FA3C967FF /* InventoryProfiles.swift */,
                 667B0BFF64475D76A9F3D259 /* NSPClient.swift */,
                 C9FE22422E6C49706F86C22B /* NSPRecognition.swift */,
+                C9FE22422E6C49706F8BB101 /* BinderReview.swift */,
                 0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */,
                 6095DA14FB3677A6E3EEE84A /* NSPPhotoReview.swift */,
                 6A61C1F93E239C17ECAC08A5 /* ScannerGameCatalog.swift */,
@@ -1325,6 +1328,7 @@
                 AE20F0C1B16D6AEF95248411 /* InventoryProfiles.swift in Sources */,
                 C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */,
                 F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */,
+                F458CCDAF0ADC9A2049BB101 /* BinderReview.swift in Sources */,
                 4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */,
                 1B12CD3D6F2558BF07093D6C /* NSPPhotoReview.swift in Sources */,
                 E33F36F44A9692E78F612A17 /* ScannerGameCatalog.swift in Sources */,
@@ -1549,7 +1553,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 155;
+				CURRENT_PROJECT_VERSION = 156;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1586,7 +1590,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 155;
+				CURRENT_PROJECT_VERSION = 156;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

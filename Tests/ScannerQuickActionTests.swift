@@ -75,8 +75,7 @@ import SwiftData
         model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
         defer { model.stop() }
         let photo = NSPPhoto(jpeg: Data([0xff, 0xd8, 0xff, 0xd9]), binder: true)
-        let inspectOnly = try hostedDetections([60], pack: pack, printing: nil)
-        XCTAssertFalse(model.reviewHosted(detections + inspectOnly, photo: photo, pack: pack, replacing: nil))
+        XCTAssertFalse(model.reviewHosted(detections + [detections[0]], photo: photo, pack: pack, replacing: nil))
         XCTAssertNil(model.result)
         XCTAssertTrue(model.reviewHosted(detections, photo: photo, pack: pack, replacing: nil))
         for (index, detection) in detections.enumerated() {
@@ -94,6 +93,148 @@ import SwiftData
         XCTAssertNil(model.selected)
         XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [.binder, .binder])
         XCTAssertFalse(model.reviewHosted(detections, photo: photo, pack: pack, replacing: nil))
+    }
+
+    func testMissingHostedFinishRemainsVisibleButCannotSaveOrAcquireAPrice() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+        let photo = NSPPhoto(jpeg: Data([0xff, 0xd8, 0xff, 0xd9]), binder: true)
+        let matches = try hostedDetections([60], pack: pack, printing: nil)
+        let request = NSPPhotoRequest(photo: photo, pack: pack, mode: .cloud)
+        XCTAssertEqual(request.reviewable(matches).count, 1)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(),
+            pricing: QuickActionPricing(quote: .init(marketPrice: 100, skuID: "55")), quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        XCTAssertTrue(model.reviewHosted(matches, photo: photo, pack: pack, replacing: nil))
+        let card = try XCTUnwrap(model.selected)
+        XCTAssertTrue(card.identity.printing.isEmpty)
+        XCTAssertTrue(model.result?.needsVariantReview == true)
+        model.changePrinting("Made Up", for: card)
+        model.confirmPrinting()
+        model.addSelected(list: list, context: context)
+        model.selectAndAdd(card, list: list, context: context, reviewID: matches[0].id)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.quantity, 0)
+        XCTAssertNil(model.selected?.marketPrice)
+        XCTAssertNil(model.selected?.identity.skuID)
+        XCTAssertEqual(model.result?.id, matches[0].id)
+        model.skipBinderCard()
+        XCTAssertNil(model.binderPage)
+    }
+
+    func testHostedTiePreservesUnlabeledRunnerAndOnlySavesExplicitPrinting() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+        let response = Data("""
+            {"ok":true,"game":"tcgp:3","cards":[{
+                "product_id":713260,"name":"Nidorina","set":"MEP","confidence":97,"accepted":true,
+                "printing":{"label":"Holofoil","state":"ambiguous"},
+                "top":[{"product_id":713260,"name":"Nidorina","set":"MEP","confidence":97},
+                       {"product_id":713261,"name":"Nidorina (Pokemon Center Exclusive)","set":"MEP",
+                        "confidence":97,"price":58.88,"nm_market":97.37,"sku_id":123,
+                        "printing":{"options":[{"label":"Holofoil"}]}}]}]}
+            """.utf8)
+        let matches = try NSPRecognition.decode(response, pack: pack, maxCards: 1)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(),
+            pricing: QuickActionPricing(quote: .init(marketPrice: 82, skuID: "53")), quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        XCTAssertTrue(model.reviewHosted(matches, photo: .init(jpeg: Data([1]), binder: false), pack: pack, replacing: nil))
+        let review = try XCTUnwrap(model.result)
+        XCTAssertTrue(review.needsVariantReview)
+        XCTAssertEqual(review.candidates.map(\.identity.productID), ["p:713260", "p:713261"])
+        let alt = try XCTUnwrap(review.candidates.last)
+        XCTAssertNil(alt.marketPrice)
+        XCTAssertNil(alt.identity.skuID)
+        XCTAssertTrue(alt.identity.printing.isEmpty)
+        XCTAssertTrue(model.printings(for: alt).contains("Holofoil"))
+        model.selectAndAdd(alt, list: list, context: context, reviewID: review.id)
+        XCTAssertTrue(list.cards.isEmpty)
+        model.changePrinting("Holofoil", for: alt)
+        model.changeCondition("Lightly Played")
+        try await waitForIdle(model)
+        XCTAssertTrue(list.cards.isEmpty)
+        model.selectAndAdd(alt, list: list, context: context, reviewID: review.id)
+        try await waitForIdle(model)
+        let saved = try XCTUnwrap(list.orderedCards.first?.snapshot)
+        XCTAssertEqual(saved.identity.productID, "p:713261")
+        XCTAssertEqual(saved.identity.printing, "Holofoil")
+        XCTAssertEqual(saved.identity.condition, "Lightly Played")
+        XCTAssertEqual(saved.identity.skuID, "53")
+        XCTAssertEqual(saved.marketPrice, 82)
+    }
+
+    func testSelectingPocketsOutOfOrderPreservesEditsLabelOrderDuplicatesAndUndo() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+        try SessionService.add(card(5), session: session, list: list, context: context)
+        let page = binderPage([10, 20, 30, 10])
+        let second = page.binderRemainder[0], last = page.binderRemainder[2]
+        model.receive(page)
+        model.changePrinting("Holofoil")
+        model.changeCondition("Lightly Played")
+        model.selectBinderPocket(last.id, from: UUID())
+        XCTAssertEqual(model.result?.id, page.id)
+        model.selectBinderPocket(last.id, from: page.id)
+        XCTAssertEqual(model.result?.binderIndex, 4)
+        XCTAssertTrue(model.hasMoreBinderCards)
+        model.selectAndAdd(card(10), list: list, context: context, reviewID: last.id)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.id, page.id)
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        XCTAssertEqual(model.selected?.identity.printing, "Holofoil")
+        model.selectBinderPocket(last.id, from: page.id)
+        XCTAssertEqual(model.result?.id, page.id, "A saved position cannot be re-opened and added twice")
+        model.selectAndAdd(card(10), list: list, context: context, reviewID: page.id)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.id, second.id)
+        model.selectAndAdd(card(20), list: list, context: context, reviewID: second.id)
+        try await waitForIdle(model)
+        model.skipBinderCard()
+        XCTAssertNil(model.binderPage)
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:20", "p:10"])
+        XCTAssertEqual(list.orderedCards[1].snapshot.identity.printing, "Holofoil")
+        XCTAssertEqual(list.orderedCards.last?.snapshot.identity.printing, "Normal")
+        XCTAssertEqual(model.lastAddedCard?.identity.productID, "p:20")
+        model.undoLastAdd(list: list, context: context)
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:10"])
+        XCTAssertEqual(model.selected?.identity.productID, "p:20")
+        try await waitForIdle(model)
+        model.selectAndAdd(card(20), list: list, context: context, reviewID: second.id)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:20", "p:10"])
+        XCTAssertEqual(session.addedQuantity, 4)
+    }
+
+    func testManualReplacementKeepsItsPhysicalPositionAndRetiresPreviousUndo() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session)
+        defer { model.stop() }
+        let page = binderPage([10, 20])
+        let last = page.binderRemainder[0]
+        model.receive(page)
+        model.selectBinderPocket(last.id, from: page.id)
+        model.selectAndAdd(card(20), list: list, context: context, reviewID: last.id)
+        try await waitForIdle(model)
+        XCTAssertTrue(model.suspendForManualSearch(discardSelection: true))
+        let date = try XCTUnwrap(model.manualPageScanDate)
+        try SessionService.scannerSave(at: date)(card(11), session, list, context, nil, .binder)
+        XCTAssertFalse(model.resumeBinderAfterManualSearch())
+        model.resumeAfterManualSearch()
+        XCTAssertFalse(model.canUndoLastAdd)
+        XCTAssertFalse(model.canAddAnotherCopy)
+        XCTAssertNil(model.binderPage)
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:11", "p:20"])
     }
 
     func testHybridPreservesLocalAlternativesEditsAndPendingBinderPockets() async throws {
@@ -336,7 +477,8 @@ import SwiftData
         model.receive(page)
         model.stop()
         // The catalog commits its chosen replacement through the existing list service.
-        try SessionService.add(card(202), session: session, list: list, context: context)
+        let scanDate = try XCTUnwrap(model.manualPageScanDate)
+        try SessionService.add(card(202), session: session, list: list, context: context, scannedAt: scanDate)
         XCTAssertTrue(model.resumeBinderAfterManualSearch())
         XCTAssertFalse(model.resumeBinderAfterManualSearch())
         XCTAssertEqual(model.result?.binderIndex, 3)
@@ -348,10 +490,13 @@ import SwiftData
         XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:202"])
         let single = binderPage([55])
         model.receive(single)
+        model.changeCondition("Moderately Played")
         XCTAssertTrue(model.suspendForManualSearch(discardSelection: true))
-        XCTAssertFalse(model.resumeBinderAfterManualSearch())
-        model.resumeAfterManualSearch()
+        XCTAssertTrue(model.resumeBinderAfterManualSearch())
         XCTAssertFalse(model.manualSearchSuspended)
+        XCTAssertEqual(model.result?.id, single.id)
+        XCTAssertEqual(model.selected?.identity.condition, "Moderately Played")
+        model.scanNextCard()
         XCTAssertNil(model.selected)
         XCTAssertEqual(list.quantity, 1)
     }

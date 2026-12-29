@@ -2,6 +2,15 @@ import XCTest
 @testable import CardShowScanner
 
 @MainActor final class PSAResearchTests: XCTestCase {
+    func testPhotoFallbackKeepsTheScanGameAndRequiresAChoiceForUnmappedPacks() async {
+        XCTAssertEqual(PSAResearchFlow.catalogGame(for: "MTG"), "Magic: The Gathering")
+        XCTAssertEqual(PSAResearchFlow.catalogGame(for: "Pokémon Japan"), "Pokemon Japan")
+        XCTAssertEqual(PSAResearchFlow.catalogGame(for: NSPCatalog.pack(key: "tcgp:68")?.localGame), "One Piece Card Game")
+        XCTAssertNil(PSAResearchFlow.catalogGame(for: nil))
+        XCTAssertNil(PSAResearchFlow.catalogGame(for: "Unrecognized game"))
+        XCTAssertNil(PSAResearchFlow.catalogGame(for: "Card Sleeves"))
+    }
+
     private func body(_ certificate: String = "00123456", grade: String = "9", qualifiers: [String] = [], autograph: String? = nil) throws -> Data {
         var value: [String: Any] = ["certificateNumber": certificate, "grader": "PSA", "grade": grade,
                                   "name": "Darkrai & Cresselia LEGEND", "set": "Triumphant", "number": "99/102",

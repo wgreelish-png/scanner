@@ -47,12 +47,14 @@ import { createCardWatcher, lumaFromImageData, WATCH_SIZE } from '../core/card-w
 import { createFrameReader } from './video-frames.js';
 import { rankTies, setPenalty } from '../core/setrank.js';
 import { candidatesFrom, resolveScanCands, applyResolvedToView } from './desk-results.js';
-import { quadJpeg, quadWarpRgba } from './desk-images.js';
+import { quadJpeg, quadWarpRgba, measureWarpSharpness } from './desk-images.js';
 import { clockwise, polyArea, quadAspect } from '../core/geom.js';
 
 const SMALL = 320;
 const THUMB = 160;
-const SNAP_MAX = 2048;
+const SNAP_MAX = 3840;
+// Keep the iPhone live canvas bounded, even on a 4K camera.
+const PHONE_SNAP_MAX = 2048;
 const NO_CARD_MS = 450;
 const ACCEPTED_REPEAT_MS = 400;
 const HOLD_MS = 2500;
@@ -64,7 +66,7 @@ const ACCEPTED_BORDER_MS = 650;
 const MAX_CAPTURE_AGE_MS = 750;
 const CAPTURE_RETRY_MS = 180;
 const MAX_CROP_RETRIES = 3;
-const SHARP_MIN = 165;
+const SHARP_MIN = 180;
 const SHARP_PLATEAU_MIN = 115;
 const GATE = { stableMs: 160, lowDiff: 4, highDiff: 9 };
 const HINTS = { tilt: 'Tilt the card - glare', retry: 'Hold steady' };
@@ -156,16 +158,7 @@ function rectifiedSharpness(source, quad, frameW, frameH) {
     for (let y = 0; y < h; y += 2) {
         if (data[y * w * 4 + 3] < 200 || data[(y * w + w - 1) * 4 + 3] < 200) return null;
     }
-    const value = i => (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) / 256;
-    let sum = 0, squares = 0, count = 0;
-    for (let y = Math.ceil(h * 0.12); y < Math.floor(h * 0.88); y += 2) {
-        for (let x = Math.ceil(w * 0.12); x < Math.floor(w * 0.88); x += 2) {
-            const i = (y * w + x) * 4;
-            const lap = 4 * value(i) - value(i - 4) - value(i + 4) - value(i - w * 4) - value(i + w * 4);
-            sum += lap; squares += lap * lap; count++;
-        }
-    }
-    return count ? Math.max(0, squares / count - (sum / count) ** 2) : null;
+    return measureWarpSharpness(pixels);
 }
 
 /**
@@ -206,7 +199,7 @@ export function startQuickScan({
 }) {
     const gate = createMotionGate(GATE);
     const tracker = createQuadTracker({ holdMs: OUTLINE_HOLD_MS });
-    const still = createStillCapturer(SNAP_MAX, verifyLiveCapture);
+    const still = createStillCapturer(verifyLiveCapture ? PHONE_SNAP_MAX : SNAP_MAX, verifyLiveCapture);
     const cardWatcher = verifyLiveCapture ? createCardWatcher() : null;
     let running = true;
     let cancel = null;
@@ -387,7 +380,9 @@ export function startQuickScan({
         inFlight = true;
         const retry = captureRetry;
         captureRetry = null;
-        const bestCrop = retry === 'crop' && cropRetries < MAX_CROP_RETRIES;
+        // Search extra contours on the first settled observation and bounded
+        // crop retries. A focus retry always re-matches its own frozen frame.
+        const bestCrop = (verifyLiveCapture && dirty) || (retry === 'crop' && cropRetries < MAX_CROP_RETRIES);
         if (retry && cropRetries < MAX_CROP_RETRIES) cropRetries++;
         const motionReset = dirty;
         const reset = motionReset || !!retry;

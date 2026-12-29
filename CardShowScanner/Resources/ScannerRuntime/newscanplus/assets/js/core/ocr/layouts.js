@@ -279,6 +279,48 @@ function transformSwuFooter(crop, mode) {
     return enhanceSwuLuma(sub, cw, chh, ch, { invert: false, gamma: 1.6, sharp: 0.7, scale: 2.2, pad: 8 });
 }
 
+function transformPokeFooter(crop, mode) {
+    const { width: W, height: H, data, channels: ch = 4 } = crop;
+    const L = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+        const o = i * ch;
+        L[i] = ch === 1 ? data[o] : (0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2]);
+    }
+    const sorted = Float32Array.from(L).sort();
+    const lo = sorted[Math.floor(sorted.length * 0.05)];
+    const hi = sorted[Math.floor(sorted.length * 0.98)];
+    const span = Math.max(15, hi - lo);
+    const invert = mode === 'poke-inv';
+    const norm = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+        const t = Math.max(0, Math.min(1, (L[i] - lo) / span));
+        norm[i] = (invert ? (1 - t) : t) * 255;
+    }
+    const out = new Uint8Array(W * H * ch);
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            let v = norm[y * W + x];
+            let s = 0, c = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    const yy = Math.max(0, Math.min(H - 1, y + dy));
+                    const xx = Math.max(0, Math.min(W - 1, x + dx));
+                    s += norm[yy * W + xx];
+                    c++;
+                }
+            }
+            v = v + 0.7 * (v - s / c);
+            const p = Math.max(0, Math.min(255, Math.round(v)));
+            const o = (y * W + x) * ch;
+            out[o] = p;
+            if (ch > 1) out[o + 1] = p;
+            if (ch > 2) out[o + 2] = p;
+            if (ch === 4) out[o + 3] = 255;
+        }
+    }
+    return { data: out, width: W, height: H, channels: ch };
+}
+
 export function cropPixels(img, region) {
     const width = img.width, height = img.height;
     const [x, y, rw, rh, mode] = region;
@@ -303,6 +345,7 @@ export function cropPixels(img, region) {
     const crop = { data: out, width: w, height: h, channels: ch };
     if (mode === 90 || mode === -90) return rotatePixels90(crop, mode);
     if (typeof mode === 'string' && mode.startsWith('swu-')) return transformSwuFooter(crop, mode);
+    if (typeof mode === 'string' && mode.startsWith('poke-')) return transformPokeFooter(crop, mode);
     return crop;
 }
 

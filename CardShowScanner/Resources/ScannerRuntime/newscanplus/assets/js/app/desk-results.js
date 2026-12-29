@@ -50,11 +50,11 @@ import { numbersMatch, canonNumber, cropPixels, layoutFor, parseNumber, fraction
 import { detectReprintRef, detectGameVariant, isPlainReprintName, loadRgba200, extractReprintFeatures } from './reprint-rerank.js';
 import { detectPokemonVariantRef, detectPokemonPillVariant, detectCosmosRef, hasPokemonPillFamily, COSMOS_RE, patternNameOf, ASC_PATTERN_MAX_NO, ASC_WHITE_PAT_LIM, PILL_WHITE_PAT_LIM, POKEMON_PATTERN_PAT_LIM } from './pokemon-watermark.js';
 import { detectPokemonSetPillPolarity, isPokemonSvMePillSet, decidePokemonPillPrinting, PILL_PRINTING_CONF, collectorNo } from './pokemon-pill.js';
-import { isPokemonFalsePosPromoGroup, pokemonTefMatteDeckBorderCheck, pokemonWebcamGreenReverseCheck } from './variants/pokemon.js';
+import { isPokemonFalsePosPromoGroup, pokemonTefMatteDeckBorderCheck, pokemonWebcamGreenReverseCheck, pokemonWebcamBlueReverseCheck, pokemonBasicEnergyReprintChoice, pokemonSfaReverseEnergyChoice } from './variants/pokemon.js';
 import { OP_DASH_PACK_RE, OP_DECK_STAMP_RE, OP_PROMO_STAMP_RE } from './variants/onepiece.js';
 import { judgeMtgCollectorOcr, judgeMtgCollectorReads, listOrCollectorNumbersMatch, mtgListIconCheck, mtgWcdSignatureCheck } from './variants/mtg.js';
 import { rarityLabel } from './rarity-label.js';
-import { matchYugiohCandidatesByOcr, scoreCandidateSetCodeOcr, ygoIsQcsr, ygoQcsrGrid200, ygoSetCodeVote2, ygoVerifiedFullCode, YGO_OCR_REGIONS, YGO_COPYRIGHT_OCR_REGION, ygoHasCopyrightYearSplit, matchYugiohCopyrightYear } from './variants/yugioh.js';
+import { matchYugiohCandidatesByOcr, scoreCandidateSetCodeOcr, ygoIsQcsr, ygoQcsrGrid200, ygoSetCodeVote2, ygoVerifiedFullCode, YGO_OCR_REGIONS, YGO_COPYRIGHT_OCR_REGION, ygoHasCopyrightYearSplit, matchYugiohCopyrightYear, ygoCopyrightCrops, ygoSetCodeCrops, ygoVerifiedSetCodeText, parseYugiohCopyrightYear } from './variants/yugioh.js';
 
 // bh1 distance within which printing-group refs (distinct art) still count as a tie with the winner.
 const TIE_D = 0.35;
@@ -548,6 +548,25 @@ export function defaultPrinting(options, details = {}, prefer = '', detected = '
     if (want) {
         const i = options.findIndex((o) => printingKey(o.printing?.label || o.label) === want);
         if (i >= 0) return i;
+        if (preferKey === 'holo') {
+            const own = options.map((o) => (o.sibling ? '' : printingKey(o.printing?.label || o.label)));
+            const detKey = printingKey(detected);
+            const ownOpt = options.find((o) => !o.sibling);
+            const abbr = String(details[ownOpt?.ref]?.group_abbr || ownOpt?.tuple?.[3] || '').toUpperCase();
+            if (detKey === 'reverseholo' && abbr === 'MEE' && own.includes(detKey)) {
+                return own.indexOf(detKey);
+            }
+            if ((detKey === '1steditionholofoil' || detKey === 'unlimitedholofoil')
+                && own.includes('1steditionholofoil')
+                && own.includes('unlimitedholofoil')) {
+                return own.indexOf(detKey);
+            }
+            // Lorcana Cold Foil products offer ['Normal', 'Cold Foil'] with no 'Holofoil' option:
+            // an explicit sidebar 'Holofoil' preference should select Cold Foil rather than falling back to Normal.
+            if (own.includes('coldfoil')) {
+                return own.indexOf('coldfoil');
+            }
+        }
         // Narrow FAB-style fallback: explicit generic 'Normal' / 'Rainbow Foil' preference matches a
         // unique '1st Edition ...' option only when every own-product option is 1st-Edition-qualified.
         if (preferKey === 'normal' || preferKey === 'rainbowfoil') {
@@ -1041,7 +1060,7 @@ const FAR_D = 3.0;
  * A unique collector number is enough (pre-M15 / core sets often have no set code).
  * A collector-line set code is enough when those candidates share a collector number.
  */
-const MTG_TIGHT_COLLECTOR = [0.02, 0.90, 0.55, 0.095];
+const MTG_TIGHT_COLLECTOR = [0.02, 0.90, 0.42, 0.095];
 const MTG_LEGACY_REGION = [0.45, 0.94, 0.36, 0.055];
 
 function mtgOcrMeta(row) {
@@ -1110,7 +1129,7 @@ async function upscaleRgba(img, scale) {
 
 async function ocrMtgCrop(card, region, scale) {
     let img = cropPixels(card, region);
-    if (scale > 1 && img && (img.width < 288 || img.height < 64)) img = await upscaleRgba(img, scale);
+    if (scale > 1 && img && (img.width < 420 || img.height < 120)) img = await upscaleRgba(img, scale);
     const { recognizeCorner } = await import('../core/ocr/engine.js');
     const ocr = await recognizeCorner(img, 'tcgp:1');
     return { text: ocr?.text || '', number: ocr?.number || '', conf: ocr?.conf || 0 };
@@ -1307,7 +1326,8 @@ export async function readMtgCollectorOcr(row, { exhaustive = false } = {}) {
         const pick = String(row?.photo || '').match(/(\d+)\.jpg/);
         if (pick) globalThis.nspOcrPickId = pick[1];
     }
-    const priorFullRes = ranPriorOcr && (
+    const priorHadRead = Boolean(row?.ocrNumber || /\d/.test(String(row?.ocrText || '')));
+    const priorFullRes = ranPriorOcr && priorHadRead && (
         (card.width || 0) >= 600
         || typeof card.warpRoi === 'function'
         || /^nsp-(?:scan|lane):\/\//.test(String(row?.photo || ''))
@@ -1385,6 +1405,10 @@ async function mtgSetCodeOcrRef(row, thumb = null, pack = null) {
         }
     }
     const read = await readMtgCollectorOcr(row).catch(() => null);
+    if (read?.number && !row.ocrNumber) {
+        row.ocrNumber = read.number;
+        if (read.text && !row.ocrText) row.ocrText = read.text;
+    }
     const ref = read?.judged?.ref || null;
     const lead = row.cands?.[0];
     // Prerelease & Promo Pack cards print the base set's code (RIX · EN); let Stage 3/variant handle those pairs.
@@ -1431,7 +1455,7 @@ function normalizeCollectorOcr(text, game) {
         s = s.replace(/\bINI\b/g, 'UNL').replace(/\bUNI\b/g, 'UNL').replace(/\bJNL\b/g, 'UNL')
             .replace(/\b5FD\b/g, 'SFD').replace(/\bSFO\b/g, 'SFD').replace(/\bSED\b/g, 'SFD')
             .replace(/\b0GN\b/g, 'OGN').replace(/\bV3N\b/g, 'VEN')
-            .replace(/\bR[OQ](\d)\b/g, 'R0$1');
+            .replace(/\b([RT])[OQ](\d)\b/g, '$10$2');
     } else if (game === 'tcgt:42163') {
         s = s.replace(/KPDH([O0-9]{2})-/g, (_, n) => `KPDH${n.replace(/O/g, '0')}-`);
     }
@@ -1449,7 +1473,7 @@ function matchCollectorLine(row, text, number) {
     if (!leadName) return null;
     const collectorNamesMatch = (candName) => {
         if (candName === leadName) return true;
-        if (game === 'tcgp:62' && candName.includes('/') && !leadName.includes('/')) {
+        if ((game === 'tcgp:62' || game === 'tcgp:89') && candName.includes('/') && !leadName.includes('/')) {
             return candName.split('/').some((part) => part.trim() === leadName);
         }
         return false;
@@ -1470,7 +1494,17 @@ function matchCollectorLine(row, text, number) {
     // canonNumber('R02') is 'R2'. Keep the raw token so a rune code still counts.
     const usableParsed = (parsed.length >= 3 && (/[A-Z]/.test(parsed) || parsed.includes('/')))
         || (game === 'tcgp:74' && /^\d{1,4}$/.test(parsed));
-    const codeMatches = (num) => !!(usableParsed && num && (numbersMatch(parsed, num) || canonNumber(num) === parsedCanon));
+    const codeMatches = (num) => {
+        if (!usableParsed || !num) return false;
+        if (numbersMatch(parsed, num) || canonNumber(num) === parsedCanon) return true;
+        if (game === 'tcgp:89' && num.includes('//')) {
+            return num.split('//').some((part) => {
+                const p = part.trim();
+                return Boolean(p && (numbersMatch(parsed, p) || canonNumber(p) === parsedCanon));
+            });
+        }
+        return false;
+    };
     // "R01" is printed on every Fury Rune. A bare code that hits two rivals is not a
     // choice; "VEN · R01" is, because the set abbreviation is in the same line.
     const codeIsShared = pool.filter((c) => codeMatches(numOf(c))).length > 1;
@@ -1522,7 +1556,7 @@ async function collectorOcrRef(row) {
     if (!COLLECTOR_OCR_GAMES.has(String(row?.game || ''))) return null;
     const details = row?.details || {};
     const named = (row?.cands || []).slice(0, 5).map((c) => collectorName(details[c.ref]?.name || c.tuple?.[1] || ''));
-    const sameCount = named.filter((n) => n && (n === named[0] || (row.game === 'tcgp:62' && n.includes('/') && !named[0]?.includes('/') && n.split('/').some((p) => p.trim() === named[0])))).length;
+    const sameCount = named.filter((n) => n && (n === named[0] || ((row.game === 'tcgp:62' || row.game === 'tcgp:89') && n.includes('/') && !named[0]?.includes('/') && n.split('/').some((p) => p.trim() === named[0])))).length;
     if (sameCount < 2) return null;
     if (row.ocrText || row.ocrNumber) {
         const existingHit = matchCollectorLine(row, row.ocrText || '', row.ocrNumber || '');
@@ -1590,7 +1624,7 @@ const YGO_SETCODE_REGIONS = [
     [0.05, 0.888, 0.30, 0.042],
     ...YGO_OCR_REGIONS,
 ];
-const YGO_OCR_CACHE_V = 5;
+const YGO_OCR_CACHE_V = 6;
 // A real set code ("MAMA-EN095", "LVAL-ENDE1"). Not "Winged-Beast" or "Spellcaster-Type".
 const YGO_STRICT_CODE = /\b[A-Z0-9]{2,5}-[A-Z]{0,2}\d{2,4}[A-Z0-9]*\b/i;
 // Foil misreads drop the digits ("LVAL-ENDEI", "MAMA-ENO95" still has a digit; "LVAL-ENDEI" does not).
@@ -1754,7 +1788,18 @@ async function readYugiohSetCode(row, pack = null, mask = null) {
             }
         }
         const plausHit = plausible.length ? matchYugiohCandidatesByOcr(pool, plausible) : null;
-        if (plausHit && (ygoVerifiedFullCode(plausHit.reason) || (plausHit.decidedRef && plausHit.decidedRef !== leadRef && (plausHit.conf ?? 0) >= 0.78))) {
+        let verifiedDirect = '';
+        if (!ygoVerifiedFullCode(plausHit?.reason)) {
+            const directCrops = ygoSetCodeCrops(card);
+            if (directCrops.length) {
+                const { recognizeDirectBatch } = await import('../core/ocr/engine.js');
+                const directReads = await recognizeDirectBatch(directCrops, 'tcgp:2');
+                verifiedDirect = ygoVerifiedSetCodeText(pool, directReads, row.cands);
+            }
+        }
+        if (verifiedDirect) {
+            text = verifiedDirect;
+        } else if (plausHit && (ygoVerifiedFullCode(plausHit.reason) || (plausHit.decidedRef && plausHit.decidedRef !== leadRef && (plausHit.conf ?? 0) >= 0.78))) {
             text = plausible.join('\n');
         } else {
             // The 2× reader still switches the rows whose short foil text only
@@ -1987,7 +2032,13 @@ async function readYugiohCopyrightYearOcr(row) {
         const c = padRgba(cropPixels(card, YGO_COPYRIGHT_OCR_REGION), 8);
         const up = await upscaleRgba(c, 2);
         const r = await recognizeCorner(up || c, 'tcgp:2');
-        return String(r?.text || '');
+        const raw = String(r?.text || '');
+        if (parseYugiohCopyrightYear(raw)) return raw;
+        const crops = ygoCopyrightCrops(card);
+        if (!crops.length) return raw;
+        const { recognizeDirectBatch } = await import('../core/ocr/engine.js');
+        const reads = await recognizeDirectBatch(crops, 'tcgp:2');
+        return [raw, ...reads.map((x) => String(x?.text || ''))].filter(Boolean).join('\n');
     } catch {
         return '';
     } finally {
@@ -2599,6 +2650,10 @@ function farFromScan(row, pack, ref, pokeGate = null) {
             const candD = cand ? Number(cand.d) : NaN;
             maxCandGap = (row?._mtgListVerifiedRef === ref && Number.isFinite(candD)) ? 2.6 : 1.8;
         }
+    } else if (gk === 'tcgp:3' && row?._pokeDpRef === ref) {
+        maxCandGap = 4.0;
+    } else if (gk === 'tcgp:3' && row?._pokeTotStampRef === ref) {
+        maxCandGap = 5.0;
     } else if (gk === 'tcgp:3' && (row?._poke30DecidedRef === ref || row?._pokeStampDemoteRef === ref)) {
         maxCandGap = 7.0;
     } else if (gk === 'tcgp:2' && row?._ygoQcsrGridRef === ref) {
@@ -2694,8 +2749,8 @@ function pokemonMeta(row, c) {
     };
 }
 
-/** Hash candidates plus catalog siblings already on the row. The slice of 5 happens later. */
-function pokemonOcrPool(row, initial) {
+/** Hash candidates, catalog siblings already on the row, plus same-base pack reprints for exact-fraction OCR. */
+function pokemonOcrPool(row, initial, pack = null, mask = null) {
     const details = row?.details || {};
     const out = [];
     const seen = new Set();
@@ -2716,6 +2771,28 @@ function pokemonOcrPool(row, initial) {
                 tuple: [ref, sd.name || ref, sd.number || '', sd.group_abbr || '', sd.group_name || ''],
                 d: c.d,
             });
+        }
+    }
+    const leadBase = baseName(out[0]?.name || '');
+    const leadAbbr = String(out[0]?.set_abbr || '').toUpperCase();
+    const leadBracket = (String(out[0]?.name || '').match(/\[([^\]]+)\]/)?.[1] || '').trim().toLowerCase();
+    const leadD = Number.isFinite(out[0]?.d) ? out[0].d : null;
+    if (leadBase && pack?.refs) {
+        const baseList = getPackIndex(pack)?.byBase.get(leadBase) || [];
+        for (let k = 0; k < baseList.length; k++) {
+            const j = baseList[k];
+            if (mask && !mask[j]) continue;
+            const t = pack.refs[j];
+            if (!t?.[0] || seen.has(t[0])) continue;
+            // Same-art Pokemon reprints with different collector numbers live in different sets;
+            // same-set siblings are either pattern twins (resolved by pill/watermark) or different-art cards.
+            const tAbbr = String(t[3] || '').toUpperCase();
+            if (leadAbbr && tAbbr && tAbbr === leadAbbr) continue;
+            const tBracket = (String(t[1] || '').match(/\[([^\]]+)\]/)?.[1] || '').trim().toLowerCase();
+            if (leadBracket && tBracket && tBracket !== leadBracket) continue;
+            const dJ = (row?.query?.lo && pack?.lo) ? refDistance(pack, row.query, j) : null;
+            if (dJ != null && leadD != null && dJ > leadD + 6.0) continue;
+            push({ ref: t[0], tuple: t, d: dJ, fromPack: true });
         }
     }
     return out;
@@ -2757,7 +2834,7 @@ function storedPokemonOcrRef(row, pool) {
         if (plainHits.length >= 1 && plainHits.length < hits.length) hits = plainHits;
     }
     if (hits.length > 1) {
-        const special = /world championship|deck exclusives|miscellaneous|prize pack|blister exclusives|battle academy|league & championship|championship|staff|pre-?release|southeast asia|\(gym\)/i;
+        const special = /world championship|deck exclusives|miscellaneous|prize pack|blister exclusives|battle academy|league & championship|championship|staff|pre-?release|southeast asia|jumbo cards?|stamp\b|\(gym\)/i;
         const main = hits.filter((c) => !special.test(`${c.group || ''} ${c.name || ''}`));
         if (main.length === 1) hits = main;
     }
@@ -2813,7 +2890,7 @@ function storedIsFullFraction(row, pool) {
  */
 function printsSourceSetCode(c) {
     const g = `${c?.group || ''} ${c?.name || ''}`;
-    return /cosmos|blister exclusives|prize pack|deck exclusives|world championship/i.test(g);
+    return /cosmos|blister exclusives|prize pack|deck exclusives|world championship|trick or trade/i.test(g);
 }
 
 /** One pool member owns this exact fraction (or Gem Pack DD DD pair), and it is not the lead. */
@@ -2836,7 +2913,7 @@ function exactFractionRef(pool, num, lead) {
     }
     if (hits.length > 1) {
         const leadCard = pool.find((c) => c.ref === lead);
-        const special = /world championship|deck exclusives|miscellaneous|prize pack|blister exclusives|battle academy|league & championship|championship|staff|pre-?release|southeast asia|\(gym\)/i;
+        const special = /world championship|deck exclusives|miscellaneous|prize pack|blister exclusives|battle academy|league & championship|championship|staff|pre-?release|southeast asia|jumbo cards?|stamp\b|\(gym\)/i;
         // A World Championship lead with a different printed fraction belongs to the other
         // WCD player, not the main-set card that shares that fraction.
         if (leadCard && printsSourceSetCode(leadCard)) {
@@ -2862,8 +2939,8 @@ function pokemonFar(row, pack, ref, initial) {
  * games; a Pokémon fraction sits in the bottom corner, and tieBreak's 2× crops are what recover it.
  * Phone and webcam scans are the desk photos, so they take the same crops.
  */
-async function pokemonCornerRef(row, initial, pack) {
-    const pool = pokemonOcrPool(row, initial);
+async function pokemonCornerRef(row, initial, pack, mask = null) {
+    const pool = pokemonOcrPool(row, initial, pack, mask);
     const stored = storedPokemonOcrRef(row, pool);
     if (stored) return stored;
     if (storedIsFullFraction(row, pool) || !pokemonNeedsCorner(pool)) return null;
@@ -2880,8 +2957,9 @@ async function pokemonCornerRef(row, initial, pack) {
         return true;
     })];
     if (eligible.length < 2 || !pokemonNeedsCorner(eligible)) return null;
-    // If refineWithOcr already ran tieBreak on this exact card and read zero text across all crops, don't duplicate it.
-    if (row.ocrState === 'none' && row.ocrText === '') return null;
+    // If refineWithOcr already ran tieBreak on this exact card and read zero text across all crops, don't duplicate it
+    // unless a native-res scan photo is available (earlier low-res/cropped OCR passes can miss the footer).
+    if (row.ocrState === 'none' && row.ocrText === '' && !row.photo) return null;
     try {
         const { tieBreak, setCodesIn, decideTieBreakFromOcr } = await import('../core/ocr/tiebreak.js');
         const cands = pool.slice(0, 12).map((c) => ({
@@ -2928,13 +3006,25 @@ async function pokemonCornerRef(row, initial, pack) {
         // Clipped or 1-digit-corrupted numerator with an exact unique denominator in the pool
         // (e.g. JTG "054/159" read as "4/159" / "254/159" against ASC "071/217").
         const text = String(tb?.text || '');
-        if (text && !printsSourceSetCode(pool[0])) {
+        const matchPokeFractionText = (rawText) => {
+            if (!rawText || printsSourceSetCode(pool[0])) return null;
             const leadName = pokeNameId(pool[0]?.name || '');
             const sameNamePool = leadName ? pool.filter((c) => pokeNameId(c.name) === leadName) : pool;
-            const fracs = [...text.matchAll(/\b(\d{1,4})\s*\/\s*(\d{2,4})\b/g)].map((m) => [m[1].replace(/^0+/, '') || '0', m[2].replace(/^0+/, '') || '0']);
-            if (fracs.length && sameNamePool.length >= 2) {
-                const leadParts = String(pool[0]?.number || '').split('/');
-                const leadDen = leadParts.length === 2 ? (leadParts[1].replace(/\D/g, '').replace(/^0+/, '') || '') : '';
+            if (sameNamePool.length < 2) return null;
+            const leadParts = String(pool[0]?.number || '').split('/');
+            const leadNum = leadParts.length === 2 ? (leadParts[0].replace(/\D/g, '').replace(/^0+/, '') || '') : '';
+            const leadDen = leadParts.length === 2 ? (leadParts[1].replace(/\D/g, '').replace(/^0+/, '') || '') : '';
+            const specialRe = /trick or trade|world championship|deck exclusives|miscellaneous|prize pack|blister exclusives|battle academy|league & championship|championship|staff|pre-?release|southeast asia|\(gym\)/i;
+            const narrowPlain = (arr) => {
+                if (arr.length <= 1) return arr;
+                const plain = arr.filter((c) => setPenalty([c.ref, c.name, c.number, c.set_abbr, c.group]) === 0
+                    && !specialRe.test(`${c.group || ''} ${c.name || ''}`)
+                    && !patternNameOf(c.name || ''));
+                return plain.length >= 1 && plain.length < arr.length ? plain : arr;
+            };
+
+            const fracs = [...rawText.matchAll(/\b(\d{1,4})\s*\/\s*(\d{2,4})\b/g)].map((m) => [m[1].replace(/^0+/, '') || '0', m[2].replace(/^0+/, '') || '0']);
+            if (fracs.length) {
                 const matched = new Set();
                 for (const [oNum, oDen] of fracs) {
                     if (oDen === leadDen) { matched.clear(); break; }
@@ -2955,14 +3045,131 @@ async function pokemonCornerRef(row, initial, pack) {
                             const cDen = cp[1].replace(/\D/g, '').replace(/^0+/, '') || '';
                             return Boolean(cDen && cDen === oDen);
                         });
-                        if (denOnly.length > 1) {
-                            const plain = denOnly.filter((c) => !patternNameOf(c.name || ''));
-                            if (plain.length >= 1 && plain.length < denOnly.length) denOnly = plain;
-                        }
+                        denOnly = narrowPlain(denOnly);
                         if (denOnly.length === 1 && denOnly[0].ref !== lead) matched.add(denOnly[0].ref);
                     }
                 }
                 if (matched.size === 1) return [...matched][0];
+            }
+            // Noisy alphanumeric numerator with an exact unique 3-digit denominator (e.g. "n2n/086" vs ASC "059/217").
+            const slashDens = [...rawText.matchAll(/[0-9A-Za-z]{2,4}\s*\/\s*(\d{3})\b/g)]
+                .map((m) => m[1].replace(/^0+/, '') || '0');
+            if (slashDens.length) {
+                const dMatched = new Set();
+                for (const oDen of slashDens) {
+                    if (!oDen || oDen === leadDen) { dMatched.clear(); break; }
+                    let denOnly = sameNamePool.filter((c) => {
+                        const cp = String(c.number || '').split('/');
+                        if (cp.length !== 2) return false;
+                        const cDen = cp[1].replace(/\D/g, '').replace(/^0+/, '') || '';
+                        return Boolean(cDen && cDen === oDen);
+                    });
+                    denOnly = narrowPlain(denOnly);
+                    if (denOnly.length === 1 && denOnly[0].ref !== lead) dMatched.add(denOnly[0].ref);
+                }
+                if (dMatched.size === 1) return [...dMatched][0];
+            }
+            // Exact 2-3 digit numerator with a 1-char-corrupted or truncated denominator
+            // (e.g. SVI "104/198" -> "104/190", BLK "079/086" -> "0a79/0b6", DRI "176/182" -> "176/12", "081/182" -> "081V18").
+            const fuzzyFracs = [
+                ...[...rawText.matchAll(/(?:^|[^0-9])(\d{2,3})\s*\/\s*([0-9A-Za-z]{2,4})\b/g)]
+                    .map((m) => [m[1].replace(/^0+/, '') || '0', m[2].toUpperCase(), m[1]]),
+                ...[...rawText.matchAll(/\b(\d{3})V(\d{2,3})\b/g)]
+                    .map((m) => [m[1].replace(/^0+/, '') || '0', m[2].toUpperCase(), m[1]]),
+            ];
+            if (fuzzyFracs.length) {
+                const isSubseq = (sub, full) => {
+                    let j = 0;
+                    for (let i = 0; i < full.length && j < sub.length; i++) if (full[i] === sub[j]) j++;
+                    return j === sub.length;
+                };
+                const nearDen = (rawDen, candDen, rawNum) => {
+                    const oD = rawDen.replace(/^0+/, '') || rawDen;
+                    const cD = candDen.replace(/^0+/, '') || candDen;
+                    if (!oD || !cD) return false;
+                    if (oD === cD) return true;
+                    // Common OCR confusions (O/Q/D->0, I/L->1, S->5, B->8, A->4)
+                    const normD = oD.replace(/[OQD]/g, '0').replace(/[IL]/g, '1').replace(/A/g, '4').replace(/S/g, '5').replace(/B/g, '8');
+                    if (normD === cD) return true;
+                    if (normD.length === cD.length) {
+                        let diff = 0;
+                        for (let i = 0; i < cD.length; i++) if (normD[i] !== cD[i]) diff++;
+                        if (diff <= 1) return true;
+                    }
+                    // Truncated/extra trailing char with matching 2-digit prefix (e.g. "19n" vs "198", "18" vs "182")
+                    if (cD.length >= 3 && normD.length >= 2 && cD.slice(0, 2) === normD.slice(0, 2)) return true;
+                    // Exact 3-digit numerator + 2-digit subsequence of a 3-digit denominator (e.g. "176/12" vs "176/182")
+                    if (rawNum && rawNum.length === 3 && cD.length === 3 && normD.length === 2 && /^\d{2}$/.test(normD) && isSubseq(normD, cD)) return true;
+                    // 3-digit zero-padded numerator + 0/O-prefixed garbled denominator matching a 0xx set (e.g. "054/03" or "054/ODs0" vs "054/094")
+                    if (rawNum && rawNum.length === 3 && rawNum[0] === '0' && candDen.length === 3 && candDen[0] === '0' && /^[0O]/.test(rawDen)) return true;
+                    return false;
+                };
+                const fMatched = new Set();
+                for (const [oNum, oDenRaw, rawNum] of fuzzyFracs) {
+                    if (!oNum || oNum === leadNum) { fMatched.clear(); break; }
+                    let hits = sameNamePool.filter((c) => {
+                        const cp = String(c.number || '').split('/');
+                        if (cp.length !== 2) return false;
+                        const cNum = cp[0].replace(/\D/g, '').replace(/^0+/, '') || '0';
+                        const cDen = cp[1].replace(/\D/g, '') || '';
+                        return cNum === oNum && nearDen(oDenRaw, cDen, rawNum);
+                    });
+                    hits = narrowPlain(hits);
+                    if (hits.length === 1 && hits[0].ref !== lead) fMatched.add(hits[0].ref);
+                }
+                if (fMatched.size === 1) return [...fMatched][0];
+            }
+            return null;
+        };
+        const fuzzyHit = matchPokeFractionText(text);
+        if (fuzzyHit) return fuzzyHit;
+        // Direct REC fallback on tight bottom-left number strips when detector-based tieBreak missed
+        // an exact cross-set fraction (e.g. SV/ME Trainers/ex where black pill confuses ppocr_det).
+        if (!printsSourceSetCode(pool[0])) {
+            const leadNameD = pokeNameId(pool[0]?.name || '');
+            const sameNameD = leadNameD ? pool.filter((c) => pokeNameId(c.name) === leadNameD) : pool;
+            const fracNums = new Set(sameNameD.map((c) => canonNumber(c.number || '')).filter((n) => n.includes('/')));
+            const fracSets = new Set(sameNameD.map((c) => String(c.set_abbr || '').toUpperCase()).filter(Boolean));
+            if (fracNums.size >= 2 && fracSets.size >= 2) {
+                const cardD = await loadPokemonScanCard(row);
+                if (cardD?.data) {
+                    const { recognizeDirectBatch } = await import('../core/ocr/engine.js');
+                    const stretchStrip = (im) => {
+                        if (!im?.data) return im;
+                        const ch = im.channels || 4;
+                        const d = new Uint8ClampedArray(im.data);
+                        let lo = 255, hi = 0;
+                        for (let i = 0; i < d.length; i += ch) {
+                            const g = ch === 1 ? d[i] : ((d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8);
+                            if (g < lo) lo = g;
+                            if (g > hi) hi = g;
+                        }
+                        const span = Math.max(1, hi - lo);
+                        for (let i = 0; i < d.length; i += ch) {
+                            const lim = ch === 1 ? 1 : 3;
+                            for (let c = 0; c < lim; c++) d[i + c] = Math.min(255, Math.max(0, Math.round(((d[i + c] - lo) * 255) / span)));
+                        }
+                        return { data: d, width: im.width, height: im.height, channels: ch };
+                    };
+                    const strips = [
+                        [0.135, 0.925, 0.165, 0.032],
+                        [0.135, 0.935, 0.165, 0.032],
+                        [0.135, 0.945, 0.165, 0.032],
+                        [0.135, 0.955, 0.165, 0.032],
+                        [0.125, 0.962, 0.180, 0.032],
+                    ].map((r) => stretchStrip(cropPixels(cardD, r)));
+                    const dReads = await recognizeDirectBatch(strips, game).catch(() => []);
+                    const directHits = new Set();
+                    let leadSeen = false;
+                    for (const dr of dReads) {
+                        const dn = dr?.number || '';
+                        if (!dn || !dn.includes('/')) continue;
+                        if (numbersMatch(pool[0]?.number, dn)) { leadSeen = true; break; }
+                        const exRef = exactFractionRef(sameNameD, dn, lead);
+                        if (exRef) directHits.add(exRef);
+                    }
+                    if (!leadSeen && directHits.size === 1) return [...directHits][0];
+                }
             }
         }
         if (printsSourceSetCode(pool[0]) && (!tb?.number || numbersMatch(pool[0]?.number, tb.number))) return null;
@@ -3094,11 +3301,12 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             return mc && mc[1] === m0[1] && mc[2] === m0[2] && nc !== n0;
         });
     })();
-    if (gameKey === 'tcgp:2' && row.ocrState === 'decided' && !row._ygoOcrReason && row.cands.length) {
+    const ygoDecidedNoRaw = gameKey === 'tcgp:2' && row.ocrState === 'decided' && !row.ocrText && !row._ygoOcrReason;
+    if (gameKey === 'tcgp:2' && row.ocrState === 'decided' && !row._ygoOcrReason && row.ocrText && row.cands.length) {
         const c0InitNum = row.details?.[row.cands[0].ref]?.number || row.cands[0].tuple?.[2] || '';
-        const c0OcrNum = row.cands[0]?.ocr || row.ocrNumber || '';
-        if (c0InitNum && c0OcrNum) {
-            const sc = scoreCandidateSetCodeOcr(c0InitNum, [c0OcrNum]);
+        const rawLines = String(row.ocrText).split('\n').map((s) => s.trim()).filter(Boolean);
+        if (c0InitNum && rawLines.length) {
+            const sc = scoreCandidateSetCodeOcr(c0InitNum, rawLines);
             if (ygoVerifiedFullCode(sc.reason)) {
                 row._ygoOcrReason = sc.reason;
                 if (row.cands[0]?.printingState === 'likely' && row.printingState === 'ambiguous') {
@@ -3107,7 +3315,8 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             }
         }
     }
-    if (!row.touched && gameKey === 'tcgp:2' && (row.ocrState !== 'decided' || (ygoRegionPair && !row.ocrText)) && row.cands.length >= 2) {
+    if (!row.touched && gameKey === 'tcgp:2' && (row.ocrState !== 'decided' || (!row.ocrText && (ygoRegionPair || (!row._ygoOcrReason && ygoHasDifferentCode(row))))) && row.cands.length >= 2) {
+        const ygoEchoRetry = ygoDecidedNoRaw && !ygoRegionPair;
         // state_json stores ocrn, never ocrText. A saved ocrn that canon-matches the
         // lead ("LVAL-EN15" vs LVAL-EN015, "EEN-EN59" vs EEN-EN059) is not a read of
         // the rival printing. Different set codes are read off the scan.
@@ -3144,15 +3353,27 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
                 ygoOcrLines = [...ygoRawLines, String(row.ocrNumber)];
                 ygoMatch = matchYugiohCandidatesByOcr(ygoPool, ygoOcrLines);
             }
-            // When an exact set-code read matches multiple rarity printings of that set (e.g. LED8-EN005
-            // Ultra vs Ghost Rare) and the current lead is a different set, pick the lowest-penalty printing.
+            // When an exact set-code read matches multiple printings of that set (e.g. LED8-EN005
+            // Ultra vs Ghost Rare, or MAGO-EN013 Original Art vs Alternate Art) and the current lead is a
+            // different set, prefer the closest artwork hash when distances differ by > 1.5 bits, else lowest setPenalty.
+            const ygoDistOf = (ref) => {
+                const rc = row.cands.find((c) => c.ref === ref);
+                if (rc && Number.isFinite(Number(rc.d))) return Number(rc.d);
+                if (row.query?.lo && pack?.lo) {
+                    const idx = getPackIndex(pack)?.byRef.get(ref) ?? -1;
+                    if (idx >= 0) return refDistance(pack, row.query, idx);
+                }
+                return Infinity;
+            };
             const ygoTargetRef = ygoMatch?.decidedRef || (
                 ygoMatch && (ygoMatch.conf || 0) >= 0.90 && Array.isArray(ygoMatch.hits) && ygoMatch.hits.length >= 2
                 && !ygoMatch.hits.includes(row.cands[0]?.ref)
                     ? ygoMatch.hits.slice().sort((a, b) => {
+                        const da = ygoDistOf(a), db = ygoDistOf(b);
+                        if (Number.isFinite(da) && Number.isFinite(db) && Math.abs(da - db) > 1.5) return da - db;
                         const ta = ygoPool.find((c) => c.ref === a)?.tuple || row.cands.find((c) => c.ref === a)?.tuple;
                         const tb = ygoPool.find((c) => c.ref === b)?.tuple || row.cands.find((c) => c.ref === b)?.tuple;
-                        return setPenalty(ta) - setPenalty(tb);
+                        return setPenalty(ta) - setPenalty(tb) || (da - db);
                     })[0]
                     : null
             );
@@ -3161,23 +3382,33 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             const ygoRawReason = ygoRawLines.length && (ygoMatch?.rawNumber || ygoMatch?.number)
                 ? scoreCandidateSetCodeOcr(ygoMatch.rawNumber || ygoMatch.number, ygoRawLines).reason
                 : (ygoMatch?.reason || '');
-            if (ygoRawReason || ygoMatch?.reason) row._ygoOcrReason = ygoRawReason || ygoMatch.reason;
             const ygoVerified = ygoVerifiedFullCode(ygoRawReason);
+            if (ygoEchoRetry && !(ygoVerified && (ygoMatch?.conf || 0) >= 0.90 && ygoTargetRef && ygoTargetRef !== row.cands[0]?.ref)) {
+                row.ocrText = '';
+            } else {
+            if (ygoRawReason || ygoMatch?.reason) row._ygoOcrReason = ygoRawReason || ygoMatch.reason;
             const ygoRowCand = row.cands.find((c) => c.ref === ygoTargetRef);
             const ygoTargetPool = ygoPool.find((c) => c.ref === ygoTargetRef);
+            const ygoTargetTuple = ygoTargetPool?.tuple || ygoRowCand?.tuple;
+            const ygoTargetDet = row.details?.[ygoTargetRef];
+            const ygoGoldBorder = /\b(?:maximum gold|gold series|premium gold rare|gold rare)\b/i.test(
+                `${ygoTargetDet?.group_name || ygoTargetTuple?.[4] || ''} ${ygoTargetDet?.rarity || ygoTargetTuple?.[5] || ''}`,
+            );
             const ygoUniqueVerified = Boolean(
                 ygoMatch?.decidedRef
                 && Array.isArray(ygoMatch.hits) && ygoMatch.hits.length === 1
                 && ygoVerified
                 && (ygoMatch.conf || 0) >= 0.90
             );
-            const ygoMaxDistGap = (ygoVerified && ygoMatch && (ygoMatch.conf || 0) >= 0.85 && ygoTargetPool?.name_id === 1) ? 6.0 : FAR_D;
             const ygoLeadD = Number(row.cands[0]?.d ?? row.d);
             let ygoCandD = Number(ygoRowCand?.d);
             if (!Number.isFinite(ygoCandD) && ygoTargetRef && row.query?.lo && pack?.lo) {
                 const idx = getPackIndex(pack)?.byRef.get(ygoTargetRef) ?? -1;
                 if (idx >= 0) ygoCandD = refDistance(pack, row.query, idx);
             }
+            const ygoMaxDistGap = (ygoVerified && ygoMatch && (ygoMatch.conf || 0) >= 0.85 && ygoTargetPool?.name_id === 1)
+                ? (ygoGoldBorder && (ygoMatch.conf || 0) >= 0.90 && (!Number.isFinite(ygoCandD) || ygoCandD <= 16.0) ? 8.5 : 6.0)
+                : FAR_D;
             const ygoTooFar = (Number.isFinite(ygoLeadD) && Number.isFinite(ygoCandD) && ygoCandD - ygoLeadD > ygoMaxDistGap)
                 || (ygoMaxDistGap === FAR_D && farFromScan(row, pack, ygoTargetRef));
             const ygoQcsrLeadProtected = !ygoVerified
@@ -3230,21 +3461,54 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
                 row.ocrNumber = ygoMatch.number;
                 row.ocrState = 'decided';
             }
+            }
+        }
+    }
+    if (ygoDecidedNoRaw && !row._ygoOcrReason && row.cands.length) {
+        const c0InitNum = row.details?.[row.cands[0].ref]?.number || row.cands[0].tuple?.[2] || '';
+        const c0OcrNum = row.cands[0]?.ocr || row.ocrNumber || '';
+        if (c0InitNum && c0OcrNum) {
+            const sc = scoreCandidateSetCodeOcr(c0InitNum, [c0OcrNum]);
+            if (ygoVerifiedFullCode(sc.reason)) {
+                row._ygoOcrReason = sc.reason;
+                if (row.cands[0]?.printingState === 'likely' && row.printingState === 'ambiguous') {
+                    row.printingState = 'likely';
+                }
+            }
         }
     }
     let prePillCornerApplied = false;
     if (!row.touched && row.cands.length) {
         const isLiveCapture = row?.source === 'phone' || row?.source === 'webcam';
-        const repRef = (gameKey === 'tcgp:62' || gameKey === 'tcgp:79')
+        const energy = (isPokemonGame && thumb?.data && pack?.refs)
+            ? await pokemonBasicEnergyReprintChoice({
+                lead: row.cands[0],
+                scanRgba: thumb.data,
+                refs: pack.refs,
+                allow: mask,
+                ocrNumber: row.ocrNumber,
+                load: (t) => loadRgba200(refImage(t, row.details?.[t?.[0]])),
+                loadHi: () => loadPokemonScanCard(row),
+            }).catch(() => null)
+            : null;
+        if (energy?.stage === 'dp_unnumbered') row._pokeDpRef = energy.ref;
+        else if (energy?.ref) row._pokeStampDemoteRef = energy.ref;
+        const repRef = energy?.ref || ((gameKey === 'tcgp:62' || gameKey === 'tcgp:79')
             ? null
-            : await detectReprintRef(row, thumb, pack, { restricted: isLiveCapture, allow: mask }).catch(() => null);
+            : await detectReprintRef(row, thumb, pack, { restricted: isLiveCapture, allow: mask }).catch(() => null));
         if (typeof globalThis.nspTraceReprint === 'function') {
             globalThis.nspTraceReprint({ stage: 'reprint', lead: row.cands[0]?.ref, got: repRef, ocrDecided: row.ocrState === 'decided' });
         }
         const leadGroupName = row.details?.[row.cands[0]?.ref]?.group_name || row.cands[0]?.tuple?.[4] || '';
         const isPreOrPpLead = gameKey === 'tcgp:1' && /\b(?:prerelease|promo pack)\b/i.test(leadGroupName);
         const isVerifiedIb = gameKey === 'tcgp:68' && row?._opIllustrationBoxRef === repRef;
-        const injectedBlind = repRef && isLiveCapture && !isPreOrPpLead && !isVerifiedIb && !row.cands.some((c) => c.ref === repRef) && !row.details?.[repRef]?.name;
+        const isVerifiedMtg = gameKey === 'tcgp:1' && (
+            row?._mtgListDecidedRef === repRef
+            || row?._mtgListVerifiedRef === repRef
+            || row?._mtgStampDecidedRef === repRef
+            || row?._mtgSymCornerRef === repRef
+        );
+        const injectedBlind = repRef && isLiveCapture && !isPreOrPpLead && !isVerifiedIb && !isVerifiedMtg && !row.cands.some((c) => c.ref === repRef) && !row.details?.[repRef]?.name;
         const leadCanon = canonNumber(row.details?.[row.cands[0]?.ref]?.number || row.cands[0]?.tuple?.[2] || '');
         const repCanon = canonNumber(row.details?.[repRef]?.number || '');
         const samePrintedCode = gameKey === 'tcgp:2' && leadCanon && repCanon && leadCanon === repCanon;
@@ -3293,7 +3557,7 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             const distinctNums = new Set(sameBase.map((c) => canonNumber(row.details?.[c.ref]?.number || c.tuple?.[2] || '')).filter(Boolean));
             const distinctSets = new Set(sameBase.map((c) => String(row.details?.[c.ref]?.group_abbr || c.tuple?.[3] || '').toUpperCase()).filter(Boolean));
             if (distinctNums.size >= 2 && distinctSets.size >= 2) {
-                const preOcrRef = await pokemonCornerRef(row, pokemonInitial, pack).catch(() => null);
+                const preOcrRef = await pokemonCornerRef(row, pokemonInitial, pack, mask).catch(() => null);
                 prePillCornerApplied = true;
                 if (preOcrRef && row.cands[0]?.ref !== preOcrRef && !pokemonFar(row, pack, preOcrRef, pokemonInitial)) {
                     if (fetchDetails && !row.details?.[preOcrRef]) {
@@ -3320,9 +3584,14 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
         // PRE / BLK / WHT / ASC families: the pill picks base vs parallel; the watermark only splits parallels.
         const pillInfo = isPokemonGame ? await leadPillInfo() : null;
         const polarity = pillInfo?.polarity || null;
-        const pillVar = polarity
-            ? await detectPokemonPillVariant(row, thumb, { polarity, pillSB: pillInfo?.sB ?? null, pillSL: pillInfo?.sL ?? null, live: isLiveCapture }).catch(() => null)
+        const sfaRef = isPokemonGame
+            ? pokemonSfaReverseEnergyChoice(thumb?.data, row.cands, row.details, polarity)
             : null;
+        const pillVar = sfaRef
+            ? { ref: sfaRef, printing: 'Reverse Holofoil', reason: 'sfa_hex_energy' }
+            : (polarity
+                ? await detectPokemonPillVariant(row, thumb, { polarity, pillSB: pillInfo?.sB ?? null, pillSL: pillInfo?.sL ?? null, live: isLiveCapture }).catch(() => null)
+                : null);
         const wmRef = pillVar?.ref || (isPokemonGame ? await detectPokemonVariantRef(row, thumb, { gameKey }).catch(() => null) : null);
         if (wmRef) globalThis.nspTraceReprint?.({ stage: pillVar ? `poke_pill:${pillVar.reason}` : 'poke_watermark', lead: row.cands[0]?.ref, got: wmRef });
         // ASC / PRE / BLK / WHT / SV / ME Cosmos Holo twins print the same black pill as the base, so that call cannot rule Cosmos out.
@@ -3330,8 +3599,9 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
         const pokeGate = /^(?:asc_white_pattern|asc_black_wm_override|pill_white_pokeball|pill_white_masterball|pill_white_pattern|pre_special_pattern|bw_special_pattern)$/.test(pillVar?.reason || '')
             ? { reason: pillVar.reason }
             : (!pillVar && wmRef ? { sv2aWatermark: true } : null);
+        const totStampLocked = Boolean(row._pokeTotStampRef && row._pokeTotStampRef === row.cands[0]?.ref);
         let wmApplied = false;
-        if (wmRef && !row.touched && row.cands[0]?.ref !== wmRef && !farFromScan(row, pack, wmRef, pokeGate)) {
+        if (wmRef && !row.touched && !totStampLocked && row.cands[0]?.ref !== wmRef && !farFromScan(row, pack, wmRef, pokeGate)) {
             if (fetchDetails && !row.details?.[wmRef]) {
                 const more = await fetchDetails([wmRef]).catch(() => ({}));
                 row.details = { ...(row.details || {}), ...more };
@@ -3363,6 +3633,89 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             row.cands = expandVariantCandidates(row.cands, row.details || {}, maxCands, cosRef, pack, mask);
             if ('choice' in row) row.choice = 0;
         }
+        // Unverified high-penalty promo/special-foil/starter-deck tie demotion (before detectGameVariant
+        // so foil/finish detection runs on the demoted everyday printing, e.g. MTG plains/extended-art
+        // demoted from Surge Foil, One Piece Dash Pack/Textured Foil, Grand Archive Pantheon Deck).
+        if (!row.touched && row.ocrState !== 'decided' && row.cands.length >= 2 && row.cands[0]?.ref === initialLeadRef
+            && !repDecided && !wmDecided && !cosRef) {
+            const lead0 = row.cands[0];
+            const lead0T = (lead0.tuple && (lead0.tuple[1] || lead0.tuple[4])) ? lead0.tuple : null;
+            const lead0NameSet = `${row.details?.[lead0.ref]?.name || lead0T?.[1] || ''} ${row.details?.[lead0.ref]?.group_name || lead0T?.[4] || ''}`;
+            const lead0Num = String(row.details?.[lead0.ref]?.number || lead0T?.[2] || '');
+            const lead0Ocr = String(row.ocrNumber || lead0.ocr || '').trim();
+            const lead0OcrConfirmed = Boolean(lead0Ocr && lead0Num && numbersMatch(lead0Ocr, lead0Num));
+            // Families with dedicated visual stamp/icon/finish detectors (The List, Promo Pack,
+            // Prerelease, Prize Pack, Celebrations, World Championship, MTG special finishes)
+            // must be decided by their visual detectors rather than setrank tie demotion.
+            const leadHasVisualDetector = /\b(?:the list|promo pack|prerelease|prize pack|world championship|celebrations|surge foil|galaxy foil|confetti foil|raised foil|fracture foil|halo foil|ripple foil|mana foil|dragonscale foil|double rainbow|oil slick|step-and-compleat|silver scroll|foil etched|rainbow foil)\b/i.test(lead0NameSet);
+            const locked = Boolean(
+                lead0OcrConfirmed
+                || leadHasVisualDetector
+                || row._mtgListDecidedRef === lead0.ref
+                || row._mtgListVerifiedRef === lead0.ref
+                || row._mtgStampDecidedRef === lead0.ref
+                || row._mtgDateBoxVerifiedRef === lead0.ref
+                || row._mtgSymCornerRef === lead0.ref
+                || row._opIllustrationBoxRef === lead0.ref
+                || row._pokeTotStampRef === lead0.ref
+                || row._pokeDpRef === lead0.ref
+                || row._poke30DecidedRef === lead0.ref
+                || row._pokeStampDemoteRef === lead0.ref
+                || row.autoPrinting?.pill,
+            );
+            if (!locked) {
+                const tupleFor = (c) => {
+                    if (c.tuple && (c.tuple[1] || c.tuple[4])) return c.tuple;
+                    const d = row.details?.[c.ref];
+                    return d ? [c.ref, d.name || '', d.number || '', d.group_abbr || '', d.group_name || '', d.rarity || '', d.image || '', d.printings || d.variants || []] : c.tuple;
+                };
+                const leadT = tupleFor(lead0);
+                const leadPen = setPenalty(leadT);
+                if (leadPen > 0) {
+                    const leadBase = baseName(row.details?.[lead0.ref]?.name || leadT?.[1] || '');
+                    const leadNum = String(row.details?.[lead0.ref]?.number || leadT?.[2] || '');
+                    const leadD = Number(lead0.d ?? row.d);
+                    const lowestNmVal = (t) => {
+                        let lo = Infinity;
+                        for (const v of t?.[7] || []) if (Number.isFinite(v?.nm) && v.nm < lo) lo = v.nm;
+                        return lo;
+                    };
+                    const rivals = [];
+                    for (const c of row.cands.slice(1)) {
+                        const ct = tupleFor(c);
+                        const cPen = setPenalty(ct);
+                        if (cPen >= leadPen) continue;
+                        const cBase = baseName(row.details?.[c.ref]?.name || ct?.[1] || '');
+                        if (!leadBase || cBase !== leadBase) continue;
+                        const cd = Number(c.d);
+                        const diff = (Number.isFinite(leadD) && Number.isFinite(cd)) ? (cd - leadD) : 0;
+                        const cNum = String(row.details?.[c.ref]?.number || ct?.[2] || '');
+                        const sameNum = Boolean(leadNum && cNum && numbersMatch(leadNum, cNum));
+                        const okRareDemote = leadPen >= 4 && cPen < 4 && diff <= 1.0;
+                        const okExactTie = leadPen < 4 && cPen === 0 && Math.abs(diff) <= 0.05 && sameNum;
+                        if (!okRareDemote && !okExactTie) continue;
+                        if (farFromScan(row, pack, c.ref)) continue;
+                        rivals.push({ ref: c.ref, pen: cPen, sameNum: sameNum ? 0 : 1, nm: lowestNmVal(ct), d: Number.isFinite(cd) ? cd : 99 });
+                    }
+                    if (rivals.length) {
+                        rivals.sort((a, b) => {
+                            // A dramatically closer hash match (e.g. Extended Art @ 6.4 vs regular frame @ 8.3) wins first.
+                            if (Math.abs(a.d - b.d) > 0.6) return a.d - b.d;
+                            return a.sameNum - b.sameNum || a.pen - b.pen || a.nm - b.nm || a.d - b.d;
+                        });
+                        const bestRef = rivals[0].ref;
+                        globalThis.nspTraceReprint?.({ stage: 'setrank_demote', lead: lead0.ref, got: bestRef, leadPen, candPen: rivals[0].pen });
+                        if (fetchDetails && !row.details?.[bestRef]) {
+                            const more = await fetchDetails([bestRef]).catch(() => ({}));
+                            row.details = { ...(row.details || {}), ...more };
+                        }
+                        row.cands = expandVariantCandidates(row.cands, row.details || {}, maxCands, bestRef, pack, mask);
+                        if ('choice' in row) row.choice = 0;
+                        if (row.autoPrinting && row.autoPrinting.ref !== row.cands[0]?.ref) row.autoPrinting = null;
+                    }
+                }
+            }
+        }
         const varRes = (repDecided && (pack?.game || row?.game) === 'tcgp:68')
             ? null
             : await detectGameVariant(row, thumb, pack, { framePhoto, allow: mask }).catch(() => null);
@@ -3378,7 +3731,8 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             const phoneBlocksReprintDemote = isLiveCapture
                 && (pack?.game || row?.game) === 'tcgp:68'
                 && /\breprint\b|PRB-\d/i.test(nameOf(row.cands[0]?.ref))
-                && !/\breprint\b|PRB-\d/i.test(nameOf(varRes.ref));
+                && !/\breprint\b|PRB-\d/i.test(nameOf(varRes.ref))
+                && varRes.metrics?.dedicatedSignal !== 'R3_rarity_star';
             const targetInHash = !!(targetCand && !targetCand.fromPack && row.cands[0]?.ref === initialLeadRef && !String(row.details?.[varRes.ref]?.name || '').includes('//'));
             const listBlocksPrereleasePromote = varRes.reason === 'prerelease_foil_sibling' && row._mtgListDecidedRef === row.cands[0]?.ref;
             const stampBlocksPrereleaseFlip = (varRes.reason === 'prerelease_foil_sibling' && row._mtgStampDecidedRef === row.cands[0]?.ref)
@@ -3405,9 +3759,9 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
                 };
             }
         }
-        if (!row.touched && gameKey === 'tcgp:2' && row.cands.length && ygoHasCopyrightYearSplit(row.cands, row.details || {})) {
+        if (!row.touched && gameKey === 'tcgp:2' && row.cands.length && ygoHasCopyrightYearSplit(row.cands, row.details || {}, pack)) {
             const copyText = await readYugiohCopyrightYearOcr(row).catch(() => '');
-            const copyHit = copyText ? matchYugiohCopyrightYear(row.cands, row.details || {}, copyText) : null;
+            const copyHit = copyText ? matchYugiohCopyrightYear(row.cands, row.details || {}, copyText, pack) : null;
             if (copyHit?.ref && copyHit.ref !== row.cands[0]?.ref) {
                 if (fetchDetails && !row.details?.[copyHit.ref]) {
                     const more = await fetchDetails([copyHit.ref]).catch(() => ({}));
@@ -3452,8 +3806,8 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
         // A saved fraction (Night Stretcher 196/217) is checked even after a reprint moved the lead.
         // Fresh corner OCR stays put once Cosmos or a deck finish has already changed it.
         const ocrRef = leadStill
-            ? await pokemonCornerRef(row, pokemonInitial, pack).catch(() => null)
-            : storedPokemonOcrRef(row, pokemonOcrPool(row, pokemonInitial));
+            ? await pokemonCornerRef(row, pokemonInitial, pack, mask).catch(() => null)
+            : storedPokemonOcrRef(row, pokemonOcrPool(row, pokemonInitial, pack, mask));
         if (typeof globalThis.nspPokeTrace === 'function' && ocrRef) {
             globalThis.nspPokeTrace({
                 kind: 'corner-apply', ocrRef, leadStill, far: pokemonFar(row, pack, ocrRef, pokemonInitial),
@@ -3489,7 +3843,7 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             if (leadAbbr === 'TEF') {
                 const leadVars = leadDet.printings?.length ? leadDet.printings : (lead.tuple?.[7] || []);
                 const leadKeys = new Set(leadVars.map((v) => printingKey(v?.label || v?.key || '')).filter(Boolean));
-                if (leadKeys.size === 2 && leadKeys.has('holofoil') && leadKeys.has('reverseholo')) {
+                if (leadKeys.size === 2 && leadKeys.has('holo') && leadKeys.has('reverseholo')) {
                     const leadBase = String(leadDet.name || lead.tuple?.[1] || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
                     const leadNum = String(leadDet.number || lead.tuple?.[2] || '');
                     const leadD = Number(lead.d ?? row.d);
@@ -3550,15 +3904,24 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             const leadDet = row.details?.[lead.ref] || {};
             const leadVars = leadDet.printings?.length ? leadDet.printings : (lead.tuple?.[7] || []);
             const leadKeys = new Set(leadVars.map((v) => printingKey(v?.label || v?.key || '')).filter(Boolean));
-            if (leadKeys.size === 2 && leadKeys.has('normal') && leadKeys.has('reverseholo')) {
+            if (leadKeys.size === 2 && leadKeys.has('reverseholo') && (leadKeys.has('normal') || leadKeys.has('holo'))) {
                 const qRgba = (thumb?.data && thumb.width === 200 && thumb.height === 280)
                     ? thumb.data
                     : ((row.photo || row.shot) ? await loadRgba200(row.photo || row.shot).catch(() => null) : null);
-                const grn = pokemonWebcamGreenReverseCheck(qRgba);
+                const grn = leadKeys.has('normal') ? pokemonWebcamGreenReverseCheck(qRgba) : null;
                 if (grn?.hit) {
                     const rhOpt = leadVars.find((v) => printingKey(v?.label || v?.key || '') === 'reverseholo');
                     row.autoPrinting = pillPrintingOf(lead.ref, rhOpt?.label || 'Reverse Holofoil', 'webcam_green_reverse_holo');
                     globalThis.nspTraceReprint?.({ stage: 'poke_webcam_green_rh', lead: lead.ref, ...grn });
+                } else if (qRgba) {
+                    const refSrc = refImage(lead.tuple, leadDet);
+                    const refRgba = refSrc ? await loadRgba200(refSrc).catch(() => null) : null;
+                    const blu = pokemonWebcamBlueReverseCheck(qRgba, refRgba);
+                    if (blu?.hit) {
+                        const rhOpt = leadVars.find((v) => printingKey(v?.label || v?.key || '') === 'reverseholo');
+                        row.autoPrinting = pillPrintingOf(lead.ref, rhOpt?.label || 'Reverse Holofoil', 'webcam_blue_reverse_holo');
+                        globalThis.nspTraceReprint?.({ stage: 'poke_webcam_blue_rh', lead: lead.ref, ...blu });
+                    }
                 }
             }
         }
@@ -3598,7 +3961,9 @@ export async function resolveScanCands(row, { thumb = null, pack = null, fetchDe
             && row.autoPrinting.ref === row.cands[0]?.ref
             && /^(?:pill_white_pokeball|pill_white_masterball|pill_white_pattern|pre_special_pattern|bw_special_pattern|asc_white_pattern|asc_black_wm_override)$/.test(row.autoPrinting.reason || '')
             && Boolean(patternNameOf(row.cands[0]?.tuple?.[1], row.details?.[row.cands[0]?.ref]));
-        if (!keepPillPattern) {
+        const keepPhysical = isPokemonGame
+            && (row._poke30DecidedRef === row.cands[0]?.ref || row._pokeStampDemoteRef === row.cands[0]?.ref);
+        if (!keepPillPattern && !keepPhysical) {
             const switched = switchToPrefer(row, pack, prefer, { allow: mask, rarities });
             if (switched && fetchDetails && !row.details?.[switched]) {
                 const more = await fetchDetails([switched]).catch(() => ({}));

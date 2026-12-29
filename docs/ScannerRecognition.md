@@ -1,18 +1,30 @@
 # Updating scanner recognition
 
-Build 140 uses the December 17 Quick Scan Watch and supplementary module captures. Compared with Build 139, 23 pinned files changed, 30 were unchanged and the new dependency `core/card-watch.js` brings the bundle to 55 files. The capture did not include the body of `app/module-graph.js`. Its declared version still matches, so the previous pinned loader remains in place. Its contents could not be independently verified for December 17.
+## Build 156 recognition update
 
-Nineteen changed files use the captured bytes directly. The four hand merges cover `quickscan.js`, `quickscan-worker.js`, `scan-backends.js` and `scan-engine.js`. The manifest preserves both upstream and local hashes for all seven adapted files. The website's mobile UI and hosted image upload flow are separate from these dependencies.
+The December 29 TCGTracking desktop capture contained 52 of the 55 bundled scripts. Relative to Build 155, 37 upstream files were identical, including the module loader, image scanner and lattice detector. The 15 changed files had no new dependencies. We retained the three files absent from this capture, `frame.js`, `card-watch.js` and the non-SIMD OpenCV build. The website's webcam UI and remote OCR assets are outside the iPhone bundle.
+
+The manifest pins twelve changed files byte for byte. Three hand merges in the table below preserve iPhone behavior. All eight locally adapted files have both original and local hashes. The [Quick Scan Watch extension](../tools/quick-scan-watch/README.md) compares against the originals.
+
+| Changed files | Behavior |
+| --- | --- |
+| `app/quickscan.js`, `app/desk-images.js`, `app/scan-engine.js` | The iPhone uses the finer 12 × 12 warp, tuned JPEG ladder and 65% body / 35% footer sharpness score. One strict rectification serves both edge and focus checks. Live uses best-crop search at initial motion lock and for up to three crop retries. Best-crop stages widen above distance 5.5, try line detection above 7.5 and exclude results above 6.5 from tracking and retained borders. |
+| `app/image-ocr.js`, `core/ocr/layouts.js`, `core/ocr/tiebreak.js` | Higher-resolution OCR and Pokémon contrast enhancements. The iPhone adapter sends both Pokémon number corners and a normal/inverted pair of detail crops through one local Vision call. |
+| `app/desk-results.js`, `core/setrank.js`, `app/reprint-rerank.js` | Updated printing groups, specialty set penalties and reprint comparisons. The iPhone still restricts recommendations to displayed candidates. Website-only pack expansion and automatic finish changes stay off. |
+| `app/pokemon-pill.js`, `app/pokemon-watermark.js`, `app/variants/pokemon.js` | Revised footer and watermark guards, stamp, Basic Energy and foil evidence. Product recommendations require eligible sibling candidates and trusted artwork. |
+| `app/variants/mtg.js`, `onepiece.js`, `yugioh.js` | Updated Magic collector star/dot and foil checks, One Piece alternate-printing comparisons and Yu-Gi-Oh! set-code and copyright reads. Magic uses the original high-resolution crop if available. Vision checks same-code 1996/2020 siblings and rejects ambiguous set-code evidence. |
+
+The phone keeps the 2048-pixel long-edge cap for Live stills to limit memory use. Desktop allows 3840 pixels and can choose a later webcam frame for the thumbnail. On iPhone a blurry observation triggers a fresh match so the thumbnail and sticker always belong to the matched frame. The warp mesh controls geometric resampling and is independent of the binder pocket count.
 
 The scanner runs bundled JavaScript from the app's local server. Quick Scan Watch helps a developer review future updates. Changing recognition code still requires building the app. Game pack downloads continue to use the app's separate database updater. Build 141 adds [optional hosted New Scan Plus recognition](HostedNSP.md) in Swift. The bundled modules, website UI and public TCGTracking Scan API remain separate.
 
-## Build 140 capture and review
+## Capture and review
 
 **Live Scan** freezes a frame before recognition. At the review gate, the app requires a fresh single-frame result, all corners in view, sufficient image detail and a check against the current preview. It rejects frames older than 750 ms and can request up to three quick retries before backing off. Crop retries can evaluate additional contours. A delayed absence cannot release duplicate protection. Review and optional sticker crops use the same verified frame.
 
-**Binder Scan** uses one stopped-camera still and the local image scanner with a 20-card limit. It preserves reading order and retains separate detections for identical products. Only detections with a usable crop and confidence of at least 50 enter review. The bridge returns one page to its original shutter command so per-card messages cannot overwrite one another. Swift presents each pocket separately and waits for confirmation. Skipping, ending review or leaving manual search does not automatically save anything. An unsuccessful save leaves the current selection in place. The pending queue is held in memory. It is lost if the app terminates.
+**On-device Binder Scan** uses one stopped-camera still and the local image scanner with a 20-card limit. It preserves reading order and retains separate detections for identical products. Only detections with a usable crop and confidence of at least 50 enter review. The bridge returns one page to its original shutter command so per-card messages cannot overwrite one another. Swift presents each pocket separately and waits for confirmation. Skipping, ending review or leaving manual search does not automatically save anything. An unsuccessful save leaves the current selection in place. The pending queue is held in memory. It is lost if the app terminates.
 
-Binder review uses the base visual candidates. The additional single-card artwork and collector checks, automatic text fallback and sticker reading stay off for a page. On-Device mode sends no camera images to a hosted service.
+Binder review uses the base visual candidates. A local, metadata-free preview can show validated card outlines for navigation. The additional single-card artwork and collector checks, automatic text fallback and sticker reading stay off for a page. On-Device mode sends no camera images to a hosted service.
 
 ### Close matches
 
@@ -56,7 +68,7 @@ Register an app-owned module in [features/review.js](../CardShowScanner/Resource
 
 The bridge runs these checks once on a settled Live match or a single Photo result. A timeout after 1.2 seconds, conflicting suggestions or missing evidence leaves the base result available. A suggested alternative requires confirmation and keeps its own score and printing options. Plugins cannot add products, set prices or confirm a scan. Retakes and manual search invalidate old work.
 
-The collector module sends a sheet of number crops to Apple Vision on the phone through `readCollector`. It uses the December crop and tiebreak rules. The desktop OCR model binaries were absent from the capture. Sticker reading and manual text search have separate lifecycles.
+The collector module sends a sheet of number crops to Apple Vision on the phone through `readCollector`. It uses the December crop and tiebreak rules. The desktop OCR models are excluded from the app and the local adapter never requests them. Sticker reading and manual text search have separate lifecycles.
 
 The artwork module compares similar candidates locally. Through `getArtwork`, it can request up to four 400-pixel images by public product ID from the TCGTracking CDN. Camera images stay on the phone. The Pokémon Center comparison needs the stamped and regular products among the candidates and usable artwork. Missing references leave the original choices available.
 
@@ -92,5 +104,6 @@ Check both OpenCV builds against the unmodified capture before accepting a new d
 
 On an iPhone, try a regular and a Pokémon Center stamped copy of the same card in Live and Photo modes. Check the suggested product, confirm printing, remove the card and scan the next one. Repeat offline, then retake a photo and open manual search during review. Check focus, camera size, price-tag capture and recovery from interruptions on the device.
 
+Try a dark and a light Pokémon number strip, an older bottom-right collector number, same-code Yu-Gi-Oh! reprints with different copyright years, a modern Magic star/dot pair and a One Piece reprint. Cover the number or tilt a foil into glare. Check that a weak or contradictory read still allows manual selection. Switch cards during focus recovery and verify the thumbnail and sticker belong to the final matched card.
 
-For a physical binder test, include two identical cards and an empty pocket. Check reading order and the number of detected cards. Add one copy, skip the next, try manual search and finish the page. Verify the saved count, condition, location, Undo and the return to a focused full-screen camera. Try a page with glare, then a blank page. Enable sticker reading during a show rescan and confirm that only the single-card shutter appears.
+For a physical binder test, include two identical cards and an empty pocket. Check reading order and the number of detected cards. Add one copy, skip the next, try manual search and finish the page. Verify the saved count, condition, location, Undo and the return to a focused full-screen camera. Try a page with glare, then a blank page. With sticker reading on, confirm a single-card scan reads the tag. Confirm that a binder page never assigns one sticker to multiple cards.

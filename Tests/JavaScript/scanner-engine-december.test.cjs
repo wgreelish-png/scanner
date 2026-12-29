@@ -36,6 +36,7 @@ async function loadRuntime(file, globals, exportsFor) {
 async function engineFixture({ match, lineCount = 0, maxCands = 8 }) {
     const pack = { game: 'tcgp:1', n: 2, flags: Uint8Array.of(1, 0) };
     const lineCalls = [];
+    const trackCalls = [];
     function detection(count, offset = 0) {
         const quads = Array.from({ length: count }, (_, i) => [[offset + i, 0], [50, 0], [50, 70], [offset + i, 70]]);
         const cands = quads.map((quad, base) => ({ base, quad, support: 0.93 }));
@@ -52,7 +53,7 @@ async function engineFixture({ match, lineCount = 0, maxCands = 8 }) {
                 return det;
             },
             fastQuad: () => null,
-            trackCandidates: () => null,
+            trackCandidates: (_mat, quads) => { trackCalls.push(quads); return null; },
         },
         '../core/warp.js': {
             warpCard: (_mat, quad) => ({ base: quad[0][0], delete() {} }),
@@ -83,7 +84,7 @@ async function engineFixture({ match, lineCount = 0, maxCands = 8 }) {
     const { createScanEngine } = await loadRuntime('app/scan-engine.js', {}, name => modules[name]);
     const engine = createScanEngine({ maxCands });
     engine.setPack(pack);
-    return { engine, queries, matches, lineCalls };
+    return { engine, queries, matches, lineCalls, trackCalls };
 }
 
 test('a rejected high-gap stage widens and returns a copy of the winning December hash', async () => {
@@ -112,9 +113,11 @@ test('a rejected high-gap stage widens and returns a copy of the winning Decembe
 test('best crop widens tentative stages and uses a better accepted line crop only', async t => {
     for (const scenario of [
         { name: 'ordinary live scan accepts the first crop', bestCrop: false, distance: 10, matches: [1] },
-        { name: 'distance 8 still accepts the first crop', distance: 8, matches: [1] },
-        { name: 'distance 9 widens beyond maxCands without line detection', distance: 9, matches: [1, 4, 5] },
-        { name: 'accepted closer line crop wins', distance: 10, lineDistance: 7, lineAccepted: true, useLine: true, matches: [1, 4, 5, 1] },
+        { name: 'distance 5.5 accepts the first crop', distance: 5.5, matches: [1] },
+        { name: 'distance 5.51 widens beyond maxCands', distance: 5.51, matches: [1, 4, 5] },
+        { name: 'distance 7.5 widens without line detection', distance: 7.5, matches: [1, 4, 5] },
+        { name: 'distance 7.51 considers an accepted closer line crop', distance: 7.51, lineDistance: 5, lineAccepted: true, useLine: true, matches: [1, 4, 5, 1] },
+        { name: 'a tentative line crop also widens before winning', distance: 10, lineDistance: 7, lineAccepted: true, useLine: true, matches: [1, 4, 5, 1, 2] },
         { name: 'closer unaccepted line crop cannot displace an accepted contour', distance: 10, lineDistance: 6, lineAccepted: false, matches: [1, 4, 5, 1, 2] },
         { name: 'an accepted tied line crop preserves the contour', distance: 10, lineDistance: 10, lineAccepted: true, matches: [1, 4, 5, 1, 2] },
     ]) {
@@ -135,6 +138,19 @@ test('best crop widens tentative stages and uses a better accepted line crop onl
                 assert.equal(out.diagnostics.matchDistance, scenario.useLine ? scenario.lineDistance : scenario.distance);
             } finally { engine.dispose(); }
         });
+    }
+});
+
+test('best crop distances above 6.5 seed neither tracking nor a retained-border retry', async () => {
+    for (const retry of [true, false]) for (const distance of [6.5, 6.51]) {
+        const { engine, trackCalls } = await engineFixture({ match: () => ({ accepted: true, distance, index: 0 }) });
+        try {
+            const mat = { cols: 100, rows: 150 };
+            const first = engine.scanMat(mat, { reset: true, bestCrop: true });
+            assert.equal(first.result.accepted, true);
+            engine.scanMat(mat, { reset: retry, bestCrop: true, retainAcceptedBorder: retry });
+            assert.equal(trackCalls.length, distance <= 6.5 ? 1 : 0);
+        } finally { engine.dispose(); }
     }
 });
 

@@ -1,6 +1,6 @@
 # Quick Scan Watch
 
-[Download Quick Scan Watch 1.3.0](Quick-Scan-Watch.zip) · [Browse the source](extension/)
+[Download Quick Scan Watch 1.3.1](Quick-Scan-Watch.zip) · [Browse the source](extension/)
 
 Quick Scan Watch checks for new and changed public JavaScript while you use [TCGTracking Quick Scan](https://tcgtracking.com/newscanplus/quick) in desktop Chrome or Edge. It runs independently of CardShowScanner. It never installs scanner updates.
 
@@ -18,7 +18,7 @@ To update an existing installation, replace the files in its original folder, cl
 Use Quick Scan as usual. Some scripts load only when you use a particular game or start the camera. A number on the extension icon counts pending reviews. A question mark indicates incomplete checks.
 
 - **Review** compares the first check against the December 15, 2026 snapshot of 96 public script paths. Later visits compare against the last verified copy. A matching hash clears a version-only alert. **First seen** flags an unfamiliar path even when the filename is new.
-- **All tracked** also compares against the original upstream hashes of 55 scripts in CardShowScanner Build 140. Seven have iPhone-specific changes, so the comparison uses their original vendor hashes. It can recheck previously observed hashes against the new pins offline. The exported report includes the iOS feature for each pinned script.
+- **All tracked** also compares against the original upstream hashes of 55 scripts in CardShowScanner Build 156. Eight have iPhone-specific changes, so the comparison uses their original vendor hashes. It can recheck previously observed hashes against the new pins offline. The exported report includes the iOS feature for each pinned script.
 - **Save review ZIP** saves the report and verified scripts from the open tab. Review the contents before sharing. After the tab closes, only the report is available.
 - **Mark reviewed** clears the displayed alerts. Future changes to the same paths can still trigger a review.
 
@@ -31,7 +31,7 @@ The extension checks eligible URLs already requested by the page using a separat
 To refresh the iOS comparison after updating the app’s scanner manifest, run the command below with the build that incorporated those pins. It writes public pin metadata to `extension/baseline.js`. The alert checkpoint and saved observations keep their own histories.
 
 ```sh
-node tools/quick-scan-watch/sync-baseline.cjs 140
+node tools/quick-scan-watch/sync-baseline.cjs 156
 ```
 
 Run these offline checks from the repository root with Node.js 22 or later and Python 3.

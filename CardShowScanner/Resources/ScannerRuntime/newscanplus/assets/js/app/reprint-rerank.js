@@ -93,9 +93,11 @@ export function restrictedReprintDecision(dec, leadText = '', targetText = '', g
         if (dec.stage === 'stamp30') return dec;
         if (dec.stage === 'wcd' && Number(dec.sc || 0) >= 0.20) return dec;
         if ((dec.stage === 'stamp' || dec.stage === 'pp_logo') && demote) return dec;
+        if (dec.stage === 'pp_logo' && Number(dec.sc || 0) >= 0.25) return dec;
         if (dec.stage === 'stamp' && /\btrick or trade\b/i.test(targetText) && Number(dec.sc || 0) >= 0.20) return dec;
         if (dec.stage === 'stamp' && /\b(?:holiday calendar|countdown calendar|pokemon day)\b/i.test(targetText) && Number(dec.sc || 0) >= 0.60) return dec;
         if (dec.stage === 'stamp' && /\b(?:stamped|30th celebration)\b/i.test(targetText) && Number(dec.sc || 0) >= 0.55) return dec;
+        if (dec.stage === 'stamp' && /\bcelebrations\b/i.test(targetText) && Number(dec.sc || 0) >= 0.45) return dec;
         if (dec.stage === 'stamp' && /\bpokemon center\b/i.test(targetText) && Number(dec.sc || 0) >= 0.45) return dec;
         if (dec.stage === 'ba_stamp' && Number(dec.sc || 0) >= 0.45) return dec;
         if (dec.stage === 'deck_finish' || dec.stage === 'wotc_sym') return dec;
@@ -195,6 +197,36 @@ export function decideFusionPattern(qFeat, pool, refFeats, details = {}) {
         if (weak || sum < 0.04) continue;
         if (!best || sum > best.sum) best = { ref: c.ref, sum };
     }
+    // DBS Fusion World Release Event / Pre-Release promo leads (SB01_PR, SB02_RE, Release Event)
+    // share base artwork with the main-set printing. When the lead is a Release Event promo and a
+    // plain same-number main-set sibling sits within 1.5 bits and aligns as well or better on the card,
+    // demote the rare Release Event promo unless the scan clearly carries the Release Event stamp.
+    const leadGroup = `${details[lead.ref]?.group_name || lead.tuple?.[4] || ''} ${details[lead.ref]?.group_abbr || lead.tuple?.[3] || ''}`;
+    const isReleaseEventLead = /\b(?:release event|pre-?release)\b|_(?:PR|RE)\b/i.test(leadGroup) || /\(release event\)/i.test(leadName);
+    if (isReleaseEventLead) {
+        const leadD = Number(lead.d);
+        let bestPlain = null;
+        for (const c of pool.slice(1)) {
+            const cName = details[c.ref]?.name || c.tuple?.[1] || '';
+            const cNum = String(details[c.ref]?.number || c.tuple?.[2] || '');
+            const cGroup = `${details[c.ref]?.group_name || c.tuple?.[4] || ''} ${details[c.ref]?.group_abbr || c.tuple?.[3] || ''}`;
+            if (/\b(?:release event|pre-?release)\b|_(?:PR|RE)\b/i.test(cGroup) || /\(release event\)/i.test(cName)) continue;
+            if (FUSION_PATTERN_RE.test(cName) !== leadPat) continue;
+            if (leadNum && cNum && leadNum !== cNum && !numbersMatch(leadNum, cNum)) continue;
+            const cD = Number(c.d);
+            if (Number.isFinite(leadD) && Number.isFinite(cD) && cD - leadD > 1.8) continue;
+            const b = refFeats.get(c.ref)?.rgba;
+            if (!b) continue;
+            const nccPlain = fusionLumaNcc(q, b, FUSION_PATTERN_BOXES[1]);
+            const nccLead = fusionLumaNcc(q, a, FUSION_PATTERN_BOXES[1]);
+            // Demote unless the scan strongly prefers the Release Event catalog image over the plain image
+            if (nccLead - nccPlain < 0.04) {
+                const sc = 0.20 + Math.max(0, nccPlain - nccLead);
+                if (!bestPlain || sc > bestPlain.sc) bestPlain = { ref: c.ref, sc };
+            }
+        }
+        if (bestPlain) return { ref: bestPlain.ref, stage: 'fusion_release_demote', sc: bestPlain.sc };
+    }
     if (!best) return null;
     return { ref: best.ref, stage: 'fusion_pattern', sc: best.sum };
 }
@@ -206,7 +238,11 @@ export function decideReprintFromFeatures(qFeat, cands, refFeats, details = {}, 
     const rf0 = refFeats.get(cur);
     if (!rf0) return null;
 
-    const nameKey = gameKey === 'tcgp:2' ? ygoBaseCardName : cardBaseName;
+    const nameKey = gameKey === 'tcgp:2'
+        ? ygoBaseCardName
+        : (gameKey === 'tcgp:3'
+            ? (n) => cardBaseName(n).replace(/^basic\s+(?=\w+\s+energy\b)/i, '')
+            : cardBaseName);
     const base0 = nameKey(cands[0].tuple?.[1] || details[cur]?.name || '');
     const pool = cands.filter((c) => {
         const name = c.tuple?.[1] || details[c.ref]?.name || '';
@@ -673,6 +709,7 @@ export async function loadRgba200(src) {
     if (cacheable) {
         if (rgba200Cache.size >= RGBA200_CACHE_LIMIT) rgba200Cache.delete(rgba200Cache.keys().next().value);
         rgba200Cache.set(url, p);
+        p.then((v) => { if (!v && rgba200Cache.get(url) === p) rgba200Cache.delete(url); });
     }
     return await p;
 }
@@ -1305,12 +1342,16 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
                 const cGroup = details[c.ref]?.group_name || details[c.ref]?.group_id || c.tuple?.[4] || '';
                 const cTxt = `${details[c.ref]?.name || c.tuple?.[1] || ''} ${cGroup}`;
                 const isWcdCand = /world championship/i.test(cGroup);
+                const isPpCand = /prize pack/i.test(cGroup);
                 const cNumer = (/^0*(\d+)(?:\/|$)/.exec(String(cNum || '').trim()) || [])[1] || '';
                 const wcdNumerOk = isWcdCand && c0Numer && cNumer === c0Numer;
-                if (!cNum || (!numbersMatch(c0Num, cNum) && !wcdNumerOk)) return false;
+                // Keep same-name Prize Pack siblings even when a cross-set reprint (e.g. ASC) ties the source set at index 0.
+                const ppSiblingOk = isPpCand && !ocrDecided;
+                if ((!cNum || (!numbersMatch(c0Num, cNum) && !wcdNumerOk)) && !ppSiblingOk) return false;
                 if (cGroup && c0Group && cGroup === c0Group) {
                     const cHasStamp = STAMP_RE.test(cTxt);
                     return /world championship/i.test(cGroup)
+                        || (/battle academy/i.test(cGroup) && !/battle academy 2024/i.test(cGroup) && c0HasStamp && cHasStamp)
                         || (/miscellaneous cards/i.test(cGroup) && (c0HasStamp || cHasStamp))
                         || ((c0HasStamp !== cHasStamp) && (/energies/i.test(cGroup) || /peelable ditto|30th celebration/i.test(`${c0Name} ${cTxt}`) || /pokemon center/i.test(`${c0StampText} ${cTxt}`)));
                 }
@@ -1446,14 +1487,16 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
                 (r) => opMap.get(r),
                 { threshold: opThreshold, getRefMeta: (r) => opMetaMap.get(r) || null },
             );
+            if (opRes.keepLead) return null;
             if (opRes.switched) {
                 const tgt = opMetaMap.get(opRes.chosen);
                 const leadReprint = /\breprint\b|PRB-?\d/i.test(c0StampText);
                 const tgtReprint = /\breprint\b|PRB-?\d/i.test(`${tgt?.name || ''} ${tgt?.group_name || ''} ${tgt?.group_abbr || ''}`);
                 const isPirateFoilBorder = opRes.comp?.dedicatedSignal === 'R7_top_map_border' && (opRes.comp?.topEdge || 0) >= 3.5;
+                const isRarityStar = opRes.comp?.dedicatedSignal === 'R3_rarity_star';
                 const live = row?.source === 'phone' || row?.source === 'webcam';
                 // A phone crop of a PRB reprint was losing to the base printing (PRB02 Reprint -> PRB02 Pirate Foil is still PRB02).
-                if (live && leadReprint && !tgtReprint && !isPirateFoilBorder) return null;
+                if (live && leadReprint && !tgtReprint && !isPirateFoilBorder && !isRarityStar) return null;
                 const tgtText = `${tgt?.name || ''} ${tgt?.group_name || ''} ${tgt?.group_abbr || ''}`;
                 if (OP_PROMO_STAMP_RE.test(c0StampText) && OP_PROMO_STAMP_RE.test(tgtText)) row._opDualPromo = true;
                 if (/\bmisprint\b/i.test(c0StampText) || /\bmisprint\b/i.test(tgtText)) row._opMisprintRef = opRes.chosen;
@@ -1484,7 +1527,7 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
             const d0 = Number(mtgSymPool[0]?.d ?? 0);
             const rf0 = refFeats.get(mtgSymPool[0].ref);
             const sym0 = rf0 ? mtgSymCorr(qFeat, rf0) : 1;
-            const needRefs = mtgSymPool.filter((c, i) => i === 0 || ((!c.fromPack && !c.packInjected) && (!Number.isFinite(Number(c.d)) || Number(c.d) - d0 <= 1.55)));
+            const needRefs = mtgSymPool.filter((c, i) => i === 0 || ((!c.fromPack && !c.packInjected) && (!Number.isFinite(Number(c.d)) || Number(c.d) - d0 <= 2.25)));
             if (!isMtgBasicLand) {
                 const packRescue = mtgSymPool.slice(1)
                     .filter((c) => (c.fromPack || c.packInjected) && (c.ocrMatchedPack || (c.sameClusterPack && sym0 < 0.70)))
@@ -1534,6 +1577,28 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
             if (hiDec) res = hiDec;
         }
     }
+    // Tight-crop MTG uploads can clip a left-edge Planeswalker symbol inside scanImagePasses's inward
+    // quad warp (`thumb`) while the unwarped native photo (`row.photo`) still holds the full glyph.
+    if (!res && gameKey === 'tcgp:1' && row?.photo && !/^the list/i.test(details[sameNameCands[0]?.ref]?.group_name || sameNameCands[0]?.tuple?.[4] || '')) {
+        const listSibs = sameNameCands.slice(1).filter((c) => /^the list/i.test(details[c.ref]?.group_name || c.tuple?.[4] || '') && refFeats.get(c.ref)?.rgba);
+        const leadRefFeat = refFeats.get(sameNameCands[0]?.ref);
+        if (listSibs.length && leadRefFeat?.rgba) {
+            const scanHi = await loadScanHiRes(row).catch(() => null);
+            if (scanHi?.data && scanHi.width && scanHi.height) {
+                const photo200 = resizeArea200(scanHi.data, scanHi.width, scanHi.height);
+                const curName = details[sameNameCands[0]?.ref]?.name || sameNameCands[0]?.tuple?.[1] || '';
+                const { mtgListIconCheck } = await import('./variants/mtg.js');
+                let bestList = null;
+                for (const lc of listSibs) {
+                    const icon = mtgListIconCheck(photo200, refFeats.get(lc.ref).rgba, leadRefFeat.rgba, curName);
+                    if (icon?.hit && icon.cL >= 0.78 && icon.gain >= 0.45 && (!bestList || icon.gain > bestList.sc)) {
+                        bestList = { ref: lc.ref, stage: 'the_list', sub: 'icon', sc: icon.gain, verifiedGlyph: true };
+                    }
+                }
+                if (bestList) res = bestList;
+            }
+        }
+    }
     // The desk hash warp squashes a camera frame to 200×280 and can miss the
     // copyright line. Retry same-code year/finish on the native aspect.
     if (!res && gameKey === 'tcgp:2' && row?.photo && typeof globalThis.nspDecodeScan === 'function') {
@@ -1575,6 +1640,9 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
         if (res.sub === 'icon') row._mtgListDecidedRef = res.ref;
         if (res.verifiedGlyph) row._mtgListVerifiedRef = res.ref;
     }
+    if (gameKey === 'tcgp:1' && res.stage === 'mtg_sym_corner') {
+        row._mtgSymCornerRef = res.ref;
+    }
     if (gameKey === 'tcgp:3' && res.stage === 'stamp30') {
         row._poke30DecidedRef = res.ref;
     }
@@ -1584,6 +1652,9 @@ export async function detectReprintRef(row, thumb = null, pack = null, { restric
         const tgtTuple = target?.tuple || [res.ref, details[res.ref]?.name || '', details[res.ref]?.number || '', details[res.ref]?.group_abbr || '', details[res.ref]?.group_name || ''];
         if (setPenalty(leadTuple) >= 4 && setPenalty(tgtTuple) === 0) {
             row._pokeStampDemoteRef = res.ref;
+        }
+        if (res.stage === 'stamp' && /\btrick or trade\b/i.test(`${tgtTuple[1] || ''} ${tgtTuple[4] || ''}`) && Number(res.sc || 0) >= 0.62) {
+            row._pokeTotStampRef = res.ref;
         }
     }
     if (gameKey === 'tcgp:2' && (res.stage === 'ygo_qcsr_cross_set' || res.stage === 'ygo_qcsr_grid') && res.strongGrid) {
@@ -1782,7 +1853,10 @@ export async function detectGameVariant(row, thumb, pack = null, { allowGenericS
             abbr: d.group_abbr || c.tuple?.[3] || '',
             num,
             rarity: d.rarity || c.tuple?.[5] || '',
+            cardType: d.card_type || '',
+            isTrainer: d.isTrainer,
             ocr,
+            rowOcr: rowOcrNum,
             variants,
         };
     });

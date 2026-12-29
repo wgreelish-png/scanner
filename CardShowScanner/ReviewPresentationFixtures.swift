@@ -255,7 +255,17 @@ private struct ManualAddFixturePricing: MarketPricing {
             return result
         }
         var first = pocket(1)
-        first.binderRemainder = [pocket(2)]
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 132, height: 84)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 60, height: 84))
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 72, y: 0, width: 60, height: 84))
+        }
+        first.binderPreview = preview.jpegData(compressionQuality: 0.8)
+        first.binderOutline = BinderOutline.parse(points: [[0,0],[60,0],[60,84],[0,84]], width: 132, height: 84)
+        var second = pocket(2)
+        second.binderOutline = BinderOutline.parse(points: [[72,0],[132,0],[132,84],[72,84]], width: 132, height: 84)
+        first.binderRemainder = [second]
         return first
     }
 

@@ -291,6 +291,10 @@ jobs:
               CardShowScannerTests/NSPCatalogTests \
               CardShowScannerTests/NSPClientTests \
               CardShowScannerTests/NSPRecognitionTests \
+              CardShowScannerTests/PSAResearchTests \
+              CardShowScannerTests/ManualCardSearchTests \
+              CardShowScannerTests/ScannerUndoTests \
+              CardShowScannerTests/InventoryLabelBatchTests \
               CardShowScannerTests/NSPSettingsTests \
               CardShowScannerTests/NSPPhotoReviewTests \
               CardShowScannerTests/ScannerDiagnosticsTests \

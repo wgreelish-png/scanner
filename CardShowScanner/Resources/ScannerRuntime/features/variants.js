@@ -4,6 +4,7 @@ import {
     decideReprintFromFeatures, restrictedReprintDecision, SPECIAL_PRINTING_RE,
 } from '../newscanplus/assets/js/app/reprint-rerank.js';
 import { decidePokemonReprintStage3 } from '../newscanplus/assets/js/app/variants/pokemon.js';
+import { detectMtgCollectorStar } from '../newscanplus/assets/js/app/variants/mtg.js';
 import { GAME_RESOLVERS, resolveVariantForGame } from '../newscanplus/assets/js/app/variants/index.js';
 
 const REPRINT_GAMES = new Set(['tcgp:1', 'tcgp:2', 'tcgp:3', 'tcgp:77', 'tcgp:80', 'tcgp:86']);
@@ -67,7 +68,7 @@ function loadImage(url, signal) {
     });
 }
 
-async function pixels(source, signal) {
+async function pixels(source, signal, game = null) {
     const image = typeof source === 'string' ? await loadImage(source, signal) : source;
     if (!image || signal?.aborted || !usableDimensions(image.naturalWidth ?? image.width, image.naturalHeight ?? image.height)) return null;
     const canvas = document.createElement('canvas');
@@ -77,7 +78,20 @@ async function pixels(source, signal) {
         const context = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
         if (!context) return null;
         context.drawImage(image, 0, 0, CARD_W, CARD_H);
-        return context.getImageData(0, 0, CARD_W, CARD_H).data;
+        const result = { rgba: context.getImageData(0, 0, CARD_W, CARD_H).data, w: CARD_W, h: CARD_H };
+        // Star vs dot is unreadable at 200 × 280. Read it on the same
+        // settled Magic still, then release the larger buffer before fetching
+        // references. Never enlarge a low-resolution crop to infer a finish.
+        const w = image.naturalWidth ?? image.width, h = image.naturalHeight ?? image.height;
+        if (game === 'tcgp:1' && w >= 320 && h >= 440) {
+            const scale = Math.min(1, 1200 / h);
+            canvas.width = Math.round(w * scale);
+            canvas.height = Math.round(h * scale);
+            context.drawImage(image, 0, 0, canvas.width, canvas.height);
+            const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+            result.scanHi = { preCollectorStar: detectMtgCollectorStar(data, canvas.width, canvas.height) };
+        }
+        return result;
     } finally {
         canvas.width = canvas.height = 1;
     }
@@ -119,7 +133,7 @@ export function supportsVariants(pack, candidates) {
     return matchedPool(candidates, pack?.game).length >= 2;
 }
 
-function artworkDecision(game, pool, rgba, artwork) {
+function artworkDecision(game, pool, { rgba, scanHi }, artwork) {
     const [lead] = pool;
     const details = Object.fromEntries(pool.map(({ ref, tuple }) => [ref, {
         name: fold(tuple[1]), number: tuple[2], group_abbr: tuple[3], group_name: fold(tuple[4]),
@@ -143,7 +157,7 @@ function artworkDecision(game, pool, rgba, artwork) {
         variants: Array.isArray(tuple[7]) ? tuple[7] : [],
     }));
     const result = resolveVariantForGame(game, {
-        scanRgba: rgba, scanW: CARD_W, scanH: CARD_H, candidates, refImages: artwork,
+        scanRgba: rgba, scanW: CARD_W, scanH: CARD_H, scanHi, candidates, refImages: artwork,
     });
     return result?.changedRef && result.confidence >= 0.85 ? result.ref : null;
 }
@@ -153,7 +167,7 @@ async function readArtwork(pool, getArtwork, signal) {
         if (signal?.aborted) return [ref, null];
         const url = await getArtwork(ref);
         const image = typeof url === 'string' ? await pixels(url, signal) : null;
-        return [ref, image && { rgba: image, w: CARD_W, h: CARD_H }];
+        return [ref, image];
     }));
     if (!signal) return requests;
     let cancel;
@@ -176,9 +190,9 @@ export async function refineVariants({ pack, candidates, thumb, mode, getArtwork
     try {
         const pool = matchedPool(candidates, game);
         if (pool.length < 2) return candidates;
-        const rgba = await pixels(thumb, signal);
+        const scan = await pixels(thumb, signal, game);
         if (signal?.aborted) return candidates;
-        if (!rgba) {
+        if (!scan) {
             reportDecision?.('missing_input');
             return candidates;
         }
@@ -188,7 +202,7 @@ export async function refineVariants({ pack, candidates, thumb, mode, getArtwork
             reportDecision?.('unavailable');
             return candidates;
         }
-        const winner = artworkDecision(game, pool, rgba, new Map(references));
+        const winner = artworkDecision(game, pool, scan, new Map(references));
         const target = pool.find(candidate => candidate.ref === winner);
         if (signal?.aborted || !target || target === candidates[0]) return candidates;
         return [target, ...candidates.filter(candidate => candidate !== target)];

@@ -2,9 +2,11 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const vm = require('node:vm');
 
 const runtime = path.resolve(__dirname, '../../CardShowScanner/Resources/ScannerRuntime/newscanplus/assets/js');
+const images = import(pathToFileURL(path.join(runtime, 'app/desk-images.js')));
 const clone = value => JSON.parse(JSON.stringify(value));
 const inner = [[90, 100], [230, 100], [230, 300], [90, 300]];
 const holder = [[80, 85], [240, 85], [240, 315], [80, 315]];
@@ -40,7 +42,7 @@ async function flow({ enabled = true, sameArt = false, document, quadJpeg = () =
       candidatesFrom: (p, r) => [{ ref: p.refs[r.best.i][0], tuple: p.refs[r.best.i], confidence: 96 }],
       resolveScanCands: () => { throw new Error('The native scan opted out of upstream reranking'); }, applyResolvedToView() {}
     },
-    '/app/desk-images.js': { quadJpeg, quadWarpRgba }
+    '/app/desk-images.js': { quadJpeg, quadWarpRgba, measureWarpSharpness: (await images).measureWarpSharpness }
   };
   const modules = new Map();
   async function load(file) {
@@ -88,7 +90,7 @@ function captureChecks(overrides = {}) {
   const frozen = { getContext: () => ({ drawImage(video) { frozen.card = video.card; } }) };
   // The test uses small deterministic readbacks. The real crop is 200 × 280.
   const portrait = ({ sharp = true, clipped = false } = {}) => {
-    const width = 20, height = 20, data = new Uint8ClampedArray(width * height * 4);
+    const width = 100, height = 140, data = new Uint8ClampedArray(width * height * 4);
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
       data.fill(sharp && (x % 2) && (y % 3) ? 240 : 0, i, i + 3);
@@ -105,6 +107,34 @@ function captureChecks(overrides = {}) {
     portrait, ...overrides,
   };
 }
+
+test('footer detail contributes to the upstream sharpness score and malformed warps fail closed', async () => {
+  const { measureWarpSharpness } = await images;
+  const { portrait } = captureChecks();
+  const flat = portrait({ sharp: false });
+  assert.equal(measureWarpSharpness(flat), 0);
+  assert.equal(measureWarpSharpness({ ...flat, data: flat.data.subarray(0, 20) }), null);
+  const footer = portrait();
+  footer.data.fill(0, 0, (footer.height - 34) * footer.width * 4);
+  assert.ok(measureWarpSharpness(footer) > 180);
+  assert.ok(measureWarpSharpness(footer) < measureWarpSharpness(portrait()));
+});
+
+test('verified Live uses a bounded 4K still and a single alpha-checked warp for review', async () => {
+  const checks = captureChecks();
+  let warps = 0;
+  const h = await flow({ ...checks, quadWarpRgba(source) {
+    assert.deepEqual([source.width, source.height], [2048, 1152]);
+    warps++;
+    return checks.portrait();
+  } });
+  try {
+    Object.assign(h.video, { videoWidth: 3840, videoHeight: 2160, card: 'same frame' });
+    await h.step(0);
+    assert.equal(warps, 1);
+    assert.deepEqual(h.reviews, [{ thumb: 'same frame', frame: 'same frame' }]);
+  } finally { h.stop(); }
+});
 
 test('verified Live fails closed when it cannot freeze the frame', async () => {
   const h = await flow(captureChecks({ document: { createElement: () => ({ getContext: () => null }) } }));
@@ -154,7 +184,7 @@ test('verified Live never crops fused geometry and retries with a fresh full cro
     h.scan = { ...result(), frames: 3 };
     await h.step(0);
     assert.deepEqual(h.reviews, [null]);
-    assert.equal(h.scans[0].bestCrop, undefined);
+    assert.equal(h.scans[0].bestCrop, true);
     h.video.card = 'current verified frame';
     h.scan = result();
     await h.step(180);
@@ -171,7 +201,7 @@ test('verified Live bounds crop retries, keeps manual fallback available and rec
   try {
     h.video.card = 'same card in frame';
     for (const at of [0, 180, 360, 540, 990]) await h.step(at);
-    assert.deepEqual(h.scans.map(s => s.bestCrop === true), [false, true, true, true, false]);
+    assert.deepEqual(h.scans.map(s => s.bestCrop === true), [true, true, true, true, false]);
     assert.deepEqual(h.reviews, [null, null, null, null, null]);
     assert.ok(h.hints.includes('Center the full card in the frame'));
     state = 'blur';
@@ -251,7 +281,7 @@ test('the JPEG follows the recognized still and retries on a partial update with
     await h.step(0);
     assert.equal(h.shows[0].thumb, '');
     assert.equal(h.reviewFrames[0], undefined);
-    assert.deepEqual([frozen.width, frozen.height], [2048, 1152]);
+    assert.deepEqual([frozen.width, frozen.height], [3840, 2160]);
     h.video.card = 'settled scan';
     requestTagFrame = true;
     await h.step(400);

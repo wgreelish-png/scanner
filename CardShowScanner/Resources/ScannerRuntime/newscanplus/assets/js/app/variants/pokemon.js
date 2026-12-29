@@ -36,9 +36,11 @@ export const BODY_ZONE = [0.10, 0.56, 0.90, 0.86];
 export const ART_ZONE = [0.12, 0.12, 0.88, 0.46];
 export const STAMP_TOT_ART = [[0.46, 0.62]];
 // Play! Pokemon Prize Pack logo: the boxed Poke Ball at the art's lower-right corner, [x0, y0, x1, y1] of the card.
-export const PRIZE_PACK_LOGO_RECT = [0.83, 0.365, 0.97, 0.475];
-// Basic Energy prize-pack stamp sits in the bottom-right corner, not the art-right shield box.
-export const PRIZE_PACK_ENERGY_LOGO_RECT = [0.78, 0.785, 0.96, 0.92];
+export const PRIZE_PACK_LOGO_RECT = [0.78, 0.365, 0.97, 0.51];
+const PRIZE_PACK_LEFT_LOGO_RECT = [0.05, 0.36, 0.25, 0.50];
+// Basic Energy prize-pack stamp sits in the bottom-right corner, Special Energy sits mid-right below the banner.
+export const PRIZE_PACK_ENERGY_LOGO_RECT = [0.78, 0.785, 0.98, 0.94];
+export const PRIZE_PACK_SPECIAL_ENERGY_RECT = [0.78, 0.54, 0.98, 0.66];
 // The Prize Pack ref only carries a logo (Series 3+) when it decorrelates from the plain ref inside the box.
 export const PRIZE_PACK_REF_NCC_MAX = 0.6;
 export const PRIZE_PACK_LOGO_MARGIN = 0.15;
@@ -149,6 +151,7 @@ export function stampBlob(surf, rect = CREATURE_STAMP_RECT, use8Conn = true) {
     let bestCx = 0.5;
     let bestCy = 0.5;
     let bestTr = false;
+    let touchesTop = false;
 
     for (let sy = 0; sy < ph; sy++) {
         for (let sx = 0; sx < pw; sx++) {
@@ -191,6 +194,7 @@ export function stampBlob(surf, rect = CREATURE_STAMP_RECT, use8Conn = true) {
                 bestCx = sumX / sz / pw;
                 bestCy = sumY / sz / ph;
                 bestTr = top && right;
+                touchesTop = top;
             }
         }
     }
@@ -255,19 +259,41 @@ export function stampBlob(surf, rect = CREATURE_STAMP_RECT, use8Conn = true) {
         bestCy >= 0.18 &&
         bestCy <= 0.82;
 
-    return { blob, shaped, borderTouch: bestTouch, cx: bestCx, cy: bestCy, localClip, surMean, compFrac, aspect, fill };
+    return { blob, shaped, borderTouch: bestTouch, touchesTop, cx: bestCx, cy: bestCy, localClip, surMean, compFrac, aspect, fill };
 }
 
 /**
  * Evaluate Pokemon 1st Edition vs Unlimited stamp state on `scanSurf` (and optional `refSurf`).
  */
-export function detectPokemonEdition(scanSurf, refSurf = null) {
-    const cScan = stampBlob(scanSurf, CREATURE_STAMP_RECT, true);
+export function detectPokemonEdition(scanSurf, refSurf = null, meta = null) {
+    let cScan = stampBlob(scanSurf, CREATURE_STAMP_RECT, true);
     const tScan = stampBlob(scanSurf, TRAINER_STAMP_RECT, false);
-    const cRef = refSurf ? stampBlob(refSurf, CREATURE_STAMP_RECT, true) : null;
+    let cRef = refSurf ? stampBlob(refSurf, CREATURE_STAMP_RECT, true) : null;
+    const type = String(meta?.cardType || meta?.card_type || '').trim().replace(/^(?:unknown|n\/a)$/i, '');
+    const trainer = typeof meta?.isTrainer === 'boolean' ? meta.isTrainer
+        : type ? wotcCardKind({ card_type: type }) === 'trainer' : null;
+    const strongCreature = cRef?.shaped && cRef.blob >= 0.18;
+    // A displaced art-frame rule can cross the very top of the stamp window. Recheck the
+    // same interior in both images, never crop away a real shaped component or glare.
+    if (trainer !== true && strongCreature && cRef.localClip === 0 && cScan.localClip === 0
+        && !cScan.shaped && cScan.touchesTop && cScan.cy < 0.15 && cScan.blob > cRef.blob * 0.55) {
+        const inner = CREATURE_STAMP_RECT.slice();
+        inner[1] += 2 / scanSurf.H;
+        const scan = stampBlob(scanSurf, inner);
+        const ref = stampBlob(refSurf, inner);
+        if (ref.shaped && ref.blob >= 0.18 && !scan.shaped && scan.blob <= ref.blob * 0.55 && scan.surMean >= 75) {
+            cScan = scan;
+            cRef = ref;
+        }
+    }
+
+    const refHas1st = Boolean(cRef && cRef.shaped && cRef.blob >= 0.08);
+    const scanClean = cScan.localClip <= 0.04 && !cScan.shaped && cScan.surMean >= 75
+        && (cScan.blob <= 0.035 || (refHas1st && cScan.blob <= cRef.blob * 0.55));
 
     const creature1st = cScan.localClip <= 0.08 && cScan.shaped && cScan.blob >= 0.025 && cScan.blob <= 0.45;
     const trainer1st =
+        (trainer === true || (trainer == null && !(strongCreature && scanClean))) &&
         tScan.localClip <= 0.05 &&
         tScan.shaped &&
         tScan.blob >= 0.06 &&
@@ -288,12 +314,6 @@ export function detectPokemonEdition(scanSurf, refSurf = null) {
     // Reference-guided Unlimited detection: when the CDN reference image has a visible 1st Edition
     // stamp (or simply when the scan's creature stamp patch is clean or unshaped compared to the ref stamp),
     // confirm Unlimited.
-    const refHas1st = Boolean(cRef && cRef.shaped && cRef.blob >= 0.08);
-    const scanClean =
-        cScan.localClip <= 0.04 &&
-        !cScan.shaped &&
-        (cScan.blob <= 0.035 || (refHas1st && cScan.blob <= cRef.blob * 0.55)) &&
-        cScan.surMean >= 75;
     if (scanClean && (refHas1st || cScan.blob <= 0.015)) {
         return {
             edition: 'Unlimited',
@@ -306,12 +326,20 @@ export function detectPokemonEdition(scanSurf, refSurf = null) {
     return { edition: null, confidence: 0, reason: 'inconclusive_edition', metrics: { cScan, tScan, cRef } };
 }
 
-const SWSH_MAIN_ABBR_RE = /^(?:SWSH(?:0[1-9]|1[0-2])|CRZ|SHF|CPA|PGO)$/i;
+const SWSH_MAIN_ABBR_RE = /^(?:SWSH(?:0[1-9]|1[0-2])|SSH|RCL|DAA|VIV|BST|CRE|EVS|FST|BRS|ASR|LOR|SIT|CRZ|SHF|CPA|PGO)$/i;
 const SWSH_MAIN_NAME_RE = /^(?:SWSH(?:0[1-9]|1[0-2]):|SWSH:\s*Crown Zenith\b|Shining Fates\b|Champion's Path\b|Pokemon GO\b)/i;
+const SM_XY_MAIN_ABBR_RE = /^(?:SUM|GRI|BUS|SLG|CIN|UPR|FLI|CES|DRM|LOT|TEU|DET|UNB|UNM|HIF|CEC|XY|FLF|FFI|PHF|PRC|DCR|ROS|AOR|BKT|BKP|GEN|FCO|STS|EVO)$/i;
+const SM_XY_MAIN_NAME_RE = /^(?:SM\b|Sun & Moon\b|Shining Legends\b|Dragon Majesty\b|Hidden Fates\b|Detective Pikachu\b|XY\b|Double Crisis\b|Generations\b)/i;
+const BASIC_ENERGY_ONLY_RE = /^(?:Basic\s+)?(?:Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Fairy)\s+Energy(?:\s*\(|$)/i;
 
 function isSwshMainSet(setAbbr, setName) {
     return SWSH_MAIN_ABBR_RE.test(String(setAbbr || '').trim())
         || SWSH_MAIN_NAME_RE.test(String(setName || '').trim());
+}
+
+function isSmXyMainSet(setAbbr, setName) {
+    return SM_XY_MAIN_ABBR_RE.test(String(setAbbr || '').trim())
+        || SM_XY_MAIN_NAME_RE.test(String(setName || '').trim());
 }
 
 /**
@@ -480,6 +508,95 @@ export function isSwshColReverseMetrics(swshCol) {
 }
 
 /**
+ * Periodic vertical-column seam comb for SWSH01-SWSH12/CRZ/SHF/CPA/PGO Reverse Holofoils.
+ * Measures vertically averaged signed horizontal residual steps (`d(sL - rL)/dx`) across flat
+ * body pixels (canceling noise and illumination domes), then scores a 5-6 tooth comb at period
+ * `22.5..26.5 px` (200w) using the 4th-strongest tooth and trimmed tooth-to-trough ratio so
+ * single Trainer divider lines or noisy flatbed scans cannot trigger.
+ */
+export function swshBodySeamComb(scanSurf, alignedRef) {
+    const empty = { period: 0, t4: 0, tTrim: 0, ratio: 0, score: 0 };
+    if (!scanSurf || !alignedRef) return empty;
+    const { W, H } = scanSurf;
+    const x0 = Math.max(1, Math.round(0.08 * W));
+    const y0 = Math.max(1, Math.round(0.54 * H));
+    const x1 = Math.min(W - 1, Math.round(0.92 * W));
+    const y1 = Math.min(H - 1, Math.round(0.89 * H));
+    const bw = x1 - x0;
+    const bh = y1 - y0;
+    if (bw < 60 || bh < 20) return empty;
+
+    const sL = scanSurf.L;
+    const rL = alignedRef.L;
+    const gxSum = new Float32Array(bw);
+    const gxC = new Int32Array(bw);
+    for (let y = 0; y < bh; y++) {
+        const sy = y0 + y;
+        for (let x = 2; x < bw - 2; x++) {
+            const sx = x0 + x;
+            const si = sy * W + sx;
+            if (sL[si] > 225) continue;
+            const rgx = Math.abs(rL[si + 1] - rL[si - 1]) * 0.5;
+            const rgy = Math.abs(rL[si + W] - rL[si - W]) * 0.5;
+            if (rgx + rgy >= 10) continue;
+            const dR = (sL[si + 1] - rL[si + 1]) - (sL[si - 1] - rL[si - 1]);
+            gxSum[x] += Math.max(-25, Math.min(25, dR));
+            gxC[x]++;
+        }
+    }
+    const gx = new Float32Array(bw);
+    const inner0 = 6;
+    const inner1 = bw - 6;
+    const valid = [];
+    for (let x = inner0; x < inner1; x++) {
+        if (gxC[x] >= 8) {
+            const v = Math.abs(gxSum[x] / gxC[x]);
+            gx[x] = v;
+            valid.push(v);
+        }
+    }
+    if (valid.length < 40) return empty;
+    valid.sort((a, b) => a - b);
+    const gMed = valid[Math.floor(valid.length * 0.5)];
+
+    let bestScore = 0;
+    let best = empty;
+    for (let p = 22.5; p <= 26.5; p += 0.5) {
+        for (let phi = inner0 + 1; phi < inner0 + p; phi += 1) {
+            const teeth = [];
+            const troughs = [];
+            for (let x = phi; x < inner1 - 1; x += p) {
+                const ix = Math.round(x);
+                teeth.push(Math.max(gx[ix - 1], gx[ix], gx[ix + 1]));
+                const tx = Math.round(x + p * 0.5);
+                if (tx >= inner0 + 2 && tx <= inner1 - 3) {
+                    troughs.push((gx[tx - 1] + gx[tx] + gx[tx + 1]) / 3);
+                }
+            }
+            if (teeth.length < 5 || troughs.length < 4) continue;
+            teeth.sort((a, b) => b - a);
+            troughs.sort((a, b) => a - b);
+            const t4 = teeth[3];
+            const tTrim = (teeth[1] + teeth[2] + teeth[3] + teeth[4]) * 0.25;
+            const trMed = troughs[Math.floor(troughs.length * 0.5)];
+            const ratio = tTrim / Math.max(trMed, gMed * 0.7, 0.35);
+            const score = t4 * Math.min(ratio, 8);
+            if (score > bestScore) {
+                bestScore = score;
+                best = { period: p, t4, tTrim, ratio, score };
+            }
+        }
+    }
+    return best;
+}
+
+export function isSwshSeamCombReverse(seam) {
+    return Boolean(
+        seam && seam.t4 >= 2.95 && seam.tTrim >= 3.00 && seam.ratio >= 4.60 && seam.score >= 15.0
+    );
+}
+
+/**
  * Evaluate Modern Reverse Holofoil vs Holofoil vs Normal on `scanSurf` against `refSurf`.
  */
 export function detectPokemonFinish(scanSurf, refSurf, opts = null) {
@@ -491,10 +608,10 @@ export function detectPokemonFinish(scanSurf, refSurf, opts = null) {
     const art = zoneFlatFoilMetrics(scanSurf, aligned, ART_ZONE);
 
     const bodyArtLumaRatio = body.lumaStd / (art.lumaStd + 1.0);
-    const swshCol = isSwshMainSet(opts?.setAbbr, opts?.setName)
-        ? swshBodyColumnMetrics(scanSurf, aligned)
-        : null;
-    const isSwshColReverse = isSwshColReverseMetrics(swshCol);
+    const isSwsh = isSwshMainSet(opts?.setAbbr, opts?.setName);
+    const swshCol = isSwsh ? swshBodyColumnMetrics(scanSurf, aligned) : null;
+    const swshSeam = isSwsh && !isSwshColReverseMetrics(swshCol) ? swshBodySeamComb(scanSurf, aligned) : null;
+    const isSwshColReverse = isSwshColReverseMetrics(swshCol) || isSwshSeamCombReverse(swshSeam);
     const isReverseHolo =
         (body.texExcess >= 7.5 && body.lumaStd >= 10.0) ||
         (body.lumaStd >= 18.0 && bodyArtLumaRatio >= 0.85) ||
@@ -506,7 +623,7 @@ export function detectPokemonFinish(scanSurf, refSurf, opts = null) {
         isReverseHolo,
         isHoloArt,
         isSwshColReverse,
-        metrics: { body, art, bodyArtLumaRatio, swshCol },
+        metrics: { body, art, bodyArtLumaRatio, swshCol, swshSeam },
     };
 }
 
@@ -589,7 +706,7 @@ export function resolvePokemonVariant({
             }
             const targetCand = isHolo === tHolo ? top : wotcSib;
             const targetRefSurf = getRefSurf(targetCand.ref) || topRefSurf;
-            const ed = detectPokemonEdition(scanSurf, targetRefSurf);
+            const ed = detectPokemonEdition(scanSurf, targetRefSurf, targetCand);
             const targetVars = targetCand.variants || [];
             let chosenVar = targetVars.find((v) => v.primary) || targetVars[0] || null;
             if (ed.edition === '1st Edition') {
@@ -616,7 +733,7 @@ export function resolvePokemonVariant({
     const has1stOption = vars.some((v) => String(v.label).startsWith('1st Edition'));
     const hasUnlOption = vars.some((v) => String(v.label).startsWith('Unlimited'));
     if (has1stOption && hasUnlOption) {
-        const ed = detectPokemonEdition(scanSurf, topRefSurf);
+        const ed = detectPokemonEdition(scanSurf, topRefSurf, top);
         if (ed.edition === '1st Edition') {
             const v = findVariant(vars, (x) => String(x.label).startsWith('1st Edition'));
             if (v) {
@@ -687,11 +804,13 @@ export function resolvePokemonVariant({
         }
     }
 
-    // 4a. SWSH01-SWSH12 Reverse Holofoil column-periodicity check (runs even when allowGenericSameRefFoil === false)
+    // 4a. SWSH01-SWSH12 Reverse Holofoil column-periodicity & vertical seam-comb check (runs even when allowGenericSameRefFoil === false)
     if (varLabels.has('Reverse Holofoil') && topRefSurf && isSwshMainSet(top.abbr, top.set_name)) {
         const aligned = alignReference(scanSurf, topRefSurf);
         const swshCol = swshBodyColumnMetrics(scanSurf, aligned);
-        if (isSwshColReverseMetrics(swshCol)) {
+        const colHit = isSwshColReverseMetrics(swshCol);
+        const swshSeam = colHit ? null : swshBodySeamComb(scanSurf, aligned);
+        if (colHit || isSwshSeamCombReverse(swshSeam)) {
             const v = findVariant(vars, 'Reverse Holofoil');
             if (v) {
                 return {
@@ -700,9 +819,35 @@ export function resolvePokemonVariant({
                     variantId: v.id,
                     printing: v.label,
                     changedRef: false,
-                    reason: 'swsh_col_reverse_holo',
+                    reason: colHit ? 'swsh_col_reverse_holo' : 'swsh_seam_reverse_holo',
                     confidence: 0.90,
-                    metrics: { swshCol },
+                    metrics: colHit ? { swshCol } : { swshCol, swshSeam },
+                };
+            }
+        }
+    }
+
+    // SM / XY era Reverse Holofoils print repeating metallic energy-type symbols across the
+    // text box (high body texture, body luma excess over the matte art box, and metallic chroma)
+    // while leaving the art window matte. Skip unnumbered Basic Energies (no text box).
+    if (varLabels.has('Reverse Holofoil') && varLabels.has('Normal') && topRefSurf
+        && isSmXyMainSet(top.abbr, top.set_name) && !BASIC_ENERGY_ONLY_RE.test(String(top.name || ''))) {
+        const fin = detectPokemonFinish(scanSurf, topRefSurf, { setAbbr: top.abbr, setName: top.set_name });
+        const b = fin?.metrics?.body;
+        const a = fin?.metrics?.art;
+        if (b && a && b.texExcess >= 7.5 && b.lumaStd >= 13.5 && (b.lumaStd - a.lumaStd) >= 3.5
+            && b.chromaP90 >= 25 && b.chromaP90 <= 55) {
+            const v = findVariant(vars, 'Reverse Holofoil');
+            if (v) {
+                return {
+                    game: GAME_KEY,
+                    ref: top.ref,
+                    variantId: v.id,
+                    printing: v.label,
+                    changedRef: false,
+                    reason: 'sm_xy_reverse_holo',
+                    confidence: 0.90,
+                    metrics: fin.metrics,
                 };
             }
         }
@@ -807,6 +952,256 @@ function boxNcc(a, b, w, [x0, y0, x1, y1], dx, dy) {
     return dot / (Math.sqrt(na * nb) + 1e-6);
 }
 
+// English Basic Energy only. Never infer a type from an attack, a Special Energy or a pattern name.
+export function pokemonBasicEnergyType(name) {
+    return /^(?:Basic\s+)?(Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Fairy)\s+Energy(?:$|\s+(?:-|\())/i
+        .exec(String(name || '').trim())?.[1].toLowerCase() || '';
+}
+
+const validEnergyPixels = (rgba) => rgba?.length === 200 * 280 * 4;
+const ENERGY_SYMBOL = [65, 100, 135, 172];
+
+function energySymbolScore(scan, rgba) {
+    if (!validEnergyPixels(rgba)) return -1;
+    const ref = grayOf(rgba, 200 * 280);
+    // Register on a sparse grid, verify the entire symbol at the winning translation.
+    const [dx, dy] = wotcAlignRegionNcc(scan, ref, ENERGY_SYMBOL, 13, 3);
+    return boxNcc(scan, ref, 200, ENERGY_SYMBOL, dx, dy);
+}
+
+/**
+ * Compare 200x280 RGBA against allowed, same-era plain {ref, type, rgba} templates.
+ * Returns {ref, type, sc, margin} or null. Distinct types compete, not multiple prints
+ * of the same symbol. The caller must establish the era and check stamps separately.
+ */
+export function pokemonEnergySymbolChoice(scanRgba, templates) {
+    if (!validEnergyPixels(scanRgba) || !Array.isArray(templates) || templates.length < 2) return null;
+    const scan = grayOf(scanRgba, 200 * 280);
+    const scores = new Map();
+    for (const t of templates) {
+        const type = pokemonBasicEnergyType(`${t?.type || ''} Energy`);
+        if (!type || !t.ref || !validEnergyPixels(t.rgba)) continue;
+        const sc = energySymbolScore(scan, t.rgba);
+        if (!scores.has(type) || sc > scores.get(type).sc) scores.set(type, { ref: t.ref, type, sc });
+    }
+    const [best, second] = [...scores.values()].sort((a, b) => b.sc - a.sc);
+    if (!second || best.sc < 0.90 || best.sc - second.sc < 0.20) return null;
+    return { ...best, margin: best.sc - second.sc };
+}
+
+// Separable Gaussian, sigma 2, radius 8. All three measurement windows are inside the frame.
+const ENERGY_GAUSS = (() => {
+    const taps = Array.from({ length: 17 }, (_, i) => Math.exp(-((i - 8) ** 2) / 8));
+    const sum = taps.reduce((a, b) => a + b, 0);
+    return taps.map(v => v / sum);
+})();
+
+function energyTexture(g, x0, y0, x1, y1) {
+    const w = x1 - x0, n = w * (y1 - y0);
+    const rows = new Float32Array(w * (y1 - y0 + 16));
+    let k = 0;
+    for (let y = y0 - 8; y < y1 + 8; y++) {
+        for (let x = x0; x < x1; x++) {
+            const start = y * 200 + x - 8;
+            let l = 0;
+            for (let i = 0; i < 17; i++) l += ENERGY_GAUSS[i] * g[start + i];
+            rows[k++] = l;
+        }
+    }
+    let sum = 0, spikes = 0, clipped = 0;
+    k = 0;
+    for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++, k++) {
+            let l = 0;
+            for (let i = 0; i < 17; i++) l += ENERGY_GAUSS[i] * rows[k + i * w];
+            const value = g[y * 200 + x], diff = Math.abs(value - l);
+            sum += diff;
+            if (diff > 12) spikes++;
+            if (value < 16 || value > 244) clipped++;
+        }
+    }
+    return { residual: sum / n, spikeFrac: spikes / n, clipped: clipped / n };
+}
+
+/** Absence evidence for a known BA22 / MEE stamped Energy, never an identity decision by itself. */
+export function pokemonEnergyCornerAbsent(scanRgba, stampedRgba) {
+    if (!validEnergyPixels(scanRgba) || !validEnergyPixels(stampedRgba)) return false;
+    const scan = grayOf(scanRgba, 200 * 280);
+    const corner = energyTexture(scan, 154, 215, 188, 244);
+    if (corner.clipped > 0.02 || corner.residual >= 2.5) return false;
+    // A blank, defocused or cropped frame isn't a clean corner. Require the footer below it.
+    let edge = 0;
+    for (let i = 250 * 200; i < 270 * 200; i += 200) {
+        for (let x = 45; x < 155; x++) edge += Math.abs(scan[i + x] - scan[i + x + 200]);
+    }
+    return edge / 2200 > 6 && energyTexture(grayOf(stampedRgba, 200 * 280), 154, 215, 188, 244).residual > 5;
+}
+
+// When the hash leads on the wrong type, the stamped symbol must also lose the NCC vote.
+function plainEnergyChoice(scanRgba, stamped, templates) {
+    const same = templates.filter(t => t.type === stamped.type);
+    if (same.length > 1) return null;
+    if (templates.length === 1 && same.length) {
+        const sc = energySymbolScore(grayOf(scanRgba, 200 * 280), same[0].rgba);
+        return sc >= 0.90 ? { ref: same[0].ref, sc } : null;
+    }
+    const pick = pokemonEnergySymbolChoice(scanRgba, same.length ? templates : [...templates, stamped]);
+    if (!pick || pick.ref === stamped.ref || templates.filter(t => t.type === pick.type).length !== 1) return null;
+    return pick;
+}
+
+/** A blank BA22 collector field is legitimate. Only demote to one matching plain SWSH01 Energy. */
+export function pokemonBaUnstampedEnergyChoice(scanRgba, pool, refFeats, details = {}) {
+    const lead = pool?.[0];
+    const name = c => details[c.ref]?.name || c.tuple?.[1] || '';
+    const group = c => details[c.ref]?.group_name || c.tuple?.[4] || '';
+    const number = c => details[c.ref]?.number || c.tuple?.[2] || '';
+    if (!lead || !/^Battle Academy 2022$/i.test(group(lead)) || number(lead) || lead.ocr || !/\bstamped\b/i.test(name(lead))) return null;
+    const type = pokemonBasicEnergyType(name(lead));
+    if (!type || !pokemonEnergyCornerAbsent(scanRgba, refFeats.get(lead.ref)?.rgba)) return null;
+    const plain = pool.filter(c => /^SWSH01:/i.test(group(c)) && !number(c) && /^(?:Basic )?\w+ Energy$/i.test(name(c)))
+        .map(c => ({ ref: c.ref, type: pokemonBasicEnergyType(name(c)), rgba: refFeats.get(c.ref)?.rgba }));
+    const vote = plainEnergyChoice(scanRgba, { ref: lead.ref, type, rgba: refFeats.get(lead.ref).rgba }, plain);
+    return vote ? { ref: vote.ref, stage: 'ba_stamp', sc: vote.sc } : null;
+}
+
+// Area-sample only the footer of the native photo. A 200px scan cannot prove that digits are absent.
+function dpFooter(scanHi) {
+    const { width: w, height: h, data } = scanHi || {};
+    if (!data || w < 400 || h < 560 || Math.abs(w / h - 400 / 560) > 0.045) return null;
+    const ch = data.length / (w * h);
+    if (ch !== 3 && ch !== 4) return null;
+    const sx = w / 400, sy = h / 560;
+    const strip = new Float32Array(40 * 400);
+    for (let y = 506; y < 546; y++) {
+        for (let x = 110; x < 368; x++) {
+            let sum = 0;
+            for (let j = Math.floor(y * sy); j < (y + 1) * sy; j++) {
+                const wy = Math.min(j + 1, (y + 1) * sy) - Math.max(j, y * sy);
+                for (let i = Math.floor(x * sx); i < (x + 1) * sx; i++) {
+                    const wx = Math.min(i + 1, (x + 1) * sx) - Math.max(i, x * sx);
+                    const o = (j * w + i) * ch;
+                    sum += wx * wy * (0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2]);
+                }
+            }
+            strip[(y - 506) * 400 + x] = sum / (sx * sy);
+        }
+    }
+    let line = 0, peak = 0;
+    for (let i = 0; i < 20 * 400; i += 400) {
+        const median = strip.slice(i + 290, i + 366).sort()[38];
+        if (median > peak) { peak = median; line = i; }
+    }
+    if (peak < 140 || peak > 250) return null;
+    // A black border, clipped glare or flat occlusion also has no horizontal edges.
+    // The real number field retains a vertical gradient below the bright rule.
+    let min = 255, max = 0;
+    for (let y = 8; y <= 20; y++) {
+        const o = line + y * 400;
+        for (let x = 320; x < 368; x++) {
+            min = Math.min(min, strip[o + x]);
+            max = Math.max(max, strip[o + x]);
+        }
+    }
+    if (min < 16 || max > 244 || max - min < 12) return null;
+    const gradient = (x0, x1) => {
+        let sum = 0;
+        for (let y = 8; y <= 20; y++) {
+            const o = line + y * 400;
+            for (let x = x0 + 1; x < x1; x++) sum += Math.abs(strip[o + x] - strip[o + x - 1]);
+        }
+        return sum / (13 * (x1 - x0 - 1));
+    };
+    return { right: gradient(320, 368), copyright: gradient(110, 285) };
+}
+
+/**
+ * Only for an English DP numbered Basic Energy vs its same-type 2007 Unnumbered D/P
+ * Style Non-Holo twin. scanHi = trimmed native RGB(A); all other images are 200x280 RGBA.
+ */
+export function pokemonDpUnnumberedEnergyCheck(scanHi, scanRgba, numberedRgba, unnumberedRgba, ocrNumber = '') {
+    if (String(ocrNumber || '').trim() || ![scanRgba, numberedRgba, unnumberedRgba].every(validEnergyPixels)) return false;
+    const footer = dpFooter(scanHi);
+    if (!footer || footer.right >= 3 || footer.copyright <= 4) return false;
+    // The stock JPEGs are already registered. Express 200px horizontal gradients per 400px pixel.
+    const stockGradient = g => {
+        let sum = 0;
+        for (let y = 264; y < 268; y++) {
+            for (let i = y * 200 + 161; i < y * 200 + 184; i++) sum += Math.abs(g[i] - g[i - 1]);
+        }
+        return sum / (4 * 23 * 2);
+    };
+    const numbered = grayOf(numberedRgba, 200 * 280), plain = grayOf(unnumberedRgba, 200 * 280);
+    if (stockGradient(numbered) <= 4.5 || stockGradient(plain) >= 3) return false;
+    const scan = grayOf(scanRgba, 200 * 280);
+    const art = [16, 40, 184, 140];
+    return boxNcc(scan, numbered, 200, art, 0, 0) >= 0.90 && boxNcc(scan, plain, 200, art, 0, 0) >= 0.90
+        && energySymbolScore(scan, numberedRgba) >= 0.90 && energySymbolScore(scan, unnumberedRgba) >= 0.90;
+}
+
+/**
+ * English pack bridge for twins outside the top five. Pure with respect to the row:
+ * load(tuple) -> 200x280 RGBA, loadHi() -> trimmed native scan. Call only for an
+ * untouched tcgp:3 lead, then apply the usual distance, allow-mask and touch checks.
+ * No lookup for unsupported eras, numbered BA cards or a conflicting OCR read.
+ */
+export async function pokemonBasicEnergyReprintChoice({ lead, scanRgba, refs, allow, ocrNumber, load, loadHi }) {
+    const t = lead?.tuple;
+    const type = pokemonBasicEnergyType(t?.[1]);
+    if (!type || !refs?.length || !validEnergyPixels(scanRgba)) return null;
+    const ocr = String(ocrNumber || lead.ocr || '').trim();
+    const dp = t[4] === 'Diamond and Pearl' && /^1(?:2[3-9]|30)\/130$/.test(t[2]) && !ocr;
+    const ba = t[4] === 'Battle Academy 2022' && !t[2] && !ocr && /\bstamped\b/i.test(t[1]);
+    const mee = t[3] === 'MEE' && /^0*[1-8]$/.test(t[2]) && /\(30th Celebration\)$/i.test(t[1]);
+    if (!dp && !ba && !mee) return null;
+    const targets = refs.filter((r, i) => {
+        if (allow && !allow[i]) return false;
+        if (dp) return !r[2] && r[4] === 'League & Championship Cards'
+            && r[1] === `${t[1]} (2007 Unnumbered D/P Style Non-Holo)`;
+        if (ba) return !r[2] && /^SWSH01:/.test(r[4]) && /^\w+ Energy$/.test(r[1]) && pokemonBasicEnergyType(r[1]);
+        return r[3] === 'MEE' && /^Basic \w+ Energy - 00[1-8]$/.test(r[1]) && (!ocr || pokeNumsMatch(ocr, r[2]));
+    });
+    if (!targets.length || (dp && targets.length !== 1) || targets.length > 9) return null;
+    const rgba = await load(t);
+    if (dp) {
+        const [hi, plain] = await Promise.all([loadHi(), load(targets[0])]);
+        return pokemonDpUnnumberedEnergyCheck(hi, scanRgba, rgba, plain, ocr)
+            ? { ref: targets[0][0], stage: 'dp_unnumbered' } : null;
+    }
+    if (!pokemonEnergyCornerAbsent(scanRgba, rgba)) return null;
+    const templates = await Promise.all(targets.map(async r => ({
+        ref: r[0], type: pokemonBasicEnergyType(r[1]), rgba: await load(r),
+    })));
+    const vote = plainEnergyChoice(scanRgba, { ref: lead.ref, type, rgba }, templates.filter(v => validEnergyPixels(v.rgba)));
+    return vote ? { ref: vote.ref, stage: ba ? 'ba_stamp' : 'stamp30', sc: vote.sc } : null;
+}
+
+/** SFA hex energies carry the SVE code. Return only a unique, allowed Reverse-only twin's ref. */
+export function pokemonSfaReverseEnergyChoice(scanRgba, cands, details, polarity) {
+    if (polarity !== 'white' || !validEnergyPixels(scanRgba) || !cands?.length) return null;
+    const meta = c => {
+        const d = details?.[c.ref], t = c.tuple;
+        const opts = d?.printings?.length ? d.printings : t?.[7];
+        const n = String(d?.number || t?.[2] || '').trim();
+        return {
+            abbr: d?.group_abbr || t?.[3], type: pokemonBasicEnergyType(d?.name || t?.[1]),
+            number: /^0*[1-8]$/.test(n) ? Number(n) : null,
+            only: opts?.length === 1 ? opts[0]?.label || opts[0]?.key : '',
+        };
+    };
+    const lead = meta(cands[0]);
+    if (lead.abbr !== 'SVE' || !lead.type || !lead.number || lead.only !== 'Normal') return null;
+    const matches = cands.slice(1).filter(c => {
+        const alt = meta(c);
+        return alt.abbr === 'SFA' && alt.number === lead.number && alt.type === lead.type && alt.only === 'Reverse Holofoil';
+    });
+    if (matches.length !== 1) return null;
+    const scan = grayOf(scanRgba, 200 * 280);
+    const left = energyTexture(scan, 18, 48, 48, 244), right = energyTexture(scan, 152, 48, 182, 244);
+    return (left.spikeFrac + right.spikeFrac) / 2 < 0.06 && left.clipped < 0.25 && right.clipped < 0.25
+        ? matches[0].ref : null;
+}
+
 /**
  * Prize Pack logo presence on a 200x280 scan, judged against the Prize Pack ref and a same-number plain ref.
  * -> {state: 'present' | 'absent' | 'unknown' | 'no_logo', q2pp, q2plain, refNcc}
@@ -841,6 +1236,22 @@ function prizePackScanLogo(rgba, w, h, box) {
 
 export function prizePackLogoVote(qRgba, ppRgba, plainRgba, w = 200, h = 280, rect = null) {
     if (!qRgba) return { state: 'unknown', q2pp: 0, q2plain: 0, refNcc: 1 };
+    if (!rect && ppRgba && plainRgba) {
+        const right = prizePackLogoVote(qRgba, ppRgba, plainRgba, w, h, PRIZE_PACK_LOGO_RECT);
+        const left = prizePackLogoVote(qRgba, ppRgba, plainRgba, w, h, PRIZE_PACK_LEFT_LOGO_RECT);
+        // Trainer's Pokémon (e.g. N's Darmanitan) place the Play! Pokémon shield at art-left because
+        // the trainer portrait occupies art-right. Pick the side where the catalog images actually
+        // decorrelate more strongly (just like pokemonSetStampCheck).
+        if (left.refNcc < right.refNcc && left.refNcc <= PRIZE_PACK_REF_NCC_MAX) {
+            if (left.state === 'present' || left.state === 'absent') return left;
+        }
+        if (right.state === 'present' || right.state === 'absent') return right;
+        const energy = prizePackLogoVote(qRgba, ppRgba, plainRgba, w, h, PRIZE_PACK_ENERGY_LOGO_RECT);
+        if (energy.state === 'present' || energy.state === 'absent') return right.state === 'no_logo' ? energy : right;
+        const specEnergy = prizePackLogoVote(qRgba, ppRgba, plainRgba, w, h, PRIZE_PACK_SPECIAL_ENERGY_RECT);
+        if (specEnergy.state === 'present' || specEnergy.state === 'absent') return right.state === 'no_logo' ? specEnergy : right;
+        return left.refNcc <= 0.45 && left.q2pp >= 0.72 && left.q2pp - left.q2plain >= 0.30 ? left : right;
+    }
     const n = w * h;
     const srcRect = rect || PRIZE_PACK_LOGO_RECT;
     const box = [
@@ -855,10 +1266,6 @@ export function prizePackLogoVote(qRgba, ppRgba, plainRgba, w = 200, h = 280, re
     const q = grayOf(qRgba, n), pp = grayOf(ppRgba, n), pl = grayOf(plainRgba, n);
     const refNcc = boxNcc(pp, pl, w, box, 0, 0);
     if (refNcc > PRIZE_PACK_REF_NCC_MAX) {
-        if (!rect) {
-            const alt = prizePackLogoVote(qRgba, ppRgba, plainRgba, w, h, PRIZE_PACK_ENERGY_LOGO_RECT);
-            if (alt.state === 'present' || alt.state === 'absent') return alt;
-        }
         return { state: 'no_logo', q2pp: 0, q2plain: 0, refNcc };
     }
     let q2pp = -1, q2plain = -1;
@@ -1020,6 +1427,22 @@ export function pokemonPikachuStampCheck(qRgba, rBaseRgba, rTotRgba) {
             const cB = cropNcc(q, b0);
             if (cT > bestT) bestT = cT;
             if (cB > bestB) bestB = cB;
+        }
+    }
+    // Scans shifted right (dx > 2) clip the right edge of PIKACHU_STAMP_RECT (x1 = 199) under
+    // contrastCrop's edge clamping. Retry non-clamping high-pass shift NCC over dx = -8..+10.
+    if (refCorr <= PIKACHU_EXISTS_MAX && !(bestT >= 0.42 && bestT - bestB >= 0.10)) {
+        let sT = -2, sB = -2;
+        for (let dy = -8; dy <= 8; dy++) {
+            for (let dx = -8; dx <= 10; dx++) {
+                const cT = hpShiftNcc(hpQ, hpT, PIKACHU_STAMP_RECT, dx, dy);
+                const cB = hpShiftNcc(hpQ, hpB, PIKACHU_STAMP_RECT, dx, dy);
+                if (cT > sT) sT = cT;
+                if (cB > sB) sB = cB;
+            }
+        }
+        if (sT >= 0.55 && sT - sB >= 0.20) {
+            return { cT: sT, cB: sB, gain: sT - sB, refCorr };
         }
     }
     return { cT: bestT, cB: bestB, gain: bestT - bestB, refCorr };
@@ -1193,7 +1616,7 @@ function lumaNccRect(a, b, [x0, y0, x1, y1], w = 200) {
  * cards (`yRatio >= 0.48`) from unstamped cards (`yRatio <= 0.13`) regardless of
  * Reverse Holo foil glare. Falls back to luma NCC only when no catalog image exists.
  */
-export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck, deckRgba = null) {
+export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck, deckRgba = null, classic = false) {
     if (!qRgba || !setRgba || !deckRef || !setRef) return null;
     const q = qRgba.data || qRgba;
     const s = setRgba.data || setRgba;
@@ -1201,6 +1624,7 @@ export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck
     const art = lumaNccRect(q, s, [16, 40, 184, 140]);
     if (d && d.length >= 200 * 280 * 4) {
         const artDeck = lumaNccRect(q, d, [16, 40, 184, 140]);
+        if (classic && (Math.min(art, artDeck) < 0.40 || lumaNccRect(s, d, [16, 40, 184, 140]) < 0.60)) return null;
         const scanYellowDiff = (y0, y1, x0, x1) => {
             const mask = [];
             let cnt = 0;
@@ -1219,7 +1643,7 @@ export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck
             return { mask, cnt };
         };
         let { mask: diffMask, cnt: refYellowCnt } = scanYellowDiff(90, 168, 124, 198);
-        if (refYellowCnt < 180) {
+        if (!classic && refYellowCnt < 180) {
             // Basic Energies print the 30th Celebration Pikachu stamp in the bottom-right corner.
             const bot = scanYellowDiff(200, 268, 136, 198);
             if (bot.cnt > refYellowCnt) {
@@ -1233,6 +1657,7 @@ export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck
             // cannot slide the Pikachu mask onto nearby yellow artwork.
             let bestAlign = -2;
             let bestYRatio = 0;
+            let bestGain = 0;
             for (let dy = -6; dy <= 6; dy += 2) {
                 for (let dx = -6; dx <= 6; dx += 2) {
                     let sQ = 0, sS = 0, sD = 0, q2 = 0, s2 = 0, d2 = 0, qs = 0, qd = 0, n = 0;
@@ -1266,6 +1691,7 @@ export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck
                     const align = Math.max(cS, cD);
                     if (align > bestAlign) {
                         bestAlign = align;
+                        bestGain = cD - cS;
                         const denom = dYel - sYel;
                         bestYRatio = denom > 100 ? (qYel - sYel) / denom : 0;
                     }
@@ -1274,12 +1700,16 @@ export function pokemon30StampChoice(qRgba, setRgba, deckRef, setRef, leadIsDeck
             if (typeof globalThis.nspPokeTrace === 'function') {
                 globalThis.nspPokeTrace({ kind: 'stamp30', mode: 'yellow', art, artDeck, yelN: refYellowCnt, align: bestAlign, yRatio: bestYRatio, deckRef, setRef, leadIsDeck });
             }
+            // A shifted Classic stamp can look plain (and yellow artwork can look stamped).
+            // Require a positive, well-aligned mask match; never infer absence from this pair.
+            if (classic && (refYellowCnt < 500 || bestAlign < 0.60 || bestGain < 0.25 || bestYRatio < 0.50)) return null;
             if (Math.max(art, artDeck) < 0.30) return null;
             if (bestYRatio >= 0.36) return { ref: deckRef, sc: 0.90, finish: '30th', stage: 'stamp30', decisive: true };
             if (bestYRatio <= 0.22) return { ref: setRef, sc: 0.90, finish: 'plain', stage: 'stamp30', decisive: true };
             return null;
         }
     }
+    if (classic) return null;
     const stamp = lumaNccRect(q, s, [150, 96, 198, 156]);
     if (typeof globalThis.nspPokeTrace === 'function') {
         globalThis.nspPokeTrace({ kind: 'stamp30', mode: 'luma', art, stamp, deckRef, setRef, leadIsDeck });
@@ -1351,8 +1781,10 @@ export function pokemonDeckFinishChoice(qRgba, deckRgba, deckName, deckTuple, de
     // Deck-lead scans of a holo main-set card often miss the strict luma>=24 gate (art chroma is
     // the rainbow, luma stays in the teens). Chroma at this level is above the flat deck controls.
     const mildHolo = (art.chromaP90 >= 36 && art.lumaStd >= 10 && art.waveL <= 22 && body.texExcess < 10 && body.chromaP90 < 18)
+        || (art.chromaP90 >= 35 && art.lumaStd >= 12 && art.waveL <= 16 && body.texExcess < 8 && body.chromaP90 < 14)
         || (art.chromaP90 >= 50 && art.lumaStd >= 16 && art.waveL <= 24 && body.texExcess < 10)
-        || (art.lumaStd >= 20 && art.chromaP90 >= 32 && art.waveL <= 20 && body.texExcess >= 8);
+        || (art.lumaStd >= 20 && art.chromaP90 >= 32 && art.waveL <= 20 && body.texExcess >= 8)
+        || (leadIsDeck && kind === 'nonholo' && body.chromaP90 >= 48 && body.lumaStd >= 18 && art.chromaP90 >= 28 && art.lumaStd >= 16);
     if (mildHolo) return { ref: setRef, sc: 0.48, finish: fin.finish || 'Holofoil' };
     if (fin.finish === 'Normal' && !fin.isHoloArt && !fin.isReverseHolo && art.lumaStd < 8 && art.chromaP90 < 14 && body.texExcess < 4) {
         return { ref: deckRef, sc: 0.4, finish: 'Normal' };
@@ -1479,6 +1911,79 @@ export function pokemonWebcamGreenReverseCheck(rgba) {
         }
     }
     return { body: +body.toFixed(1), art: +art.toFixed(1), hit: body >= 40 && art < 20 };
+}
+
+/**
+ * Webcam reference-subtracted localized blue/cyan reverse-foil reflection detector for
+ * Normal + Reverse Holofoil cards. Compares 16x16 local blue dominance against surrounding
+ * 68x68 context on both the scan and scan-minus-reference planes so global cool white balance
+ * and Water-type printed artwork cancel out while sharp metallic foil speculars in the body
+ * (>= 28) with matte art (< 18) register cleanly.
+ */
+export function pokemonWebcamBlueReverseCheck(qRgba, rRgba) {
+    if (!qRgba || !rRgba || qRgba.length < 200 * 280 * 4 || rRgba.length < 200 * 280 * 4) return null;
+    const W = 200, H = 280;
+    const stride = W + 1;
+    const iR = new Float64Array(stride * (H + 1));
+    const iG = new Float64Array(stride * (H + 1));
+    const iB = new Float64Array(stride * (H + 1));
+    const iDR = new Float64Array(stride * (H + 1));
+    const iDG = new Float64Array(stride * (H + 1));
+    const iDB = new Float64Array(stride * (H + 1));
+    for (let y = 0; y < H; y++) {
+        let sR = 0, sG = 0, sB = 0, dR = 0, dG = 0, dB = 0;
+        const row = (y + 1) * stride;
+        const prev = y * stride;
+        for (let x = 0; x < W; x++) {
+            const p = (y * W + x) * 4;
+            sR += qRgba[p]; sG += qRgba[p + 1]; sB += qRgba[p + 2];
+            dR += qRgba[p] - rRgba[p]; dG += qRgba[p + 1] - rRgba[p + 1]; dB += qRgba[p + 2] - rRgba[p + 2];
+            iR[row + x + 1] = iR[prev + x + 1] + sR;
+            iG[row + x + 1] = iG[prev + x + 1] + sG;
+            iB[row + x + 1] = iB[prev + x + 1] + sB;
+            iDR[row + x + 1] = iDR[prev + x + 1] + dR;
+            iDG[row + x + 1] = iDG[prev + x + 1] + dG;
+            iDB[row + x + 1] = iDB[prev + x + 1] + dB;
+        }
+    }
+    const bm = (I, x0, y0, x1, y1) => {
+        const xa = Math.max(0, x0), ya = Math.max(0, y0);
+        const xb = Math.min(W, x1), yb = Math.min(H, y1);
+        const n = (xb - xa) * (yb - ya);
+        return n > 0 ? (I[yb * stride + xb] - I[ya * stride + xb] - I[yb * stride + xa] + I[ya * stride + xa]) / n : 0;
+    };
+    const scoreAt = (cx, cy) => {
+        const r16 = bm(iR, cx - 8, cy - 8, cx + 8, cy + 8);
+        const g16 = bm(iG, cx - 8, cy - 8, cx + 8, cy + 8);
+        const b16 = bm(iB, cx - 8, cy - 8, cx + 8, cy + 8);
+        const r68 = bm(iR, cx - 34, cy - 34, cx + 34, cy + 34);
+        const g68 = bm(iG, cx - 34, cy - 34, cx + 34, cy + 34);
+        const b68 = bm(iB, cx - 34, cy - 34, cx + 34, cy + 34);
+        const dr16 = bm(iDR, cx - 8, cy - 8, cx + 8, cy + 8);
+        const dg16 = bm(iDG, cx - 8, cy - 8, cx + 8, cy + 8);
+        const db16 = bm(iDB, cx - 8, cy - 8, cx + 8, cy + 8);
+        const dr68 = bm(iDR, cx - 34, cy - 34, cx + 34, cy + 34);
+        const dg68 = bm(iDG, cx - 34, cy - 34, cx + 34, cy + 34);
+        const db68 = bm(iDB, cx - 34, cy - 34, cx + 34, cy + 34);
+        const rawLoc = Math.min(b16 - b68, b16 - Math.max(r16, g16), (b16 - Math.max(r16, g16)) - (b68 - Math.max(r68, g68)));
+        const refLoc = Math.min(db16 - db68, db16 - Math.max(dr16, dg16), (db16 - Math.max(dr16, dg16)) - (db68 - Math.max(dr68, dg68)));
+        return Math.min(rawLoc, refLoc);
+    };
+    let body = -999;
+    let art = -999;
+    for (let y = 158; y <= 252; y += 4) {
+        for (let x = 22; x <= 176; x += 4) {
+            const s = scoreAt(x, y);
+            if (s > body) body = s;
+        }
+    }
+    for (let y = 30; y <= 130; y += 4) {
+        for (let x = 22; x <= 176; x += 4) {
+            const s = scoreAt(x, y);
+            if (s > art) art = s;
+        }
+    }
+    return { body: +body.toFixed(1), art: +art.toFixed(1), hit: body >= 28 && art < 18 };
 }
 
 function zoneSpecRatio(surf, zone) {
@@ -2650,6 +3155,7 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
     if (!ocrDecided) {
         const jumboPick = jumboBlackStarTarget(pool, details, cur, curGroup, curNum);
         if (jumboPick) return jumboPick;
+        if (!curNum && rf0?.rgba) return pokemonBaUnstampedEnergyChoice(qFeat.rgba, pool, refFeats, details);
     }
     if (!rf0 || !curNum) return null;
 
@@ -2674,6 +3180,23 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
     // Pikachu head never triggers a false pp_logo short-circuit (e.g. Brock's Scouting 30th).
     const absent30Refs = new Set();
     if (qFeat.rgba) {
+        const isClassic = c => /^(?:ME:\s*)?30th Celebration Classic Collection$/i.test(details[c.ref]?.group_name || c.tuple?.[4] || '');
+        const classicCands = pool.slice(1).filter(isClassic);
+        if (classicCands.length && isPlainMainTarget(pool[0]) && rf0.rgba) {
+            const key = name => name.replace(/\s+-\s+\d+\/\d+$/, '').trim().toLowerCase();
+            const pairs = classicCands.filter(c => {
+                const d = details[c.ref];
+                return key(d?.name || c.tuple?.[1] || '') === key(curName)
+                    && pokeNumsMatch(curNum, d?.number || c.tuple?.[2]);
+            });
+            if (pairs.length === 1) {
+                const ref = pairs[0].ref;
+                const vote = pokemon30StampChoice(qFeat.rgba, rf0.rgba, ref, cur, false, refFeats.get(ref)?.rgba, true);
+                if (vote?.ref === ref) return { ref, stage: 'stamp30', sc: vote.sc };
+            }
+            // Don't let generic stamp contrast promote these after a weak or rotated match.
+            for (const c of classicCands) absent30Refs.add(c.ref);
+        }
         const curIs30Deck = /30th celebration/i.test(curName) && /deck exclusives|energies/i.test(curGroup);
         if (curIs30Deck) {
             const plainPool = pool.slice(1).filter((c) => isPlainMainTarget(c) && refFeats.get(c.ref)?.rgba);
@@ -2681,9 +3204,27 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
                 const n = details[c.ref]?.number || c.tuple?.[2] || '';
                 return n && pokeNumsMatch(curNum, n);
             });
-            const setCand = sameNumPlain[0] || plainPool[0];
+            const meeType = /^MEE:/i.test(curGroup) && pokemonBasicEnergyType(curName);
+            const meePlain = meeType ? plainPool.filter(c => /^MEE:/i.test(details[c.ref]?.group_name || c.tuple?.[4] || '')) : [];
+            const sameType = meePlain.find(c => pokemonBasicEnergyType(details[c.ref]?.name || c.tuple?.[1]) === meeType
+                && sameNumPlain.includes(c));
+            if (meeType && !sameType && meePlain.length && !ocrDecided && /^0*[1-8]$/.test(curNum)
+                && pokemonEnergyCornerAbsent(qFeat.rgba, rf0.rgba)) {
+                const templates = meePlain.map(c => ({
+                    ref: c.ref, type: pokemonBasicEnergyType(details[c.ref]?.name || c.tuple?.[1]), rgba: refFeats.get(c.ref).rgba,
+                }));
+                const vote = plainEnergyChoice(qFeat.rgba, { ref: cur, type: meeType, rgba: rf0.rgba }, templates);
+                if (vote) return { ref: vote.ref, stage: 'stamp30', sc: vote.sc };
+            }
+            const setCand = meeType && /^0*[1-8]$/.test(curNum) ? sameType : sameNumPlain[0] || plainPool[0];
             if (setCand) {
-                const choice30 = pokemon30StampChoice(qFeat.rgba, refFeats.get(setCand.ref).rgba, cur, setCand.ref, true, rf0.rgba);
+                const plain = refFeats.get(setCand.ref).rgba;
+                // Yellow Pikachu on yellow Lightning may have no usable chroma mask.
+                if (meeType === 'lightning' && pokemonEnergyCornerAbsent(qFeat.rgba, rf0.rgba)
+                    && energySymbolScore(grayOf(qFeat.rgba, 200 * 280), plain) >= 0.90) {
+                    return { ref: setCand.ref, stage: 'stamp30', sc: 0.90 };
+                }
+                const choice30 = pokemon30StampChoice(qFeat.rgba, plain, cur, setCand.ref, true, rf0.rgba);
                 if (choice30?.decisive) {
                     if (choice30.ref === cur) return null;
                     return { ref: choice30.ref, stage: 'stamp30', sc: choice30.sc };
@@ -2696,7 +3237,16 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
             const deck30Cands = pool.slice(1).filter((c) => {
                 const cn = details[c.ref]?.name || c.tuple?.[1] || '';
                 const cg = details[c.ref]?.group_name || details[c.ref]?.group_id || c.tuple?.[4] || '';
-                return c.fromRowCands && /30th celebration/i.test(cn) && /deck exclusives/i.test(cg);
+                if (!c.fromRowCands || !/30th celebration/i.test(cn) || !/deck exclusives/i.test(cg)) return false;
+                // A 30th Celebration Deck Exclusive prints its source set's collector number (e.g. 125/132).
+                // Never compare/promote it over an OCR-confirmed or different-number plain main-set card (e.g. SVI 191/198).
+                const cNum = details[c.ref]?.number || c.tuple?.[2] || '';
+                if (curNum && cNum && !pokeNumsMatch(curNum, cNum)) {
+                    if (pool[0]?.ocr || pool.some((p) => p.ref !== cur && p.ref !== c.ref && isPlainMainTarget(p) && pokeNumsMatch(cNum, details[p.ref]?.number || p.tuple?.[2] || ''))) {
+                        return false;
+                    }
+                }
+                return true;
             });
             for (const deckCand of deck30Cands) {
                 const deckRgba30 = refFeats.get(deckCand.ref)?.rgba || null;
@@ -2725,7 +3275,13 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
         });
         if (fallbackPp) ppCands.push(fallbackPp);
     }
-    const plainRef = sameNum.find((c) => !STAMP_RE.test(textOf(c)) && !/deck exclusives/i.test(textOf(c)))
+    if (!ppCands.length && !ocrDecided) {
+        const crossSetPp = pool.find((c) => PRIZE_PACK_RE.test(textOf(c)) && refFeats.get(c.ref)?.rgba);
+        if (crossSetPp) ppCands.push(crossSetPp);
+    }
+    const NON_MAIN_PLAIN_RE = /\b(?:world championship|deck exclusives|blister exclusives|miscellaneous cards|jumbo cards|trick or trade)\b|\((?:cosmos?|mirage)\s+holo\)/i;
+    const plainRef = sameNum.find((c) => !STAMP_RE.test(textOf(c)) && !NON_MAIN_PLAIN_RE.test(textOf(c)))
+        || sameNum.find((c) => !STAMP_RE.test(textOf(c)) && !/deck exclusives/i.test(textOf(c)))
         || sameNum.find((c) => !STAMP_RE.test(textOf(c)));
     const absentPpRefs = new Set();
     if (ppCands.length && qFeat.rgba) {
@@ -2733,22 +3289,30 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
         for (const ppCand of ppCands) {
             const rfP = refFeats.get(ppCand.ref)?.rgba || null;
             const curIsPp = cur === ppCand.ref;
-            let ppState = prizePackLogoVote(qFeat.rgba, rfP, rfB).state;
+            const ppVote = prizePackLogoVote(qFeat.rgba, rfP, rfB);
+            let ppState = ppVote.state;
+            let ppGain = Number(ppVote.q2pp || 0) - Number(ppVote.q2plain || 0);
             // When the current lead already carries a non-Prize-Pack stamp (e.g. 30th Celebration
             // Pikachu "30" on Basic Energy, which occupies the same corner), Prize Pack must also
             // beat the lead's own corner image before overriding it.
             if (ppState === 'present' && !curIsPp && curHasStamp && rf0.rgba && rf0.rgba !== rfB) {
-                const vsCur = prizePackLogoVote(qFeat.rgba, rfP, rf0.rgba).state;
-                if (vsCur !== 'present') ppState = vsCur;
+                const vsCur = prizePackLogoVote(qFeat.rgba, rfP, rf0.rgba);
+                if (vsCur.state !== 'present') ppState = vsCur.state;
+                else ppGain = Math.min(ppGain, Number(vsCur.q2pp || 0) - Number(vsCur.q2plain || 0));
             }
-            if (ppState === 'present') return curIsPp ? null : { ref: ppCand.ref, stage: 'pp_logo', sc: 1 };
+            if (ppState === 'present') {
+                return curIsPp ? null : { ref: ppCand.ref, stage: 'pp_logo', sc: Math.max(0.20, Math.min(1, ppGain || 1)) };
+            }
             if (ppState === 'absent') {
                 absentPpRefs.add(ppCand.ref);
                 if (curIsPp) {
                     const curName = details[cur]?.name || pool[0]?.tuple?.[1] || '';
                     const curAbbr = String(details[cur]?.group_abbr || pool[0]?.tuple?.[3] || '').toUpperCase();
                     const curSetTag = curAbbr || (/\b([A-Z]{3})\b/.exec(curName)?.[1] || '');
-                    const plainPool = sameNum.filter((c) => c.ref !== cur && !PRIZE_PACK_RE.test(textOf(c)) && !STAMP_RE.test(textOf(c)) && !/deck exclusives/i.test(textOf(c)));
+                    const plainPool = sameNum.filter((c) => c.ref !== cur && !PRIZE_PACK_RE.test(textOf(c)) && !STAMP_RE.test(textOf(c)) && !NON_MAIN_PLAIN_RE.test(textOf(c)));
+                    if (!plainPool.length) {
+                        plainPool.push(...sameNum.filter((c) => c.ref !== cur && !PRIZE_PACK_RE.test(textOf(c)) && !STAMP_RE.test(textOf(c)) && !/deck exclusives/i.test(textOf(c))));
+                    }
                     plainPool.sort((a, b) => {
                         const aMatch = curSetTag && String(details[a.ref]?.group_abbr || a.tuple?.[3] || '').toUpperCase() === curSetTag ? 0 : 1;
                         const bMatch = curSetTag && String(details[b.ref]?.group_abbr || b.tuple?.[3] || '').toUpperCase() === curSetTag ? 0 : 1;
@@ -2839,9 +3403,40 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
         if (plainBa) {
             const ba = pokemonBaCornerStampCheck(qFeat.rgba, rf0.rgba, refFeats.get(plainBa.ref).rgba);
             if (ba) {
-                // Positive corner stamp keeps the Battle Academy lead (prevents text-box vsLo false demotion).
-                if (ba.cS >= 0.45 && ba.gain >= 0.15) return null;
-                if (ba.gain <= -0.15 && ba.cB >= 0.60) {
+                // Positive corner stamp keeps Battle Academy, then resolves same-mascot numbered siblings (e.g. #17 vs #56).
+                if (ba.cS >= 0.45 && ba.gain >= 0.15) {
+                    const mascotOf = (nm) => {
+                        const m = /\b(pikachu|eevee|cinderace|charizard|mewtwo|raichu|armarouge|darkrai)\b/i.exec(nm || '');
+                        return m ? m[1].toLowerCase() : '';
+                    };
+                    const curMascot = mascotOf(curName);
+                    if (curMascot) {
+                        const sibs = pool.slice(1).filter((c) => {
+                            const cName = details[c.ref]?.name || c.tuple?.[1] || '';
+                            const cGroup = details[c.ref]?.group_name || details[c.ref]?.group_id || c.tuple?.[4] || '';
+                            const cNum = details[c.ref]?.number || c.tuple?.[2] || '';
+                            return cNum && pokeNumsMatch(curNum, cNum)
+                                && /\bbattle academy\b/i.test(cGroup) && !/battle academy 2024/i.test(cGroup)
+                                && /\bstamped\b/i.test(cName)
+                                && mascotOf(cName) === curMascot
+                                && refFeats.get(c.ref)?.rgba;
+                        });
+                        if (sibs.length >= 1) {
+                            const leadDet = pokemonBaDetailNcc(qFeat.rgba, rf0.rgba);
+                            let bestRef = null;
+                            let bestDet = leadDet;
+                            for (const s of sibs) {
+                                const det = pokemonBaDetailNcc(qFeat.rgba, refFeats.get(s.ref).rgba);
+                                if (det > bestDet) { bestDet = det; bestRef = s.ref; }
+                            }
+                            if (bestRef && bestDet >= 0.55 && bestDet - leadDet >= 0.04) {
+                                return { ref: bestRef, stage: 'ba_stamp', sc: Math.max(0.50, bestDet) };
+                            }
+                        }
+                    }
+                    return null;
+                }
+                if (ba.gain <= -0.15 && ba.cP >= 0.60) {
                     return { ref: plainBa.ref, stage: 'ba_stamp', sc: Math.max(0.45, -ba.gain) };
                 }
             }
@@ -2972,6 +3567,12 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
                     const sc = Math.max(pk.cT, 0.62);
                     if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: c.ref, stage: 'stamp' };
                     totDecided = true;
+                } else if (present && curHasStamp && !cHasStamp) {
+                    // Confirm a ToT lead when the Pikachu pumpkin is clearly present so downstream set-pill
+                    // rules (which see the reprinted SV base pill) cannot demote it back to the base set.
+                    const sc = Math.max(pk.cT, 0.62);
+                    if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: cur, stage: 'stamp' };
+                    totDecided = true;
                 } else if (absent && curHasStamp && !cHasStamp && !/deck exclusives/i.test(cGroup)) {
                     const sc = Math.max(0.21, -pk.gain);
                     if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: c.ref, stage: 'stamp' };
@@ -3037,8 +3638,8 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
             const stampRgba = curHasStamp ? rf0.rgba : rfX.rgba;
             const stampSide = curHasStamp ? curStampText : cStampText;
             const pcPair = /\bpokemon center\b/i.test(stampSide);
-            const twmDemote = curHasStamp && !cHasStamp && cDemoteOk && !pcPair
-                && /\btwilight\s+masquerade\s+stamp(?:ed)?\b/i.test(curStampText)
+            const twmPair = !pcPair && /\btwilight\s+masquerade\s+stamp(?:ed)?\b/i.test(stampSide);
+            const twmDemote = curHasStamp && !cHasStamp && cDemoteOk && twmPair
                 && (String(details[c.ref]?.group_abbr || c.tuple?.[3] || '').toUpperCase() === 'TWM'
                     || /twilight\s+masquerade/i.test(cGroup));
             if (twmDemote) {
@@ -3049,6 +3650,18 @@ export function decidePokemonReprintStage3(qFeat, pool, refFeats, details = {}, 
                 }
                 if (pk && pk.cP >= 0.65 && pk.gain <= -0.50) {
                     const sc = Math.max(0.21, -pk.gain);
+                    if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: c.ref, stage: 'stamp' };
+                }
+                continue;
+            }
+            if (!curHasStamp && cHasStamp && twmPair) {
+                let pk = null;
+                for (const rect of TWILIGHT_MASQUERADE_RECTS) {
+                    const hit = pokemonLocalPeakStampCheck(qFeat.rgba, plainRgba, stampRgba, rect);
+                    if (hit && (!pk || hit.maxSm > pk.maxSm)) pk = hit;
+                }
+                if (pk && pk.cS >= 0.45 && pk.gain >= 0.22) {
+                    const sc = Math.max(pk.cS, 0.62);
                     if (!bestStamp || sc > bestStamp.sc) bestStamp = { sc, ref: c.ref, stage: 'stamp' };
                 }
                 continue;

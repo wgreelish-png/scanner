@@ -50,8 +50,9 @@ import { GAP_MIN, matchFrames } from '../core/localmatch.js';
 const now = () => performance.now();
 const QUICK = 4;
 const ONE_GAP = GAP_MIN + 1.0;
-const BEST_CROP_STAGE_D = 8.0;
-const BEST_CROP_LSD_D = 9.0;
+const BEST_CROP_STAGE_D = 5.5;
+const BEST_CROP_LSD_D = 7.5;
+const BEST_CROP_TRACK_D = 6.5;
 const BORDER_RETRY_MS = 650;
 
 const quadKey = (q) => q.map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(';');
@@ -307,7 +308,7 @@ export function createScanEngine({ maxFuse = 3, maxCands = 8, stillDrift = 0.04,
             selectedBase = cand.base;
             selectedSupport = cand.support;
             anchor = used.quads[cand.base];
-            if (res.accepted && used === cur) {
+            if (res.accepted && used === cur && !(bestCrop && res.best.d > BEST_CROP_TRACK_D)) {
                 seeds = [cand.quad];
                 acceptedBorder = { quad: cand.quad.map((p) => [p[0], p[1]]), index: res.best.i, at: t0, w: mat.cols, h: mat.rows };
             }

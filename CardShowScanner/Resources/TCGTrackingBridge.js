@@ -859,7 +859,7 @@
         let jpeg = detected.thumb && images.thumbUrl(detected.thumb, 0.82);
         if (!usable(jpeg)) jpeg = images.quadJpeg(still, q, result.w, result.h, 60_000);
         if (!usable(jpeg)) continue;
-        cards.push({ ...update, nonce: config.nonce, capturedImageBase64: jpeg.slice(prefix.length) });
+        cards.push({ ...update, nonce: config.nonce, quad: q, capturedImageBase64: jpeg.slice(prefix.length) });
       }
       return cards;
     };
@@ -874,9 +874,9 @@
       if (!context) throw new Error('No canvas');
       context.drawImage(video, 0, 0, still.width, still.height); still.hidden = false; still.style.display = 'block';
     };
-    const encodePhotoJPEG = binder => {
-      const maxSide = binder ? 2048 : 1600;
-      const limit = binder ? 1_600_000 : 800_000;
+    const encodePhotoJPEG = (binder, overview = false) => {
+      const maxSide = overview ? 1024 : binder ? 2048 : 1600;
+      const limit = overview ? 480_000 : binder ? 1_600_000 : 800_000;
       const prefix = 'data:image/jpeg;base64,';
       let resized = null;
       try {
@@ -955,7 +955,11 @@
           // the current shutter command and let native review own the queue.
           held = cards.length > 0; heldRef = null;
           photoState = photoRestState = held ? 'ready' : 'noMatch';
-          return { kind: 'binderPage', nonce: config.nonce, cards };
+          // One bounded, metadata-free preview shared by the whole review.
+          // A failed preview export still allows ordered per-card review.
+          const preview = held ? encodePhotoJPEG(true, true) : null;
+          return { kind: 'binderPage', nonce: config.nonce, cards, w: result?.w, h: result?.h,
+            ...(preview ? { preview } : {}) };
         }
         const detected = result?.cards?.[0];
         const { match, cands, winner, update } = photoMatch(sourcePack, detected);

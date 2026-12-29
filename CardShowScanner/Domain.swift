@@ -63,6 +63,17 @@ struct ScanResult: Identifiable {
     var hostedProductIDs: Set<String> = []
     var hostedBinderPageImage = false
     var heldLocalProductID: String? = nil
+    var binderOutline: BinderOutline?
+    var binderPreview: Data?
+    var pageScanDate: Date?
+    var variantFlagged = false
+
+    var needsVariantReview: Bool {
+        guard source != .text, let lead = candidates.first else { return false }
+        return variantFlagged || (lead.confidence > 0 && candidates.dropFirst().contains {
+            $0.identity.productID != lead.identity.productID && $0.confidence == lead.confidence
+        })
+    }
 }
 
 /// Tracks recognition episodes, independently of inventory identity and quantity.

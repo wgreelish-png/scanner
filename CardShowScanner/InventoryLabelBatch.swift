@@ -91,7 +91,7 @@ struct InventoryLabelScanOrder {
         switch sourceID {
         case .list(let id):
             if let recount = stock.book.costMutations.last(where: { $0.scanSource?.listID == id }) {
-                add(recount, stock: stock, locations: locations, mode: mode, scannedLabels: scannedLabels)
+                add(recount, stock: stock, mode: mode, scannedLabels: scannedLabels)
             }
         case nil:
             // Keep the latest physical count per selected location. A later
@@ -103,14 +103,14 @@ struct InventoryLabelScanOrder {
                 if remaining.isEmpty { break }
             }
             for recount in recounts.reversed() {
-                add(recount, stock: stock, locations: [recount.location], mode: mode, scannedLabels: scannedLabels)
+                add(recount, stock: stock, mode: mode, scannedLabels: scannedLabels)
             }
         default: break
         }
     }
 
     @MainActor private mutating func add(_ recount: ShowCostLedgerMutation, stock: ShowBudgetStore,
-                                        locations: [ShowInventoryLocation], mode: InventoryLabelBatchMode,
+                                        mode: InventoryLabelBatchMode,
                                         scannedLabels: [UUID: InventoryScannedLabelPlan]) {
         guard let source = recount.scanSource else { return }
         let lots: [ShowInventoryItem]
@@ -124,11 +124,9 @@ struct InventoryLabelScanOrder {
                 return item
             }
         } else {
-            // New rows appended on resume follow the snapshot in stock order.
-            let appended = Set(stock.inventoryListAdditions.lazy.filter { $0.listID == source.listID }.map(\.id))
-            lots = stock.availableInventory(forSource: .list(source.listID), in: locations).filter {
-                $0.acquiredByListAdditionID.map { !appended.contains($0) } ?? true
-            }
+            // Sticker checks are optional. Still reserve positions for sold
+            // copies so a later identical pocket keeps its original place.
+            lots = stock.lotsAtCount(recount)
         }
         let matching = ShowRescanMatching(scanned: source.rows, inventory: lots)
         var pending = Dictionary(grouping: lots.reversed(), by: { matching.key(for: $0.recountMatchingCard) })

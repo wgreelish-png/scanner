@@ -101,7 +101,7 @@ const PHONE_THUMB_MAX = 20480;
 /** High-res portrait warp (857x1200, 5:7 aspect) preserves collector numbers, set symbols, stamps, and surface detail. */
 const PREVIEW_LONG = 1200;
 const PREVIEW_W = Math.round(PREVIEW_LONG * 200 / 280);
-const WARP_GRID = 8;
+const WARP_GRID = 12;
 
 // Unit square (0,0)=TL (1,0)=TR (1,1)=BR (0,1)=BL onto a card-order quad. Null when the quad is degenerate.
 function unitHomography(quad) {
@@ -237,6 +237,55 @@ export function quadWarpRgba(source, quad, frameW, frameH, dw = 200, dh = 280, s
     }
 }
 
+/**
+ * Interior Laplacian variance on a 200x280 rectified card warp.
+ * Higher values mean crisper collector-number and stamp edges; returns null when pixels cannot be read.
+ */
+export function measureQuadSharpness(source, quad, frameW, frameH) {
+    const warp = quadWarpRgba(source, quad, frameW, frameH, 200, 280, false);
+    return measureWarpSharpness(warp);
+}
+
+// iPhone has already rectified the exact frame and checked the alpha edges.
+// Share the body/footer metric without another camera read or mesh warp.
+export function measureWarpSharpness(warp) {
+    if (!warp?.data || warp.width < 60 || warp.height < 80 || warp.data.length < warp.width * warp.height * 4) return null;
+    const { data, width: W, height: H } = warp;
+    const L = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+        const o = i * 4;
+        L[i] = 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
+    }
+    let sum = 0, sum2 = 0, n = 0;
+    let fSum = 0, fSum2 = 0, fN = 0;
+    const footerStart = Math.max(20, H - 36);
+    for (let y = 20; y < H - 6; y += 2) {
+        const row = y * W;
+        const inFooter = y >= footerStart;
+        const xEnd = inFooter ? W - 10 : W - 20;
+        const xStart = inFooter ? 10 : 20;
+        for (let x = xStart; x < xEnd; x += 2) {
+            const v = 4 * L[row + x] - L[row + x - 1] - L[row + x + 1] - L[row - W + x] - L[row + W + x];
+            if (inFooter) {
+                fSum += v;
+                fSum2 += v * v;
+                fN++;
+            } else {
+                sum += v;
+                sum2 += v * v;
+                n++;
+            }
+        }
+    }
+    if (!n) return null;
+    const mean = sum / n;
+    const bodyVar = Math.max(0, sum2 / n - mean * mean);
+    if (!fN) return bodyVar;
+    const fMean = fSum / fN;
+    const footerVar = Math.max(0, fSum2 / fN - fMean * fMean);
+    return 0.65 * bodyVar + 0.35 * footerVar;
+}
+
 // One draw of the camera frame (or ImageBitmap), then a mesh warp of that still. The live video is not sampled per triangle.
 function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
     const vw = (video?.videoWidth || video?.width) | 0;
@@ -249,7 +298,7 @@ function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
     let y1 = Math.min(vh, Math.ceil(Math.max(...ys)));
     let sw = x1 - x0, sh = y1 - y0;
     if (sw < 8 || sh < 8) return '';
-    const cap = 1600 / Math.max(sw, sh);
+    const cap = 2560 / Math.max(sw, sh);
     const bw = Math.max(1, Math.round(sw * Math.min(1, cap)));
     const bh = Math.max(1, Math.round(sh * Math.min(1, cap)));
     let still;
@@ -259,6 +308,8 @@ function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
         still.height = bh;
         const sctx = still.getContext('2d');
         if (!sctx || typeof sctx.drawImage !== 'function') return '';
+        sctx.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in sctx) sctx.imageSmoothingQuality = 'high';
         sctx.drawImage(video, x0, y0, sw, sh, 0, 0, bw, bh);
     } catch {
         return '';
@@ -267,9 +318,10 @@ function warpJpeg(video, srcQuad, dw, dh, maxBytes) {
     const ladder = maxBytes <= PHONE_THUMB_MAX
         ? [[220, 0.72], [220, 0.55], [160, 0.5], [120, 0.45], [96, 0.4]]
         : [
-            [PREVIEW_LONG, 0.88],
-            [PREVIEW_LONG, 0.80],
-            [PREVIEW_LONG, 0.70],
+            [PREVIEW_LONG, 0.92],
+            [PREVIEW_LONG, 0.85],
+            [PREVIEW_LONG, 0.76],
+            [PREVIEW_LONG, 0.68],
             [960, 0.82],
             [960, 0.70],
             [720, 0.76],
@@ -302,9 +354,10 @@ function cropJpeg(bitmap, sx, sy, sw, sh, long, maxBytes) {
     const ladder = maxBytes <= PHONE_THUMB_MAX
         ? [[220, 0.72], [220, 0.55], [160, 0.5], [120, 0.45], [96, 0.4]]
         : [
-            [long, 0.88],
-            [long, 0.80],
-            [long, 0.70],
+            [long, 0.92],
+            [long, 0.85],
+            [long, 0.76],
+            [long, 0.68],
             [Math.min(long, 960), 0.82],
             [Math.min(long, 960), 0.70],
             [Math.min(long, 720), 0.76],
@@ -319,6 +372,8 @@ function cropJpeg(bitmap, sx, sy, sw, sh, long, maxBytes) {
             canvas.height = Math.max(1, Math.round(sh * s));
             const ctx = canvas.getContext('2d');
             if (!ctx || typeof ctx.drawImage !== 'function') return '';
+            ctx.imageSmoothingEnabled = true;
+            if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
             const url = canvas.toDataURL('image/jpeg', q);
             if (!url?.startsWith('data:image/jpeg')) return '';

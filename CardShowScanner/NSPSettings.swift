@@ -276,7 +276,8 @@ private struct NSPFixtureClient: NSPAccountClient {
     func scan(key: String, jpeg: Data, game: String, maxCards: Int) async throws -> NSPScanReply {
         try Task.checkCancellation()
         guard game == "tcgp:3" else { throw NSPClientError.invalidGame }
-        let body = """
+        let noMatch = ProcessInfo.processInfo.arguments.contains("--uitest-nsp-no-match")
+        let body = noMatch ? #"{"ok":true,"game":"tcgp:3","cards":[]}"# : """
         {"ok":true,"game":"tcgp:3","cards":[{
             "product_id":88003,"name":"Hosted fixture card","set":"Photo test set",
             "printing":{"label":"Normal"},"confidence":95,"accepted":true

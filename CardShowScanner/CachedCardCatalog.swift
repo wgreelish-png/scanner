@@ -60,9 +60,30 @@ actor CachedCardCatalog: CardCatalogSearching {
         try await search(query, game: game, limit: limit, filters: CardCatalogFilters())
     }
 
-    func search(_ query: String, game: String, limit: Int = 5, filters: CardCatalogFilters) async throws -> [CardCandidate] {
-        try Task.checkCancellation()
-        guard let key = TCGGameRegistry.scannerKey(for: game) else { throw CardCatalogFailure.unsupportedGame }
+    /// Resolve a whole hosted page in one pass through the selected local pack.
+    /// A search by name can miss variants or return a similarly named product.
+    func hostedProducts(game: String, ids: Set<Int>) async -> [Int: CardCandidate] {
+        guard !Task.isCancelled, !ids.isEmpty, let key = TCGGameRegistry.scannerKey(for: game),
+              NSPCatalog.pack(key: key)?.localGame != nil,
+              let entries = try? await cachedEntries(game: game, key: key) else { return [:] }
+        var pending = Dictionary(uniqueKeysWithValues: ids.filter { $0 > 0 }.map { ("p:\($0)", $0) })
+        var products: [Int: CardCandidate] = [:]
+        for (offset, entry) in entries.enumerated() {
+            if pending.isEmpty { break }
+            if offset % 256 == 0, Task.isCancelled { return [:] }
+            guard let id = pending.removeValue(forKey: entry.card.identity.productID),
+                  TCGGameRegistry.scannerKey(for: entry.card.identity.game) == key else { continue }
+            // Manual search can show a default "Normal" on rows without
+            // variants. Only actual pack labels are choices for a hosted scan.
+            var card = entry.card
+            card.identity.printing = ""
+            card.requiresPrintingSelection = true
+            products[id] = card
+        }
+        return products
+    }
+
+    private func cachedEntries(game: String, key: String) async throws -> [Entry] {
         let source = try await source(for: key)
         let entries: [Entry]
         if let index = indexes[key], index.signature == source.signature { entries = index.entries }
@@ -84,6 +105,13 @@ actor CachedCardCatalog: CardCatalogSearching {
                 try Task.checkCancellation()
             } catch { loading[loadKey] = nil; throw error }
         }
+        return entries
+    }
+
+    func search(_ query: String, game: String, limit: Int = 5, filters: CardCatalogFilters) async throws -> [CardCandidate] {
+        try Task.checkCancellation()
+        guard let key = TCGGameRegistry.scannerKey(for: game) else { throw CardCatalogFailure.unsupportedGame }
+        let entries = try await cachedEntries(game: game, key: key)
         let tokens = Self.searchText(query, gameKey: key).split(separator: " ").map(String.init)
         guard !tokens.isEmpty || !filters.isEmpty else { return [] }
         let setTokens = Self.normalize(String(filters.set.prefix(256))).split(separator: " ").map(String.init)

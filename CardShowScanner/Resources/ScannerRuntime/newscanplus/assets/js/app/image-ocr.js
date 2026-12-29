@@ -1285,13 +1285,19 @@ function drawPhotoOcr(src) {
         const img = new Image();
         img.onload = () => {
             try {
+                const nw = img.naturalWidth || img.width || OCR_W;
+                const nh = img.naturalHeight || img.height || OCR_H;
+                const long = Math.max(nw, nh, 1);
+                const scale = long > 1200 ? (1200 / long) : 1;
+                const cw = Math.max(OCR_W, Math.round(nw * scale));
+                const ch = Math.max(OCR_H, Math.round(nh * scale));
                 const canvas = document.createElement('canvas');
-                canvas.width = OCR_W; canvas.height = OCR_H;
+                canvas.width = cw; canvas.height = ch;
                 const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 ctx.imageSmoothingEnabled = true;
                 ctx.imageSmoothingQuality = 'high';
-                ctx.drawImage(img, 0, 0, OCR_W, OCR_H);
-                const d = ctx.getImageData(0, 0, OCR_W, OCR_H);
+                ctx.drawImage(img, 0, 0, cw, ch);
+                const d = ctx.getImageData(0, 0, cw, ch);
                 resolve({ canvas, pixels: { data: d.data, width: d.width, height: d.height, channels: 4 } });
             } catch { resolve(null); }
         };
@@ -1303,14 +1309,16 @@ function drawPhotoOcr(src) {
 // Pre-M15 MTG prints the collector number at the end of the copyright line, bottom-right
 // ("...LLC 24/264"), outside both tieBreak regions. The glyphs are ~12px on a 600x840 warp,
 // so the strip is OCR'd upscaled x4 (drawImage smoothing; recognizeCorner upsamples further).
-async function readLegacyStrip(canvas600) {
+async function readLegacyStrip(canvas) {
     try {
+        const cw = canvas?.width || OCR_W;
+        const ch = canvas?.height || OCR_H;
         const strip = document.createElement('canvas');
         strip.width = 1152; strip.height = 184;
         const ctx = strip.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(canvas600, OCR_W * 0.50, OCR_H * 0.94, OCR_W * 0.48, OCR_H * 0.055, 0, 0, strip.width, strip.height);
+        ctx.drawImage(canvas, cw * 0.50, ch * 0.94, cw * 0.48, ch * 0.055, 0, 0, strip.width, strip.height);
         const d = ctx.getImageData(0, 0, strip.width, strip.height);
         const r = await recognizeCorner({ data: d.data, width: d.width, height: d.height, channels: 4 }, 'tcgp:1');
         return r.number || '';

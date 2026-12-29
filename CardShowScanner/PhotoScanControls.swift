@@ -79,7 +79,8 @@ struct ScannerCaptureModeMenu: View {
                 onCapture: { capture(binder: false) }, onRetake: provider.retakePhoto, onRetry: onRetry,
                 canCaptureBinderPage: !isReadingTags && provider.canCaptureBinderPage,
                 onCaptureBinderPage: provider.supportsBinderPage ? { capture(binder: true) } : nil,
-                cloudPreview: cloud, skipsPageTags: provider.allowsPageWithoutTags)
+                cloudPreview: cloud, skipsPageTags: provider.allowsPageWithoutTags,
+                psaGame: provider.lastPhotoWasBinder || provider.preparingHostedPhoto || preview != nil ? nil : game)
             if provider.photoState == .noMatch, pack != nil, account.mode == .hybrid {
                 Button("Check with NSP", systemImage: "icloud") {
                     provider.prepareHostedPhoto(binder: provider.lastPhotoWasBinder, reuseStill: true)
@@ -155,6 +156,7 @@ struct ScannerTextRecognitionControls: View {
 /// and command availability come from the nonce-fenced provider in production.
 struct PhotoScanActionPanel: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showingPSA = false
     let state: PhotoScanState
     let enabled: Bool
     let canCapture: Bool
@@ -166,9 +168,14 @@ struct PhotoScanActionPanel: View {
     var onCaptureBinderPage: (() -> Void)? = nil
     var cloudPreview = false
     var skipsPageTags = false
+    var psaGame: String? = nil
 
     private var isRetake: Bool { state == .ready || state == .noMatch || state == .failed }
     private var needsRetry: Bool { state == .failed && !canRetake && onRetry != nil }
+    private var actionLayout: AnyLayout {
+        dynamicTypeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    }
     private var photoActionTitle: String {
         if needsRetry { return "Retry Scanner" }
         if state == .noMatch { return "Retake Photo" }
@@ -199,9 +206,7 @@ struct PhotoScanActionPanel: View {
                 ProgressView().tint(.white).accessibilityLabel("Scanning photo")
                     .accessibilityIdentifier("photoScan.processing")
             } else if state == .framing, let onCaptureBinderPage {
-                let layout = dynamicTypeSize >= .xxLarge
-                    ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-                layout {
+                actionLayout {
                     photoButton
                     Button(action: onCaptureBinderPage) {
                         ViewThatFits(in: .horizontal) {
@@ -213,8 +218,29 @@ struct PhotoScanActionPanel: View {
                         .accessibilityLabel("Scan Binder Page")
                         .accessibilityIdentifier("photoScan.captureBinderPage")
                 }
+            } else if state == .noMatch, psaGame != nil {
+                actionLayout {
+                    photoButton
+                    Button("Look Up PSA Slab") { showingPSA = true }
+                        .buttonStyle(ScannerControlStyle(.secondary))
+                        .disabled(!enabled || !canRetake)
+                        .accessibilityIdentifier("photoScan.psaFallback")
+                }
             } else {
                 photoButton
+            }
+        }
+        // A push would stop the scanner. Keep the unmatched still available
+        // for retake, manual search or an optional NSP check.
+        .sheet(isPresented: $showingPSA) {
+            NavigationStack {
+                PSAResearchFlow(initialGame: psaGame)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showingPSA = false }
+                                .accessibilityIdentifier("photoScan.psaDone")
+                        }
+                    }
             }
         }
     }
@@ -254,7 +280,7 @@ struct PhotoScanActionPanel: View {
                                 try? await Task.sleep(for: .milliseconds(200))
                                 state = .noMatch
                             }
-                        }, onRetake: { state = .framing })
+                        }, onRetake: { state = .framing }, psaGame: "Magic: The Gathering")
                 }
                 Spacer()
             }.padding().navigationTitle("Photo Scan Fixture")

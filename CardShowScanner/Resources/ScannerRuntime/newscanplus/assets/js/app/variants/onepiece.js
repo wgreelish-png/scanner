@@ -760,17 +760,37 @@ export function detectTopRightPaintbrush(scanRgba600, xMin = 548, xMax = 596) {
     return { ok: true, hasBrush, noBrush, bestX, bg, edge: bestE / 135, sig };
 }
 
+// Only move the scan's measurement when the same neutral scanner fill
+// surrounds both sides. A plain white card border alone must never qualify.
+function topScannerPadding(feat) {
+    const g = feat.gray;
+    if (!g || feat.rawW < 400 || g[0] < 220 || g[0] > 250) return 0;
+    const fill = g[0];
+    for (const x of [0, 599]) {
+        let flat = 0;
+        for (let y = 40; y < 800; y += 4) if (Math.abs(g[y * 600 + x] - fill) <= 2) flat++;
+        if (flat < 180) return 0;
+    }
+    for (let y = 0; y < 42; y++) {
+        let changed = 0;
+        for (let x = 0; x < 600; x += 2) if (Math.abs(g[y * 600 + x] - fill) > 3) changed++;
+        if (changed >= 24) return y >= 8 ? y : 0;
+    }
+    return 0;
+}
+
 /**
  * Top white border nautical-map pattern stats (y=0.004..0.026, x=0.16..0.64):
  * Character Pirate Foil / Jolly Roger Foil cards print map lines & letters across the top border
  * (sd ~13, edge ~4.6) whereas plain Reprints are flat white (sd ~0-3, edge < 1).
  */
-function topBorderMapStats(feat) {
+function topBorderMapStats(feat, scan = false) {
     const rgb = feat?.w600?.data;
     if (!rgb) return null;
     const W = 600, H = 840;
     const x0 = Math.round(0.16 * W), x1 = Math.round(0.64 * W);
-    const y0 = Math.round(0.004 * H), y1 = Math.round(0.026 * H);
+    const offset = scan ? topScannerPadding(feat) : 0;
+    const y0 = offset + Math.round(0.004 * H), y1 = offset + Math.round(0.026 * H);
     let sum = 0, sum2 = 0, edge = 0, n = 0;
     for (let y = y0; y < y1; y++) {
         for (let x = x0; x < x1 - 1; x++) {
@@ -1624,6 +1644,98 @@ export function catalogWholeMad(aFeat, bFeat) {
     return s / n;
 }
 
+// Dense, unfiltered luma NCC. Unlike the small hp1 shifts used for ink
+// differences, the bottom-right ID can be displaced by a whole border.
+function shiftedPatch(q, ref, width, box, dxMin, dxMax, dyMin, dyMax) {
+    const { rBuf, nR, rw, rh, n } = getAlignRefPatch(ref, width, ...box, 1);
+    if (nR < n) return null;
+    let best = null;
+    for (let dy = dyMin; dy <= dyMax; dy++) {
+        for (let dx = dxMin; dx <= dxMax; dx++) {
+            let sum = 0, sq = 0, dot = 0, k = 0;
+            for (let j = 0; j < rh; j++) {
+                const start = (box[1] + dy + j) * width + box[0] + dx;
+                for (let i = start; i < start + rw; i++) {
+                    const v = q[i];
+                    sum += v;
+                    sq += v * v;
+                    dot += v * rBuf[k++];
+                }
+            }
+            const variance = sq - sum * sum / n;
+            if (variance < n) continue;
+            const corr = dot / Math.sqrt(variance * nR);
+            if (!best || corr > best.corr) best = { dx, dy, corr, sd: Math.sqrt(variance / n) };
+        }
+    }
+    return best;
+}
+
+function sameOpNumber(a, b) {
+    const num = String(a?.number || '').trim().toUpperCase();
+    return !!num && num === String(b?.number || '').trim().toUpperCase();
+}
+
+function sameOpSet(a, b) {
+    const key = a?.group_abbr && b?.group_abbr ? 'group_abbr' : 'group_name';
+    return !!a?.[key] && a[key] === b?.[key];
+}
+
+function opArtLuma(feat) {
+    const rgba = feat?.f200?.rgba;
+    if (rgba?.length !== 200 * 280 * 4) return null;
+    const g = new Float32Array(200 * 280);
+    for (let i = 0; i < g.length; i++) g[i] = 0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2];
+    return g;
+}
+
+function opArtScores(qFeat, aFeat, bFeat) {
+    const [q, a, b] = [qFeat, aFeat, bFeat].map(opArtLuma);
+    if (!q || !a || !b) return null;
+    const score = (x, y) => shiftedPatch(x, y, 200, [22, 40, 178, 125], -8, 8, -8, 8)?.corr;
+    const qa = score(q, a), qb = score(q, b), ab = score(a, b);
+    return [qa, qb, ab].every(Number.isFinite) ? { qa, qb, ab } : null;
+}
+
+const OP_ALT_SUFFIX = /\s*\(Alternate Art\)$/i;
+const OP_TEXTURED_SUFFIX = /\s*\(Textured Foil\)$/i;
+const STAR_BOX = [526, 782, 538, 793];
+
+// Only the literal base / Alternate Art pair, never Manga, SP, promotional
+// or cross-set siblings that happen to share the normalized card name.
+function altRegularPair(a, b) {
+    if (!sameOpNumber(a, b) || !sameOpSet(a, b)) return false;
+    const alt = OP_ALT_SUFFIX.test(a.name) ? a : b;
+    const plain = alt === a ? b : a;
+    return !!plain.name && OP_ALT_SUFFIX.test(alt.name) && alt.name.replace(OP_ALT_SUFFIX, '') === plain.name
+        && !/\b(?:manga|promo|foil|reprint|alternate art|wanted poster|parallel)\b|\(SP\)/i.test(plain.name);
+}
+
+function prbStarPair(a, b) {
+    if (!sameOpNumber(a, b)) return false;
+    const star = OP_TEXTURED_SUFFIX.test(a.name) ? a : b;
+    const plain = star === a ? b : a;
+    return !!plain.name && OP_TEXTURED_SUFFIX.test(star.name) && star.name.replace(OP_TEXTURED_SUFFIX, '') === plain.name
+        && /^PRB-?01\b/i.test(star.group_abbr || star.group_name)
+        && /^(?:OP|EB|ST)-?\d+\b/i.test(plain.group_abbr || plain.group_name)
+        && !OP_RELEASE_EVENT_RE.test(plain.group_name);
+}
+
+function rarityStarVote(q, a, b, starIsB) {
+    if (!(q.rawW >= 400 && a.rawW >= 300 && b.rawW >= 300)) return 0;
+    const star = starIsB ? b : a, plain = starIsB ? a : b;
+    const sd = (f, dy = 0, dx = 0) => extractNormPatch(f.gray, 600, 840, STAR_BOX, dy, dx).std;
+    if (sd(star) < 40 || sd(plain) > 6) return 0;
+    const anchor = shiftedPatch(q.gray, star.gray, 600, [483, 792, 566, 808], -38, 34, -62, 32);
+    if (!anchor || anchor.corr < 0.60 || anchor.sd < 18) return 0;
+    const { dx, dy } = anchor;
+    const scanSd = sd(q, dy, dx);
+    // Dark strokes only count as presence if they actually resemble the star.
+    const present = scanSd >= 20 && shiftedPatch(q.gray, star.gray, 600, STAR_BOX, dx - 2, dx + 2, dy - 2, dy + 2)?.corr >= 0.65;
+    if (!present && scanSd > 6) return 0;
+    return present === starIsB ? 0.65 : -0.65;
+}
+
 /**
  * Score a pair of One Piece candidates (A = base/c0, B = reprint candidate) across all specialized regions
  * and dedicated Release Event / Demo Deck phases.
@@ -1674,6 +1786,8 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
             const eQ = measureEnAboveBandai(qFeat);
             if (eA && eB && eQ) {
                 const catDiff = Math.abs(eA.ratio - eB.ratio);
+                r2a.enRatioGain = eB.ratio - eA.ratio;
+                r2a.bandaiMean = eQ.bandaiMean;
                 if (catDiff >= 0.40 && eQ.bandaiMean >= 12.0) {
                     const dA = Math.abs(eQ.ratio - eA.ratio);
                     const dB = Math.abs(eQ.ratio - eB.ratio);
@@ -1748,6 +1862,24 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
         get dg200() { return getDg200(); },
         get bhtDiff() { return getBhtDiff(); },
     };
+
+    const dedicated = (dedicatedSignal, vote) => ({
+        vote, rawScore: vote * 2, totalWeight: 2, dedicatedSignal,
+        activeSignals: [`${dedicatedSignal}:${vote.toFixed(2)}`], regions: pairRegions,
+    });
+    if (prbStarPair(metaA, metaB)) {
+        const starIsB = OP_TEXTURED_SUFFIX.test(metaB.name);
+        const vote = rarityStarVote(qFeat, aFeat, bFeat, starIsB);
+        if (vote) return dedicated('R3_rarity_star', vote);
+        // Never promote a plain OP/EB/ST card to PRB01 (Textured Foil) via R1_artist/paintbrush glare alone.
+        if (starIsB) return { vote: 0, rawScore: 0, totalWeight: 0, activeSignals: [], regions: pairRegions };
+    }
+    if (altRegularPair(metaA, metaB)) {
+        const art = opArtScores(qFeat, aFeat, bFeat);
+        if (art && art.ab <= 0.30 && Math.max(art.qa, art.qb) >= 0.55 && Math.abs(art.qa - art.qb) >= 0.35) {
+            return dedicated('OP_art_verified', art.qb > art.qa ? 0.65 : -0.65);
+        }
+    }
 
     // Dedicated Phase: Gold DON!! vs plain DON!! outer border gold warmth
     if (/\bDON!!/i.test(textA) && /\bDON!!/i.test(textB) && (/\(Gold\)/i.test(textA) !== /\(Gold\)/i.test(textB))) {
@@ -1988,6 +2120,17 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
 
     // Dash Pack is full-bleed: the effect box is dark art. The standard printing has an opaque white box.
     if (isDashPackPair) {
+        // Underexposure can make a white box look like Dash. Require both
+        // shifted art and the independent text subhash to prefer the regular.
+        const regularSign = OP_DASH_PACK_RE.test(textA) ? 1 : -1;
+        const dash = regularSign > 0 ? metaA : metaB, regular = regularSign > 0 ? metaB : metaA;
+        if (sameOpNumber(metaA, metaB) && sameOpSet(metaA, metaB)
+            && dash.name?.replace(/\s+\(Dash Pack\)$/i, '') === regular.name && regularSign * getBhtDiff() >= 0.10) {
+            const art = opArtScores(qFeat, aFeat, bFeat);
+            if (art && (regularSign > 0 ? art.qb : art.qa) >= 0.62 && regularSign * (art.qb - art.qa) >= 0.12) {
+                return dedicated('R6_dash_art', regularSign * 0.60);
+            }
+        }
         const stQ = textboxPanelStats(qFeat);
         const stA = textboxPanelStats(aFeat);
         const stB = textboxPanelStats(bFeat);
@@ -2049,7 +2192,7 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
     if (foilGoldPair) {
         const topA = topBorderMapStats(aFeat);
         const topB = topBorderMapStats(bFeat);
-        const topQ = topBorderMapStats(qFeat);
+        const topQ = topBorderMapStats(qFeat, true);
         if (topA && topB && topQ && topQ.mean >= 180) {
             const aFlat = topA.sd <= 3.0 && topA.edge <= 0.8;
             const bFlat = topB.sd <= 3.0 && topB.edge <= 0.8;
@@ -2251,7 +2394,8 @@ export function compareOnePiecePair(qFeat, aFeat, bFeat, metaA = null, metaB = n
 
 /**
  * Rerank a candidate pool of same-card-number One Piece printings for query `qFeat`.
- * Returns the chosen candidate and diagnostic trace.
+ * `keepLead` means a dedicated comparison ruled out the alternate or the
+ * matching regular siblings are ambiguous. Do not retry with the generic vote.
  */
 export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn, options = {}) {
     const threshold = options.threshold ?? 0.14;
@@ -2266,19 +2410,46 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
     let bestVote = 0;
     let bestComp = null;
     let anyPresenceTriggered = false;
+    let keepLead = false;
+    const compare = (a, b, metaA, metaB) => {
+        const result = compareOnePiecePair(qFeat, a, b, metaA, metaB);
+        const signal = result?.dedicatedSignal;
+        if (signal === 'OP_art_verified' || signal === 'R3_rarity_star') {
+            const art = signal === 'OP_art_verified';
+            const tagged = (art ? OP_ALT_SUFFIX : OP_TEXTURED_SUFFIX).test(metaA.name) ? metaA : metaB;
+            const isPair = art ? altRegularPair : prbStarPair;
+            const regular = new Set(candidateRefs.filter(ref => {
+                const meta = getRefMetaFn(ref);
+                if (isPair(tagged, meta)) return true;
+                // An absent star cannot distinguish an original from another
+                // unstarred printing of that number, even in a different set.
+                if (art || !sameOpNumber(tagged, meta)) return false;
+                const f = getRefFeatFn(ref);
+                return f?.rawW >= 300 && extractNormPatch(f.gray, 600, 840, STAR_BOX).std <= 6;
+            }));
+            if (regular.size !== 1) {
+                keepLead = true;
+                return null;
+            }
+        }
+        if (a === c0Feat && result?.vote < 0 && (signal === 'OP_art_verified' || signal === 'R3_rarity_star' || signal === 'R6_dash_art')) {
+            keepLead = true;
+        }
+        return result;
+    };
 
     for (const candRef of candidateRefs) {
         if (candRef === c0Ref) continue;
         const candFeat = getRefFeatFn(candRef);
         if (!candFeat) continue;
         const candMeta = getRefMetaFn(candRef);
-        const comp = compareOnePiecePair(qFeat, c0Feat, candFeat, c0Meta, candMeta);
+        const comp = compare(c0Feat, candFeat, c0Meta, candMeta);
         if (comp?.regions?.presenceTriggered) anyPresenceTriggered = true;
         if (comp && comp.totalWeight >= 0.10 && comp.vote >= threshold) {
             if (bestRef !== c0Ref) {
                 const leaderFeat = getRefFeatFn(bestRef);
                 const leaderMeta = getRefMetaFn(bestRef);
-                const headToHead = compareOnePiecePair(qFeat, leaderFeat, candFeat, leaderMeta, candMeta);
+                const headToHead = compare(leaderFeat, candFeat, leaderMeta, candMeta);
                 if (headToHead?.regions?.presenceTriggered) anyPresenceTriggered = true;
                 if (headToHead && (headToHead.vote >= 0.12 || (comp.vote > bestVote && headToHead.vote > 0.05))) {
                     bestRef = candRef;
@@ -2299,9 +2470,7 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
         const r1Ok = Boolean(r1 && r1Brush && r1.vote >= 0.10 && r1.diffStrength >= 0.50 && r1Brush.vote >= 0.10 && r1Brush.diffStrength >= 0.50);
         const bestFeat = getRefFeatFn(bestRef);
         const bestMeta = getRefMetaFn(bestRef);
-        const c0Num = String(c0Meta?.number || '').trim().toUpperCase();
-        const bestNum = String(bestMeta?.number || '').trim().toUpperCase();
-        const sameNum = Boolean(c0Num && bestNum && c0Num === bestNum);
+        const sameNum = sameOpNumber(c0Meta, bestMeta);
         const hiResOk = (qFeat?.rawW || 0) >= 400 && (c0Feat?.rawW || 0) >= 300 && (bestFeat?.rawW || 0) >= 300;
         const c0D = Number(c0Meta?.d);
         const bestD = Number(bestMeta?.d);
@@ -2310,15 +2479,37 @@ export function resolveOnePieceReprint(qFeat, c0Ref, candidateRefs, getRefFeatFn
             && (!Number.isFinite(c0D) || !Number.isFinite(bestD) || bestD <= c0D + 0.5);
         const brushOk = bestComp?.dedicatedSignal === 'R1_paintbrush_2run' && bestComp.queryHasBrush === true;
         const superPreOk = bestComp?.dedicatedSignal === 'R4e_super_pre';
-        const dedicatedOk = sameNum && hiResOk && (pirateEdgeOk || brushOk || superPreOk);
+        // Only an original OP09 and its plain ST-25 reprint with matching
+        // artwork. fitB must clear the synthetic 0.55 floor independently.
+        const en = bestComp?.regions?.r2a;
+        const enOk = sameNum && hiResOk && /^OP09-\d+$/i.test(c0Meta.number)
+            && /^OP09\b/i.test(c0Meta.group_abbr || c0Meta.group_name)
+            && /^ST-?25\b/i.test(bestMeta.group_abbr || bestMeta.group_name)
+            && /\s+\(Reprint\)$/i.test(bestMeta.name)
+            && !/\b(?:alternate art|foil|manga|wanted poster|promo|SP)\b/i.test(bestMeta.name)
+            && bestMeta.name.replace(/\s+\(Reprint\)$/i, '') === c0Meta.name?.replace(/\s+\(\d+\)$/, '')
+            && !OP_PROMO_STAMP_RE.test(c0Meta.group_name)
+            && (!Number.isFinite(c0D) || !Number.isFinite(bestD) || bestD <= c0D + 0.5)
+            && en?.presenceBox && en.enRatioGain >= 0.50 && en.bandaiMean >= 20
+            && en.inkVote >= 0.55 && en.fitB >= 0.65 && en.fitB - en.fitA >= 0.40
+            && !(r1.diffStrength >= 0.70 && r1.vote < -0.10)
+            && !(r1Brush.diffStrength >= 0.70 && r1Brush.vote < -0.10)
+            && catalogWholeMad(c0Feat, bestFeat) <= 5;
+        if (enOk) {
+            bestComp.dedicatedSignal = 'R2a_en_verified';
+            bestComp.activeSignals.unshift('R2a_en_verified');
+        }
+        const dedicatedOk = sameNum && hiResOk && (pirateEdgeOk || brushOk || superPreOk || enOk
+            || ['R3_rarity_star', 'OP_art_verified', 'R6_dash_art'].includes(bestComp?.dedicatedSignal));
         if (!r1Ok && !dedicatedOk) {
-            return { chosen: c0Ref, switched: false, score: 0, signals: [], comp: null };
+            return { chosen: c0Ref, switched: false, score: 0, signals: [], comp: null, keepLead };
         }
     }
 
     return {
         chosen: bestRef,
         switched: bestRef !== c0Ref,
+        keepLead: bestRef === c0Ref && keepLead,
         score: bestVote,
         signals: bestComp ? bestComp.activeSignals : [],
         comp: bestComp,
@@ -2481,7 +2672,7 @@ export function resolveOnePieceVariant({
     for (const c of samePool) {
         const img = getImg(c.ref);
         if (img) featMap.set(c.ref, getCachedRefOnePieceFeatures(c.ref, img));
-        metaMap.set(c.ref, { name: c.name || '', group_name: c.set_name || '', group_abbr: c.abbr || '' });
+        metaMap.set(c.ref, { name: c.name || '', group_name: c.set_name || '', group_abbr: c.abbr || '', number: c.num || '', d: c.d });
     }
     if (featMap.size < 2 || !featMap.has(top.ref)) return null;
 
@@ -2505,6 +2696,6 @@ export function resolveOnePieceVariant({
         changedRef: target.ref !== top.ref,
         reason: `onepiece_reprint:${res.signals.slice(0, 2).join(',')}`,
         confidence: Math.min(0.95, 0.75 + Math.max(0, res.score)),
-        metrics: { score: res.score, signals: res.signals },
+        metrics: { score: res.score, signals: res.signals, dedicatedSignal: res.comp?.dedicatedSignal },
     };
 }

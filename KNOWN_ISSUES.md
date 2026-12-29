@@ -2,6 +2,8 @@
 
 Baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
+The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
 ## Test failures
 
 - [Native and UI run 52425852709](https://github.com/wgreelish-png/scanner/actions/runs/52425852709) reported one native failure in 405 tests. [The reopened scan test](Tests/ShowInventoryReconciliationTests.swift#L2234) threw `invalidInventory`. A likely cause is a Toploaders draft started without its location in the test. The scanner can default to Unassigned. The [app passes the draft location](CardShowScanner/ScannerView.swift#L1454) and [the store rejects mismatches](CardShowScanner/ShowBudgetStore.swift#L529). Reproduce with an explicit location on every start and verify four copies move stock from 21 to 25. Preserve the mismatch guard.

@@ -80,6 +80,7 @@ import XCTest
         let preview = app.navigationBars["Check with NSP"]
         let upload = app.buttons["nsp.uploadPhoto"]
         let use = app.buttons["nsp.reviewResults"]
+        let psa = app.buttons["nsp.psaFallback"]
         assertFullPhotoPreview(in: app)
         tapShutter(shutter)
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
@@ -91,6 +92,7 @@ import XCTest
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         UITestInteraction.tap(upload, in: app)
         XCTAssertTrue(use.waitForExistence(timeout: 5))
+        XCTAssertFalse(psa.exists, "A match stays in the normal card review")
         UITestInteraction.tap(use, in: app)
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
@@ -98,6 +100,42 @@ import XCTest
         waitToClose(review)
         assertFullPhotoPreview(in: app)
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
+
+        app.terminate()
+        app.launchArguments.append("--uitest-nsp-no-match")
+        app.launch()
+        assertFullPhotoPreview(in: app)
+        let totals = app.staticTexts["scanner.totals"]
+        XCTAssertTrue(totals.waitForExistence(timeout: 5))
+        let before = totals.label
+        tapShutter(shutter)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertFalse(psa.exists)
+        UITestInteraction.tap(upload, in: app)
+        XCTAssertTrue(psa.waitForExistence(timeout: 5))
+        XCTAssertFalse(use.exists)
+        UITestInteraction.tap(psa, in: app)
+        let research = app.navigationBars["Research a PSA Slab"]
+        XCTAssertTrue(research.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["psa.certificate"].exists)
+        UITestInteraction.tapToolbar(research.buttons.element(boundBy: 0), in: app)
+        let results = app.navigationBars["NSP Results"]
+        XCTAssertTrue(results.waitForExistence(timeout: 5))
+        XCTAssertFalse(upload.exists, "Returning to a completed miss must not offer a duplicate upload")
+        UITestInteraction.tapToolbar(results.buttons["Close"], in: app)
+        waitToClose(results)
+        assertFullPhotoPreview(in: app)
+        XCTAssertEqual(totals.label, before)
+
+        tapShutter(app.buttons["photoScan.captureBinderPage"])
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        UITestInteraction.tap(upload, in: app)
+        XCTAssertTrue(results.waitForExistence(timeout: 5))
+        XCTAssertFalse(psa.exists, "A binder page miss is not a single slab")
+        UITestInteraction.tapToolbar(results.buttons["Close"], in: app)
+        waitToClose(results)
+        assertFullPhotoPreview(in: app)
+        XCTAssertEqual(totals.label, before)
     }
 
     func testHybridCancellationKeepsTheLocalMatch() {
@@ -147,6 +185,10 @@ import XCTest
         }
 
         captureBinderPage()
+        UITestInteraction.tap(app.buttons["scanReview.pocket.2"], in: app)
+        expectCard(2)
+        UITestInteraction.tap(app.buttons["scanReview.pocket.1"], in: app)
+        expectCard(1)
         let firstMatch = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
         UITestInteraction.tap(firstMatch, in: app)
         expectCard(2)
@@ -160,6 +202,8 @@ import XCTest
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         UITestInteraction.tapToolbar(search.buttons["Done"], in: app)
         waitToClose(search)
+        expectCard(1)
+        UITestInteraction.tap(skip, in: app)
         expectCard(2)
         UITestInteraction.tap(skip, in: app)
         waitToClose(review)
@@ -225,7 +269,9 @@ import XCTest
         XCTAssertTrue(picker.buttons["Live Scan"].isSelected)
         UITestInteraction.tap(picker.buttons["Photo Scan"], in: app)
         let capture = app.buttons["photoScan.capture"]
+        let psa = app.buttons["photoScan.psaFallback"]
         XCTAssertTrue(capture.waitForExistence(timeout: 5)); XCTAssertTrue(capture.isEnabled)
+        XCTAssertFalse(psa.exists)
         UITestInteraction.tap(capture, in: app)
         let retake = app.buttons["photoScan.retake"]
         XCTAssertTrue(retake.waitForExistence(timeout: 5))
@@ -233,8 +279,21 @@ import XCTest
         XCTAssertTrue(retake.isHittable && retake.isEnabled, "Retake is the primary photo action after a miss")
         XCTAssertFalse(capture.exists, "A photo with no match stays available until retaken")
         XCTAssertTrue(app.staticTexts["No confident match. Retake or search manually."].exists)
+        XCTAssertTrue(psa.waitForExistence(timeout: 5))
+        UITestInteraction.tap(psa, in: app)
+        let done = app.buttons["photoScan.psaDone"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["psa.scan"].exists)
+        XCTAssertTrue(app.textFields["psa.certificate"].exists)
+        XCTAssertTrue(app.textFields["psa.catalogSearch"].exists)
+        XCTAssertFalse(app.navigationBars["Scan PSA Certification"].exists, "Only start the camera on request")
+        XCTAssertFalse(app.staticTexts["Looking up certificate…"].exists)
+        UITestInteraction.tap(done, in: app)
+        waitToClose(done)
+        XCTAssertTrue(retake.waitForExistence(timeout: 5), "Closing research keeps the same miss available")
         UITestInteraction.tap(retake, in: app)
         XCTAssertTrue(capture.waitForExistence(timeout: 5)); XCTAssertTrue(capture.isEnabled)
+        XCTAssertFalse(psa.exists)
         app.terminate(); app.launchArguments = args; app.launch()
         XCTAssertTrue(picker.waitForExistence(timeout: 10))
         XCTAssertTrue(picker.buttons["Photo Scan"].isSelected, "Photo mode preference survives reopening")

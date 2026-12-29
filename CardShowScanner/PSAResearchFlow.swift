@@ -1,15 +1,42 @@
 import SwiftUI
 
+/// Hosted results already have a navigation stack. Keep the original photo and
+/// list in the scanner and pass only the game into this read-only workflow.
+struct PSANoMatchLink: View {
+    let game: String?
+
+    var body: some View {
+        NavigationLink {
+            PSAResearchFlow(initialGame: game)
+        } label: {
+            Label("Look Up PSA Slab", systemImage: "barcode.viewfinder")
+        }
+        .accessibilityIdentifier("nsp.psaFallback")
+    }
+}
+
 /// Slab research is read-only. Catalog identity remains an explicit user choice.
 struct PSAResearchFlow: View {
     @State private var certificate = PSAResearchModel()
-    @State private var search = ManualCardSearchModel(game: "Pokémon")
+    @State private var search: ManualCardSearchModel
     @State private var certificateText = ""
     @State private var inputError: String?
     @State private var showingScanner = false
     @State private var pendingCaptureCode: PSACertificateCode?
     @State private var hasEditedSearch = false
     @State private var match: PSACatalogMatch?
+
+    init(initialGame: String? = "Pokémon") {
+        _search = State(initialValue: ManualCardSearchModel(game: Self.catalogGame(for: initialGame) ?? ""))
+    }
+
+    /// Some hosted packs have no local catalog. Require an explicit choice
+    /// before searching instead of silently treating those cards as Pokémon.
+    static func catalogGame(for game: String?) -> String? {
+        guard let game, TCGGameRegistry.scannerKey(for: game) != nil,
+              let id = TCGGameRegistry.categoryID(for: game) else { return nil }
+        return TCGGameRegistry.name(for: id)
+    }
 
     var body: some View {
         Form {
@@ -24,18 +51,28 @@ struct PSAResearchFlow: View {
                 Button("Look Up Certificate") { acceptTypedCertificate() }
                     .disabled(certificate.loading).accessibilityIdentifier("psa.lookup")
                 if let inputError { Text(inputError).font(.caption).foregroundStyle(.orange) }
-                Text("Confirm the number on the label. Certificate metadata and catalog matching are separate from card recognition.")
+                Text("Confirm the number on the label. Certificate lookup sends the number to your research server and leaves out the card photo.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             certificateSection
             Section("Find the catalog card") {
-                Picker("Game", selection: Binding(get: { search.game }, set: { search.changeGame($0) })) {
+                Picker("Game", selection: Binding(get: { search.game }, set: { game in
+                    search.changeGame(game)
+                    suggestSearch()
+                })) {
+                    if search.game.isEmpty { Text("Choose Game").tag("") }
                     ForEach(CatalogOptions.games(including: search.game), id: \.self) { Text($0) }
+                }
+                .accessibilityIdentifier("psa.game")
+                if search.game.isEmpty {
+                    Text("This scan has no matching local catalog. Choose a game to search your saved cards.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 TextField("Name, number or set", text: Binding(get: { search.query }, set: {
                     hasEditedSearch = true; search.updateQuery($0)
                 }))
                     .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("psa.catalogSearch")
+                    .disabled(search.game.isEmpty)
                 Text("Choose the exact catalog card, then confirm its printing and language. Searching does not add inventory or change a saved price.")
                     .font(.caption).foregroundStyle(.secondary)
                 if search.isSearching { ProgressView("Searching catalog…") }
@@ -76,9 +113,7 @@ struct PSAResearchFlow: View {
             .navigationDestination(item: $match) { selection in
                 PSACatalogMatchView(match: selection)
             }
-            .onChange(of: certificate.metadata) { _, metadata in
-                if let metadata, !hasEditedSearch { search.updateQuery(metadata.suggestedSearch) }
-            }
+            .onChange(of: certificate.metadata) { _, _ in suggestSearch() }
             .onChange(of: certificateText) { _, value in
                 if value.trimmingCharacters(in: .whitespacesAndNewlines) != certificate.certificateNumber {
                     certificate.clear()
@@ -88,6 +123,11 @@ struct PSAResearchFlow: View {
             .onAppear {
                 if !search.query.isEmpty { search.load() }
             }
+    }
+
+    private func suggestSearch() {
+        guard !search.game.isEmpty, !hasEditedSearch, let metadata = certificate.metadata else { return }
+        search.updateQuery(metadata.suggestedSearch)
     }
 
     @ViewBuilder private var certificateSection: some View {

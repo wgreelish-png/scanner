@@ -17,10 +17,11 @@ const RARE_SET = new RegExp([
     'prize pack', 'battle academy', 'deck exclusives?', 'blister exclusives?', 'trading card game classic',
     'southeast asia',
     'trainer kit', 'starter commander', 'premium booster', 'learn together', 'set sail',
-    'blitz decks?', 'histor(?:ic|y) packs?', 'classic battles', 'armory decks?', 'silver age', 'premiere shop',
+    'blitz decks?', 'histor(?:ic|y) packs?', 'classic battles', 'armory decks?', 'silver age', 'premiere shop', 'pantheon decks?',
+    'doctor who', 'salvat', 'graveborn', 'duels of the planeswalkers',
 ].map((w) => `\\b${w}\\b`).join('|'), 'i');
 
-const RARE_NAME = /\b(?:jolly roger foil|pirate foil|textured foil|dash pack|winner pack|event pack|judge pack|pre-?release|30th celebration|peelable ditto|xr|xsr|chrome rare)\b/i;
+const RARE_NAME = /\b(?:jolly roger foil|pirate foil|textured foil|dash pack|winner pack|event pack|judge pack|pre-?release|30th celebration|peelable ditto|xr|xsr|chrome rare|serial(?:ized|\s+numbered)|misprint|surge foil|galaxy foil|confetti foil|raised foil|fracture foil|halo foil|ripple foil|mana foil|dragonscale foil|double rainbow|oil slick|step-and-compleat|silver scroll)\b/i;
 
 const VARIANT_SET = new RegExp([
     'foreign', 'black border', 'universes beyond', 'jumpstart', 'duel decks?', 'from the vault', 'masterpiece', 'box set',

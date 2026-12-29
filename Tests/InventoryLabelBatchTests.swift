@@ -210,6 +210,36 @@ import XCTest
         XCTAssertEqual(plan.orderedInventory(visible).map(\.card.name), ["Alakazam", "Zubat"])
     }
 
+    func testBinderCountWithoutTagReadsKeepsSurvivingDuplicatesAndResumeInScanOrder() throws {
+        var data: Data?
+        let ledger = ShowBudgetStore(read: { _ in data }, write: { bytes, _ in data = bytes })
+        let list = UUID(), repeated = item(1, name: "Zubat").card
+        var middle = item(2, name: "Alakazam").card
+        middle.identity.productID = "p:43"
+        try ledger.replaceWithOwnedCount([.init(card: repeated), .init(card: middle), .init(card: repeated)],
+            expectedInventory: [], expectedRescanID: nil, tagCheck: nil, sourceListID: list, location: .binder)
+        let original = ledger.inventory.map(\.id)
+        let first = ShowInventorySelectionKey(lotID: try XCTUnwrap(original.first), location: .binder)
+        try ledger.deleteInventory([first: 1], expectedAvailable: [first: 1], operationID: UUID())
+        try ledger.addOwnedInventory(listID: list, listName: "Resumed binder", rows: [.init(card: repeated)],
+            source: .showScan, location: .binder)
+        let appended = try XCTUnwrap(ledger.inventory.last?.id)
+        ledger.reload()
+        XCTAssertTrue(ledger.isLoaded)
+        XCTAssertNil(ledger.book.rescanTagReport(in: .binder))
+        let expected = Array(original.dropFirst()) + [appended]
+        let sources: [ShowInventorySource.ID?] = [nil, .list(list)]
+        for source in sources {
+            let visible = ledger.availableInventory(forSource: source, location: .binder)
+            let order = InventoryLabelScanOrder(stock: ledger, sourceID: source, locations: [.binder], mode: .all)
+            XCTAssertEqual(order.orderedInventory(visible).map(\.id), expected)
+            let drafts = InventoryLabelBatch.drafts(mode: .all, inventory: visible, store: store())
+            let runs = order.runs(drafts, copies: { $0.copies })
+            XCTAssertEqual(runs.map(\.draft.id), expected)
+            XCTAssertEqual(runs.map(\.count), [1, 1, 1])
+        }
+    }
+
     func testAllUsesAvailableStockQuantitiesInSourceOrderWithoutChangingSource() {
         let store = store(), first = item(1, quantity: 3), second = item(2, quantity: 4)
         let later = item(3, name: "Zubat", quantity: 101), soldOut = item(4, quantity: 0)

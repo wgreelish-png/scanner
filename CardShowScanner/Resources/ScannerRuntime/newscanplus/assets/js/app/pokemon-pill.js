@@ -26,12 +26,12 @@ const PILL_LEFT = 16;
 const PILL_TOP = 3;
 const KS = [0.81, 0.86, 0.91, 0.96, 1.01, 1.06, 1.11];
 const AS = [0.93, 1.0, 1.07];
-// Every confirmed SV / ME pill sits at x 0.045..0.195 of the card width and y 0.86..0.98 (toploaders,
-// sleeves, and cards peeking below shift the pill up into y 0.86..0.89). The window also holds the
-// 3 px right of the pill: its right edge reaches 0.245 at the smallest scale.
+// Every confirmed SV / ME pill sits at x 0.045..0.195 of the card width and y 0.86..0.995 (toploaders,
+// sleeves, and cards peeking below shift the pill up into y 0.86..0.89; tightly cropped cards push the
+// bottom of the pill flush to y=1.0, so FY1 extends slightly past 1.0 using clamped bottom-row replication).
 const FX1 = 0.27;
 const FY0 = 0.84;
-const FY1 = 1.0;
+const FY1 = 1.010;
 const COARSE_KEEP = 128;
 const JOINT_TOP = 400;
 // A located peak this much stronger somewhere else makes the read ambiguous.
@@ -358,9 +358,11 @@ function detectPillInCorner(img, orient) {
     fine.sort((p, q) => q.sL - p.sL);
 
     // Joint rank: gradient structure + the better polarity luma fit (digits and name text fit neither pill),
-    // over the positions that already pass the localization gate. A lower-sL neighbour with a better
-    // luma fit only ever turns a located pill into an abstain.
+    // over the positions that already pass the localization gate. Skip known edgeFalse / rightFalse peaks
+    // during best selection so a left-edge weakness-bar peak (y=0.87..0.91) or right-side collector-number
+    // peak cannot mask a genuine pill sitting cleanly inside x=0.070..0.140, y=0.91..0.97.
     let best = null;
+    let fallbackBest = null;
     let lastW = -1;
     let top = 0;
     while (top < fine.length && top < JOINT_TOP && fine[top].sL >= PILL_MIN_SL) top++;
@@ -372,9 +374,20 @@ function detectPillInCorner(img, orient) {
             for (let k = 0; k < MN; k++) moff[k] = MASK_Y[k] * R.W + MASK_X[k];
             lastW = R.W;
         }
-        const sJ = c.sL + Math.max(maskedNcc(L, R.base, R.W, c.ox, c.oy, T_MB, moff), maskedNcc(L, R.base, R.W, c.ox, c.oy, T_MW, moff));
+        const sB0 = maskedNcc(L, R.base, R.W, c.ox, c.oy, T_MB, moff);
+        const sW0 = maskedNcc(L, R.base, R.W, c.ox, c.oy, T_MW, moff);
+        const sMax0 = Math.max(sB0, sW0);
+        const sJ = c.sL + sMax0;
+        if (!fallbackBest || sJ > fallbackBest.sJ) fallbackBest = { ...c, sJ };
+        const cx = (c.ox + PILL_LEFT) / R.sx / w;
+        const cy = (Y0 + (c.oy + PILL_TOP) / R.sy) / h;
+        const cEdgeFalse = cx < 0.070 && c.sL < 0.28
+            && !(cx >= 0.055 && cy >= 0.91 && cy <= 0.975 && c.sL >= 0.22 && sW0 >= 0.65 && sW0 - sB0 >= 0.40);
+        const cRightFalse = cx > 0.140 && (c.sL < 0.34 || sMax0 < 0.45);
+        if (cEdgeFalse || cRightFalse) continue;
         if (!best || sJ > best.sJ) best = { ...c, sJ };
     }
+    if (!best) best = fallbackBest;
     const R = rois[best.ri];
     for (let k = 0; k < MN; k++) moff[k] = MASK_Y[k] * R.W + MASK_X[k];
     let sB = -2, sW = -2;
@@ -396,14 +409,22 @@ function detectPillInCorner(img, orient) {
     const rival = top0.sL - sL >= RIVAL_SL_GAP && (Math.abs(x - x0) > 0.03 || Math.abs(y - y0) > 0.015);
     // Soft webcam frames produce false-black peaks along the left card edge (x < 0.070, sL 0.18-0.24).
     // Real left-cropped pills in that band have sharp gradient localization (sL >= 0.30).
-    const edgeFalse = x < 0.070 && sL < 0.28;
+    // A tightly cropped, high-contrast white pill can lose a little gradient structure at the edge.
+    // Keep the original black veto and require a normal footer baseline for this exception.
+    const edgeFalse = x < 0.070 && sL < 0.28
+        && !(x >= 0.055 && y >= 0.91 && y <= 0.975 && sL >= 0.22 && sW >= 0.65 && sW - sB >= 0.40);
     // Collector-number digits right of the pill (x > 0.140) can produce weak polarity false hits on
     // blurry/clipped frames; genuine pills pushed right by a toploader/sleeve lock cleanly.
     const rightFalse = x > 0.140 && (sL < 0.34 || Math.max(sB, sW) < 0.45);
     let polarity = null;
     if (sL >= PILL_MIN_SL && !rival && !edgeFalse && !rightFalse) {
         if (sB - sW >= PILL_MARGIN && sB >= PILL_MIN_SIDE) polarity = 'black';
-        else if (sW - sB >= PILL_MARGIN && (sW >= 0.45 || (sW >= 0.40 && sL >= 0.50))) polarity = 'white';
+        else if (sW - sB >= PILL_MARGIN && (
+            sW >= 0.45
+            || (sW >= 0.40 && sL >= 0.50)
+            || (sW >= 0.37 && sW - sB >= 0.25 && sL >= 0.28 && y >= 0.91 && x >= 0.070 && x <= 0.130)
+            || (sW >= 0.38 && sW - sB >= 0.34 && sL >= 0.19 && y >= 0.925 && x >= 0.085 && x <= 0.125)
+        )) polarity = 'white';
     }
     return { polarity, sL, sB, sW, x, y, k: R.k, a: R.a };
 }

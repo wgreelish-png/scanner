@@ -813,8 +813,13 @@ extension ShowBudgetStore {
                     quantity: row.stockQuantity) }
             }
         }
-        // Older counts only recorded reconciled lots. Replay the quantities at
-        // this exact operation so later sales, imports and additions stay out.
+        return lotsAtCount(count).map { ShowIncomingCard(id: $0.id, card: $0.card, quantity: $0.quantity) }
+    }
+
+    /// Recover physical copies for scan order, including lots sold since the
+    /// count. Later imports and resumed additions do not occupy earlier slots.
+    /// Only quantities are historical. Never use this projection for costs.
+    func lotsAtCount(_ count: ShowCostLedgerMutation) -> [ShowInventoryItem] {
         let baseline = book.costLedgerBaseline.prefix(count.baselineCountAtRescan ?? book.costLedgerBaseline.count)
         var quantities = Dictionary(uniqueKeysWithValues: baseline.map { ($0.id, $0.quantity(in: count.location)) })
         for mutation in book.costMutations {
@@ -824,7 +829,9 @@ extension ShowBudgetStore {
         return inventory.compactMap { lot in
             guard count.baselineCountAtRescan != nil || lot.acquiredAt <= count.recordedAt,
                   let quantity = quantities[lot.id], quantity > 0 else { return nil }
-            return ShowIncomingCard(id: lot.id, card: lot.card, quantity: quantity)
+            var item = lot
+            item.restrict(to: count.location, quantity: quantity)
+            return item
         }
     }
 

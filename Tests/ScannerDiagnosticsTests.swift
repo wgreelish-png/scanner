@@ -1073,6 +1073,38 @@ import SwiftUI
             let page: [String: Any] = ["kind": "binderPage", "nonce": nonce, "cards": cards]
             return try ScannerBinderPage.review(JSONSerialization.data(withJSONObject: page), nonce: "test", game: "tcgp:3")
         }
+        var located = pocket
+        located["quad"] = [[1.0, 1.0], [19.0, 1.0], [19.0, 27.0], [1.0, 27.0]]
+        let page: [String: Any] = ["kind": "binderPage", "nonce": "test", "cards": [located, pocket],
+            "w": 20, "h": 28, "preview": jpeg.base64EncodedString()]
+        let mapped = try XCTUnwrap(ScannerBinderPage.review(JSONSerialization.data(withJSONObject: page),
+                                                           nonce: "test", game: "tcgp:3"))
+        XCTAssertEqual(mapped.binderPreview, jpeg)
+        let navigator = BinderReviewPage(reviews: [mapped] + mapped.binderRemainder, preview: mapped.binderPreview)
+        XCTAssertNotNil(navigator.image)
+        XCTAssertEqual(navigator.pockets.first?.outline?.points.count, 4)
+        XCTAssertNil(navigator.pockets.last?.outline)
+        XCTAssertNil(mapped.binderRemainder.first?.binderPreview)
+        var malformed = page
+        located["quad"] = ["bad"]
+        malformed["cards"] = [located, pocket]
+        malformed["w"] = true
+        malformed["preview"] = 42
+        let fallback = try XCTUnwrap(ScannerBinderPage.review(JSONSerialization.data(withJSONObject: malformed),
+                                                             nonce: "test", game: "tcgp:3"))
+        XCTAssertNil(fallback.binderPreview)
+        XCTAssertNil(fallback.binderOutline)
+        XCTAssertEqual(fallback.binderCount, 2)
+        XCTAssertEqual(fallback.capturedImageData, jpeg)
+        XCTAssertFalse(try XCTUnwrap(mapped.binderOutline).fits(aspectRatio: 28.0/20.0))
+        for points in [
+            [[0,0],[20,28],[0,28],[20,0]],
+            [[0,0],[1,0],[1,1],[0,1]],
+            [[0,0],[0,0],[18,20],[1,27]],
+            [[0,0],[21,0],[19,26],[0,27]]
+        ] {
+            XCTAssertNil(BinderOutline.parse(points: points, width: 20, height: 28))
+        }
         let first = try XCTUnwrap(review([pocket, pocket]))
         let second = try XCTUnwrap(first.binderRemainder.first)
         XCTAssertEqual(first.binderIndex, 1)

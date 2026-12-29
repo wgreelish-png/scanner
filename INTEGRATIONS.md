@@ -1,6 +1,6 @@
 # Scanner and service map
 
-Build 155 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
+Build 156 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
 
 Standalone sellers can scan downloaded games, keep lists, manage local stock, record transactions and print without a website login. New game downloads and fresh quotes require connectivity. **Settings → Feature Access** lists the optional connections.
 
@@ -10,11 +10,11 @@ Standalone sellers can scan downloaded games, keep lists, manage local stock, re
 - [Quick Scan Watch](tools/quick-scan-watch/README.md) is a Chrome and Edge extension. Compare new paths and changed content seen during normal authorized use. Version strings, game picker counts and pack downloads alone cannot establish a recognition change. Preserve local adaptations, review dependencies and update pins with [the scanner guide](docs/ScannerRecognition.md). Shipping new bundled code requires an app build.
 - **Hosted New Scan Plus** has its own key and [photo flow](docs/HostedNSP.md). Hybrid and Cloud modes require explicit **Upload This Photo** confirmation. The service stores matched images. One request can include up to 20 cards, each subject to review. Test Connection sends no photo. Keep this service distinct from the public TCGTracking Scan API and the bundled Quick Scan client.
 
-### Binder pages in build 155
+### Binder pages in build 156
 
 The [on-device scanner](CardShowScanner/Resources/ScannerRuntime/newscanplus/assets/js/app/image-scan.js#L2705) groups detections by row and sorts each row from left to right. The [camera bridge](CardShowScanner/Resources/TCGTrackingBridge.js#L847) uses pocket thumbnails or crops the four supplied corners from the frozen photo. Two pockets containing the same product remain separate copies.
 
-The [hosted client](CardShowScanner/NSPClient.swift#L79) sends one JPEG with `game`, `source`, `max_cards` and `k`. Its [decoder](CardShowScanner/NSPRecognition.swift#L57) keeps separate detections in response order and omits geometry. Review shows the full page. Before using a website grid for hosted cropping, verify that the documented API returns equivalent coordinates, image dimensions and orientation. A website capture alone establishes only that website’s behavior.
+The [hosted client](CardShowScanner/NSPClient.swift#L79) sends one JPEG with `game`, `source`, `max_cards` and `k`. Its [decoder](CardShowScanner/NSPRecognition.swift) keeps separate detections in response order. [Page review](CardShowScanner/BinderReview.swift) shows numbered positions over the full image for valid convex pixel quads with matching aspect ratios. The numbered controls also work when geometry is absent. The website examples support compatibility tests only. Verify geometry against a redacted authenticated v1 response before relying on precise placement.
 
 ## Inventory, pricing and research
 

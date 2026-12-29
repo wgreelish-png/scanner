@@ -482,7 +482,7 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
             const up = resizeTo(crop, crop.width * 2, crop.height * 2, cv.INTER_CUBIC);
             applyUpOcr(await recognizeCorner(up, game));
         };
-        if (distinct && layout.kind === 'fraction' && (!ocr.number || !numberHits(ocr.number))) {
+        if (distinct && (layout.kind === 'fraction' || layout.kind === 'collector') && (!ocr.number || !numberHits(ocr.number))) {
             const upRegions = [layout.region];
             if (layout.key === 'pokemon' && Array.isArray(layout.altRegions)) {
                 for (const altReg of layout.altRegions) upRegions.push(altReg);
@@ -554,6 +554,19 @@ export async function tieBreak({ card, game, cands = [], refCards = null, refCor
                 if (!ocr.number || !numberHits(ocr.number)) await adoptUpscale([0.02, 0.89, 0.36, 0.105]);
                 if (layout.key === 'pokemon' && (!ocr.number || !numberHits(ocr.number))) {
                     await adoptUpscale([0.58, 0.885, 0.40, 0.11]);
+                }
+            }
+            // Tera / full-art ex cards print white collector numbers with thin black outlines over busy
+            // holo backgrounds, causing standard DBNet det to miss the line completely. Run a direct
+            // 1x contrast-enhanced rec pass on the collector-number strip only after standard passes fail.
+            if (layout.key === 'pokemon' && (!ocr.number || !numberHits(ocr.number))) {
+                const posNum = cropPixels(pixels, [0.125, 0.926, 0.165, 0.046, 'poke-pos']);
+                const dirRes = await recognizeDirectBatch([posNum], game);
+                if (dirRes?.[0]) applyUpOcr(dirRes[0]);
+                if (!ocr.number || !numberHits(ocr.number)) {
+                    const invNum = cropPixels(pixels, [0.125, 0.926, 0.165, 0.046, 'poke-inv']);
+                    const invRes = await recognizeDirectBatch([invNum], game);
+                    if (invRes?.[0]) applyUpOcr(invRes[0]);
                 }
             }
         }

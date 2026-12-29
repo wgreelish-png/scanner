@@ -520,7 +520,33 @@ function pillFamily(cands, details, polarity) {
             if (bwPre && (familyAbbr(bwPre) === 'PRE' || BW_ABBR.has(familyAbbr(bwPre)))) return bwPre;
         }
     }
-    return watermarkFamily(cands, details, false);
+    const wf = watermarkFamily(cands, details, false);
+    if (wf) return wf;
+    // Cross-set plain lead (e.g. TWM/SFA/PAR/TEF/ASC Trainer) next to a PRE Poké Ball Pattern sibling
+    // when variant_siblings on the lead is absent: construct the PRE family around the PRE siblings in cands.
+    if (polarity === 'white' && Array.isArray(cands) && cands.length >= 2) {
+        const lead = cands[0];
+        const leadBase = cardBaseName(candName(lead, details));
+        const leadD = Number(lead?.d);
+        if (leadBase) {
+            const preCands = cands.filter((c) => {
+                if (!c?.ref) return false;
+                const a = String(details?.[c.ref]?.group_abbr || c.tuple?.[3] || '').toUpperCase();
+                if (a !== 'PRE') return false;
+                if (cardBaseName(candName(c, details)) !== leadBase) return false;
+                const cd = Number(c.d);
+                return !(Number.isFinite(leadD) && Number.isFinite(cd) && cd - leadD > 2.5);
+            });
+            const prePat = preCands.filter((c) => patternNameOf(c?.tuple?.[1], details[c?.ref]));
+            if (prePat.length) {
+                const famAnchor = preCands.find((c) => !patternNameOf(c?.tuple?.[1], details[c?.ref])) || prePat[0];
+                const anchorDetail = details[famAnchor.ref];
+                const sibSet = new Set(preCands.map((c) => c.ref));
+                return { lead, famAnchor, anchorDetail, leadPat: '', sibSet, famCands: preCands, patCands: prePat };
+            }
+        }
+    }
+    return null;
 }
 
 /** Synchronous check: does this candidate list contain a pill-splittable PRE/BLK/WHT/ASC watermark family? */
@@ -999,15 +1025,19 @@ export function decidePokemonPillVariant(qWm, cands, details, realRefWms, { pola
     if (polarity !== 'black' && polarity !== 'white') return null;
     if (!qWm || !Array.isArray(cands) || cands.length < 2 || !details) return null;
     const fam = pillFamily(cands, details, polarity);
-    // The anchor can be a same-name card of another set (a TWM lead next to a PRE family).
-    if (!fam || !fam.sibSet.has(fam.lead.ref)) return null;
+    if (!fam) return null;
     const abbr = familyAbbr(fam);
+    // The anchor can be a same-name card of another set (a TWM/SFA/PAR/TEF/ASC plain lead next to a PRE family).
+    // Allow cross-set promotion ONLY into PRE on a confirmed white pill when a PRE Poke Ball sibling sits close
+    // and passes strict live ball-pattern + no-starburst evidence.
+    const crossSetPre = polarity === 'white' && abbr === 'PRE' && !fam.sibSet.has(fam.lead.ref);
+    if (!fam.sibSet.has(fam.lead.ref) && !crossSetPre) return null;
     const rule = abbr === 'PRE' ? 'PRE' : BW_ABBR.has(abbr) ? 'BW' : abbr === 'ASC' ? 'ASC' : '';
     if (!rule) return null;
     const ev = watermarkEvidence(qWm, fam, details, realRefWms, { pill: true });
     const base = ev.plainCand;
-    if (!base) return null;
-    const number = details[base.ref]?.number || base.tuple?.[2] || '';
+    if (!base && !crossSetPre) return null;
+    const number = base ? (details[base.ref]?.number || base.tuple?.[2] || '') : '';
     const labels = (ref) => printingLabels(ref, details, cands);
     const lead = fam.lead.ref;
     const sameRender = (a, b) => {
@@ -1023,6 +1053,22 @@ export function decidePokemonPillVariant(qWm, cands, details, realRefWms, { pola
         wmTrace(reason, { ref, printing, polarity, live, plainScore: ev.plainScore, bestPatScore: ev.bestPatScore, ...extra });
         return { ref, printing, reason };
     };
+    if (crossSetPre) {
+        const pokeBall = fam.patCands.find((c) => /^Poke Ball(?: Pattern)?$/i.test(patternNameOf(c?.tuple?.[1], details[c?.ref])));
+        if (!pokeBall) return null;
+        const leadD = Number(fam.lead?.d);
+        const pbD = Number(pokeBall?.d);
+        if (Number.isFinite(leadD) && Number.isFinite(pbD) && pbD - leadD > 2.2) return null;
+        const sRH = corrShift(ev.wq, PRE_RH_PROTO);
+        const pbAbs = (PB_PROTO && NEG_PB_PROTO) ? Math.max(corrShift(ev.wq, PB_PROTO), corrShift(ev.wq, NEG_PB_PROTO)) : null;
+        const negSRH = NEG_PRE_RH_PROTO ? corrShift(ev.wq, NEG_PRE_RH_PROTO) : null;
+        const band = PILL_RH_BANDS.PRE[live ? 'live' : 'file'];
+        if (sRH >= band.lo) return null;
+        if (negSRH != null && negSRH >= band.hi) return null;
+        const chromaOk = (Number.isFinite(bodyChromaP90) && bodyChromaP90 >= 22) || (pbAbs != null && pbAbs >= 0.22);
+        if (!chromaOk || !(pbAbs != null && pbAbs >= 0.14)) return null;
+        return done(pokeBall.ref, labels(pokeBall.ref)[0] || '', 'pre_cross_set_pokeball', { sRH, pbAbs, negSRH, bodyChromaP90 });
+    }
     const asBase = (reason, extra) => done(base.ref, blackPillPrinting(labels(base.ref)), reason, extra);
     const asRH = (reason, extra) => done(base.ref, whitePillPrinting(labels(base.ref)), reason, extra);
     const asPat = (ref, reason, extra) => done(ref, labels(ref)[0] || '', reason, extra);
@@ -1087,7 +1133,7 @@ export function decidePokemonPillVariant(qWm, cands, details, realRefWms, { pola
     if (pokemonParallelSpecial(abbr, number)) {
         if (rule === 'PRE') {
             if (ev.plainScore >= PRE_SPECIAL_PLAIN_MAX || ev.plainScore < 0) {
-                if (live && pbAbs != null && pbAbs < 0.22 && !(ev.bestPatScore >= 0.25)) {
+                if (live && pbAbs != null && pbAbs < 0.14 && !(ev.bestPatScore >= 0.25)) {
                     return asRH('pre_special_rh_live_no_ball', { ...extra, pbAbs });
                 }
                 return pokeBall ? asPat(pokeBall.ref, 'pre_special_pattern', extra) : null;
@@ -1124,11 +1170,20 @@ export function decidePokemonPillVariant(qWm, cands, details, realRefWms, { pola
     if (sRH < band.lo && pokeBall) {
         if (rule === 'PRE') {
             if (live) {
-                if (!Number.isFinite(bodyChromaP90) || bodyChromaP90 < 22) {
-                    return asRH('pill_white_rh_live_low_chroma', { ...extra, bodyChromaP90 });
+                if ((!Number.isFinite(bodyChromaP90) || bodyChromaP90 < 22) && !(pbAbs != null && pbAbs >= 0.22)) {
+                    return asRH('pill_white_rh_live_low_chroma', { ...extra, bodyChromaP90, pbAbs });
                 }
-                if ((negSRH != null && negSRH >= band.hi) || (pbAbs != null && pbAbs < 0.22)) {
+                if ((negSRH != null && negSRH >= band.hi) || (pbAbs != null && pbAbs < 0.11)) {
                     return asRH('pill_white_rh_live_no_ball', { ...extra, bodyChromaP90, pbAbs, negSRH });
+                }
+                if (masterBall) {
+                    const mbProto = ahProtoFor('Master Ball Pattern', '');
+                    const mbPr = mbProto ? corrShift(ev.wq, mbProto) : -9;
+                    const mbSc = ev.scores.get(masterBall.ref) ?? -Infinity;
+                    const pbSc = ev.scores.get(pokeBall.ref) ?? -Infinity;
+                    if (mbPr >= 0.34 && mbSc - pbSc >= 0.14) {
+                        return asPat(masterBall.ref, 'pill_white_masterball_live', { ...extra, mbPr, mbSc, pbSc });
+                    }
                 }
             } else if (masterBall) {
                 const mbProto = ahProtoFor('Master Ball Pattern', '');
@@ -1143,15 +1198,19 @@ export function decidePokemonPillVariant(qWm, cands, details, realRefWms, { pola
             if (Number.isFinite(tiledBall) && tiledBall < 0.20) {
                 return asRH(live ? 'pill_white_rh_live_no_tiled_ball' : 'pill_white_rh_no_tiled_ball', { ...extra, tiledBall });
             }
-            if (!live && masterBall) {
+            if (masterBall) {
                 const mbSc = ev.scores.get(masterBall.ref) ?? -Infinity;
                 const pbSc = ev.scores.get(pokeBall.ref) ?? -Infinity;
-                if (!ev.lowPatStd && mbSc >= 0.30 && mbSc - pbSc >= 0.10) {
-                    return asPat(masterBall.ref, 'pill_white_masterball', { ...extra, mbSc, pbSc });
+                const minMb = live ? 0.35 : 0.30;
+                const minDiff = live ? 0.14 : 0.10;
+                if (!ev.lowPatStd && mbSc >= minMb && mbSc - pbSc >= minDiff) {
+                    return asPat(masterBall.ref, live ? 'pill_white_masterball_live' : 'pill_white_masterball', { ...extra, mbSc, pbSc });
                 }
+                const minUpper = live ? 0.65 : 0.60;
+                const minUpperDiff = live ? 0.20 : 0.17;
                 if (bwMbUpper && Number.isFinite(bwMbUpper.cMB) && Number.isFinite(bwMbUpper.diff)
-                    && bwMbUpper.cMB >= 0.60 && bwMbUpper.diff >= 0.17) {
-                    return asPat(masterBall.ref, 'pill_white_masterball', { ...extra, ...bwMbUpper });
+                    && bwMbUpper.cMB >= minUpper && bwMbUpper.diff >= minUpperDiff) {
+                    return asPat(masterBall.ref, live ? 'pill_white_masterball_live' : 'pill_white_masterball', { ...extra, ...bwMbUpper });
                 }
             }
         }
@@ -1200,24 +1259,26 @@ async function loadScanRgba200(row, thumb) {
  * High-precision Japanese S8b (VMAX Climax) Mirror Holofoil detector using outer-border
  * multicolor rainbow mosaic pixels (bins >= 4, irid >= 0.04, neutral plain catalog border).
  */
+const JP_MIRROR_BORDER_ABBR = new Set(['S8B', 'S4A', 'SV4A']);
+
 async function detectS8bMirrorRef(row, thumb) {
     const cands = row?.cands;
     const details = row?.details;
     if (!Array.isArray(cands) || cands.length < 2 || !details) return null;
     const lead = cands[0];
     const leadAbbr = String(details[lead?.ref]?.group_abbr || lead?.tuple?.[3] || '').toUpperCase();
-    if (leadAbbr !== 'S8B') return null;
+    if (!JP_MIRROR_BORDER_ABBR.has(leadAbbr)) return null;
     const leadName = candName(lead, details);
-    if (/\(Mirror\s+Holofoil\)/i.test(leadName)) return null;
+    if (/\(Mirror\s+Holo(?:foil)?\)/i.test(leadName)) return null;
     const leadD = Number(lead?.d);
-    if (Number.isFinite(leadD) && leadD > 9.5) return null;
+    if (Number.isFinite(leadD) && leadD > 10.5) return null;
     const base = cardBaseName(leadName);
     const num = candNumber(lead, details);
     const mirCand = cands.slice(1).find((c) => {
         const cn = candName(c, details);
-        if (!/\(Mirror\s+Holofoil\)/i.test(cn)) return false;
+        if (!/\(Mirror\s+Holo(?:foil)?\)/i.test(cn)) return false;
         const ca = String(details[c?.ref]?.group_abbr || c?.tuple?.[3] || '').toUpperCase();
-        if (ca && ca !== 'S8B') return false;
+        if (ca && ca !== leadAbbr) return false;
         if (base && cardBaseName(cn) !== base) return false;
         const cNum = candNumber(c, details);
         if (num && cNum && !numbersMatch(cNum, num)) return false;
@@ -1292,7 +1353,7 @@ export async function detectPokemonVariantRef(row, thumb = null, { gameKey = '' 
                             wmTrace('jp-sv11-tiled-masterball', { ref: masterBall.ref, lead: inp.fam.lead.ref, tiled: +tiled.toFixed(4), cMB: +bw.cMB.toFixed(3), cPB: +bw.cPB.toFixed(3) });
                             return masterBall.ref;
                         }
-                        if (bw.cMB < 0.60 && (diff <= -0.17 || Math.max(bw.cMB, bw.cPB) < 0.45) && pokeBall) {
+                        if (bw.cMB < 0.65 && (diff <= -0.10 || Math.max(bw.cMB, bw.cPB) < 0.50) && pokeBall) {
                             wmTrace('jp-sv11-tiled-pokeball', { ref: pokeBall.ref, lead: inp.fam.lead.ref, tiled: +tiled.toFixed(4), cMB: +bw.cMB.toFixed(3), cPB: +bw.cPB.toFixed(3) });
                             return pokeBall.ref;
                         }
@@ -1314,8 +1375,8 @@ export async function detectPokemonPillVariant(row, thumb = null, { polarity = n
     let bwMbUpper = null;
     const abbr = familyAbbr(inp.fam);
     const isBw = BW_ABBR.has(abbr);
-    if (polarity === 'white' && inp.qRgba && ((live && abbr === 'PRE') || isBw)) {
-        const plainCand = inp.fam.famCands.find((c) => !patternNameOf(c?.tuple?.[1], row.details?.[c.ref]));
+    if (polarity === 'white' && inp.qRgba && ((live && abbr === 'PRE') || isBw || (abbr === 'PRE' && !inp.fam.sibSet.has(inp.fam.lead.ref)))) {
+        const plainCand = inp.fam.famCands.find((c) => !patternNameOf(c?.tuple?.[1], row.details?.[c.ref])) || inp.fam.lead;
         const pSrc = plainCand ? refImageSrc(plainCand, row.details) : '';
         const pRgba = pSrc ? await loadRgba200(pSrc).catch(() => null) : null;
         if (live && abbr === 'PRE' && pRgba) {

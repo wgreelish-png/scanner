@@ -40,6 +40,7 @@ enum BatchFailure: LocalizedError {
 /// Values keep later edits or a newer row from changing what Undo would remove.
 struct ScannerAddReceipt: Sendable {
     let inventoryID: UUID
+    fileprivate let tailID: UUID
     let listID: UUID
     let sessionID: UUID
     let card: CardCandidate
@@ -57,7 +58,8 @@ struct ScannerAddReceipt: Sendable {
     }
 
     @MainActor init(item: InventoryCard, session: ScanSession, list: CardList,
-                    previousRecognitionRef: String?) {
+                    previousRecognitionRef: String?, pageInsertion: Bool = false) {
+        tailID = pageInsertion ? (list.orderedCards.last?.id ?? item.id) : item.id
         inventoryID = item.id; listID = list.id; sessionID = session.id
         card = item.snapshot; data = item.data; quantity = item.quantity; addedAt = item.addedAt
         cashOverrideText = item.cashOverrideText; tradeOverrideText = item.tradeOverrideText
@@ -379,13 +381,21 @@ enum ListQuantityFailure: LocalizedError {
         session.lastConsumedRecognitionRef = nil
         try CardListService.save(context)
     }
+    static func scannerSave(at scannedAt: Date?) -> CardSave {
+        { card, session, list, context, ref, location in
+            try add(card, session: session, list: list, context: context, recognitionRef: ref,
+                    inventoryLocation: location, scannedAt: scannedAt)
+        }
+    }
+
     static func add(_ card: CardCandidate, session: ScanSession, list: CardList, context: ModelContext,
-                    recognitionRef: String? = nil, inventoryLocation: ShowInventoryLocation? = nil) throws {
+                    recognitionRef: String? = nil, inventoryLocation: ShowInventoryLocation? = nil,
+                    scannedAt: Date? = nil) throws {
         guard !list.isCardShowInventory else { throw CardShowInventoryFailure.readOnlyList }
         guard session.isActive, session.listID == list.id else { throw BatchFailure.unavailable }
         guard session.game == card.identity.game else { throw BatchFailure.wrongGame }
         try withScanSave(session: session, list: list, context: context) {
-            try CardListService.add(card, to: list, context: context, inventoryLocation: inventoryLocation)
+            try CardListService.add(card, to: list, context: context, inventoryLocation: inventoryLocation, scannedAt: scannedAt)
             session.record(card)
             session.lastConsumedRecognitionRef = recognitionRef ?? card.identity.productID
             try context.save()
@@ -394,8 +404,8 @@ enum ListQuantityFailure: LocalizedError {
     static func canUndoScannerAdd(_ receipt: ScannerAddReceipt, session: ScanSession, list: CardList) -> Bool {
         guard session.isActive, session.id == receipt.sessionID, session.listID == list.id,
               list.id == receipt.listID, session.game == receipt.card.identity.game,
-              receipt.quantity == 1, let item = list.orderedCards.last,
-              item.id == receipt.inventoryID, item.list?.id == list.id,
+              receipt.quantity == 1, list.orderedCards.last?.id == receipt.tailID,
+              let item = list.cards.first(where: { $0.id == receipt.inventoryID }), item.list?.id == list.id,
               item.quantity == 1, item.data == receipt.data, item.addedAt == receipt.addedAt,
               item.cashOverrideText == receipt.cashOverrideText,
               item.tradeOverrideText == receipt.tradeOverrideText,
@@ -409,7 +419,7 @@ enum ListQuantityFailure: LocalizedError {
         }
         return session.unpricedQuantity > 0
     }
-    /// Delete only the unchanged latest row. Historical offers remain snapshots.
+    /// Delete only the unchanged latest confirmation, even if a page was reviewed out of order. Historical offers remain snapshots.
     /// Committing existing edits first gives rollback a safe baseline without
     /// discarding an unrelated pending list or edit when this deletion fails.
     static func undoScannerAdd(_ receipt: ScannerAddReceipt, session: ScanSession, list: CardList,

@@ -12,7 +12,7 @@
  */
 
 import { toWorkSurface, patchTexture, findVariant, extractReprintFeatures, CARD_W, CARD_H } from './common.js';
-import { canonNumber } from '../../core/ocr/layouts.js';
+import { canonNumber, cropPixels } from '../../core/ocr/layouts.js';
 
 export const GAME_KEY = 'tcgp:2';
 
@@ -303,11 +303,16 @@ export function resolveYugiohVariant({
     };
 }
 
+function ygoArtVersion(name) {
+    return /\(\s*version\s+(\d+)\s*\)/i.exec(name)?.[1] || '';
+}
+
 /**
  * YGO Base Card Name Normalization:
  * Removes parenthetical tags like (Blue), (Red), (Green), (Purple), (UTR), (CR), (QCSR), etc.,
  * normalizes leading "Token:" vs trailing "Token", and strips trailing " - " card number suffixes
- * so all same-name Yu-Gi-Oh! reprints share one pool.
+ * so same-name reprints share one pool. Keep numbered art versions distinct:
+ * LCKC-EN001 has multiple versions on both sides of the copyright split.
  */
 export function ygoBaseCardName(name) {
     let s = String(name || '')
@@ -321,7 +326,9 @@ export function ygoBaseCardName(name) {
     const isToken = /^token\s*:/i.test(s) || /\btoken$/i.test(s);
     s = s.replace(/^token\s*:\s*/i, '').replace(/\s+token$/i, '').trim();
     const norm = s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-    return isToken && norm ? `${norm} token` : norm;
+    const base = isToken && norm ? `${norm} token` : norm;
+    const version = ygoArtVersion(name);
+    return version ? `${base} version ${version}` : base;
 }
 
 const CONFUSABLE_GROUPS = [
@@ -482,6 +489,32 @@ export function matchYugiohCandidatesByOcr(cands = [], ocrTexts = []) {
 /** exact / digitNorm / prefixDigitNorm (already gap >= 8). Fuzzy echo reasons do not lock a set code. */
 export function ygoVerifiedFullCode(reason) {
     return /^(?:exact|digitNorm|prefixDigitNorm):/.test(String(reason || ''));
+}
+
+/**
+ * Check direct REC against a ygoOcrPool-style list (ref, number, name_id).
+ * Pass row.cands as the third argument before injecting text into the desk
+ * resolver: setPenalty alone must not break a mixed-rarity tie (CRBR-EN010).
+ */
+export function ygoVerifiedSetCodeText(pool, reads, candidates = []) {
+    const same = pool.filter(c => c.name_id === pool[0]?.name_id);
+    if (same.length < 2) return '';
+    let number = '';
+    const lines = [];
+    for (const read of reads) {
+        const line = String(read?.text || '').trim();
+        if (!line) continue;
+        const hit = matchYugiohCandidatesByOcr(same, [line]);
+        if (!hit || hit.conf < 0.90 || !ygoVerifiedFullCode(hit.reason)) continue;
+        if (number && number !== hit.number) return '';
+        number = hit.number;
+        lines.push(line);
+    }
+    if (!number) return '';
+    const rarities = new Set(candidates.filter(c => canonNumber(c.tuple?.[2] || c.number || '') === number)
+        .map(c => c.tuple?.[5] || c.rarity).filter(Boolean));
+    if (rarities.size > 1) return '';
+    return lines.join('\n');
 }
 
 const _ygoOcrPairMemo = new Map();
@@ -924,7 +957,7 @@ function ygoCandNumber(c, details) {
 
 function ygoCandName(c, details) {
     const d = details?.[c.ref] || {};
-    return String(d.name || c.tuple?.[1] || '');
+    return String(d.name || c.tuple?.[1] || c.name || '');
 }
 
 function ygoCandRarity(c, details) {
@@ -1450,6 +1483,7 @@ export function decideYugiohCopyrightAndStamp(qFeat, lead, other, rf0, rfX, deta
     const leadYear = ygoIsYearSide(lead, details);
     const otherYear = ygoIsYearSide(other, details);
     if (leadYear === otherYear) return null;
+    if (ygoArtVersion(ygoCandName(lead, details)) !== ygoArtVersion(ygoCandName(other, details))) return null;
     const qRgba = qFeat?.rgba;
     const aRgba = rf0?.rgba;
     const bRgba = rfX?.rgba;
@@ -1516,6 +1550,78 @@ export function decideYugiohCopyrightAndStamp(qFeat, lead, other, rf0, rfX, deta
 
 export const YGO_COPYRIGHT_OCR_REGION = [0.42, 0.92, 0.52, 0.08];
 
+// Locate a single line by horizontal ink transitions. Read just the search
+// strip, including the taller crop's margins, even on a lazy native warp.
+function ygoLineCrops(card, footer) {
+    const w = card?.width, h = card?.height;
+    if (!(w >= 300 && h >= 420) || (!card.data && typeof card.warpRoi !== 'function')) return [];
+    const px = n => Math.round(n * h / 1040);
+    const [left, right, start, end, top, bottom] = footer
+        ? [0.423, 0.885, 0.48, 0.87, 0.943, 0.980]
+        : [0.70, 0.90, 0.69, 0.89, 0.705, 0.744];
+    const x0 = Math.min(Math.round(w * left), Math.round(w * start) - 1);
+    const y0 = Math.round(h * top) - px(14);
+    const strip = cropPixels(card, [x0 / w, y0 / h, right - x0 / w, bottom + (px(14) - y0) / h]);
+    const { width, height, data, channels } = strip;
+    if (!data || (channels !== 3 && channels !== 4) || data.length < width * height * channels) return [];
+    const gray = new Float32Array(width * height);
+    const energy = new Float64Array(height);
+    const xStart = Math.round(w * start) - x0, xEnd = Math.round(w * end) - x0;
+    for (let y = 0; y < height; y++) {
+        const row = y * width;
+        for (let x = 0; x < width; x++) {
+            const i = (row + x) * channels;
+            gray[row + x] = 0.30 * data[i] + 0.59 * data[i + 1] + 0.11 * data[i + 2];
+        }
+        for (let x = xStart; x < xEnd; x++) energy[y] += Math.abs(gray[row + x] - gray[row + x - 1]);
+    }
+    const radius = px(4);
+    let peak = 0, cy = -1;
+    for (let y = Math.round(h * top) - y0; y <= Math.round(h * bottom) - y0; y++) {
+        let sum = 0;
+        for (let j = y - radius; j <= y + radius; j++) sum += energy[j];
+        if (sum > peak) { peak = sum; cy = y; }
+    }
+    if (cy < 0) return [];
+    if (!footer) cy -= px(2);
+    const x = Math.round(w * left) - x0, cw = width - x;
+    const crops = [];
+    for (const size of footer ? [14, 18] : [17, 20]) {
+        const ch = px(size), y = Math.round(cy - ch / 2);
+        if (y < 0 || y + ch > height) continue;
+        const pixels = new Float32Array(cw * ch);
+        for (let j = 0; j < ch; j++) {
+            const i = (y + j) * width + x;
+            const row = gray.subarray(i, i + cw);
+            // The set code sits over textured art. Remove the per-row paper
+            // level before stretching; the copyright line needs no subtraction.
+            const bg = footer ? 0 : row.slice().sort()[Math.floor(cw * 0.80)];
+            for (let k = 0; k < cw; k++) pixels[j * cw + k] = row[k] - bg;
+        }
+        const sorted = pixels.slice().sort();
+        const lo = sorted[Math.floor(sorted.length * 0.05)], hi = sorted[Math.floor(sorted.length * 0.95)];
+        if (hi - lo < 1) continue;
+        const out = new Uint8Array(pixels.length * 4);
+        for (let i = 0; i < pixels.length; i++) {
+            const v = Math.max(0, Math.min(255, 255 * (pixels[i] - lo) / (hi - lo)));
+            out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = v;
+            out[i * 4 + 3] = 255;
+        }
+        crops.push({ width: cw, height: ch, data: out, channels: 4 });
+    }
+    return crops;
+}
+
+/** Direct REC fallback for an unparsed copyright split. Parse all reads together to reject conflicting years. */
+export function ygoCopyrightCrops(card) {
+    return ygoLineCrops(card, true);
+}
+
+/** Direct REC under-art retries for unverified set codes only. Does not cover Link/Pendulum layouts. */
+export function ygoSetCodeCrops(card) {
+    return ygoLineCrops(card, false);
+}
+
 const YGO_COPY_2020_RE = /(?<!\d)2[0O]2[0O](?!\d)|studio|dice|shueisha/i;
 const YGO_COPY_1996_RE = /(?<!\d)1996(?!\d)|kazuki|takahashi/i;
 
@@ -1533,7 +1639,7 @@ export function parseYugiohCopyrightYear(text) {
     return null;
 }
 
-function ygoSameCodeYearPool(cands, details = {}) {
+function ygoSameCodeYearPool(cands, details = {}, pack = null) {
     if (!Array.isArray(cands) || !cands.length) return null;
     const lead = cands[0];
     if (!lead?.ref) return null;
@@ -1549,7 +1655,7 @@ function ygoSameCodeYearPool(cands, details = {}) {
         const num = ygoCandNumber(c, details);
         if (!ygoSameCanon(leadNum, num)) return;
         const nm = ygoCandName(c, details);
-        if (leadBase && nm && ygoBaseCardName(nm) !== leadBase) return;
+        if (ygoBaseCardName(nm) !== leadBase) return;
         seen.add(c.ref);
         pool.push(c);
     };
@@ -1569,6 +1675,16 @@ function ygoSameCodeYearPool(cands, details = {}) {
             tuple: [ref, d.name || '', d.number || '', d.group_abbr || '', d.group_name || '', d.rarity || ''],
         });
     }
+    // Also pull same-code pack siblings (e.g. `(2020 Date Reprint)` / `25th Anniversary` entries
+    // whose `variant_siblings` list on the lead was incomplete or omitted).
+    if (Array.isArray(pack?.refs)) {
+        for (let i = 0; i < pack.refs.length; i++) {
+            const t = pack.refs[i];
+            if (!t?.[0] || seen.has(t[0])) continue;
+            if (!ygoSameCanon(leadNum, t[2])) continue;
+            push({ ref: t[0], tuple: t });
+        }
+    }
 
     const year2020 = [];
     const year1996 = [];
@@ -1584,8 +1700,8 @@ function ygoSameCodeYearPool(cands, details = {}) {
  * True when the lead candidate shares its canonical set code with both 1996 and 2020/25th Anniversary
  * siblings (including `image_count === 0` siblings referenced via `details[ref].variant_siblings`).
  */
-export function ygoHasCopyrightYearSplit(cands, details = {}) {
-    return !!ygoSameCodeYearPool(cands, details);
+export function ygoHasCopyrightYearSplit(cands, details = {}, pack = null) {
+    return !!ygoSameCodeYearPool(cands, details, pack);
 }
 
 /**
@@ -1593,10 +1709,10 @@ export function ygoHasCopyrightYearSplit(cands, details = {}) {
  * using bottom-right copyright OCR text (even when the target sibling has `image_count === 0`).
  * Returns `{ ref, year, changed, stage, cand }` or `null`.
  */
-export function matchYugiohCopyrightYear(cands, details = {}, text = '') {
+export function matchYugiohCopyrightYear(cands, details = {}, text = '', pack = null) {
     const year = (text === 2020 || text === 1996) ? text : parseYugiohCopyrightYear(text);
     if (!year) return null;
-    const split = ygoSameCodeYearPool(cands, details);
+    const split = ygoSameCodeYearPool(cands, details, pack);
     if (!split) return null;
     const { lead, year2020, year1996 } = split;
     const want = year === 2020 ? year2020 : year1996;
@@ -1821,6 +1937,12 @@ export function decideYugiohReprintFromFeatures(qFeat, pool, refFeats, details =
     if (!c0F) return null;
     const curNum = ygoCandNumber(curCand, details);
     const curCanon = canonNumber(curNum);
+    // The stamp ranking below can return before the pairwise copyright test.
+    // Even a perfect stamp is not evidence for a different numbered artwork.
+    const version = ygoArtVersion(ygoCandName(curCand, details));
+    pool = pool.filter(c => !ygoSameCanon(curNum, ygoCandNumber(c, details))
+        || ygoArtVersion(ygoCandName(c, details)) === version);
+    if (pool.length < 2) return null;
     const curIsQcsr = ygoIsQcsr(curCand, details);
     const qGrid = qFeat.rgba ? ygoQcsrGrid200(qFeat.rgba) : null;
 

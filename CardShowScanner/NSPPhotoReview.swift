@@ -17,7 +17,7 @@ struct NSPPhotoRequest: Identifiable {
     func reviewable(_ detections: [NSPDetection]) -> [NSPDetection] {
         guard let game = pack.localGame else { return [] }
         return detections.filter { detection in
-            detection.matches.contains { $0.candidate(game: game, pack: pack) != nil }
+            detection.matches.contains { $0.reviewSuggestion(game: game, pack: pack) != nil }
         }
     }
 }
@@ -94,27 +94,40 @@ enum NSPPhotoEncoder {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var upload = NSPPhotoUpload()
-    @State private var pageLimit = 9
+    @State private var requestedLimit: Int?
+    @State private var lookupPage: BinderReviewPage?
+    @State private var lookupSelection: UUID?
+    private var maximum: Int { min(20, max(1, account.usage?.maxCards ?? 20)) }
+    private var pageLimit: Int { min(maximum, requestedLimit ?? maximum) }
     private let account = NSPAccount.shared
 
     private var allowed: Bool {
-        phase == .active && account.isConfigured && account.mode == request.mode && account.mode != .onDevice
+        phase == .active && account.isConfigured && account.mode == request.mode && account.mode != .onDevice && (!request.photo.binder || maximum >= 2)
     }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    if let image = UIImage(data: request.photo.jpeg) {
+                    if let lookupPage, let lookupSelection {
+                        BinderPageNavigator(page: lookupPage, active: lookupSelection) { id in
+                            self.lookupSelection = id
+                        }
+                    } else if let image = UIImage(data: request.photo.jpeg) {
                         Image(uiImage: image).resizable().scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: 260)
                             .accessibilityLabel("Photo for New Scan Plus")
                     }
                     LabeledContent("Game", value: request.pack.name)
                     if request.photo.binder {
-                        Picker("Maximum cards", selection: $pageLimit) {
-                            ForEach(2...20, id: \.self) { Text(String($0)).tag($0) }
-                        }.disabled(upload.busy || upload.detections != nil)
+                        if maximum < 2 {
+                            Text("Your account allows one card per photo. Use on-device scanning for this page.")
+                                .foregroundStyle(.secondary)
+                        } else if upload.detections == nil {
+                            Picker("Maximum cards", selection: Binding(get: { pageLimit }, set: { requestedLimit = $0 })) {
+                                ForEach(2...maximum, id: \.self) { Text(String($0)).tag($0) }
+                            }.disabled(upload.busy)
+                        }
                     }
                 }
                 if let detections = upload.detections {
@@ -132,8 +145,17 @@ enum NSPPhotoEncoder {
             }
         }
         .interactiveDismissDisabled(upload.busy)
+        .onChange(of: upload.detections?.first?.id) { _, firstID in
+            guard onReview == nil, request.photo.binder, let firstID,
+                  let detections = upload.detections else { return }
+            lookupPage = BinderReviewPage(lookup: detections, preview: request.photo.jpeg)
+            lookupSelection = firstID
+        }
         .onChange(of: phase) { _, value in
-            if value != .active { upload.cancel(); dismiss() }
+            // A camera permission alert in the completed PSA fallback can briefly make the scene inactive.
+            if value == .background || (value == .inactive && upload.detections?.isEmpty != true) {
+                upload.cancel(); dismiss()
+            }
         }
         .onChange(of: account.mode) { _, _ in upload.cancel(); dismiss() }
         .onDisappear { upload.cancel() }
@@ -174,13 +196,14 @@ enum NSPPhotoEncoder {
         if detections.isEmpty {
             Section {
                 Label("No usable NSP matches. Try another photo or search manually.", systemImage: "magnifyingglass")
+                if !request.photo.binder { PSANoMatchLink(game: request.pack.localGame) }
             }
         } else {
             let reviewable = request.reviewable(detections)
             Section {
                 if let onReview {
                     if reviewable.count < detections.count {
-                        Text("\(detections.count - reviewable.count) of \(detections.count) results lack a compatible product or printing. Check those cards manually.")
+                        Text("\(detections.count - reviewable.count) of \(detections.count) results lack a compatible product. Check those cards manually.")
                     }
                     if !reviewable.isEmpty {
                         Button(request.reviewID == nil ? "Review \(reviewable.count) in Scanner" : "Compare with Local Matches") {
@@ -191,36 +214,52 @@ enum NSPPhotoEncoder {
                         .disabled(!allowed)
                         .accessibilityIdentifier("nsp.reviewResults")
                     }
-                    Text("Choose each match in the scanner to save it. Confirm its printing and condition before adding.")
+                    let flagged = reviewable.filter(\.needsVariantReview).count
+                    if flagged > 0 {
+                        Label("\(flagged) to check for a different printing or edition", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                    Text("Confirm the product, printing and condition in the scanner before adding.")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Text("Lookup only. These results do not change inventory or printed prices.")
                 }
                 if request.photo.binder {
-                    Text("Results follow NSP’s order. Compare them with the page and check for missed pockets.")
+                    Text("Check for missed pockets. You can review cards in any order.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             ForEach(Array(detections.enumerated()), id: \.element.id) { index, detection in
-                Section {
-                    ForEach(detection.matches) { match in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(match.name).font(.headline)
-                            Text(match.set).font(.subheadline)
-                            if let finish = match.printing {
-                                Text(finish).foregroundStyle(.secondary)
-                            }
-                            Text("Product \(String(match.productID))").font(.caption.monospacedDigit())
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("Result \(index + 1)")
-                        Spacer()
-                        Text(detection.accepted ? "Accepted" : "Check match")
-                        if let score = detection.confidence { Text("\(score.formatted(.number.precision(.fractionLength(0...1))))%") }
-                    }
+                if lookupSelection == nil || detection.id == lookupSelection {
+                    detectionSection(detection, index: index)
                 }
+            }
+        }
+    }
+
+    private func detectionSection(_ detection: NSPDetection, index: Int) -> some View {
+        Section {
+            ForEach(detection.matches) { match in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(match.name).font(.headline)
+                    Text(match.set).font(.subheadline)
+                    if let number = match.number { Text(number).font(.caption.monospacedDigit()) }
+                    if match.printing == nil {
+                        Text(onReview == nil ? "Printing unresolved" : "Choose a printing in review")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let finish = match.printing {
+                        Text(finish).foregroundStyle(.secondary)
+                    }
+                    Text("Product \(String(match.productID))").font(.caption.monospacedDigit())
+                }
+            }
+        } header: {
+            HStack {
+                Text("Result \(index + 1)")
+                Spacer()
+                Text(detection.needsVariantReview ? "Check edition" : detection.accepted ? "Accepted" : "Check match")
+                if let score = detection.confidence { Text("\(score.formatted(.number.precision(.fractionLength(0...1))))%") }
             }
         }
     }

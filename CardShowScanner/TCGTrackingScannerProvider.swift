@@ -4,6 +4,15 @@ import SwiftUI
 import AVFoundation
 import ImageIO
 
+/// A malformed optional overlay must not discard otherwise valid card crops.
+/// Keep strict decoding for required scan fields, including the per-card JPEG.
+struct BinderDisplayField<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws {
+        value = try? decoder.singleValueContainer().decode(Value.self)
+    }
+}
+
 /// Versioned app-owned wire format. Raw website payloads never enter persistence.
 struct TCGBridgeEnvelope: Decodable {
     var nonce: String
@@ -14,6 +23,7 @@ struct TCGBridgeEnvelope: Decodable {
     var candidates: [TCGBridgeCandidate]?
     var message: String?
     var capturedImageBase64: String?
+    var quad: BinderDisplayField<[[Double]]>?
     var priceTagImageBase64: String?
     var event: String?
     var stage: String?
@@ -367,6 +377,9 @@ struct ScannerBinderPage: Decodable {
     let nonce: String
     let kind: String
     let cards: [TCGBridgeEnvelope]
+    let preview: BinderDisplayField<String>?
+    let w: BinderDisplayField<Double>?
+    let h: BinderDisplayField<Double>?
 
     static func review(_ data: Data, nonce: String, game: String) throws -> ScanResult? {
         guard data.count <= 2_500_000 else { throw BridgeFailure.invalidPayload }
@@ -392,9 +405,14 @@ struct ScannerBinderPage: Decodable {
             else { throw BridgeFailure.invalidPayload }
             result.binderIndex = offset + 1
             result.binderCount = page.cards.count
+            result.binderOutline = BinderOutline.parse(points: card.quad?.value, width: page.w?.value, height: page.h?.value)
             return result
         }
         guard var first = reviews.first else { return nil }
+        if let encoded = page.preview?.value, encoded.utf8.count <= 480_000,
+           let data = Data(base64Encoded: encoded), BinderOutline.imageAspect(data) != nil {
+            first.binderPreview = data
+        }
         first.binderRemainder = Array(reviews.dropFirst())
         return first
     }
@@ -428,6 +446,7 @@ struct TCGBridgeNormalizer {
             episode = current.id
         } else { episode = UUID() }
         var result = ScanResult(id: episode, candidates: normalized, accepted: accepted, same: false)
+        result.variantFlagged = normalized.first?.requiresPrintingSelection == true
         if let encoded = envelope.capturedImageBase64, encoded.count <= 1_000_000 {
             result.capturedImageData = Data(base64Encoded: encoded)
         }

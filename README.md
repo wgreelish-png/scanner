@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (155) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (156) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
+
+Build 156 lets you tap any outlined card or number in **Scan Binder Page**. Review in any order. Saved cards and labels in **Scan Order** follow the original numbered positions. Check the physical stamp and printing when two editions tie. A missed single photo offers **Look Up PSA Slab**. [Recognition updates](docs/ScannerRecognition.md) include 15 revised scanner modules.
 
 Build 155 adds delivery details and retry controls to **My Feedback**. If reports from Build 154 stay queued, [update the existing Worker](server/feedback/README.md#recover-reports-stuck-on-queued) and retry the saved report. Build 154 can deliver it without a new app installation.
 
@@ -89,9 +91,9 @@ and gives the preview time to refocus before enabling the shutter. If there is
 no match, choose **Take Another Photo** or search manually. The capture-mode
 preference is remembered.
 
-**Scan Binder Page** is a second shutter in Photo Scan. Choose the game, condition and scan location, then frame the whole page. The app looks for up to 20 cards in one photo. Compare the count with your page and check each crop, printing and condition before tapping a match. Two copies in separate pockets can both be added. **Skip This Card** moves to the next detection. **Search Manually** lets you correct a card and advances when you close search. **End Binder Scan** keeps saved cards and discards the remaining suggestions. Use **Take Photo** for any missing pockets. With **Read printed price tags** on, page scans are available on-device for **Binder** and locations with “Binder” or “Binders” as a whole word, such as “Card Show - Binder”. Each confirmed pocket shows **Price tag skipped**. With tag reading off, page scans remain available for every location.
+**Scan Binder Page** is a second shutter in Photo Scan. Choose the game, condition and scan location, then frame the whole page. The app looks for up to 20 cards in one photo. Compare the count with your page and check each crop, printing and condition before tapping a match. Two copies in separate pockets can both be added. **Skip This Card** moves to the next detection. **Search Manually** advances after you save a correction. Closing search without adding returns to the same pocket. **End Binder Scan** keeps saved cards and discards the remaining suggestions. Use **Take Photo** for any missing pockets. With **Read printed price tags** on, page scans are available on-device for **Binder** and locations with “Binder” or “Binders” as a whole word, such as “Card Show - Binder”. Each confirmed pocket shows **Price tag skipped**. With tag reading off, page scans remain available for every location.
 
-**Optional New Scan Plus** is in **Settings → New Scan Plus**. Save your separate NSP key, tap **Test Connection**, then choose **Cloud** to preview each Photo Scan or **Hybrid** to check a local match on demand. Only **Upload This Photo** sends the displayed image. NSP stores matched images. Live Scan and show price-tag checks stay on the phone. Hosted binder reviews show the whole page. Check each card before saving it.
+**Optional New Scan Plus** is in **Settings → New Scan Plus**. Save your separate NSP key, tap **Test Connection**, then choose **Cloud** to preview each Photo Scan or **Hybrid** to check a local match on demand. Only **Upload This Photo** sends the displayed image. NSP stores matched images. Live Scan and show price-tag checks stay on the phone. Hosted binder reviews show numbered results in service order. Outlines appear when the reported corners fit the photo. Check each card before saving it.
 
 See [New Scan Plus setup and limits](docs/HostedNSP.md) and [Photo Scan and phone checks](docs/PhotoScan112.md).
 
@@ -119,7 +121,7 @@ Build 28 combines Market and Graded Research in [one card page](docs/CombinedCar
 
 [Install Quick Scan Watch](tools/quick-scan-watch/) to flag new or changed JavaScript during visits to TCGTracking Quick Scan. The desktop extension keeps comparisons local and runs separately from the iPhone app.
 
-Quick Scan Watch 1.3.0 compares captures against the 55 Build 140 pins. It lists the exact URLs of modules that were declared but whose contents still need verification. The [scanner update guide](docs/ScannerRecognition.md) explains how to compare an authorized capture, update one feature and verify Live and Photo scanning.
+Quick Scan Watch 1.3.1 compares captures against the 55 Build 156 pins. It lists the exact URLs of modules that were declared but whose contents still need verification. The [scanner update guide](docs/ScannerRecognition.md) explains how to compare an authorized capture, update one feature and verify Live and Photo scanning.
 
 ## Build and tests
 

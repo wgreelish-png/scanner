@@ -47,26 +47,51 @@ test('collector abstains on unknown layouts, unrelated strong hits and same-numb
   assert.equal(supportsCollector({game:'custom'}, unrelated, false), false);
 });
 
+test('Yu-Gi-Oh! accepts verified set codes and distinct copyright years, with no rarity guessing', async () => {
+  const { collectorChoice, supportsCollector } = await collector;
+  const game = 'tcgp:2';
+  const codes = pair('LOB-EN001', 'CRBR-EN010');
+  assert.equal(collectorChoice(game, codes, ['CRBR-EN010']), 'p:2');
+  assert.equal(collectorChoice(game, codes, ['LOB-EN001', 'CRBR-EN010']), null);
+  assert.equal(collectorChoice(game, codes, ['EN010']), null);
+  const mixed = pair('LOB-EN001', 'CRBR-EN010', 'CRBR-EN010');
+  mixed[1].tuple[5] = 'Rare';
+  mixed[2].tuple[5] = 'Ultra Rare';
+  assert.equal(collectorChoice(game, mixed, ['CRBR-EN010']), null);
+  const years = pair('LOB-EN001', 'LOB-EN001');
+  years[1].tuple[1] += ' (2020 Date Reprint)';
+  assert.equal(supportsCollector({ game }, years, true), true);
+  assert.equal(collectorChoice(game, years, ['©2020 Studio Dice']), 'p:2');
+  assert.equal(collectorChoice(game, years, ['1996', '2020']), null);
+  assert.equal(collectorChoice(game, years, ['LOB-EN001']), null);
+  const more = pair('LOB-EN001', 'LOB-EN001', 'CRBR-EN010');
+  more[1].tuple[1] = years[1].tuple[1];
+  assert.equal(collectorChoice(game, more, ['©2020 Studio Dice']), null);
+  assert.equal(collectorChoice(game, more, ['LOB-EN001', '©2020 Studio Dice']), 'p:2');
+  assert.equal(collectorChoice(game, more, ['CRBR-EN010', '©2020 Studio Dice']), 'p:3');
+});
+
 test('one offline Vision pass resolves a photo tie and never brings a Magic printing in from the pack', async t => {
   const { recommend } = await registry;
   const original = { Image: global.Image, ImageData: global.ImageData, document: global.document, fetch: global.fetch };
   t.after(() => Object.assign(global, original));
   const diagnostics = [];
-  let crops = 0, calls = 0, requests = 0;
+  let calls = 0, requests = 0;
+  const crops = [];
   global.fetch = async () => { requests++; throw new Error('Offline'); };
   global.Image = class {
-    naturalWidth = 600;
-    naturalHeight = 840;
+    naturalWidth = 1000;
+    naturalHeight = 1400;
     async decode() {}
   };
   global.ImageData = class {
-    constructor(data, w, h) { assert.equal(data.length, w*h*4); }
+    constructor(data, w, h) { assert.equal(data.length, w*h*4); Object.assign(this, { data, w, h }); }
   };
   global.document = { createElement: () => ({
     getContext: () => ({
       drawImage() {},
       getImageData: (x,y,width,height) => ({width, height, data: new Uint8ClampedArray(width*height*4)}),
-      putImageData() { crops++; }
+      putImageData(tile) { crops.push(tile); }
     }),
     toDataURL() { return 'data:image/jpeg;base64,Y3JvcHM='; }
   })};
@@ -77,7 +102,10 @@ test('one offline Vision pass resolves a photo tie and never brings a Magic prin
     async readCollector(jpeg) { calls++; assert.equal(jpeg,'Y3JvcHM='); return ['002/130']; }
   };
   assert.equal(await recommend(input), 'p:2');
-  assert.equal(crops, 2);
+  assert.equal(crops.length, 4, 'both corners and two enhanced copies of the Pokémon number strip');
+  assert.deepEqual(crops.slice(2).map(t => [t.w, t.h]), [[142, 55], [142, 55]]);
+  assert.equal(crops[2].data[0], 0);
+  assert.equal(crops[3].data[0], 255);
   assert.equal(calls, 1);
   assert.deepEqual(diagnosticsWithoutTiming(diagnostics.splice(0)), [
     { plugin: 'collector', decision: 'suggested', candidateIndex: 1 },

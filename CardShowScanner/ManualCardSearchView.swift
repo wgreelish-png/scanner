@@ -22,6 +22,9 @@ struct ManualCardSearchView: View {
     private let rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])?
     private let inventoryLocation: ShowInventoryLocation?
     private let inventoryDestination: ManualCardInventoryDestination?
+    private let pageScanDate: Date?
+    private let initialQuery: String
+    @State private var startedSearch = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: ManualCardSearchModel
@@ -37,7 +40,7 @@ struct ManualCardSearchView: View {
          pricing: any MarketPricing = StandardMarketPricing(),
          usesIsolatedDraft: Bool = false, initialCondition: String = "Near Mint",
          inventoryLocation: ShowInventoryLocation? = nil,
-         inventoryDestination: ManualCardInventoryDestination? = nil,
+         inventoryDestination: ManualCardInventoryDestination? = nil, pageScanDate: Date? = nil, initialQuery: String = "",
          rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])? = nil) {
         self.list = list; self.allowsGameChange = allowsGameChange; self.draft = draft
         self.focusSearchOnAppear = focusSearchOnAppear
@@ -47,6 +50,8 @@ struct ManualCardSearchView: View {
         self.rescanConditions = rescanConditions
         self.inventoryLocation = inventoryLocation
         self.inventoryDestination = inventoryDestination
+        self.pageScanDate = pageScanDate
+        self.initialQuery = initialQuery
         _model = State(initialValue: ManualCardSearchModel(game: TCGGameRegistry.scannerKey(for: game) != nil ? game : "Pokémon", catalog: catalog))
     }
     private var activityState: DiagnosticActivityState {
@@ -135,7 +140,7 @@ struct ManualCardSearchView: View {
                 .navigationDestination(item: $selection) { selected in
                     ManualCardConfirmationView(card: selected.card, list: list, draft: draft, pricing: pricing,
                         usesIsolatedDraft: usesIsolatedDraft, initialCondition: initialCondition, inventoryLocation: inventoryLocation,
-                        inventoryDestination: inventoryDestination, rescanConditions: rescanConditions,
+                        inventoryDestination: inventoryDestination, pageScanDate: pageScanDate, rescanConditions: rescanConditions,
                         onBack: { selection = nil }) { _ in
                             didAddCard = true; focusedField = nil; closeSearch()
                         }
@@ -154,7 +159,11 @@ struct ManualCardSearchView: View {
             model.resumeAfterSelection()
             DiagnosticLog.shared.activity(.screen, screen: .manualSearch, state: activityState)
         }
-        .task { model.load() }
+        .task {
+            if !startedSearch && !initialQuery.isEmpty { model.updateQuery(initialQuery) }
+            else { model.load() }
+            startedSearch = true
+        }
         .task(id: selection?.id) {
             guard focusSearchOnAppear, selection == nil else { return }
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
@@ -221,7 +230,7 @@ private struct ManualCardConfirmationView: View {
     @FocusState private var quantityFocused: Bool
     init(card: CardCandidate, list: CardList?, draft: ScanBatchDraft?, pricing: any MarketPricing,
          usesIsolatedDraft: Bool, initialCondition: String, inventoryLocation: ShowInventoryLocation?,
-         inventoryDestination: ManualCardInventoryDestination?,
+         inventoryDestination: ManualCardInventoryDestination?, pageScanDate: Date?,
          rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])?,
          onBack: @escaping () -> Void, onAdded: @escaping (CardCandidate) -> Void) {
         self.list = list; self.draft = draft; self.onAdded = onAdded; self.onBack = onBack
@@ -229,7 +238,7 @@ private struct ManualCardConfirmationView: View {
         self.inventoryLocation = inventoryLocation
         self.inventoryDestination = inventoryDestination
         _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing, initialCondition: initialCondition,
-                                                       rescanConditions: rescanConditions))
+                                                       rescanConditions: rescanConditions, saveCard: SessionService.scannerSave(at: pageScanDate)))
     }
     private var validPrinting: Bool {
         model.pricing.card.printings.isEmpty || model.pricing.card.printings.contains(model.pricing.card.identity.printing)

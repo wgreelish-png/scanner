@@ -2673,6 +2673,7 @@ test('Binder Scan returns one ordered page, preserves identical cards and re-arm
     assert.equal(card.priceTagImageBase64, undefined);
   }
   assert.equal(page.cards[1].accepted, false);
+  assert.deepEqual(clean(page.cards[1].quad), binderPocket(2).quad, 'filtered candidates keep their own positions');
   assert.equal(h.messages.some(m => m.kind === 'scan'), false);
   assert.equal(h.photoCalls[0].tracksStopped, true);
   assert.equal(h.bitmaps[0].closed, true);
@@ -2705,7 +2706,14 @@ test('Binder inventory can skip tags for one local page and still read the next 
   assert.equal(page.kind, 'binderPage');
   assert.equal(page.cards.length, 2);
   assert.ok(page.cards.every(card => card.capturedImageBase64 && !('priceTagImageBase64' in card)));
-  assert.equal(h.photoDraws.length, 1, 'Only the page was frozen, with no sticker crop');
+  assert.equal(h.photoDraws.length, 2, 'One freeze, one bounded overview and no sticker crop');
+  assert.equal(h.photoDraws.filter(d => d.args[0].tag === 'video').length, 1);
+  assert.equal(h.photoDraws[1].args.length, 5, 'the overview uses the entire frozen canvas');
+  assert.equal(h.photoDraws[1].args[3], 1024);
+  assert.equal(page.preview, '/9j/2Q==');
+  assert.deepEqual([page.w, page.h], [1000, 1000]);
+  assert.deepEqual(clean(page.cards.map(card => card.quad)), [binderPocket(0).quad, binderPocket(1).quad]);
+  assert.ok(page.cards.every(card => card.preview === undefined));
   assert.equal(h.messages.some(m => m.kind === 'scan'), false);
   assert.equal(h.bridge.prepareHostedPhoto(nonce, true, true), false);
 
