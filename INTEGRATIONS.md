@@ -1,12 +1,13 @@
 # Scanner and service map
 
-Build 161 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
+Build 162 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
 
 Standalone sellers can scan downloaded games, keep lists, manage local stock, record transactions and print without a website login. New game downloads and fresh quotes require connectivity. **Settings → Feature Access** lists the optional connections.
 
 ## Recognition
 
 - **On-device Quick Scan** is the default. [TCGTrackingScannerProvider](CardShowScanner/TCGTrackingScannerProvider.swift) uses bundled JavaScript and [local game data](CardShowScanner/ScannerDatabaseCache.swift). The [runtime manifest](CardShowScanner/Resources/ScannerRuntime/manifest.json) records feature ownership and pinned hashes. The app’s [recognition modules](CardShowScanner/Resources/ScannerRuntime/features/) handle review, collector checks and variants. Keep image review separate from saving a confirmed physical copy.
+- The [camera bridge](CardShowScanner/Resources/TCGTrackingBridge.js) requests an exact WebKit `facingMode` in Live and Photo modes. It rejects tracks identified as facing the wrong way. Native camera names in the phone’s language help match WebKit devices when available. Camera names and device IDs stay out of diagnostics.
 - [Quick Scan Watch](tools/quick-scan-watch/README.md) is a Chrome and Edge extension. Compare new paths and changed content seen during normal authorized use. Version strings, game picker counts and pack downloads alone cannot establish a recognition change. Preserve local adaptations, review dependencies and update pins with [the scanner guide](docs/ScannerRecognition.md). Shipping new bundled code requires an app build.
 - **Hosted New Scan Plus** has its own key and [photo flow](docs/HostedNSP.md). Hybrid and Cloud modes require explicit **Upload This Photo** confirmation. The service stores matched images. One request can include up to 20 cards, each subject to review. Test Connection sends no photo. Keep this service distinct from the public TCGTracking Scan API and the bundled Quick Scan client.
 

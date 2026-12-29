@@ -120,6 +120,7 @@
   let setDeliveryDiagnostics = () => false;
   let setPriceTagCapture = () => false;
   let setCaptureMode = () => false;
+  let selectCamera = () => false;
   let capturePhoto = async () => false;
   let prepareHostedPhoto = () => false;
   let retakePhoto = async () => false;
@@ -152,19 +153,42 @@
     let cameraGeneration = 0, cameraModules = null;
     // Native identifies the physical autofocus rear camera in the device's own
     // language. Device IDs are WebKit-origin scoped and stay in this install.
-    const preferredPhotoLabel = typeof config.preferredPhotoCameraLabel === 'string' ? config.preferredPhotoCameraLabel : '';
+    let cameraFacing = config.cameraFacing === 'user' ? 'user' : 'environment';
+    let explicitCameraSelection = config.explicitCameraSelection === true;
+    const rear = () => cameraFacing === 'environment';
+    const cameraLabels = labels => Array.isArray(labels) ? labels.filter(label => typeof label === 'string' && label) : [];
+    const labels = { environment: cameraLabels(config.rearCameraLabels), user: cameraLabels(config.frontCameraLabels) };
+    const rearPhotoLabel = typeof config.preferredPhotoCameraLabel === 'string' ? config.preferredPhotoCameraLabel : '';
+    let preferredPhotoLabel = rear() ? rearPhotoLabel : '';
     let preferredPhotoDevice = null, checkedPhotoDevices = false, lastRearDevice = null, provisionalCamera = null;
     let cancelDeviceLookup = null;
     const videoTrack = camera => camera?.getVideoTracks?.()[0] ?? camera?.getTracks?.()[0];
     const cameraSettings = track => {
       try { return track?.getSettings?.() || {}; } catch (_) { return {}; }
     };
+    // Some WebKit versions omit facingMode. Check a localized physical
+    // camera name as well, and otherwise rely on the mandatory constraint.
+    const wrongFacing = camera => {
+      const track = videoTrack(camera);
+      const { facingMode } = cameraSettings(track);
+      const opposite = rear() ? 'user' : 'environment';
+      if (facingMode === opposite) return true;
+      if (labels[opposite].includes(track?.label) && !labels[cameraFacing].includes(track.label)) return true;
+      if (!facingMode) {
+        try {
+          const modes = track?.getCapabilities?.().facingMode;
+          return Array.isArray(modes) && modes.length === 1 && modes[0] === opposite;
+        } catch (_) { /* Some WebKit tracks omit camera capabilities. */ }
+      }
+      return false;
+    };
     const rememberPhotoCamera = camera => {
+      if (!rear()) return;
       const settings = cameraSettings(videoTrack(camera));
       if (settings.facingMode === 'environment' && typeof settings.deviceId === 'string' && settings.deviceId) lastRearDevice = settings.deviceId;
     };
-    const discoverPhotoDevice = async () => {
-      if (!preferredPhotoLabel || typeof navigator.mediaDevices?.enumerateDevices !== 'function') return null;
+    const discoverDevice = async (labels, excluded = new Set()) => {
+      if (!labels.length || typeof navigator.mediaDevices?.enumerateDevices !== 'function') return null;
       // Device discovery is optional. A suspended/slow WebKit callback must
       // never keep a pending camera start or a provisional capture alive.
       cancelDeviceLookup?.();
@@ -174,14 +198,20 @@
       try {
         const devices = await Promise.race([navigator.mediaDevices.enumerateDevices(), timeout]);
         if (!Array.isArray(devices)) return null;
-        const matches = devices.filter(device => device.kind === 'videoinput' && device.label === preferredPhotoLabel);
-        return matches.length === 1 && typeof matches[0].deviceId === 'string' && matches[0].deviceId ? matches[0].deviceId : null;
+        for (const label of labels) {
+          const matches = devices.filter(device => device.kind === 'videoinput' && device.label === label);
+          if (matches.length !== 1) continue;
+          const id = matches[0].deviceId;
+          if (typeof id === 'string' && id && !excluded.has(id)) return id;
+        }
+        return null;
       } catch (_) { return null; }
       finally { clearTimeout(timer); if (cancelDeviceLookup === cancel) cancelDeviceLookup = null; }
     };
+    const discoverPhotoDevice = () => discoverDevice(preferredPhotoLabel ? [preferredPhotoLabel] : []);
     const isPreferredPhotoDevice = (camera, id) => {
       const track = videoTrack(camera), settings = cameraSettings(track);
-      return settings.facingMode !== 'user' && (settings.deviceId ? settings.deviceId === id : track?.label === preferredPhotoLabel);
+      return rear() && !wrongFacing(camera) && (settings.deviceId ? settings.deviceId === id : track?.label === preferredPhotoLabel);
     };
     let textCapture = null, textPhotoGeneration = null;
 
@@ -1134,36 +1164,55 @@
           button.hidden = true; report('Take another photo when you are ready.'); return;
         }
         stage = 'camera'; began = clock(); diagnostic('camera_requested');
-        report('Starting rear camera…');
+        report(rear() ? 'Starting rear camera…' : 'Starting front camera…');
         acquisitionGeneration = cameraGeneration;
         const currentCamera = () => acquisitionGeneration === cameraGeneration && eligible() && (captureMode !== 'photo' || photoFramingRequested);
         const acquisitionFPS = previewFPS();
         const acquire = async (deviceID, exact) => {
-          const constraints = { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 },
+          const constraints = { facingMode: { exact: cameraFacing }, width: { ideal: 1920 }, height: { ideal: 1080 },
             frameRate: { ideal: acquisitionFPS, max: acquisitionFPS } };
           if (deviceID) constraints.deviceId = exact ? { exact: deviceID } : { ideal: deviceID };
+          let triedGeneric = !deviceID, triedReplacement = false;
+          const rejected = new Set();
+          const dropDeviceHint = () => {
+            delete constraints.deviceId;
+            preferredPhotoDevice = lastRearDevice = null;
+            triedGeneric = true;
+          };
           while (currentCamera()) {
             try {
               const acquired = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...constraints } });
               if (!currentCamera()) { acquired.getTracks().forEach(t => t.stop()); return null; }
-              if (constraints.deviceId?.exact) {
-                const settings = cameraSettings(videoTrack(acquired));
-                if (settings.facingMode === 'user') {
-                  acquired.getTracks().forEach(t => t.stop());
-                  delete constraints.deviceId; preferredPhotoDevice = null; continue;
+              const settings = cameraSettings(videoTrack(acquired));
+              if (wrongFacing(acquired)) {
+                acquired.getTracks().forEach(t => t.stop());
+                rejected.add(settings.deviceId);
+                if (!triedGeneric) {
+                  rejected.add(deviceID);
+                  dropDeviceHint();
+                  continue;
                 }
-                if (settings.deviceId && settings.deviceId !== constraints.deviceId.exact) preferredPhotoDevice = null;
+                // Permission may have revealed the correct camera's name.
+                // Try one unambiguous replacement, never relax the side.
+                const id = triedReplacement ? null : await discoverDevice(labels[cameraFacing], rejected);
+                if (!currentCamera()) return null;
+                if (!id) throw new Error('Requested camera unavailable.');
+                triedReplacement = true;
+                constraints.deviceId = { exact: id };
+                continue;
               }
+              if (constraints.deviceId?.exact && settings.deviceId && settings.deviceId !== constraints.deviceId.exact) preferredPhotoDevice = null;
               return acquired;
             } catch (error) {
               if (!currentCamera()) return null;
               if (error?.name === 'OverconstrainedError' && error.constraint === 'frameRate' && constraints.frameRate.max) {
                 constraints.frameRate = { ideal: acquisitionFPS };
-              } else if (constraints.deviceId && (error?.name === 'NotFoundError' ||
-                         (error?.name === 'OverconstrainedError' && error.constraint === 'deviceId'))) {
+              } else if (!triedGeneric && (error?.name === 'NotFoundError' ||
+                         (error?.name === 'OverconstrainedError' && ['deviceId', 'facingMode'].includes(error.constraint)))) {
                 // A remembered camera can disappear. Relax this hint once;
                 // permission and hardware failures still use normal recovery.
-                delete constraints.deviceId; preferredPhotoDevice = lastRearDevice = null; checkedPhotoDevices = false;
+                dropDeviceHint();
+                checkedPhotoDevices = false;
               } else throw error;
             }
           }
@@ -1178,7 +1227,9 @@
         const previousRearDevice = lastRearDevice;
         const photoDevice = captureMode === 'photo' ? (preferredPhotoDevice || previousRearDevice) : null;
         const lookupAfterGrant = choosePhotoDevice && !preferredPhotoDevice;
-        let captured = await acquire(photoDevice, !!preferredPhotoDevice);
+        const selectedDevice = explicitCameraSelection && !photoDevice ? await discoverDevice(labels[cameraFacing]) : null;
+        if (!currentCamera()) return;
+        let captured = await acquire(photoDevice || selectedDevice, !!(preferredPhotoDevice || selectedDevice));
         if (!captured) return;
         if (!currentCamera()) { captured.getTracks().forEach(t => t.stop()); return; }
         // Before the initial grant, WebKit may conceal all camera names. Keep
@@ -1208,6 +1259,7 @@
           if (stream === captured) stopCamera(cooling());
           return;
         }
+        if (wrongFacing(captured)) throw new Error('Requested camera unavailable.');
         const playback = { elapsedMS: clock() - began };
         if (captureMode === 'photo') {
           const settings = cameraSettings(videoTrack(captured));
@@ -1479,6 +1531,24 @@
         }
       }
     };
+    selectCamera = (facing, expectedNonce) => {
+      if (expectedNonce !== config.nonce || !['environment', 'user'].includes(facing) ||
+          !eligible() || starting || !stream || held || manualPromptPending || textCapture ||
+          photoOperation || (captureMode === 'photo' && photoState !== 'framing')) return false;
+      // Retire only the preview. Keep the database and the post-save removal
+      // check, and never carry a physical device hint across a side change.
+      stopCamera(true);
+      pending = null;
+      backend?.reset?.();
+      cameraFacing = facing;
+      explicitCameraSelection = true;
+      preferredPhotoLabel = rear() ? rearPhotoLabel : '';
+      preferredPhotoDevice = lastRearDevice = null;
+      checkedPhotoDevices = false;
+      if (captureMode === 'photo') emitPhotoState('off');
+      void button.onclick({ warmPhoto: captureMode === 'photo' });
+      return true;
+    };
     refreshDatabase = () => {
       if (!eligible() || starting || held) return;
       stopCamera(); pending = null; awaitingRemoval = false;
@@ -1489,6 +1559,7 @@
     if (config.autoStart) await button.onclick();
   }
   globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce),
+    selectCamera: (facing, nonce) => selectCamera(facing, nonce),
     capturePhoto: (nonce, includePreview) => capturePhoto(nonce, { includePreview: includePreview === true }),
     captureBinderPage: (nonce, allowPageWithoutTags) => capturePhoto(nonce, { binder: true, allowPageWithoutTags: allowPageWithoutTags === true }),
     prepareHostedPhoto: (nonce, binder, reuseStill) => prepareHostedPhoto(nonce, binder, reuseStill), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };

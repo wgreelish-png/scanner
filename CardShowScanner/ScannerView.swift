@@ -312,6 +312,22 @@ struct StockCountPricing: MarketPricing {
             }
             VStack(spacing: 0) {
                 cameraHeader
+                if let live = model.liveProvider {
+                    ScannerCameraSelector(provider: live) { facing in
+                        guard visible, scenePhase == .active, canInterruptCapture, !model.paused,
+                              !model.manualSearchSuspended, !showingManualSearchPrompt, !pendingManualSearchFromReview,
+                              !showingListReview, !showingCameraFeedback, !showingBinderPages, !showingNSPSettings else { return }
+                        live.selectCamera(facing) {
+                            model.stop()
+                            live.preparePhotoRetry()
+                            reopenPhotoPreview = false
+                            startIfReady()
+                        }
+                    }
+                    .disabled(!canEditScan || model.paused)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 12).padding(.top, 6)
+                }
                 Spacer(minLength: 0)
                 cameraFooter
                     .padding(.horizontal, 12).padding(.bottom, 8)

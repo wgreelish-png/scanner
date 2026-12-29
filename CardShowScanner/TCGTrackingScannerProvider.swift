@@ -105,6 +105,13 @@ enum ScannerPhotoCommandPolicy {
     }
 }
 
+enum ScannerCameraFacing: String, CaseIterable {
+    case rear = "environment", front = "user"
+    var title: String { self == .rear ? "Rear" : "Front" }
+}
+
+enum ScannerCameraAvailability { case waiting, ready, unavailable }
+
 /// WebKit owns the capture session. Its media-device labels can identify the
 /// same physical camera after the website has camera permission.
 enum ScannerPhotoCameraPreference {
@@ -118,6 +125,26 @@ enum ScannerPhotoCameraPreference {
 
     static func preferredLabel() -> String? {
         preferredLabel(wide: rearLens(.builtInWideAngleCamera), ultraWide: rearLens(.builtInUltraWideCamera))
+    }
+
+    /// Reconcile WebKit track labels in the phone's own language. Only names
+    /// that identify a single side are useful. Never forward native device IDs.
+    static func labelsByFacing() -> [ScannerCameraFacing: [String]] {
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .builtInTrueDepthCamera, .builtInDualCamera,
+                          .builtInDualWideCamera, .builtInTripleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
+            mediaType: .video, position: .unspecified)
+        let cameras = discovery.devices
+        return distinctLabels(rear: cameras.filter { $0.position == .back }.map(\.localizedName),
+                              front: cameras.filter { $0.position == .front }.map(\.localizedName))
+    }
+
+    static func distinctLabels(rear: [String], front: [String]) -> [ScannerCameraFacing: [String]] {
+        func unique(_ labels: [String], excluding others: [String]) -> [String] {
+            var seen = Set(others)
+            return labels.filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        return [.rear: unique(rear, excluding: front), .front: unique(front, excluding: rear)]
     }
 
     static func preferredLabel(wide: Lens?, ultraWide: Lens?) -> String? {
@@ -616,6 +643,11 @@ enum ScannerResourceMode: String, Equatable {
     private(set) var comparisonOffer: ScannerComparisonOffer?
     private var comparisonDeadline: Task<Void, Never>?
     @Published private(set) var captureMode = ScannerCaptureMode.live
+    // Keep an explicit choice across camera restarts on this scanner only.
+    // A fresh scanner must never inherit a previous selfie camera selection.
+    @Published private(set) var cameraFacing: ScannerCameraFacing = .rear
+    @Published private(set) var cameraAvailability: ScannerCameraAvailability = .waiting
+    private var explicitCameraSelection = false
     @Published private(set) var photoState = PhotoScanState.off
     @Published private(set) var hostedPhoto: NSPPhoto?
     @Published private(set) var preparingHostedPhoto = false
@@ -762,12 +794,14 @@ enum ScannerResourceMode: String, Equatable {
             webView.navigationDelegate = nil
             webView.loadHTMLString(ScannerPhotoLayoutFixture.previewHTML, baseURL: nil)
             synchronizePhotoState(.framing)
+            cameraAvailability = .ready
             return
         }
         #endif
         beginDownloadPreview(action: .initialLoad)
     }
     private func loadBundledPage(restartingServer: Bool) {
+        cameraAvailability = .waiting
         bridgeInstalled = false
         cancelReferenceRequests()
         reviewRelease.loading()
@@ -791,6 +825,7 @@ enum ScannerResourceMode: String, Equatable {
         }
     }
     func stop() {
+        cameraAvailability = .waiting
         if active { DiagnosticLog.shared.record("web.stopped") }
         downloadGate.cancel()
         downloadRefreshSuspended = false; downloadRefreshStatus = nil
@@ -842,6 +877,9 @@ enum ScannerResourceMode: String, Equatable {
                     if mode == .cooling {
                         self.reviewRelease.loading()
                         self.status = Self.coolingStatus
+                    }
+                    if foreground, mode != .cooling, self.captureMode == .photo, self.documentFailed {
+                        self.updatePhotoState(.failed)
                     }
                     self.dispatchResourceMode()
                     if foreground { self.continuePreparedDownload() }
@@ -986,6 +1024,42 @@ enum ScannerResourceMode: String, Equatable {
         DiagnosticLog.shared.record("scanner.steady_border_changed", ["reason": enabled ? "enabled" : "disabled"])
         webView.evaluateJavaScript("window.CardShowBridge?.setSteadyCardBorder(\(enabled ? "true" : "false")); null;", completionHandler: nil)
     }
+    var canSelectCamera: Bool {
+        guard active, cameraAvailability != .waiting, resourceForeground, resourceMode != .cooling,
+              !manualSearchSuspended, !manualSearchSuggested, !downloadRefreshSuspended,
+              !recognitionReviewHeld, !textRecognitionBusy, !preparingHostedPhoto, hostedPhoto == nil else { return false }
+        return captureMode == .live || photoState == .framing || photoState == .failed ||
+            (cameraAvailability == .unavailable && photoState == .off)
+    }
+
+    /// Keep the mounted scanner and database for a working preview. Only a
+    /// failed or missing document needs its owner to restart the result stream.
+    @discardableResult func selectCamera(_ facing: ScannerCameraFacing, restart: () -> Void) -> Bool {
+        guard canSelectCamera else { return false }
+        let previous = cameraFacing, wasExplicit = explicitCameraSelection
+        cameraAvailability = .waiting
+        cameraFacing = facing
+        explicitCameraSelection = true
+        guard bridgeInstalled, !documentFailed, photoState != .failed, Self.allowed(webView.url) else {
+            restart()
+            return true
+        }
+        let requestNonce = nonce
+        if captureMode == .photo { updatePhotoState(.off) }
+        webView.callAsyncJavaScript("return window.CardShowBridge?.selectCamera(facing, expectedNonce);",
+            arguments: ["facing": facing.rawValue, "expectedNonce": requestNonce], in: nil, in: .page) { [weak self] result in
+            guard let self, self.active, self.nonce == requestNonce else { return }
+            // A match or a pause can win the race with this tap. Leave that
+            // review intact and reflect the side the bridge actually kept.
+            if case .success(let accepted) = result, accepted as? Bool == true { return }
+            self.cameraFacing = previous
+            self.explicitCameraSelection = wasExplicit
+            if self.cameraAvailability == .waiting { self.cameraAvailability = .ready }
+            if self.photoState == .off, !self.documentFailed { self.synchronizePhotoState(.framing) }
+        }
+        return true
+    }
+
     var canCapturePhoto: Bool { !textRecognitionBusy && allowsPhotoCommand(retake: false) }
     var supportsBinderPage: Bool { !priceTagCaptureEnabled || allowsPageWithoutTags }
     var canCaptureBinderPage: Bool { canCapturePhoto && supportsBinderPage }
@@ -1151,7 +1225,10 @@ enum ScannerResourceMode: String, Equatable {
         invalidatePhotoCommand()
         captureMode = mode; photoAwaitingRetake = false; photoRestingState = .failed
         normalizer = TCGBridgeNormalizer(); manualSearchSuggested = false
-        reviewRelease.discardPending(); updatePhotoState(mode == .photo && resourceMode == .cooling ? .cooling : .off)
+        reviewRelease.discardPending()
+        if mode == .photo && resourceMode == .cooling { updatePhotoState(.cooling) }
+        else if mode == .photo && documentFailed { updatePhotoState(.failed) }
+        else { updatePhotoState(.off) }
         DiagnosticLog.shared.record("scanner.capture_mode", ["phase": mode.rawValue])
         #if DEBUG
         if usesPhotoLayoutFixture && active && mode == .photo {
@@ -1514,7 +1591,10 @@ enum ScannerResourceMode: String, Equatable {
     func resumeAfterManualSearch() {
         guard active, manualSearchSuspended else { return }
         manualSearchSuspended = false
-        guard !documentFailed else { return }
+        guard !documentFailed else {
+            if captureMode == .photo && resourceMode != .cooling { updatePhotoState(.failed) }
+            return
+        }
         DiagnosticLog.shared.record("scanner.manual_search_resumed")
         dispatchManualSearch("resumeAfterManualSearch")
     }
@@ -1658,7 +1738,14 @@ enum ScannerResourceMode: String, Equatable {
             "captureMode": captureMode.rawValue, "priceTagCaptureEnabled": installedPriceTagCapture,
             "diagnosticsEnabled": installedDeliveryDiagnostics, "photoReviewState": photoReviewConfiguration
         ]
-        if let label = ScannerPhotoCameraPreference.preferredLabel() { config["preferredPhotoCameraLabel"] = label }
+        let labels = ScannerPhotoCameraPreference.labelsByFacing()
+        config["cameraFacing"] = cameraFacing.rawValue
+        config["explicitCameraSelection"] = explicitCameraSelection
+        config["rearCameraLabels"] = labels[.rear] ?? []
+        config["frontCameraLabels"] = labels[.front] ?? []
+        if let label = ScannerPhotoCameraPreference.preferredLabel() {
+            config["preferredPhotoCameraLabel"] = label
+        }
         // Keep localized camera names in structured arguments. Installation
         // returns immediately while the bridge continues asynchronous startup.
         webView.callAsyncJavaScript(source + "\nwindow.CardShowBridge.install(configuration); return null;",
@@ -1852,6 +1939,15 @@ enum ScannerResourceMode: String, Equatable {
     }
     private func logDiagnostic(_ message: TCGBridgeEnvelope) {
         guard let record = ScannerDiagnosticRecord.validated(message) else { return }
+        switch message.event {
+        case "startup_started": cameraAvailability = .waiting
+        case "camera_backgrounded" where !documentFailed: cameraAvailability = .waiting
+        case "camera_interrupted": cameraAvailability = .unavailable
+        case "scanner_ready": cameraAvailability = .ready
+        case "startup_failed" where message.stage == "camera" || message.stage == "video":
+            cameraAvailability = .unavailable
+        default: break
+        }
         if let event = message.event, ["startup_failed", "camera_interrupted", "javascript_error", "javascript_rejection"].contains(event) {
             documentFailed = true
             cancelReferenceRequests()

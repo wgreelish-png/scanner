@@ -54,6 +54,13 @@ struct ResearchScannerView: View {
                     .accessibilityIdentifier("researchScanner.close")
                 }
                 .padding(12).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
+                if let provider = model.liveProvider {
+                    ScannerCameraSelector(provider: provider) { facing in
+                        guard visible, scenePhase == .active, !completed, model.result == nil else { return }
+                        provider.selectCamera(facing, restart: retry)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 Spacer(minLength: 0)
                 VStack(spacing: 12) {
                     Text("Hold one card steady, then choose its match.").font(.subheadline)

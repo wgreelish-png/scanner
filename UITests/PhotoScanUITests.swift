@@ -231,28 +231,56 @@ import XCTest
         let finish = app.buttons["scanner.finishSession"]
         let list = app.buttons["scanner.viewList"]
         let manual = app.buttons["scanner.manualSearch"]
-        func assertCameraActions() {
+        let rear = app.buttons["scanner.camera.rear"]
+        let front = app.buttons["scanner.camera.front"]
+        let totals = app.staticTexts["scanner.totals"]
+        func assertCameraActions(frontSelected: Bool) {
             let window = app.windows.firstMatch.frame
-            for button in [finish, list, manual] {
+            for button in [finish, list, manual, rear, front] {
                 XCTAssertTrue(button.exists)
                 XCTAssertTrue(window.contains(button.frame), button.identifier)
                 XCTAssertGreaterThanOrEqual(button.frame.width, 44, button.identifier)
                 XCTAssertGreaterThanOrEqual(button.frame.height, 44, button.identifier)
+            }
+            XCTAssertEqual(front.isSelected, frontSelected)
+            XCTAssertEqual(rear.isSelected, !frontSelected)
+            XCTAssertTrue(rear.isEnabled && front.isEnabled, "The selected camera must also be available to retry")
+            let rearFrame = rear.frame, frontFrame = front.frame
+            XCTAssertTrue(rearFrame.intersection(frontFrame).isEmpty)
+            let controls = [app.buttons["scanner.close"], app.buttons["scanner.pause"],
+                            app.buttons["scanner.options"], app.buttons["quickFeedback.open"],
+                            app.buttons["scanner.detailsToggle"], capture, app.buttons["photoScan.captureBinderPage"]]
+            for other in controls where other.exists {
+                let frame = other.frame
+                XCTAssertTrue(rearFrame.intersection(frame).isEmpty && frontFrame.intersection(frame).isEmpty,
+                              "The camera switch overlaps \(other.identifier)")
             }
             XCTAssertEqual(finish.label, "Finish List")
             XCTAssertLessThanOrEqual(finish.frame.maxX, list.frame.minX)
             XCTAssertLessThanOrEqual(list.frame.maxX, manual.frame.minX)
             XCTAssertLessThanOrEqual(capture.frame.maxY, finish.frame.minY)
         }
-        assertCameraActions()
+        func selectCamera(_ button: XCUIElement) {
+            let before = totals.label
+            // The fixture exercises the real overlay over WebKit, without camera hardware.
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let selected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND selected == true AND enabled == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, button.identifier)
+            assertFullPhotoPreview(in: app)
+            XCTAssertEqual(totals.label, before, "Switching cameras must keep the current batch")
+        }
+        assertCameraActions(frontSelected: false)
+        selectCamera(front)
+        XCTAssertFalse(rear.isSelected)
 
         tapShutter(capture)
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         UITestInteraction.tap(app.buttons["scanReview.add.mock:photo-layout"], in: app)
         waitToClose(review)
         assertFullPhotoPreview(in: app)
-        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
-        assertCameraActions()
+        XCTAssertTrue(totals.label.hasPrefix("1 card •"))
+        assertCameraActions(frontSelected: true)
         XCTAssertTrue(finish.isEnabled)
 
         tapShutter(capture)
@@ -265,7 +293,12 @@ import XCTest
         waitToClose(search)
         waitToClose(app.keyboards.firstMatch)
         assertFullPhotoPreview(in: app)
-        assertCameraActions()
+        assertCameraActions(frontSelected: true)
+        selectCamera(rear)
+        XCTAssertFalse(front.isSelected)
+        selectCamera(rear)
+        XCTAssertTrue(rear.isSelected)
+        XCTAssertTrue(totals.label.hasPrefix("1 card •"))
         XCTAssertTrue(finish.isEnabled)
     }
 

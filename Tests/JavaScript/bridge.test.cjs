@@ -10,7 +10,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
-  cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices,
+  cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices, cameraLabel,
   scanPhoto, createPhotoBitmap, videoSize, packRefs, recommend,
   videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
@@ -82,9 +82,11 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
       if (denyCamera) throw Object.assign(new Error('Camera permission denied'), { name: 'NotAllowedError' });
       captureOptions = options; await acquireCamera?.(options);
       const track = { kind: 'video', readyState: 'live', fps: options.video.frameRate?.ideal ?? 30,
+        requestedFacing: options.video.facingMode?.exact ?? options.video.facingMode?.ideal,
         requestedDeviceId: options.video.deviceId?.exact ?? options.video.deviceId?.ideal,
         stop() { this.readyState = 'ended'; stopped++; }, addEventListener(name, fn) { trackEvents.set(name, fn); },
         getSettings() { return cameraSettings ? cameraSettings(this) : { frameRate: this.fps }; } };
+      if (cameraLabel) track.label = cameraLabel(track);
       if (cameraCapabilities) track.getCapabilities = () => cameraCapabilities(track);
       if (cameraConstraintsSupported || applyCameraConstraints) track.applyConstraints = async constraints => {
         cameraConstraintCalls.push({ track, constraints: clean(constraints) });
@@ -197,7 +199,7 @@ test('ambiguous printing is explicitly carried to native confirmation', () => {
 test('camera bootstrap uses module interfaces and delivers scan/hide with nonce', async () => {
   const h = harness(); await h.bridge.install({ nonce: 'test-nonce', game: 'tcgp:3' });
   const button = h.elements.find(e => e.tag === 'button'); await button.onclick();
-  assert.equal(h.captureOptions.audio, false); assert.equal(h.captureOptions.video.facingMode.ideal, 'environment');
+  assert.equal(h.captureOptions.audio, false); assert.deepEqual(clean(h.captureOptions.video.facingMode), { exact: 'environment' });
   assert.ok(h.scannerOptions); assert.equal(button.hidden, true);
   settle(h, { ref: tuple(), accepted: true, confidence: 96 });
   assert.equal(h.messages.at(-1).kind, 'scan'); assert.equal(h.messages.at(-1).nonce, 'test-nonce');
@@ -1236,9 +1238,235 @@ test('cooling recovery preserves an unresolved manual-search prompt until its ex
 
 const cameraWorkloads = h => h.messages.filter(message => message.event === 'camera_workload');
 const finishCameraWork = () => new Promise(resolve => setImmediate(resolve));
+
+test('the live and photo camera buttons switch in place and can retarget the current lens', async () => {
+  for (const captureMode of ['live', 'photo']) {
+    const nonce = 'switch-in-place';
+    const h = harness({
+      cameraDevices: () => [
+        { kind: 'videoinput', deviceId: 'rear-id', label: 'Rückseite' },
+        { kind: 'videoinput', deviceId: 'front-id', label: 'Vorderseite' }
+      ],
+      cameraSettings: t => ({ facingMode: t.requestedFacing, deviceId: t.requestedDeviceId })
+    });
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode,
+      rearCameraLabels: ['Rückseite'], frontCameraLabels: ['Vorderseite'], preferredPhotoCameraLabel: 'Rückseite' });
+    assert.equal(h.bridge.selectCamera('user', 'stale'), false);
+    assert.equal(h.bridge.selectCamera('unknown', nonce), false);
+    for (const [side, id] of [['user', 'front-id'], ['environment', 'rear-id'], ['environment', 'rear-id']]) {
+      const old = h.cameraTracks.at(-1);
+      assert.equal(h.bridge.selectCamera(side, nonce), true);
+      assert.equal(old.readyState, 'ended');
+      assert.equal(h.bridge.selectCamera('user', nonce), false, 'Ignore repeated taps while opening');
+      await finishCameraWork();
+      const request = h.cameraRequestOptions.at(-1);
+      assert.deepEqual(request.video.facingMode, { exact: side });
+      assert.deepEqual(request.video.deviceId, { exact: id });
+      assert.equal(h.cameraTracks.filter(t => t.readyState === 'live').length, 1);
+      assert.equal(h.activeLoops, captureMode === 'live' ? 1 : 0);
+      if (captureMode === 'photo') assert.equal(photoStates(h).at(-1), 'framing');
+    }
+    assert.equal(h.packOptions.length, 1);
+    assert.equal(h.packSets, 1);
+    assert.equal(h.cameraRequests, 4);
+    if (captureMode === 'photo') {
+      assert.equal(await h.bridge.capturePhoto(nonce), true);
+      assert.equal(h.bridge.selectCamera('user', nonce), false, 'A match must stay on screen');
+    }
+    assert.equal(h.bridge.suspendForManualSearch(nonce), true);
+    assert.equal(h.bridge.selectCamera('user', nonce), false);
+    h.bridge.stop();
+    assert.equal(h.bridge.selectCamera('user', nonce), false);
+  }
+});
 const focusRequests = h => h.cameraConstraintCalls.filter(({ constraints }) =>
   constraints.advanced?.some(option => option.focusMode === 'continuous'));
 const lensHistory = h => h.messages.filter(message => message.event === 'video_playing').map(message => message.photoLens);
+
+test('generic Live and Photo requests never show or scan the opposite camera', async () => {
+  for (const captureMode of ['live', 'photo']) {
+    for (const cameraFacing of [undefined, 'user']) {
+      const wrong = cameraFacing === 'user' ? 'environment' : 'user';
+      let plays = 0;
+      const h = harness({
+        cameraSettings: () => ({ facingMode: wrong, deviceId: 'private-wrong-camera' }),
+        playVideo() { plays++; }
+      });
+      await h.bridge.install({ nonce: 'wrong-camera', game: 'tcgp:3', autoStart: true, captureMode, cameraFacing });
+      assert.deepEqual(h.cameraRequestOptions.map(r => r.video.facingMode), [{ exact: cameraFacing ?? 'environment' }]);
+      assert.equal(h.cameraTracks[0].readyState, 'ended');
+      assert.equal(plays, 0, 'A wrong-facing track must be stopped before video.play()');
+      assert.equal(h.scannerStarts, 0);
+      assert.ok(!photoStates(h).includes('framing'));
+      assert.ok(h.messages.some(m => m.event === 'startup_failed' && m.stage === 'camera'));
+      assert.ok(!JSON.stringify(h.messages).includes('private-wrong-camera'));
+      h.bridge.stop();
+    }
+  }
+});
+
+test('capabilities identify a front-only track when settings and labels are absent', async () => {
+  const h = harness({ cameraCapabilities: () => ({ facingMode: ['user'] }) });
+  await h.bridge.install({ nonce: 'front-only', game: 'tcgp:3', autoStart: true });
+  assert.equal(h.cameraTracks[0].readyState, 'ended');
+  assert.equal(h.scannerStarts, 0);
+  assert.ok(h.messages.some(m => m.event === 'startup_failed' && m.stage === 'camera'));
+  h.bridge.stop();
+});
+
+test('an unavailable camera side never falls back to an unrequested side or logs device details', async () => {
+  for (const cameraFacing of ['environment', 'user']) {
+    const h = harness({
+      acquireCamera() {
+        throw Object.assign(new Error('Cannot find device private-lens-34'), {
+          name: 'OverconstrainedError', constraint: 'facingMode'
+        });
+      }
+    });
+    await h.bridge.install({ nonce: 'no-such-lens', game: 'tcgp:3', autoStart: true, captureMode: 'photo', cameraFacing });
+    assert.deepEqual(h.cameraRequestOptions.map(r => r.video.facingMode), [{ exact: cameraFacing }]);
+    assert.equal(photoStates(h).at(-1), 'failed');
+    assert.equal(h.cameraTracks.length, 0);
+    assert.ok(!JSON.stringify(h.messages).includes('private-lens-34'));
+    h.bridge.stop();
+  }
+});
+
+test('a localized wrong-facing track without settings is replaced by a same-side device after permission', async () => {
+  const front = 'Caméra avant intégrée', rear = 'Caméra arrière principale';
+  const deviceId = 'private-correct-lens';
+  for (const captureMode of ['live', 'photo']) {
+    for (const cameraFacing of ['environment', 'user']) {
+      const [wanted, wrong] = cameraFacing === 'user' ? [front, rear] : [rear, front];
+      const played = [];
+      const h = harness({
+        cameraLabel: track => track.requestedDeviceId === deviceId ? wanted : wrong,
+        cameraDevices: tracks => tracks.length ? [
+          { kind: 'audioinput', deviceId: 'microphone', label: wanted },
+          { kind: 'videoinput', deviceId: 'wrong-lens', label: wrong },
+          { kind: 'videoinput', deviceId, label: wanted }
+        ] : [],
+        playVideo() { played.push(h.cameraTracks.at(-1).label); }
+      });
+      await h.bridge.install({ nonce: 'localized-devices', game: 'tcgp:3', autoStart: true, captureMode,
+        cameraFacing, frontCameraLabels: [front], rearCameraLabels: [rear] });
+      assert.deepEqual(h.cameraRequestOptions.map(r => r.video.deviceId), [undefined, { exact: deviceId }]);
+      assert.deepEqual(h.cameraRequestOptions.map(r => r.video.facingMode), [{ exact: cameraFacing }, { exact: cameraFacing }]);
+      assert.deepEqual(h.cameraTracks.map(track => track.readyState), ['ended', 'live']);
+      assert.deepEqual(played, [wanted]);
+      assert.equal(h.activeLoops, captureMode === 'live' ? 1 : 0);
+      if (captureMode === 'photo') assert.equal(photoStates(h).at(-1), 'framing');
+      assert.ok([front, rear, deviceId, 'wrong-lens'].every(value => !JSON.stringify(h.messages).includes(value)));
+      h.bridge.stop();
+    }
+  }
+});
+
+test('a mislabeled replacement cannot loop or relax the requested direction', async () => {
+  let attempts = 0;
+  const h = harness({
+    acquireCamera() {
+      // Bound the mock so a regression in the retry loop fails the assertion instead of hanging the runner.
+      if (++attempts > 3) throw Object.assign(new Error('Unexpected extra attempt'), { name: 'NotAllowedError' });
+    },
+    cameraDevices: tracks => tracks.length ? [{ kind: 'videoinput', deviceId: 'claimed-rear', label: 'Back lens' }] : [],
+    cameraSettings: track => ({ facingMode: 'user', deviceId: track.requestedDeviceId ?? 'unexpected-front' })
+  });
+  await h.bridge.install({ nonce: 'bad-replacement', game: 'tcgp:3', autoStart: true, rearCameraLabels: ['Back lens'] });
+  assert.ok(attempts >= 2 && attempts <= 3, 'A verified replacement can be tried at most once with one generic fallback');
+  assert.equal(h.cameraRequestOptions.filter(r => r.video.deviceId?.exact === 'claimed-rear').length, 1);
+  for (const request of h.cameraRequestOptions) assert.deepEqual(request.video.facingMode, { exact: 'environment' });
+  assert.ok(h.cameraTracks.every(track => track.readyState === 'ended'));
+  assert.equal(h.activeLoops, 0);
+  assert.equal(lensHistory(h).length, 0);
+  assert.ok(h.messages.some(m => m.event === 'startup_failed'));
+  h.bridge.stop();
+});
+
+test('rejecting a remembered photo lens retries the requested side without the stale hint', async () => {
+  const oldID = 'private-old-lens', newID = 'private-replacement-lens';
+  let attempt = 0;
+  const h = harness({
+    acquireCamera() { attempt++; },
+    cameraSettings: track => ({
+      facingMode: track.requestedDeviceId === oldID ? 'user' : 'environment',
+      deviceId: attempt <= 2 ? oldID : newID
+    })
+  });
+  const nonce = 'changed-affinity';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo' });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await h.bridge.capturePhoto(nonce), true);
+    assert.equal(await h.bridge.retakePhoto(nonce), true);
+    assert.equal(photoStates(h).at(-1), 'framing');
+  }
+  assert.deepEqual(h.cameraRequestOptions.map(r => r.video.deviceId),
+    [undefined, { ideal: oldID }, undefined, { ideal: newID }]);
+  for (const request of h.cameraRequestOptions) assert.deepEqual(request.video.facingMode, { exact: 'environment' });
+  assert.deepEqual(h.cameraTracks.map(track => track.readyState), ['ended', 'ended', 'ended', 'live']);
+  assert.equal(lensHistory(h).length, 3);
+  assert.ok([oldID, newID].every(value => !JSON.stringify(h.messages).includes(value)));
+  h.bridge.stop();
+});
+
+test('an explicit front choice survives retakes, manual search and mode changes until a new rear installation', async () => {
+  const frontID = 'private-front-camera', rearID = 'private-rear-camera';
+  const nonce = 'chosen-front';
+  const h = harness({
+    cameraDevices: () => [{ kind: 'videoinput', deviceId: rearID, label: 'Preferred physical rear' }],
+    cameraSettings: track => ({ facingMode: track.requestedFacing,
+      deviceId: track.requestedFacing === 'user' ? frontID : rearID })
+  });
+  const config = { game: 'tcgp:3', autoStart: true, captureMode: 'photo', preferredPhotoCameraLabel: 'Preferred physical rear' };
+  await h.bridge.install({ ...config, nonce, cameraFacing: 'user' });
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(await h.bridge.retakePhoto(nonce), true);
+  assert.equal(h.bridge.suspendForManualSearch(nonce), true);
+  assert.equal(await h.bridge.resumeAfterManualSearch(nonce), true);
+  assert.equal(h.bridge.setCaptureMode('live', nonce), true);
+  assert.equal(h.activeLoops, 1);
+  assert.equal(h.bridge.setCaptureMode('photo', nonce), true);
+  await finishCameraWork();
+  assert.equal(h.activeLoops, 0);
+  assert.equal(photoStates(h).at(-1), 'framing');
+  for (const request of h.cameraRequestOptions) {
+    assert.deepEqual(request.video.facingMode, { exact: 'user' });
+    assert.equal(request.video.deviceId, undefined, 'A front preview must not inherit the rear lens or its affinity');
+    assert.equal(request.audio, false);
+  }
+  await h.bridge.install({ ...config, nonce: 'chosen-back', cameraFacing: 'environment' });
+  const current = h.cameraRequestOptions.at(-1);
+  assert.deepEqual(current.video.facingMode, { exact: 'environment' });
+  assert.deepEqual(current.video.deviceId, { exact: rearID });
+  assert.equal(h.cameraTracks.filter(track => track.readyState === 'live').length, 1);
+  assert.equal(await h.bridge.capturePhoto(nonce), false, 'Stale controls cannot capture the new preview');
+  assert.equal(photoStates(h).at(-1), 'framing');
+  assert.ok([frontID, rearID, config.preferredPhotoCameraLabel].every(value => !JSON.stringify(h.messages).includes(value)));
+  h.bridge.stop();
+});
+
+test('switching during camera acquisition retires the previous request and keeps one live preview', { timeout: 5000 }, async () => {
+  const started = deferred(), release = deferred();
+  const h = harness({
+    acquireCamera(options) {
+      if (options.video.facingMode.exact === 'user') { started.resolve(); return release.promise; }
+    },
+    cameraSettings: track => ({ facingMode: track.requestedFacing })
+  });
+  const config = { game: 'tcgp:3', autoStart: true, captureMode: 'live' };
+  const old = h.bridge.install({ ...config, nonce: 'old-side', cameraFacing: 'user' });
+  await started.promise;
+  await h.bridge.install({ ...config, nonce: 'current-side' });
+  release.resolve(); await old;
+  assert.equal(h.cameraRequests, 2);
+  assert.deepEqual(h.cameraTracks.map(t => [t.requestedFacing, t.readyState]), [['environment', 'live'], ['user', 'ended']]);
+  assert.equal(h.activeLoops, 1);
+  assert.deepEqual(h.messages.filter(m => m.event === 'video_playing').map(m => m.nonce), ['current-side']);
+  assert.equal(h.bridge.setResourceMode('cooling', 'old-side'), false);
+  assert.equal(h.activeLoops, 1);
+  h.bridge.stop();
+  assert.ok(h.cameraTracks.every(track => track.readyState === 'ended'));
+});
 
 test('photo capture prefers one exact native rear lens label and keeps that lens on retake', async () => {
   const nativeLabel = 'Caméra arrière principale';
@@ -1274,7 +1502,7 @@ test('ambiguous native photo lens labels fall back to rear capture and affinity 
   await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', preferredPhotoCameraLabel: nativeLabel });
   assert.equal(h.cameraRequests, 1);
   assert.equal(h.cameraRequestOptions[0].video.deviceId, undefined);
-  assert.deepEqual(h.cameraRequestOptions[0].video.facingMode, { ideal: 'environment' });
+  assert.deepEqual(h.cameraRequestOptions[0].video.facingMode, { exact: 'environment' });
   assert.equal(await h.bridge.capturePhoto(nonce), true);
   assert.equal(await h.bridge.retakePhoto(nonce), true);
   assert.equal(h.cameraRequests, 2);
@@ -1425,7 +1653,7 @@ test('photo preview focuses after playing and reopens the same rear lens across 
   assert.equal(h.cameraRequests, 3);
   for (const request of h.cameraRequestOptions.slice(1)) {
     assert.deepEqual(request.video.deviceId, { ideal: rearID });
-    assert.deepEqual(request.video.facingMode, { ideal: 'environment' });
+    assert.deepEqual(request.video.facingMode, { exact: 'environment' });
     assert.deepEqual(request.video.frameRate, { ideal: 10, max: 10 });
     assert.equal(request.audio, false);
   }
@@ -1518,7 +1746,7 @@ test('a missing remembered rear lens retries with generic rear capture while per
     if (failure.retries) {
       const fallback = h.cameraRequestOptions[2];
       assert.equal(fallback.video.deviceId, undefined);
-      assert.deepEqual(fallback.video.facingMode, { ideal: 'environment' });
+      assert.deepEqual(fallback.video.facingMode, { exact: 'environment' });
       assert.deepEqual(fallback.video.frameRate, { ideal: 10, max: 10 });
       assert.equal(fallback.audio, false);
       assert.equal(photoStates(h).at(-1), 'framing');

@@ -3,6 +3,14 @@ import WebKit
 @testable import CardShowScanner
 
 final class PhotoScanStateTests: XCTestCase {
+    func testCameraDiscoveryKeepsOnlyUnambiguousLocalizedNamesOnEachSide() {
+        let labels = ScannerPhotoCameraPreference.distinctLabels(
+            rear: ["", "Hauptkamera", "Hauptkamera", "Gemeinsam", "Ultraweitwinkel"],
+            front: ["Gemeinsam", "前面カメラ", "", "前面カメラ"])
+        XCTAssertEqual(labels[.rear], ["Hauptkamera", "Ultraweitwinkel"])
+        XCTAssertEqual(labels[.front], ["前面カメラ"])
+    }
+
     func testPhotoLensPreferenceUsesMacroOnlyWhenItCanFocusMateriallyCloserThanThePrimaryLens() {
         typealias Camera = ScannerPhotoCameraPreference
         let wideLabel = "Appareil photo « Grand-angle »"
@@ -85,6 +93,40 @@ final class PhotoScanStateTests: XCTestCase {
 }
 
 @MainActor final class PhotoScanProviderPreferenceTests: XCTestCase {
+    #if DEBUG
+    func testCameraSelectionIsLocalToOneScannerAndCannotInterruptPhotoReview() {
+        let provider = TCGTrackingScannerProvider()
+        provider.usesPhotoLayoutFixture = true
+        defer { provider.stop() }
+        XCTAssertEqual(provider.cameraFacing, .rear)
+        XCTAssertFalse(provider.selectCamera(.front) { XCTFail("Stopped scanner must not restart") })
+        XCTAssertTrue(provider.setCaptureMode(.photo))
+        provider.start(game: "Pokémon")
+        func restart() {
+            provider.stop()
+            provider.preparePhotoRetry()
+            provider.start(game: "Pokémon")
+        }
+        XCTAssertTrue(provider.selectCamera(.front, restart: restart))
+        XCTAssertEqual(provider.cameraFacing, .front)
+        XCTAssertEqual(provider.photoState, .framing)
+        provider.suspendForManualSearch()
+        XCTAssertFalse(provider.selectCamera(.rear, restart: restart))
+        provider.resumeAfterManualSearch()
+        XCTAssertTrue(provider.canSelectCamera)
+        provider.synchronizePhotoState(.processing)
+        XCTAssertFalse(provider.selectCamera(.rear, restart: restart))
+        provider.synchronizePhotoState(.ready)
+        XCTAssertFalse(provider.selectCamera(.rear, restart: restart))
+        provider.prepareNextPhoto()
+        XCTAssertEqual(provider.cameraFacing, .front)
+        XCTAssertEqual(TCGTrackingScannerProvider().cameraFacing, .rear)
+        XCTAssertTrue(provider.selectCamera(.rear, restart: restart))
+        XCTAssertTrue(provider.selectCamera(.rear, restart: restart))
+        XCTAssertEqual(provider.cameraFacing, .rear)
+    }
+    #endif
+
     func testCameraPlaybackUsesTheScannerWindow() {
         let configuration = TCGTrackingScannerProvider().webView.configuration
         XCTAssertTrue(configuration.allowsInlineMediaPlayback)

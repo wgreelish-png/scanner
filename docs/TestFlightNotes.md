@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 161 • TestFlight submission text
+# PokeDen Collectibles • Build 162 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,9 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 161, use a practice profile. Choose Photo Scan, Lightly Played and Binder on **Scan**. Tap **Scan into Inventory**, confirm one card and tap **Save & Close**. Resume from Scan, add another copy and check **Add 2 Cards**. Expand the drawer and edit the quantity. Verify the button updates before adding the cards to stock. Then try **Scan into List**. **Finish List** should open that list immediately. In **Post-Show Count**, tap **Review Count** and check both totals before choosing Add or Replace.
+For Build 162, use a practice profile. On an iPhone mini if possible, start a scan and confirm the rear camera opens. Tap **Front** below the header. Retake a photo, open and close **Search**, then switch to Live Scan. Check that the front camera stays active. Tap **Rear** twice, waiting for the preview each time. Check focus and the card count. Start a fresh scan after using Front and verify it opens on Rear. Try both buttons in Research too.
+
+Choose Photo Scan, Lightly Played and Binder on **Scan**. Tap **Scan into Inventory**, confirm one card and tap **Save & Close**. Resume from Scan, add another copy and check **Add 2 Cards**. Expand the drawer and edit the quantity. Verify the button updates before adding the cards to stock. Then try **Scan into List**. **Finish List** should open that list immediately. In **Post-Show Count**, tap **Review Count** and check both totals before choosing Add or Replace.
 
 For binder pages, open **Show → Post-Show Count → Binder**. Try **Add Missed Card** in the middle of a page. Cancel once, then add the card. Confirm the rest out of order. Open **Pages**, tap cards to check them and verify your marks after reopening. In **Review Differences**, mark a missing copy **Still Owned**, save and reopen. Check both totals, then confirm one action. Verify stock and cash separately.
 
@@ -17,6 +19,8 @@ For checkout, use a practice show. In **Show → Record Transaction**, select a 
 For price tags, open **Show → Price Tags → Lists**. Choose a practice list containing A, B, A. Search for B. Confirm that the app warns about the two hidden copies. Tap **Select Only Results**, preview one label and tap **Save Batch**. Switch apps and reopen **Resume Saved Batch**. With a connected printer, verify the strip against **Print Order**, then tap **Done**. Try **Missing Tags** again and verify that B is excluded. Repeat with a stock list or a finished count and confirm the location and source.
 
 For binder scanning, try a practice page with two identical cards. Tap the last pocket first. Cancel a search, save a correction and skip another pocket. Verify the remaining copies and their order in the saved list, **Scan Order** and the physical label strip. Compare a stamped card to its ordinary version and check the selected product and printing. Try a missed single photo and open **Look Up PSA Slab**, then return to the camera. Cloud testing is optional. Use a non-sensitive photo and check the upload notice first.
+
+## Additional regression checks
 
 1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Add 1 Card** to add it to inventory. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that **Destination** on Scan offers it after relaunch.
 2. Optionally open **Settings → Review Scanner Setup → Connect TCGTracking**. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.

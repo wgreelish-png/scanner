@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (161) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (162) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
+
+Build 162 starts each new scan on the rear camera. Tap **Rear** or **Front** below the preview header to switch cameras in Scan or Research. Tap the same button again to retry.
 
 Build 161 simplifies the [camera controls](docs/ScanConfirmationWorkflow.md#camera-controls). The bottom-left button reads **Finish List**, **Add 3 Cards** for three pending copies, or **Review Count**. **Save & Close** leaves the scan available to resume. Open the drawer beside the total to edit or remove a scanned card.
 

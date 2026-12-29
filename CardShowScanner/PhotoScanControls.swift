@@ -31,6 +31,46 @@ struct ScannerControlStyle: ButtonStyle {
     }
 }
 
+/// Both choices stay visible over the preview, even on a narrow screen.
+/// Tapping the current side is also a way to recover a misdirected feed.
+struct ScannerCameraSelector: View {
+    @ObservedObject var provider: TCGTrackingScannerProvider
+    let onSelect: (ScannerCameraFacing) -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 3) {
+                Image(systemName: "camera.rotate.fill")
+                    .foregroundStyle(.white).padding(.leading, 9).padding(.trailing, 4)
+                    .accessibilityHidden(true)
+                ForEach(ScannerCameraFacing.allCases, id: \.rawValue) { facing in
+                    let selected = provider.cameraFacing == facing
+                    Button { onSelect(facing) } label: {
+                        Text(facing.title).font(.subheadline.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .padding(.horizontal, 10).frame(minWidth: 54, minHeight: 44)
+                            .foregroundStyle(selected ? Color.black : Color.white)
+                            .background(selected ? Color.white : Color.clear, in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(facing.title + " camera")
+                    .accessibilityHint(selected ? "Retry this camera" : "Switch cameras")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier(facing == .rear ? "scanner.camera.rear" : "scanner.camera.front")
+                }
+            }
+            .padding(3).background(.black.opacity(0.8), in: Capsule())
+            .disabled(!provider.canSelectCamera)
+            if provider.cameraAvailability == .unavailable {
+                Text("\(provider.cameraFacing.title) camera unavailable. Check access or choose another camera.")
+                    .font(.caption).foregroundStyle(.white).multilineTextAlignment(.trailing)
+                    .padding(8).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+}
+
 struct ScannerCaptureModeSelector: View {
     @Binding var selection: ScannerCaptureMode
     var blocked = false

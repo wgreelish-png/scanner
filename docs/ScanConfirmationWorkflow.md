@@ -11,6 +11,8 @@ Set **Game**, **Camera**, **Condition** and **Destination** on the Scan tab. Cha
 
 ## Camera controls
 
+Each new scanner opens on **Rear**. In Scan and Research, use **Rear** or **Front** just below the header to switch cameras. Tap the selected side again to retry if the preview looks wrong. Retakes, manual search and changes between Live and Photo keep your selection until you leave the scanner.
+
 The bottom-left button describes what happens next. **Search** stays on the right. Use the top-left arrow to close an empty scan. **Save & Close** keeps a scan available to continue. The pause icon stops the camera while you stay on this screen.
 
 | Scan | Bottom-left action | Verify on a practice profile |
