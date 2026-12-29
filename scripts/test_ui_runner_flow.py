@@ -34,7 +34,19 @@ if tool == "xcodebuild":
     sys.exit(19 if args[0] == os.environ.get("SCANNER_FAIL_ACTION") else 0)
 runtime = "com.apple.CoreSimulator.SimRuntime.iOS-18-5"
 owned = "10000000-0000-0000-0000-000000000002"
-if args[:3] == ["simctl", "list", "devices"]:
+if args[:3] == ["xcresulttool", "export", "attachments"]:
+    destination = pathlib.Path(args[args.index("--output-path") + 1])
+    destination.mkdir()
+    items = []
+    for slug in ["01-setup", "20-lists"]:
+        for ext in ["png", "json"]:
+            filename = slug + "." + ext
+            items.append({"exportedFileName": filename, "suggestedHumanReadableName": "pokeden-" + filename})
+            content = b"\x89PNG\r\n\x1a\n" if ext == "png" else json.dumps(
+                {"slug": slug, "title": "Screen", "issues": []}).encode()
+            (destination / filename).write_bytes(content)
+    (destination / "manifest.json").write_text(json.dumps([{"attachments": items}]))
+elif args[:3] == ["simctl", "list", "devices"]:
     print(json.dumps({"devices": {runtime: [
         {"name": "iPhone 16 Pro", "udid": "10000000-0000-0000-0000-000000000001",
          "isAvailable": True, "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"},
@@ -59,6 +71,11 @@ class UIRunnerFlowTests(unittest.TestCase):
             root = Path(directory)
             scripts, binary = root / "scripts", root / "bin"
             scripts.mkdir(); binary.mkdir()
+            if target.startswith("review-"):
+                shutil.copyfile(Path(__file__).parent / "ui_review_capture.py", scripts / "ui_review_capture.py")
+                (root / "UITests").mkdir()
+                for suite, slug in (("Workflow", "01-setup"), ("Seller", "20-lists")):
+                    (root / "UITests" / f"Review{suite}UITests.swift").write_text(f'reviewCapture(app, "{slug}", "Screen")')
             for name in ("run_ios_tests.sh", "prepare_ui_simulator.py", "process_budget.py"):
                 shutil.copyfile(Path(__file__).parent / name, scripts / name)
             for name in ("xcrun", "xcodebuild"):
@@ -117,6 +134,23 @@ class UIRunnerFlowTests(unittest.TestCase):
         self.assertIn("-resultBundlePath", builds[1])
         self.assertEqual(log.count("Controlled build/test output"), 2)
         self.assert_shutdown(commands)
+
+    def test_review_builds_once_preserves_both_appearances_and_propagates_failure(self):
+        for failure in ("", "test-without-building"):
+            with self.subTest(failure=failure):
+                result, commands, _ = self.run_flow(target="review-standard", SCANNER_FAIL_ACTION=failure)
+                self.assertEqual(result.returncode, 19 if failure else 0, result.stderr)
+                self.assertEqual(self.actions(commands), ["build-for-testing", "test-without-building",
+                                                          "test-without-building"])
+                self.assertEqual([row["args"][-1] for row in commands if row["args"][:2] == ["simctl", "ui"]],
+                                 ["light", "dark"])
+                self.assertEqual(result.stdout.count("2/2 captures"), 2)
+                for row in commands:
+                    if row["tool"] == "xcodebuild":
+                        self.assertEqual([a for a in row["args"] if a.startswith("-only-testing:")],
+                                         ["-only-testing:CardShowScannerUITests/ReviewSellerUITests",
+                                          "-only-testing:CardShowScannerUITests/ReviewWorkflowUITests"])
+                self.assert_shutdown(commands)
 
     def test_failed_build_stops_before_readiness_or_tests_and_preserves_failure(self):
         result, commands, _ = self.run_flow(SCANNER_FAIL_ACTION="build-for-testing")
@@ -224,6 +258,8 @@ class UIRunnerFlowTests(unittest.TestCase):
         selected_cases = sum(count for name, count in class_cases.items() if name not in excluded)
         self.assertGreater(selected_cases, 0)
         self.assertIn("ResearchUITests", excluded)
+        self.assertIn("ReviewSellerUITests", excluded)
+        self.assertIn("ReviewWorkflowUITests", excluded)
         self.assertGreaterEqual(budgets["ui"] * 60, 3600 + 1800 + 600)
         self.assertGreaterEqual(budgets["native"] * 60, 2700 + 600)
         concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]

@@ -12,7 +12,7 @@ def expression(source, values):
     # Only simple workflow boolean expressions are accepted by this contract.
     for key in sorted(values, key=len, reverse=True):
         source = source.replace(key, repr(values[key]))
-    source = source.replace("&&", " and ").replace("||", " or ")
+    source = source.replace("always()", "True").replace("&&", " and ").replace("||", " or ")
     if re.search(r"\b(?:github|inputs)\.", source):
         raise ValueError("Unrecognized context in workflow expression")
     return eval(source, {"__builtins__": {}}, {})
@@ -41,7 +41,7 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("        default: native\n", inputs)
         for event in ("push", "pull_request"):
             self.assertEqual(selected_jobs(event=event, job="", test=""), {"tooling", "native"})
-        self.assertEqual(selected_jobs(job="all"), set(JOBS) - {"text_image_start", "text_image_part"})
+        self.assertEqual(selected_jobs(job="all"), set(JOBS) - {"text_image_start", "text_image_part", "ui_review", "ui_gallery"})
         self.assertEqual(selected_jobs(job="tooling"), {"tooling"})
         self.assertEqual(selected_jobs(job="log_review"), {"tooling", "native", "ui"})
         self.assertEqual(selected_jobs(job="show_polish"), {"tooling", "native", "ui"})
@@ -53,6 +53,19 @@ class CIWorkflowTests(unittest.TestCase):
             self.assertEqual(selected_jobs(job="show_polish", test=scope), {"tooling", "native", "ui"})
         self.assertEqual(selected_jobs(job="all", test="printer_transport"), {"tooling", "native", "release"})
         self.assertEqual(selected_jobs(job="all", test="navigation_price"), {"tooling", "native", "evidence_ui", "release"})
+
+    def test_review_is_explicit_and_preserves_partial_captures(self):
+        self.assertIn("          - ui_review\n", WORKFLOW.split("      test_scope:\n", 1)[0])
+        self.assertEqual(selected_jobs(job="ui_review"), {"tooling", "ui_review", "ui_gallery"})
+        self.assertIn("device: [compact, standard, large]", JOBS["ui_review"])
+        self.assertIn("fail-fast: false", JOBS["ui_review"])
+        self.assertIn('scripts/run_ios_tests.sh "review-${{ matrix.device }}"', JOBS["ui_review"])
+        self.assertIn("always()", JOBS["ui_gallery"].splitlines()[0])
+        self.assertIn("needs: ui_review", JOBS["ui_gallery"])
+        self.assertIn("scripts/ui_review_capture.py coverage gallery", JOBS["ui_gallery"])
+        self.assertIn("name: PokeDen-UI-Review", JOBS["ui_gallery"])
+        self.assertIn('run.conclusion === "success"', JOBS["ui_gallery"])
+        self.assertIn('a.workflow_run.head_repository_id === context.payload.repository.id', JOBS["ui_gallery"])
 
     def test_text_assist_forces_focused_native_without_unrelated_ui_or_release(self):
         self.assertIn("          - text_assist\n", WORKFLOW.split("      test_scope:\n", 1)[0])

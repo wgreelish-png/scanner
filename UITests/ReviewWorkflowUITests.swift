@@ -1,0 +1,220 @@
+import XCTest
+
+@MainActor final class ReviewWorkflowUITests: XCTestCase {
+    func testStandaloneSetupAndScanHome() {
+        let app = reviewLaunch(["-defaultGame", "Pokémon", "-scannerCaptureMode", "photo"])
+        XCTAssertTrue(app.buttons["betaSetup.standalone"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["betaSetup.connect"].exists)
+        reviewCapture(app, "01-setup", "Choose how to use the app")
+
+        UITestInteraction.tap(app.buttons["betaSetup.standalone"], in: app)
+        XCTAssertTrue(app.staticTexts["Set up your scanner"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["betaSetup.downloads"].exists)
+        XCTAssertFalse(app.buttons["betaSetup.signIn"].exists)
+        reviewCapture(app, "02-setup-scanner", "Set up the scanner without a website account")
+
+        UITestInteraction.tap(app.buttons["betaSetup.next"], in: app)
+        XCTAssertTrue(app.staticTexts["Ready to scan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["betaSetup.localInventories"].firstMatch.exists)
+        reviewCapture(app, "03-setup-ready", "Review local inventories")
+
+        UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
+        XCTAssertTrue(app.buttons["home.scanInventory"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.tabBars.buttons["Scan"].isSelected)
+        XCTAssertTrue(app.buttons["home.startNewScan"].exists)
+        XCTAssertEqual(app.buttons["home.scanInventoryLocation"].value as? String, "Unassigned")
+        reviewCapture(app, "10-scan-home", "Scan into a list or inventory")
+    }
+
+    func testPhotoMatchAndReturnToCamera() {
+        let app = launchPhotoScanner()
+        XCTAssertTrue(app.buttons["scanner.camera.rear"].isSelected)
+        XCTAssertFalse(app.buttons["scanner.camera.front"].isSelected)
+        XCTAssertEqual(app.buttons["scanner.finishSession"].label, "Finish List")
+        reviewCapture(app, "11-camera", "Photo Scan with the rear camera selected")
+
+        tapOverlay("photoScan.capture", in: app)
+        let add = app.buttons["scanReview.add.mock:photo-layout"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.navigationBars["Choose the Card"].exists)
+        reviewCapture(app, "12-confirm-match", "Check a single card match")
+        UITestInteraction.tap(add, in: app)
+        expectOneCardAndCamera(in: app)
+        XCTAssertTrue(app.buttons["scanner.finishSession"].isEnabled)
+        reviewCapture(app, "13-camera-return", "Return to a full screen preview after adding a card")
+    }
+
+    func testBinderPageAndSkip() {
+        let app = launchPhotoScanner()
+        tapOverlay("photoScan.captureBinderPage", in: app)
+        let progress = app.staticTexts["scanReview.binderProgress"]
+        expectLabel("Card 1 of 2", on: progress)
+        XCTAssertTrue(app.images["scanReview.binderCapturedCard"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scanReview.pocket.2"].exists)
+        reviewCapture(app, "14-binder-page", "Check the first pocket on a binder page")
+
+        let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
+        UITestInteraction.tap(add, in: app)
+        expectLabel("Card 2 of 2", on: progress)
+        reviewCapture(app, "15-binder-next", "Advance to the second pocket")
+        UITestInteraction.tap(app.buttons["scanReview.binderSkip"], in: app)
+        expectOneCardAndCamera(in: app)
+    }
+
+    func testReviewSavedPostShowCount() {
+        let app = launchShow(["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
+                              "-defaultGame", "Pokémon"])
+        UITestInteraction.tap(app.buttons["show.postShowCount"], in: app)
+        XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 8))
+        reviewCapture(app, "70-count-start", "Resume or review a saved post-show count")
+
+        UITestInteraction.tap(app.buttons["postShow.reviewSaved"], in: app)
+        XCTAssertTrue(app.buttons["postShow.add"].waitForExistence(timeout: 5))
+        // Three existing copies and one newly counted copy. Leave both actions uncommitted.
+        XCTAssertEqual(app.buttons["postShow.add"].value as? String, "4 total in Toploaders")
+        XCTAssertEqual(app.buttons["postShow.apply"].value as? String, "1 total in Toploaders")
+        reviewCapture(app, "71-count-review", "Compare adding and replacing inventory")
+
+        UITestInteraction.tap(app.buttons["postShow.differences"], in: app)
+        let resolve = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "postShow.resolve.")).firstMatch
+        XCTAssertTrue(UITestInteraction.reveal(resolve, in: app))
+        XCTAssertTrue(app.navigationBars["Review Differences"].exists)
+        reviewCapture(app, "72-count-differences", "Review missing copies before changing inventory")
+    }
+
+    func testPickListByGameAndLocation() {
+        let app = launchShow(["--show-pick-list-fixture", "--show-pick-list-guided-fixture"])
+        UITestInteraction.tap(app.buttons["show.pickLists"], in: app)
+        UITestInteraction.tap(app.buttons["pickLists.new"], in: app)
+        XCTAssertTrue(app.buttons["showPickList.builder.game"].waitForExistence(timeout: 8))
+        UITestInteraction.tap(app.buttons["showPickList.builder.game"], in: app)
+        let pokemon = app.buttons["Pokémon"]
+        XCTAssertTrue(pokemon.waitForExistence(timeout: 5))
+        pokemon.tap()
+        reviewCapture(app, "75-pick-builder", "Filter a pick list by game")
+
+        UITestInteraction.tap(app.buttons["showPickList.builder.preview"], in: app)
+        UITestInteraction.tap(app.buttons["showPickList.builder.selectAll"], in: app)
+        let review = app.buttons["showPickList.builder.reviewSelection"]
+        expectEnabled(review)
+        UITestInteraction.tap(review, in: app)
+        UITestInteraction.tap(app.buttons["showPickList.builder.destination"], in: app)
+        UITestInteraction.tap(app.buttons["showPickList.builder.chooseDestination.8404"], in: app)
+        let create = app.buttons["showPickList.builder.create"]
+        expectEnabled(create)
+        expectLabel("5 copies to pick", on: app.staticTexts["showPickList.builder.confirmQuantity"])
+        reviewCapture(app, "76-pick-review", "Confirm copies and the show destination")
+
+        UITestInteraction.tap(create, in: app)
+        UITestInteraction.tap(app.buttons["showPickList.start"], in: app)
+        let location = app.staticTexts["showPickList.run.location"]
+        expectLabel("Cabinet A", on: location)
+        reviewCapture(app, "77-pick-location", "Pick cards by location")
+        UITestInteraction.tap(app.buttons["showPickList.run.pick"], in: app)
+        expectLabel("Reserve B", on: location)
+    }
+
+    func testMarketAndGradedResearch() {
+        let app = reviewLaunch(["--uitest-card-research", "-researchAccessMethod", "direct"])
+        let modes = app.segmentedControls["cardResearch.section"]
+        expectLabel("$12.50", on: app.staticTexts["marketDetails.marketPrice"])
+        XCTAssertTrue(modes.buttons["Market"].isSelected)
+        reviewCapture(app, "80-research-market", "Market price for an ungraded card")
+
+        UITestInteraction.tap(modes.buttons["Graded"], in: app)
+        let price = app.staticTexts["research.gradePrice"]
+        let source = app.staticTexts["research.gradePriceSource"]
+        expectLabel("$12.00", on: price)
+        XCTAssertEqual(source.label, "Research market value")
+        reviewCapture(app, "81-research-graded", "PSA 9 with a graded market value")
+
+        UITestInteraction.tap(app.buttons["research.grade"], in: app)
+        let psa8 = app.buttons["PSA 8"]
+        XCTAssertTrue(psa8.waitForExistence(timeout: 5))
+        psa8.tap()
+        UITestInteraction.scrollToTop(in: app)
+        expectLabel("$9.50", on: price)
+        XCTAssertEqual(source.label, "Guide estimate")
+        reviewCapture(app, "82-research-guide", "PSA 8 with only a guide estimate")
+    }
+
+    func testSettingsAndFeatureAccess() {
+        let app = reviewLaunch(["-defaultGame", "Pokémon"])
+        XCTAssertTrue(app.buttons["betaSetup.skip"].waitForExistence(timeout: 10))
+        UITestInteraction.tapToolbar(app.buttons["betaSetup.skip"], in: app)
+        UITestInteraction.tapToolbar(app.tabBars.buttons["Settings"], in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        reviewCapture(app, "90-settings", "Scan preferences and connections")
+
+        UITestInteraction.tap(app.buttons["settings.access"], in: app)
+        XCTAssertTrue(app.navigationBars["Feature Access"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Public market prices"].exists)
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        reviewCapture(app, "91-feature-access", "Account requirements for optional features")
+    }
+
+    func testQuickFeedbackReturnsToScannerWithoutSending() {
+        let app = launchPhotoScanner()
+        tapOverlay("quickFeedback.open", in: app)
+        let context = app.staticTexts["quickFeedback.context"]
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("Scanner"))
+        reviewCapture(app, "92-quick-feedback", "Report a scanner issue without leaving the camera")
+        UITestInteraction.tapToolbar(app.buttons["quickFeedback.cancel"], in: app)
+        expectClosed(context)
+        expectEnabled(app.buttons["photoScan.capture"])
+    }
+
+    private func launchShow(_ fixture: [String]) -> XCUIApplication {
+        let app = reviewLaunch(["--show-transactions-ui-fixture",
+                                "--show-transactions-fixture-id=" + UUID().uuidString] + fixture)
+        XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func launchPhotoScanner() -> XCUIApplication {
+        let app = reviewLaunch(["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
+                                "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
+                                "-scannerTextRecognitionEnabled", "NO"])
+        expectEnabled(app.buttons["photoScan.capture"])
+        return app
+    }
+
+    private func expectOneCardAndCamera(in app: XCUIApplication) {
+        expectClosed(app.navigationBars["Choose the Card"])
+        expectEnabled(app.buttons["photoScan.capture"])
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
+        let surface = app.descendants(matching: .any)["scanner.cameraSurface"].firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: 5))
+        let window = app.windows.firstMatch.frame
+        let visible = window.intersection(surface.frame)
+        XCTAssertEqual(visible.width, window.width, accuracy: 2)
+        XCTAssertEqual(visible.height, window.height, accuracy: 2)
+    }
+
+    // Native overlay controls above the simulated WebKit preview can fail AX hit testing.
+    private func tapOverlay(_ identifier: String, in app: XCUIApplication) {
+        let button = app.buttons[identifier]
+        expectEnabled(button)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(button.frame), identifier)
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    private func expectLabel(_ label: String, on element: XCUIElement,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", label),
+                                               object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, label, file: file, line: line)
+    }
+
+    private func expectEnabled(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                               object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, file: file, line: line)
+    }
+
+    private func expectClosed(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, file: file, line: line)
+    }
+}

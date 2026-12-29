@@ -21,6 +21,12 @@ MODELS = (
     "iPhone 13 Pro", "iPhone 13",
 )
 
+REVIEW_MODELS = {
+    "compact": ("iPhone SE (3rd generation)", "iPhone 13 mini", "iPhone 12 mini", "iPhone SE (2nd generation)"),
+    "standard": MODELS,
+    "large": tuple(f"iPhone {generation} Pro Max" for generation in (16, 17, 15, 14, 13)),
+}
+
 # A cold hosted runner can spend more than 90 seconds starting CoreSimulator
 # before it returns its device list. Keep setup bounded without resetting any
 # existing device or hiding a stalled service behind unbounded retries.
@@ -41,8 +47,10 @@ def version_key(value: tuple[int, ...]) -> tuple[int, ...]:
     return value + (0,) * (4 - len(value))
 
 
-def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None) -> Selection:
-    """Choose a normal-size iPhone from actual available type/runtime pairs."""
+def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None,
+                  review_size: str | None = None) -> Selection:
+    """Use an installed iPhone/runtime pair, or a supported type for a review."""
+    models = REVIEW_MODELS[review_size] if review_size else MODELS
     if sdk_version is not None and not re.fullmatch(r"\d+(?:\.\d+){0,3}", sdk_version):
         raise ValueError("The selected Xcode did not report a simulator SDK version.")
     maximum = tuple(int(part) for part in sdk_version.split(".")) if sdk_version else None
@@ -60,16 +68,26 @@ def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None)
             available[identifier] = numeric
 
     candidates = []
-    for runtime, rows in devices.get("devices", {}).items():
+    pairs = {key: list(rows) for key, rows in devices.get("devices", {}).items()}
+    if review_size:
+        # Compact phones often have no pre-created device on a hosted Mac.
+        for entry in runtimes.get("runtimes", []):
+            if entry.get("identifier") in available:
+                for item in entry.get("supportedDeviceTypes", []):
+                    pairs.setdefault(entry["identifier"], []).append({
+                        "name": item.get("name"), "deviceTypeIdentifier": item.get("identifier"),
+                        "isAvailable": True,
+                    })
+    for runtime, rows in pairs.items():
         if runtime not in available:
             continue
         for device in rows:
             name = device.get("name")
-            if device.get("isAvailable") is not True or name not in MODELS:
+            if device.get("isAvailable") is not True or name not in models:
                 continue
             # Older simctl JSON can omit the type ID. Names are allowlisted;
             # their type/runtime pair already exists on this host.
-            expected_type = "com.apple.CoreSimulator.SimDeviceType." + name.replace(" ", "-")
+            expected_type = "com.apple.CoreSimulator.SimDeviceType." + name.replace("(", "").replace(")", "").replace(" ", "-")
             device_type = device.get("deviceTypeIdentifier", expected_type)
             if device_type != expected_type:
                 continue
@@ -78,7 +96,7 @@ def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None)
         raise ValueError("No supported, available iPhone/iOS pair for UI tests (iOS 17+).")
     newest = max(version_key(candidate.version) for candidate in candidates)
     return min((candidate for candidate in candidates if version_key(candidate.version) == newest),
-               key=lambda candidate: (MODELS.index(candidate.name), candidate.runtime))
+               key=lambda candidate: (models.index(candidate.name), candidate.runtime))
 
 
 def run(*arguments: str, timeout: int = 30) -> str:
@@ -94,6 +112,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("create", "boot", "ready", "shutdown", "delete", "recover"))
     parser.add_argument("device_id", nargs="?")
+    parser.add_argument("--review-size", choices=REVIEW_MODELS)
+    parser.add_argument("--selection-file", type=Path)
     arguments = parser.parse_args()
     stage = "device selection"
     try:
@@ -118,7 +138,13 @@ def main() -> int:
                 json.loads(run("xcrun", "simctl", "list", "runtimes", "-j",
                                timeout=SIMULATOR_DISCOVERY_TIMEOUT)),
                 run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"),
+                arguments.review_size,
             )
+            if arguments.selection_file:
+                arguments.selection_file.write_text(json.dumps({
+                    "model": selection.name, "os": ".".join(map(str, selection.version)),
+                    "device": arguments.review_size,
+                }))
             stage = "device creation"
             name = "Scanner UI Tests " + uuid.uuid4().hex
             if os.environ.get("SCANNER_DEVICE_NAME_FILE"):

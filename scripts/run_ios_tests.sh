@@ -2,10 +2,22 @@
 # Shared simulator preparation; native and UI suites run on separate CI hosts.
 set -euo pipefail
 SCANNER_TEST_TARGET="${1:?Expected an allowlisted native or UI suite}"
+SCANNER_REVIEW_SIZE=""
+case "$SCANNER_TEST_TARGET" in
+  review-compact|review-standard|review-large)
+    [ "$#" -eq 1 ] || { echo "Run the simulator review on its own" >&2; exit 2; }
+    SCANNER_REVIEW_SIZE=${SCANNER_TEST_TARGET#review-}
+    set -- CardShowScannerUITests/ReviewSellerUITests CardShowScannerUITests/ReviewWorkflowUITests
+    SCANNER_TEST_TARGET=$1
+    # A stale capture must never count towards a new review.
+    mkdir "ReviewCaptures-$SCANNER_REVIEW_SIZE"
+    ;;
+esac
 SCANNER_TEST_SELECTION=(-only-testing:"$SCANNER_TEST_TARGET")
 SCANNER_UI_RUN=false
 for SCANNER_ALLOWED_TARGET in "$@"; do
   case "$SCANNER_ALLOWED_TARGET" in
+    CardShowScannerUITests/ReviewSellerUITests|CardShowScannerUITests/ReviewWorkflowUITests) ;;
     CardShowScannerTests/InventoryCheckTests|CardShowScannerTests/InventoryCheckCommitTests|CardShowScannerTests/ShowTransactionsTests|CardShowScannerUITests/InventoryCheckUITests) ;;
     CardShowScannerTests/InventoryProfilesTests|CardShowScannerTests/BetaSetupTests|CardShowScannerTests/BetaFeedbackTests|CardShowScannerTests/TCGTrackingCredentialsTests|CardShowScannerTests/BetaIPAllowlistSyncTests|CardShowScannerUITests/BetaSetupUITests|CardShowScannerUITests/PricingSourceUITests) ;;
     CardShowScannerTests/PSAResearchTests|CardShowScannerTests/NSPCatalogTests|CardShowScannerTests/NSPClientTests|CardShowScannerTests/NSPRecognitionTests|CardShowScannerTests/NSPSettingsTests|CardShowScannerTests/NSPPhotoReviewTests) ;;
@@ -125,6 +137,8 @@ fi
 # Evidence fixtures run in their own job; the broad UI job retains the existing
 # scanner, list, pricing and connection cases without repeating the new charts.
 if [ "$SCANNER_TEST_TARGET" = CardShowScannerUITests ]; then
+  SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ReviewSellerUITests)
+  SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ReviewWorkflowUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ResearchUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/MarketEvidenceUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/AppNavigationUITests)
@@ -207,7 +221,12 @@ scanner_command() {
 }
 if [ "$SCANNER_UI_RUN" = true ]; then
   scanner_phase "Creating dedicated UI simulator"
-  scanner_command python3 scripts/prepare_ui_simulator.py create > "$SCANNER_WORK_DIR/device-id"
+  if [ -n "$SCANNER_REVIEW_SIZE" ]; then
+    scanner_command python3 scripts/prepare_ui_simulator.py create --review-size "$SCANNER_REVIEW_SIZE" \
+      --selection-file "$SCANNER_WORK_DIR/selection.json" > "$SCANNER_WORK_DIR/device-id"
+  else
+    scanner_command python3 scripts/prepare_ui_simulator.py create > "$SCANNER_WORK_DIR/device-id"
+  fi
   DEVICE_ID=$(cat "$SCANNER_WORK_DIR/device-id")
   scanner_phase "Starting dedicated UI simulator"
   scanner_command python3 scripts/prepare_ui_simulator.py boot "$DEVICE_ID"
@@ -267,7 +286,36 @@ if [ "$SCANNER_UI_RUN" = true ]; then
   scanner_phase "Waiting for UI simulator readiness"
   scanner_command python3 scripts/prepare_ui_simulator.py ready "$DEVICE_ID" >> NativeTests.log 2>&1
   scanner_phase "Running UI tests"
-  scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" --log NativeTests.log --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath TestResults.xcresult
+  scanner_test_pass() {
+    scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" --log NativeTests.log --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath "$1"
+  }
+  if [ -z "$SCANNER_REVIEW_SIZE" ]; then
+    scanner_test_pass TestResults.xcresult
+  else
+    # Build once per phone. Preserve successful screens even if a later assertion fails.
+    scanner_command python3 scripts/process_budget.py --seconds 30 -- xcrun simctl status_bar "$DEVICE_ID" override \
+      --time 09:41 --batteryState charged --batteryLevel 100 || echo "Status bar override unavailable"
+    review_status=0
+    for appearance in light dark; do
+      scanner_phase "Reviewing $SCANNER_REVIEW_SIZE in $appearance mode"
+      if ! scanner_command python3 scripts/process_budget.py --seconds 30 -- xcrun simctl ui "$DEVICE_ID" appearance "$appearance"; then
+        review_status=1
+        continue
+      fi
+      result="$SCANNER_WORK_DIR/$appearance.xcresult"
+      exports="$SCANNER_WORK_DIR/$appearance"
+      scanner_test_pass "$result" || review_status=$?
+      if scanner_command python3 scripts/process_budget.py --seconds 180 -- xcrun xcresulttool export attachments \
+          --path "$result" --output-path "$exports"; then
+        scanner_command python3 scripts/ui_review_capture.py export "$exports" "$SCANNER_WORK_DIR/selection.json" \
+          "$appearance" "ReviewCaptures-$SCANNER_REVIEW_SIZE" || review_status=1
+      else
+        review_status=1
+      fi
+    done
+    scanner_phase "Completing $SCANNER_REVIEW_SIZE simulator review"
+    exit "$review_status"
+  fi
 else
   scanner_phase "Building and running native tests"
   scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --log NativeTests.log -- xcodebuild test "${SCANNER_TEST_SELECTION[@]}" -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 -maximum-test-execution-time-allowance 180 -project CardShowScanner.xcodeproj -scheme CardShowScanner -destination "platform=iOS Simulator,id=$DEVICE_ID" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS="$SCANNER_SIMULATOR_ENTITLEMENTS" -resultBundlePath TestResults.xcresult

@@ -10,3 +10,7 @@ Config/Signing.local.xcconfig
 Config/Feedback.local.xcconfig
 __pycache__/
 *.pyc
+
+# Local simulator review output
+ReviewCaptures-*/
+ReviewGallery/

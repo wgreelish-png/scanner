@@ -14,6 +14,7 @@ on:
           - all
           - native
           - tooling
+          - ui_review
           - ui_diagnostic
           - ui
           - log_review
@@ -462,6 +463,121 @@ jobs:
             TestResults.xcresult
             NativeTests.log
             NativeCrashSummary.log
+  ui_review:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.job_scope == 'ui_review' }}
+    name: Review on a ${{ matrix.device }} iPhone
+    runs-on: macos-15-intel
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [compact, standard, large]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Walk through seller workflows in light and dark mode
+        env:
+          SCANNER_TEST_TIMEOUT_SECONDS: '1500'
+        run: bash scripts/run_ios_tests.sh "review-${{ matrix.device }}"
+      - name: Report failed steps
+        if: failure()
+        run: python3 scripts/annotate_xcode_errors.py NativeTests.log --fallback 'Check the review job for the last completed screen.'
+      - name: Keep completed captures even after a failed step
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-captures-${{ matrix.device }}
+          path: ReviewCaptures-${{ matrix.device }}/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+  ui_gallery:
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.job_scope == 'ui_review' }}
+    needs: ui_review
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install --disable-pip-version-check -r scripts/requirements-ci.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: review-captures-*
+          path: captures
+      - name: Find the previous successful simulator review
+        id: prior
+        uses: actions/github-script@v7
+        continue-on-error: true
+        with:
+          script: |
+            const {data} = await github.rest.actions.listArtifactsForRepo({
+              ...context.repo, name: "PokeDen-UI-Review", per_page: 20
+            })
+            const prior = data.artifacts.filter(a => !a.expired && a.workflow_run &&
+              a.workflow_run.id < context.runId &&
+              a.workflow_run.head_repository_id === context.payload.repository.id)
+            for (const artifact of prior.sort((a,b) => b.workflow_run.id - a.workflow_run.id)) {
+              const {data: run} = await github.rest.actions.getWorkflowRun({
+                ...context.repo, run_id: artifact.workflow_run.id
+              })
+              if (run.event === "workflow_dispatch" && run.path === ".github/workflows/ios.yml" &&
+                  run.conclusion === "success") {
+                core.setOutput("run", String(run.id))
+                core.info("Comparing with " + run.html_url)
+                break
+              }
+            }
+      - name: Retrieve the prior gallery when available
+        id: baseline
+        if: steps.prior.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: PokeDen-UI-Review
+          run-id: ${{ steps.prior.outputs.run }}
+          github-token: ${{ github.token }}
+          path: prior
+      - name: Build an offline gallery and check all six configurations
+        env:
+          BASELINE: ${{ steps.baseline.outcome }}
+          PRIOR_RUN: ${{ steps.prior.outputs.run }}
+        run: |
+          mkdir -p captures
+          options=()
+          if [ "$BASELINE" = success ]; then
+            options+=(--baseline prior)
+            echo "Comparing with [review $PRIOR_RUN]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$PRIOR_RUN)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No prior gallery available for comparison." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 scripts/ui_review_gallery.py --check-screens --input captures --output gallery "${options[@]}"
+          python3 scripts/ui_review_capture.py coverage gallery
+      - name: Download this gallery and open index.html
+        id: gallery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PokeDen-UI-Review
+          path: gallery/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+      - name: Link the downloadable gallery
+        if: always() && steps.gallery.outcome == 'success'
+        env:
+          ARTIFACT_URL: ${{ steps.gallery.outputs.artifact-url }}
+        run: echo "[Download PokeDen-UI-Review]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"
   ui:
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.job_scope == 'download_preview' || inputs.job_scope == 'scanner_polish' || inputs.job_scope == 'photo_scan' || inputs.job_scope == 'testflight' || inputs.job_scope == 'leftover_stock' || inputs.job_scope == 'show_polish' || inputs.job_scope == 'log_review' || inputs.job_scope == 'ui_diagnostic' || ((inputs.job_scope == 'all' || inputs.job_scope == 'ui') && inputs.test_scope != 'printer_transport' && inputs.test_scope != 'camera_lifecycle' && inputs.test_scope != 'navigation_price')) }}
     runs-on: macos-15-intel

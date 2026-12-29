@@ -197,7 +197,8 @@ private struct ManualAddFixturePricing: MarketPricing {
             try! context.save()
             let provider = TCGTrackingScannerProvider()
             provider.usesPhotoLayoutFixture = true
-            model = ScannerViewModel(provider: provider, pricing: ScannerTopMatchesFixturePricing())
+            model = ScannerViewModel(provider: provider, pricing: ScannerTopMatchesFixturePricing(),
+                                     matchArtwork: ScannerMatchArtworkCache { _ in Data() })
             return
         }
         if arguments.contains("--scanner-top-matches-fixture") {

@@ -12,6 +12,7 @@ Use the workflow's `job_scope` and `test_scope` inputs:
   Ubuntu. No simulator or macOS allocation.
 - `native`: native regressions, optionally restricted by the existing printer,
   label or show-readiness scope.
+- `ui_review` runs the [automated iPhone review](SimulatorReview.md) in both appearances on three phone sizes and publishes an offline gallery. This is a separate manual run.
 - `ui`, `research_ui`, `evidence_ui`, `budget_ui`: the selected UI group. Existing
   narrow `test_scope` selections remain available.
 - `log_review`: the native and two manual-add UI regressions for build 106.
