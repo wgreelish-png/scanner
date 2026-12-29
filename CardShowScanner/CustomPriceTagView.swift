@@ -140,28 +140,14 @@ import SafariServices
                 HStack {
                     Text(model.copies == "1" ? "1 label" : "\(model.copies) labels").font(.subheadline).monospacedDigit()
                     Spacer(minLength: 12)
-                    Button("Review Queue") {
-                        DiagnosticLog.shared.activity(.action, screen: .customLabels,
-                            action: model.hasPreparedQueue ? .openQueue : .prepareLabels, state: activityState)
-                        guard model.hasPreparedQueue || !printer.isReadingRoll else { return }
-                        focused = nil
-                        model.paperSize = paperPreferences.size
-                        model.pricePosition = paperPreferences.pricePosition
-                        let prepared = model.prepare(replacingUnprinted: true)
-                        if prepared { showingQueue = true }
-                        DiagnosticLog.shared.activity(.outcome, screen: .customLabels, action: .prepareLabels,
-                            state: DiagnosticActivityState(labelCount: model.draft?.copies,
-                                pendingCount: queue.pendingCount, completedCount: queue.completedCount,
-                                failedCount: queue.failedCount, uncertainCount: queue.uncertainCount,
-                                succeeded: prepared))
-                    }
+                    Button("Review Queue") { prepareBatch(directPrint: false) }
                     .font(.subheadline).buttonStyle(.plain)
                     .disabled(model.draft == nil || model.preparing || queue.isPrinting || printing.isBusy || !queue.isLoaded
                               || (!model.hasPreparedQueue && printer.isReadingRoll)
                               || (!queue.canPrepareNewBatch && !model.hasPreparedQueue))
                     .accessibilityIdentifier("customLabels.prepare")
                 }
-                Button(model.draft?.copies == 1 ? "Print 1 Label" : "Print \(model.draft?.copies ?? 0) Labels") { startPrinting() }
+                Button(model.draft?.copies == 1 ? "Print 1 Label" : "Print \(model.draft?.copies ?? 0) Labels") { prepareBatch(directPrint: true) }
                     .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity)
                     .disabled(model.draft == nil || model.preparing || queue.isPrinting || printing.isBusy || !queue.isLoaded
                               || printer.isReadingRoll || !printing.printerReady(printer)
@@ -265,14 +251,35 @@ import SafariServices
         }
     }
 
-    private func startPrinting() {
-        guard !printing.isBusy,
-              printing.printerReady(printer), !printer.isReadingRoll else { return }
+    private func prepareBatch(directPrint: Bool) {
+        guard !printing.isBusy, !queue.isPrinting else { return }
         focused = nil
-        model.paperSize = paperPreferences.size; model.pricePosition = paperPreferences.pricePosition
-        DiagnosticLog.shared.activity(.action, screen: .customLabels, action: .printLabels, state: activityState)
-        guard model.prepare(replacingUnprinted: true) else { return }
-        if !printing.start(queue: queue, printer: printer) { showingQueue = true }
+        model.paperSize = paperPreferences.size
+        model.pricePosition = paperPreferences.pricePosition
+        if model.hasPreparedQueue {
+            submitBatch(directPrint: directPrint, replacingUnprinted: false)
+        } else {
+            printing.prepare(queue: queue) {
+                submitBatch(directPrint: directPrint, replacingUnprinted: true)
+            }
+        }
+    }
+
+    private func submitBatch(directPrint: Bool, replacingUnprinted: Bool) {
+        guard !printing.isBusy, !queue.isPrinting,
+              !printer.isReadingRoll || (!directPrint && model.hasPreparedQueue),
+              !directPrint || printing.printerReady(printer) else { return }
+        DiagnosticLog.shared.activity(.action, screen: .customLabels,
+            action: directPrint ? .printLabels : model.hasPreparedQueue ? .openQueue : .prepareLabels,
+            state: activityState)
+        let prepared = model.prepare(replacingUnprinted: replacingUnprinted)
+        DiagnosticLog.shared.activity(.outcome, screen: .customLabels, action: .prepareLabels,
+            state: DiagnosticActivityState(labelCount: model.draft?.copies,
+                pendingCount: queue.pendingCount, completedCount: queue.completedCount,
+                failedCount: queue.failedCount, uncertainCount: queue.uncertainCount, succeeded: prepared))
+        guard prepared else { return }
+        if directPrint && printing.start(queue: queue, printer: printer) { return }
+        showingQueue = true
     }
 }
 

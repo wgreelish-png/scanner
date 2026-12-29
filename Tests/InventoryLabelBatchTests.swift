@@ -350,6 +350,50 @@ import XCTest
         XCTAssertEqual(InventoryLabelBatch.drafts(mode: .all, inventory: binderStock, store: approvals).map(\.copies), [1])
     }
 
+    func testSearchRequiresVisiblePhysicalCopiesEvenWithAnEmptyResultOrRepeatedSKU() {
+        let a = item(1, name: "Bulbasaur", quantity: 2)
+        let b = item(2, name: "Squirtle")
+        let duplicate = item(3, name: a.card.name, quantity: 3)
+        let stock = [a, b, duplicate]
+        let drafts = InventoryLabelBatch.drafts(mode: .all, inventory: stock, store: store())
+        func selection(_ query: String, _ selected: [InventoryLabelDraft]) -> LabelBatchSelection {
+            let visible = Set(stock.filter { LabelBatchSelection.matches($0.card, search: query) }.map(\.id))
+            return LabelBatchSelection(drafts: selected, visibleIDs: visible, copies: { $0.copies })
+        }
+        XCTAssertTrue(selection("", drafts).canSubmit)
+        XCTAssertEqual(selection("    ", drafts).totalCopies, 6)
+        let partial = selection(" sQuIrTLE ", drafts)
+        XCTAssertEqual(partial.visibleCopies, 1)
+        XCTAssertEqual(partial.hiddenCopies, 5)
+        XCTAssertFalse(partial.canSubmit)
+        XCTAssertFalse(selection("absent", drafts).canSubmit)
+        XCTAssertFalse(selection("absent", []).canSubmit)
+        let onlyMatches = drafts.filter { $0.id == b.id }
+        XCTAssertTrue(selection("squirtle", onlyMatches).canSubmit)
+        XCTAssertEqual(selection("bulbasaur", drafts).visibleCopies, 5)
+        XCTAssertTrue(selection("near mint", drafts).canSubmit)
+        XCTAssertTrue(selection("NM", drafts).canSubmit)
+        XCTAssertTrue(selection("42", drafts).canSubmit)
+        XCTAssertTrue(selection("Pokémon", drafts).canSubmit)
+    }
+
+    func testChangedOnlyExcludesMissingEvenWhenOnlySomeCopiesHaveASticker() {
+        let item = item(1, name: "Mixed", quantity: 8)
+        let approvals = store()
+        // Three current, two obsolete and three unprinted copies.
+        let ids = [item.id: 3]
+        func copies(_ mode: InventoryLabelBatchMode) -> Int {
+            InventoryLabelBatch.selectedCopies(mode: mode, inventory: [item], store: approvals, scannedLabels: [:],
+                unprintedCopies: ids, changedCopies: [item.id: 5])[item.id] ?? 0
+        }
+        XCTAssertEqual(copies(.unprinted), 3)
+        XCTAssertEqual(copies(.changedOnly), 2)
+        XCTAssertEqual(copies(.priceChanged), 5)
+        XCTAssertEqual(copies(.all), 8)
+        XCTAssertEqual(copies(.custom), 0)
+        XCTAssertTrue(InventoryLabelBatch.drafts(mode: .changedOnly, inventory: [item], store: approvals).isEmpty)
+    }
+
     func testScopedUnprintedAndPriceChangedUseDifferentCopiesWithoutChangingSavedStock() throws {
         var saved: Data?
         let ledger = ShowBudgetStore(read: { _ in saved }, write: { data, _ in saved = data })
@@ -381,6 +425,8 @@ import XCTest
 
         XCTAssertEqual(copies(.unprinted, in: .list(source)), [freshLot.id: 3, approvedLot.id: 2])
         XCTAssertEqual(copies(.priceChanged, in: .list(source)), [freshLot.id: 3, approvedLot.id: 2, changedLot.id: 4])
+        XCTAssertEqual(copies(.changedOnly, in: .list(source)), [changedLot.id: 4])
+        XCTAssertTrue(copies(.changedOnly, in: .list(anotherSource)).isEmpty)
         XCTAssertEqual(copies(.all, in: .list(source)), [freshLot.id: 3, approvedLot.id: 2, changedLot.id: 4, unchangedLot.id: 1])
         XCTAssertEqual(copies(.priceChanged, in: nil),
             [freshLot.id: 3, approvedLot.id: 2, changedLot.id: 4, outsideLot.id: 8])
@@ -507,6 +553,11 @@ import XCTest
         XCTAssertEqual(drafts.map(\.id), [mixed.id])
         XCTAssertEqual(drafts.map(\.copies), [2])
         XCTAssertEqual(drafts[0].tag, .individual(500), "Neither the old market quote nor the known inaccurate override sets the default")
+        let changesOnly = InventoryLabelBatch.drafts(mode: .changedOnly, inventory: [kept, mixed], store: approvals,
+            scannedLabels: plan, unprintedCopies: [mixed.id: 1])
+        XCTAssertEqual(changesOnly.map(\.id), [mixed.id])
+        XCTAssertEqual(changesOnly.map(\.copies), [2], "Missing copies must not be subtracted from scan mismatches")
+        XCTAssertEqual(changesOnly.first?.tag, .individual(500))
         XCTAssertEqual(approvals.record(for: mixed.id)?.approvedTag, .individual(700), "Preview does not approve a price")
         XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: kept, scan: results[0], replacement: nil, approval: nil), "$4")
         XCTAssertEqual(InventoryLabelBatch.lastPrintedText(item: mixed, scan: results[1], replacement: nil, approval: nil), "$4 × 1")

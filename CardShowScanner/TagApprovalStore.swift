@@ -879,7 +879,7 @@ extension TagApprovalStore {
                 priorWholeLotTag: priorWhole,
                 approvalRevision: record?.priceRevisionID, printedFloor: proof.printed,
                 printedOffset: mode == .unprinted ? proof.printed : 0,
-                currentPriceOffset: mode == .unprinted || mode == .priceChanged ? proof.currentPrice : 0,
+                currentPriceOffset: mode.limitsCopies ? proof.currentPrice : 0,
                 targetsUnprinted: mode == .unprinted, scanOperationID: scanOperation,
                 beyondScanOffset: scanOperation == nil ? 0 : proof.printedBeyondScan, inventoryLocation: location,
                 priorWholeStockVersion: priorWhole != nil && location != nil ? wholeVersion.index : nil)

@@ -238,7 +238,7 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertNotEqual(key(first), key(second), "Payload parts must not cancel each other")
 
     def test_diagnostic_and_release_commands_are_bounded(self):
-        self.assertIn("testBatchSearchCopiesPreviewAndLeavingUnprintedQueueClearsBeforeRelaunch", JOBS["ui"])
+        self.assertIn("testBatchSearchCopiesPreviewAndSavedQueueSurviveRelaunch", JOBS["ui"])
         self.assertIn("inputs.job_scope == 'ui_diagnostic' && '900' || '3600'", JOBS["ui"])
         for name in ("native", "ui", "research_ui", "evidence_ui", "budget_ui"):
             self.assertIn("process_budget.py --seconds 120 -- xcrun xcresulttool", JOBS[name])

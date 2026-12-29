@@ -2243,7 +2243,8 @@ import XCTest
             let context = draft.container.mainContext
             batchID = draft.batch.session.id
             listID = draft.batch.list.id
-            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session, draft: draft.batch)
+            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session,
+                        draft: draft.batch, inventoryLocation: draft.location)
             try await confirmShowPhoto(opening, provider: provider, model: model, draft: draft)
             originalRowID = try XCTUnwrap(draft.rows().first?.id)
             model.stop()
@@ -2259,11 +2260,13 @@ import XCTest
             XCTAssertEqual(draft.batch.session.id, batchID)
             XCTAssertEqual(draft.batch.list.id, listID)
             XCTAssertEqual(try draft.rows().map(\.id), [originalRowID])
-            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session, draft: draft.batch)
+            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session,
+                        draft: draft.batch, inventoryLocation: draft.location)
             try await confirmShowPhoto(repeated, provider: provider, model: model, draft: draft)
             try await confirmShowPhoto(repeated, provider: provider, model: model, draft: draft)
             model.stop() // Backgrounding retires capture without changing the staging store.
-            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session, draft: draft.batch)
+            model.start(game: "Pokémon", list: draft.batch.list, context: context, session: draft.batch.session,
+                        draft: draft.batch, inventoryLocation: draft.location)
             try await confirmShowPhoto(opening, provider: provider, model: model, draft: draft)
             model.stop()
             XCTAssertEqual(draft.batch.session.addedQuantity, 4)

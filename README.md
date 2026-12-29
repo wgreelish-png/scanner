@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (156) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (157) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
+
+Build 157 brings inventory, finished counts and saved lists into [one price-tag workflow](docs/LabelPrintOrder.md). Open **Show → Price Tags → Lists**, choose a list and filter to **Missing Tags** or **Changed Prices Only**. Search and tap **Select Only Results** to narrow the batch. Preview, print and match the strip using **Print Order**. **Save Batch** lets you resume later.
 
 Build 156 lets you tap any outlined card or number in **Scan Binder Page**. Review in any order. Saved cards and labels in **Scan Order** follow the original numbered positions. Check the physical stamp and printing when two editions tie. A missed single photo offers **Look Up PSA Slab**. [Recognition updates](docs/ScannerRecognition.md) include 15 revised scanner modules.
 
@@ -191,10 +193,10 @@ failed image-transport experiment from the app. Existing preview, progress,
 unprinted-queue cleanup, label preferences and inventory behavior are retained.
 The stage timings from build 85 remain available for future transfer comparisons.
 
-Build 91 automatically clears an unprinted label queue when leaving its print
+Build 91 originally cleared an unprinted label queue when leaving its print
 screen or sending the app to the background. Previews retain the queue; active,
 printed and uncertain jobs retain their existing review handling. Label
-preferences, inventory and financial records are unchanged.
+preferences, inventory and financial records are unchanged. Build 157 supersedes this cleanup and keeps unsent batches.
 
 Build 89 fixes initial inventory-label preparation: the preview and
 Prepare button read the current selected drafts on the first navigation, without

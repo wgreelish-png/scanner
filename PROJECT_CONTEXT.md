@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 156.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 157.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -13,7 +13,8 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 | First scan | Choose **Use Standalone**, pick a game and tap **Continue → Go to Scan**. Start on Wi-Fi to download the game. **Settings → Review Scanner Setup** reopens setup. |
 | Make a list | **Scan → Start New Scan**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish → Finish & Keep List** opens that list. **Scan** inside the list appends to it. |
 | Review a page | **Photo Scan → Scan Binder Page**. Tap an outline or number, verify the edition, then add or skip that copy. Manual search returns to the same pocket unless a card was saved. **Scan Order** follows the numbered positions. |
-| Print without adding stock | On a list outside inventory, open **Cards → Print Price Tags**. For a subset, use **Clear Selection** before searching and verify the label count. |
+| Print without adding stock | **Show → Price Tags → Lists** or **Cards → Print Price Tags** on a personal list. Search and use **Select Only Results**. Hidden selected copies block sending and saving. |
+| Print stock or count labels | Choose a location, source and game or start with a specific list or finished count. Review **Missing Tags** or **Changed Prices Only**, adjust copies and check the preview. **Save Batch** keeps a resumable queue. **Print** opens [Print Order](docs/LabelPrintOrder.md) after confirmation. |
 | Add owned cards | **Add to Inventory** honors each saved destination. **Add & Prepare Price Tags** commits stock first and prepares only newly added copies. Cancelling labels leaves stock intact. |
 | Scan straight into stock | Standalone **Scan → Scan into Inventory** starts in Unassigned. The folder selects another destination. **Finish** commits the staged additions. |
 | Sell across locations | **Show → Inventory → All Inventory → Select → Transaction**. Verify the show, quantities and agreed amount. **Transaction History** contains receipts and undo. An offer estimate alone leaves stock and cash unchanged. |

@@ -475,9 +475,14 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testSelectedInventoryPrintsDirectlyAndCompletedReceiptsDoNotBlockCustomTags \
               CardShowScannerUITests/InventoryLabelsUITests/testSavedListPrintShowsCardAndStickerBeforeReturningToList \
               CardShowScannerUITests/InventoryLabelsUITests/testPausedInventoryPrintShowsOnlyConfirmedLabelsAndAllowsQueueReview \
-              CardShowScannerUITests/InventoryLabelsUITests/testLeavingUnprintedInventoryQueueClearsItAndAllowsPreparingAgain \
-              CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewRetainsUnprintedLabelsUntilQueueIsLeft \
-              CardShowScannerUITests/InventoryLabelsUITests/testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences \
+              CardShowScannerUITests/InventoryLabelsUITests/testTagPreviewsKeepTheSelectedListAndItsExactCopies \
+              CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory \
+              CardShowScannerUITests/InventoryLabelsUITests/testReopenedFinishedScanPreviewsOnlyItsReplacementLabels \
+              CardShowScannerUITests/InventoryLabelsUITests/testSavedListSelectOnlyResultsProtectsHiddenCards \
+              CardShowScannerUITests/InventoryLabelsUITests/testPrintFromListKeepsTheInventorySourceAndLocationFixed \
+              CardShowScannerUITests/InventoryLabelsUITests/testUnprintedInventoryQueueSurvivesDismissalAndRelaunch \
+              CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewAndBackRetainTheSameDraft \
+              CardShowScannerUITests/InventoryLabelsUITests/testCustomAndBulkDraftsRequireExplicitReplacementAndKeepPreferences \
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
           elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
@@ -545,7 +550,7 @@ jobs:
           elif [ "$SCANNER_TEST_SCOPE" = label_controls ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/InventoryLabelsUITests/testPaperModeCanBeChosenOfflineWithoutStartingBluetooth \
-              CardShowScannerUITests/InventoryLabelsUITests/testPaperModePreferenceSurvivesRelaunchAfterUnprintedQueueCleanup \
+              CardShowScannerUITests/InventoryLabelsUITests/testPaperModePreferenceAndUnprintedQueueSurviveRelaunch \
               CardShowScannerUITests/InventoryLabelsUITests/testPaperModeQueueReplacementPreservesLabelContentAndInventory \
               CardShowScannerUITests/InventoryLabelsUITests/testPauseDuringUploadKeepsEveryUnconfirmedCopyAvailableForReview \
               CardShowScannerUITests/InventoryLabelsUITests/testPauseKeepsProgressForQueueReviewInsteadOfReturningToPriceTags \
@@ -553,7 +558,7 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testSingleCardDraftIsIsolatedAndAcceptsZeroWithoutClampingCopies \
               CardShowScannerUITests/InventoryLabelsUITests/testSingleCardDraftCancelPreservesInventoryAndBudget \
               CardShowScannerUITests/InventoryLabelsUITests/testInventoryPrintOrderSortsNumericPricesAndRemembersSelection \
-              CardShowScannerUITests/InventoryLabelsUITests/testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences
+              CardShowScannerUITests/InventoryLabelsUITests/testCustomAndBulkDraftsRequireExplicitReplacementAndKeepPreferences
           elif [ "$SCANNER_TEST_SCOPE" = download_preview ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ScannerDownloadPreviewUITests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
@@ -603,7 +608,7 @@ jobs:
               CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow \
               CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave
           elif [ "$SCANNER_TEST_SCOPE" = ui_diagnostic ]; then
-            bash scripts/run_ios_tests.sh CardShowScannerUITests/InventoryLabelsUITests/testBatchSearchCopiesPreviewAndLeavingUnprintedQueueClearsBeforeRelaunch
+            bash scripts/run_ios_tests.sh CardShowScannerUITests/InventoryLabelsUITests/testBatchSearchCopiesPreviewAndSavedQueueSurviveRelaunch
           else
             bash scripts/run_ios_tests.sh CardShowScannerUITests
           fi

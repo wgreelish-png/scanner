@@ -1,8 +1,12 @@
-# Build 155 open findings
+# Open findings through Build 157
 
-Baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
+Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
+## Price-tag changes awaiting device verification
+
+Build 157 blocks hidden selections and preserves prepared batches when leaving the app. Check direct and queued returns, partial output and confirmed prices using the [label checklist](docs/LabelPrintOrder.md#check-on-an-iphone). The reopened scan test now supplies the draft location on each start. Its original failure remains below until a native run verifies the fix.
 
 ## Test failures
 
@@ -18,10 +22,8 @@ These are code paths identified during workflow review. Physical reproduction re
 
 | Priority | Scenario | Current precaution |
 | --- | --- | --- |
-| High | [Saved-list tag search](CardShowScanner/SavedListPriceTagsView.swift#L102) hides rows but keeps them selected. Select Results adds to a selection that can already contain the whole list. | Clear Selection, search, select results and read the total before printing. |
 | High | In [Record Transaction](CardShowScanner/ShowTransactionViews.swift#L266), changing **Sell from** can clear cards while retaining negotiated cash. | Start a mixed sale from All Inventory. Verify the selected locations and cash together. |
 | High | A [paused count](CardShowScanner/ShowInventoryScanDraft.swift#L202) can reopen after changes to the same location. The [stale-stock check](CardShowScanner/ShowInventoryScanDraft.swift#L346) can then block review or completion. | Finish the count before moving, selling or adding other stock there. |
-| Medium | [Leaving the queue or backgrounding](CardShowScanner/LabelPrintingViews.swift#L2014) can discard a batch consisting entirely of [pending or failed labels](CardShowScanner/LabelPrintQueue.swift#L985). Queued list printing can return to an editor with printed copies still selected. | Check the physical strip and Print Order before resending. Preserve uncertain output for review. |
 | Medium | [Skipping setup](CardShowScanner/InventoryProfiles.swift#L247) on a fresh profile can hide the [standalone inventory shortcut](CardShowScanner/AppNavigation.swift#L143). The final setup screen can say “Ready to scan” before downloading a game. | Reopen setup, choose Use Standalone and complete the first scan download online. |
 | Medium | [Settings → Send Feedback](CardShowScanner/SettingsView.swift#L110) opens the manual TestFlight or share form. | For direct delivery, use the bug icon and check Settings → My Feedback. |
 | Medium | [Research](CardShowScanner/ResearchHubView.swift#L6) shares Scan’s game preference. [PSA lookup](CardShowScanner/PSAResearchFlow.swift#L6) initializes to Pokémon. | Verify the game before the next scan and slab lookup. |

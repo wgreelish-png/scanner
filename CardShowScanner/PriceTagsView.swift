@@ -5,6 +5,8 @@ import SwiftData
 @MainActor struct PriceTagsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State private var finishedSourceBatch = false
     @State private var store: ShowBudgetStore
     @State private var approvals = TagApprovalStore.shared
     @State private var queue = LabelPrintQueue.shared
@@ -20,8 +22,9 @@ import SwiftData
     @State private var selectedInventoryLocation: ShowInventoryLocation?
     private let pinnedInventoryLocation: ShowInventoryLocation?
     private let followsSharedGameSelection: Bool
+    private let returnToSource: Bool
 
-    private enum Destination: Hashable { case custom, graded, bulk, queue, printer }
+    private enum Destination: Hashable { case custom, graded, bulk, queue, printer, lists }
 
     private struct BatchRequest: Identifiable {
         let id = UUID()
@@ -41,8 +44,9 @@ import SwiftData
 
     init(store: ShowBudgetStore? = nil, paperPreferences: LabelPaperPreferences = .shared,
          initialSourceID: ShowInventorySource.ID? = nil, initialGame: String? = nil, initialSourceName: String? = nil,
-         inventoryLocation: ShowInventoryLocation? = nil) {
+         inventoryLocation: ShowInventoryLocation? = nil, returnToSource: Bool = false) {
         let store = store ?? .shared
+        self.returnToSource = returnToSource
         pinnedInventoryLocation = inventoryLocation
         let locations = ShowWebsiteLocations.shared
         let location: ShowInventoryLocation
@@ -84,24 +88,38 @@ import SwiftData
     private var gameInventory: [ShowInventoryItem] {
         InventoryGameFilter.filtered(sourceInventory, game: gameSelection.wrappedValue)
     }
-    private func eligibleCopyCount(for mode: InventoryLabelBatchMode) -> Int? {
-        guard approvals.isLoaded else { return nil }
-        let inventory = gameInventory
-        let requirements = InventoryLabelBatch.requirements(mode: mode, inventory: inventory, inventoryStore: store,
-            sourceID: selectedSourceID, inventoryLocation: inventoryLocation, approvals: approvals, queueEntries: queue.entries)
-        return InventoryLabelBatch.selectedCopies(mode: mode, inventory: inventory, store: approvals,
-            scannedLabels: requirements.scannedLabels, unprintedCopies: requirements.unprintedCopies,
-            changedCopies: requirements.changedCopies).values.reduce(0, +)
+    private var hasWaitingBatch: Bool {
+        !queue.isLoaded || queue.entries.contains { $0.state != .completed }
+    }
+
+    private var queueButton: some View {
+        Button {
+            DiagnosticLog.shared.activity(.action, screen: .priceTags, action: .openQueue, state: activityState)
+            destination = .queue
+        } label: {
+            HStack {
+                Label(!hasWaitingBatch ? "Saved Print Queue" :
+                      !queue.isLoaded || queue.uncertainCount > 0 ? "Check Previous Batch" : "Resume Saved Batch",
+                      systemImage: "tray.full")
+                Spacer()
+                Text(queueStatus).foregroundStyle(.secondary).monospacedDigit()
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityValue(queueStatus)
+            .accessibilityIdentifier("priceTags.queue")
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if hasWaitingBatch {
+                    queueButton.padding(.horizontal)
+                        .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
+                }
                 if let last = queue.printReceipts.first { lastOrderButton(last) }
                 if pinnedInventoryLocation == nil { quickTags }
                 inventoryScope
                 batchActions
-                if pinnedInventoryLocation != nil { quickTags }
+                if pinnedInventoryLocation != nil && !returnToSource { quickTags }
                 if !store.isLoaded || !approvals.isLoaded {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(store.error ?? approvals.error ?? "Saved pricing data is unavailable.")
@@ -123,18 +141,10 @@ import SwiftData
                 }
                 printerStatus
                 VStack(spacing: 0) {
-                    Button {
-                        DiagnosticLog.shared.activity(.action, screen: .priceTags, action: .openQueue, state: activityState)
-                        destination = .queue
-                    } label: {
-                        HStack {
-                            Label("Saved Print Queue", systemImage: "tray.full")
-                            Spacer()
-                            Text(queueStatus).foregroundStyle(.secondary)
-                        }
-                    }.accessibilityValue(queueStatus)
-                        .accessibilityIdentifier("priceTags.queue")
-                    Divider().padding(.vertical, 14)
+                    if !hasWaitingBatch {
+                        queueButton
+                        Divider().padding(.vertical, 8)
+                    }
                     Button {
                         DiagnosticLog.shared.activity(.action, screen: .priceTags, action: .openPrinterSettings, state: activityState)
                         destination = .printer
@@ -164,7 +174,9 @@ import SwiftData
                 LabelPrintReceiptView(queue: queue, initial: order, showsHistory: true) { printOrder = nil }
             }
         }
-        .sheet(item: $batch) { request in
+        .sheet(item: $batch, onDismiss: {
+            if finishedSourceBatch { finishedSourceBatch = false; dismiss() }
+        }) { request in
             InventoryLabelFlowView(inventory: request.inventory,
                 marketQuotes: TagPricingContext.currentQuotes(inventory: request.inventory, context: context,
                     location: request.inventoryLocation, store: store),
@@ -175,6 +187,8 @@ import SwiftData
         }
         .navigationDestination(item: $destination) { route in
             switch route {
+            case .lists:
+                PriceTagListPicker(store: store)
             case .custom:
                 CustomPriceTagView(paperPreferences: paperPreferences, inventoryLocation: inventoryLocation,
                                    onPrintingCompleted: finishPrinting)
@@ -202,6 +216,16 @@ import SwiftData
 
     private func finishPrinting() {
         DiagnosticLog.shared.activity(.outcome, screen: .priceTags, action: .finish, state: activityState)
+        if returnToSource {
+            if batch != nil {
+                finishedSourceBatch = true
+            } else if let selectedSourceID, !queue.entries.isEmpty,
+                      queue.entries.allSatisfy({ $0.inventorySourceID == selectedSourceID && $0.stockLocation == inventoryLocation }) {
+                // Resuming this source's saved queue skips the editor sheet.
+                dismiss()
+                return
+            }
+        }
         batch = nil
         destination = nil
     }
@@ -247,6 +271,15 @@ import SwiftData
 
     private var quickTags: some View {
         HStack(alignment: .top, spacing: 10) {
+            if pinnedInventoryLocation == nil {
+                Button { destination = .lists } label: {
+                    VStack(spacing: 7) {
+                        Image(systemName: "list.bullet.rectangle").font(.title3)
+                        Text("Lists").font(.subheadline.weight(.semibold))
+                    }.frame(maxWidth: .infinity, minHeight: 56).padding(.vertical, 7)
+                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                }.accessibilityLabel("Print From List").accessibilityIdentifier("priceTags.lists")
+            }
             quickTag(.custom, "Custom", symbol: "square.and.pencil", identifier: "priceTags.custom")
             quickTag(.graded, "Graded", symbol: "medal", identifier: "priceTags.graded")
             quickTag(.bulk, "2 for $1", symbol: "tray.2", identifier: "priceTags.bulk")
@@ -287,6 +320,7 @@ import SwiftData
                 selectedSourceName = id.flatMap { InventorySourcePicker.displayNames(sourceOptions)[$0] }
                 sourceGame = ""
             }), unavailableName: selectedSourceName, identifier: "priceTags.source", allTitle: "All Sources")
+                .disabled(returnToSource)
             Divider().padding(.leading, 16)
             gamePicker
         }
@@ -294,18 +328,33 @@ import SwiftData
     }
 
     private var batchActions: some View {
-        VStack(spacing: 0) {
-            batchButton(.unprinted, title: "Print Missing Tags", subtitle: "No printed or readable tag on file",
-                symbol: "tag", count: eligibleCopyCount(for: .unprinted))
+        // Compute stock coverage once. All counts and buttons use the same
+        // location, source, game, and confirmed copies as the editor.
+        let stock = gameInventory
+        let counts = InventoryLabelBatch.requirements(mode: .priceChanged, inventory: stock,
+            inventoryStore: store, sourceID: selectedSourceID, inventoryLocation: inventoryLocation,
+            approvals: approvals, queueEntries: queue.entries)
+        func count(_ mode: InventoryLabelBatchMode) -> Int? {
+            guard approvals.isLoaded else { return nil }
+            return InventoryLabelBatch.selectedCopies(mode: mode, inventory: stock, store: approvals,
+                scannedLabels: counts.scannedLabels, unprintedCopies: counts.unprintedCopies,
+                changedCopies: counts.changedCopies).values.reduce(0, +)
+        }
+        return VStack(spacing: 0) {
+            batchButton(.custom, title: "Choose Cards", subtitle: "Search and select individual copies",
+                symbol: "checklist", count: nil, identifier: "priceTags.chooseCards")
             Divider().padding(.leading, 64)
-            batchButton(.priceChanged, title: "Print Price Changed", subtitle: "New prices and replacements",
-                symbol: "arrow.triangle.2.circlepath", count: eligibleCopyCount(for: .priceChanged))
+            batchButton(.unprinted, title: "Missing Tags", subtitle: "No printed or readable price on file",
+                symbol: "tag", count: count(.unprinted))
             Divider().padding(.leading, 64)
-            batchButton(.custom, title: "Choose Cards", subtitle: "Select individual cards and copies",
-                symbol: "rectangle.stack", count: nil, identifier: "priceTags.chooseCards")
+            batchButton(.changedOnly, title: "Changed Prices Only", subtitle: "Replace existing stickers with a different price",
+                symbol: "arrow.triangle.2.circlepath", count: count(.changedOnly))
             Divider().padding(.leading, 64)
-            batchButton(.all, title: "Print All", subtitle: "Every available copy, including reprints",
-                symbol: "square.stack.3d.up.fill", count: gameInventory.reduce(0) { $0 + $1.quantity })
+            batchButton(.priceChanged, title: "New & Changed Prices", subtitle: "New prices and replacements. Check unreadable scans under Missing Tags.",
+                symbol: "tag.circle", count: count(.priceChanged))
+            Divider().padding(.leading, 64)
+            batchButton(.all, title: "All Cards", subtitle: "Include reprints of current tags",
+                symbol: "square.stack.3d.up.fill", count: stock.reduce(0) { $0 + $1.quantity })
         }
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
     }
@@ -497,6 +546,92 @@ struct InventorySourcePicker: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+/// The price-tag shortcut includes untransferred personal lists and
+/// completed scans. A transferred list supplies only surviving inventory
+/// copies at the chosen location, never its original full list quantity.
+@MainActor private struct PriceTagListPicker: View {
+    let store: ShowBudgetStore
+    @Query(sort: \CardList.createdAt, order: .reverse) private var lists: [CardList]
+    @State private var search = ""
+
+    private func matches(_ name: String) -> Bool {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || name.localizedCaseInsensitiveContains(query)
+    }
+
+    private struct LocationLists: Identifiable {
+        let id: ShowInventoryLocation
+        let sources: [ShowInventorySource]
+    }
+
+    private var locations: [LocationLists] {
+        ShowWebsiteLocations.shared.availableLocations.compactMap { location in
+            let sources = store.availableInventorySources(in: location).filter { source in
+                guard case .list = source.id else { return false }
+                return source.quantity > 0 && matches(source.name)
+            }
+            return sources.isEmpty ? nil : LocationLists(id: location, sources: sources)
+        }
+    }
+
+    var body: some View {
+        let personal = lists.filter { !($0.isCardShowInventory) && matches($0.name) &&
+            SavedListLabelSource.forList($0, store: store) == .standalone }
+        let groups = locations
+        return List {
+            if !store.isLoaded {
+                Text(store.error ?? "Inventory unavailable.")
+                Button("Reload Inventory") { store.reload() }
+            } else if personal.isEmpty && groups.isEmpty {
+                if search.isEmpty {
+                    ContentUnavailableView("No printable lists", systemImage: "list.bullet.rectangle",
+                        description: Text("Scan a list or add cards to inventory to prepare labels."))
+                } else {
+                    ContentUnavailableView.search(text: search)
+                }
+            } else {
+                if !personal.isEmpty {
+                    Section("Outside inventory") {
+                        ForEach(personal) { list in
+                            NavigationLink {
+                                SavedListPriceTagsView(list: list, store: store)
+                            } label: {
+                                row(list.name, date: list.createdAt, count: list.quantity)
+                            }.accessibilityIdentifier("priceTags.list." + list.id.uuidString)
+                        }
+                    }
+                }
+                ForEach(groups) { group in
+                    Section(group.id.title) {
+                        let names = InventorySourcePicker.displayNames(group.sources)
+                        ForEach(group.sources) { source in
+                            let title = names[source.id] ?? source.name
+                            NavigationLink {
+                                PriceTagsView(store: store, initialSourceID: source.id, initialGame: "",
+                                    initialSourceName: title, inventoryLocation: group.id, returnToSource: true)
+                            } label: {
+                                row(title, date: source.recordedAt, count: source.quantity)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Print From List").navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "List or scan name")
+    }
+
+    private func row(_ title: String, date: Date?, count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            HStack {
+                Text(count == 1 ? "1 card" : "\(count.formatted()) cards")
+                if let date { Text(date.formatted(date: .abbreviated, time: .shortened)) }
+            }.font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

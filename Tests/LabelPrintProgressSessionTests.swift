@@ -38,6 +38,85 @@ import XCTest
         XCTAssertTrue(sender.isWaiting)
     }
 
+    func testDraftReplacementRequiresApprovalOfTheExactUnsentCopies() throws {
+        var rows = try entries(2)
+        rows[0].state = .failed
+        rows[0].lastIssue = .notConnected
+        let queue = try queue(rows)
+        let controller = LabelDirectPrintController()
+        var preparations = 0
+        controller.prepare(queue: queue) { preparations += 1 }
+        XCTAssertEqual(preparations, 0)
+        XCTAssertEqual(controller.replacement?.count, 2)
+        controller.replacement = nil // Keep Draft
+        XCTAssertEqual(queue.entries, rows)
+        controller.prepare(queue: queue) { preparations += 1 }
+        let stale = try XCTUnwrap(controller.replacement)
+        controller.replacement = nil
+        try queue.retry(ids: [rows[0].id])
+        XCTAssertFalse(stale.confirm(queue: queue), "The same IDs in different states are a new draft")
+        XCTAssertEqual(preparations, 0)
+        controller.prepare(queue: queue) { preparations += 1 }
+        let approved = try XCTUnwrap(controller.replacement)
+        controller.replacement = nil
+        XCTAssertTrue(approved.confirm(queue: queue))
+        XCTAssertFalse(approved.confirm(queue: queue), "Repeated callbacks cannot print twice")
+        XCTAssertEqual(preparations, 1)
+        XCTAssertEqual(queue.pendingCount, 2)
+    }
+
+    func testNoExtraTapForEmptyOrCompletedQueueAndNoReplacementOfUnconfirmedOutput() async throws {
+        let queue = try queue([])
+        let controller = LabelDirectPrintController()
+        var preparations = 0
+        controller.prepare(queue: queue) { preparations += 1 }
+        XCTAssertNil(controller.replacement)
+        XCTAssertEqual(preparations, 1)
+        try queue.replace(with: savedListCopies(2))
+        let printer = ProgressImmediateSender()
+        await queue.start(using: printer)
+        let receipt = try XCTUnwrap(queue.currentPrintReceipt)
+        controller.prepare(queue: queue) { preparations += 1 }
+        XCTAssertNil(controller.replacement)
+        XCTAssertEqual(preparations, 2)
+        try queue.replaceForNewBatch(with: savedListCopies(2))
+        XCTAssertEqual(queue.printReceipts.first?.id, receipt.id)
+        let interrupted = ProgressImmediateSender()
+        interrupted.uncertainAt = 1
+        await queue.start(using: interrupted)
+        XCTAssertEqual(queue.uncertainCount, 1)
+        controller.prepare(queue: queue) { preparations += 1 }
+        XCTAssertNil(controller.replacement)
+        XCTAssertEqual(preparations, 2)
+        XCTAssertEqual(interrupted.sends, 1)
+    }
+
+    func testDeferredPrintRejectsReorderingEvenIfAllLabelIDsAreUnchanged() async throws {
+        // Mark opposite scan positions so the second tap would change the strip.
+        let rows = try savedListCopies(2)
+        let queue = try queue([rows[0].withScanPosition(1), rows[1].withScanPosition(0)])
+        let sender = ProgressImmediateSender()
+        let session = LabelPrintProgressSession()
+        XCTAssertTrue(session.start(queue: queue, using: sender, deferUntilPresented: true))
+        try queue.reorderPending(using: .scanOrder)
+        XCTAssertEqual(queue.entries.map(\.id), [rows[1].id, rows[0].id])
+        session.presentationDidAppear()
+        await session.waitUntilFinished()
+        XCTAssertEqual(sender.sends, 0)
+        XCTAssertEqual(queue.pendingCount, 2)
+        XCTAssertTrue(session.issue?.contains("queue changed") == true)
+        session.close()
+        XCTAssertTrue(session.start(queue: queue, using: sender))
+        await session.waitUntilFinished()
+        XCTAssertEqual(session.receipt?.confirmed.map(\.id), [rows[1].id, rows[0].id])
+        XCTAssertTrue(session.isPresented)
+        XCTAssertFalse(try session.completePresentation(queue: queue))
+        session.close()
+        XCTAssertTrue(try session.completePresentation(queue: queue))
+        XCTAssertFalse(try session.completePresentation(queue: queue))
+        XCTAssertEqual(sender.sends, 2)
+    }
+
     func testDirectEditorRetainsOwnershipUntilDismissalCleanupFinishes() async throws {
         let first = try queue(entries(1)), next = try queue(entries(1))
         let sender = ProgressGatedSender(), later = ProgressImmediateSender()

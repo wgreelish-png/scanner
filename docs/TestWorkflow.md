@@ -16,7 +16,7 @@ Use the workflow's `job_scope` and `test_scope` inputs:
   narrow `test_scope` selections remain available.
 - `log_review`: the native and two manual-add UI regressions for build 106.
 - `ui_diagnostic`: only the previously timed-out
-  `InventoryLabelsUITests/testBatchSearchCopiesPreviewAndLeavingUnprintedQueueClearsBeforeRelaunch`.
+  `InventoryLabelsUITests/testBatchSearchCopiesPreviewAndSavedQueueSurviveRelaunch`.
   Its total test-command budget is 15 minutes, with the same six-minute per-case
   allowance and assertions as the original test.
 - `release`: unsigned iPhone Release compilation.

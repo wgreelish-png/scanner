@@ -51,9 +51,61 @@ import XCTest
             excluded: [changedAID, sharedBID, onlyBID], app: app)
         tapVisibleLabelControl(app.buttons["labels.close"], screen: "Review Labels", app: app)
 
+        tap(app.buttons["priceTags.changedOnly"], app: app)
+        assertScopedLabelPreview(total: 1, copies: [(changedAID, 1)],
+            excluded: [sharedAID, sharedBID, onlyBID], app: app)
+        tapVisibleLabelControl(app.buttons["labels.close"], screen: "Review Labels", app: app)
+
         tap(app.buttons["priceTags.changed"], app: app)
         assertScopedLabelPreview(total: 3, copies: [(changedAID, 1), (sharedAID, 2)],
             excluded: [sharedBID, onlyBID], app: app)
+        backFromPrintScreen("Review Labels", app: app)
+        let search = app.searchFields.firstMatch
+        enter("Changed in List A", field: search, app: app)
+        guard UITestInteraction.submitSearch(in: app, doneIdentifier: "labels.selection.keyboardDone") else { return }
+        let warning = app.descendants(matching: .any)["labels.hiddenSelection"].firstMatch
+        assertContains("2 selected copies hidden", element: warning)
+        XCTAssertFalse(app.buttons["labels.prepare"].isEnabled, "Hidden stock copies cannot enter the saved batch")
+        tap(app.buttons["labels.selectAll"], app: app)
+        assertContains("1 label", element: app.staticTexts["labels.totalCount"])
+        XCTAssertFalse(warning.exists)
+        tap(app.buttons["labels.showAll"], app: app)
+        assertScopedLabelPreview(total: 1, copies: [(changedAID, 1)],
+            excluded: [sharedAID, sharedBID, onlyBID], app: app)
+        assertNoBluetoothPrompt(app: app)
+    }
+
+    func testPrintFromListKeepsTheInventorySourceAndLocationFixed() {
+        continueAfterFailure = false
+        let app = launch(extraArguments: ["--inventory-label-source-scope-fixture", "--label-print-progress-fixture=success"])
+        defer { app.terminate() }
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.lists"], app: app)
+        let picker = app.navigationBars["Print From List"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let listA = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Label List A")).firstMatch
+        tap(listA, app: app)
+        assertContains("Toploaders", element: app.staticTexts["priceTags.inventoryLocation"])
+        let source = app.buttons["priceTags.source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertTrue((source.label + " " + (source.value as? String ?? "")).contains("Label List A"))
+        XCTAssertFalse(source.isEnabled)
+        XCTAssertFalse(app.buttons["priceTags.inventoryPicker"].exists)
+        XCTAssertFalse(app.buttons["priceTags.lists"].exists)
+
+        // The other list has three copies of this very same SKU.
+        tap(app.buttons["priceTags.unprinted"], app: app)
+        assertInventoryReadyWithoutInteraction(price: "$8", labels: 2, app: app)
+        tap(app.buttons["labels.close"], app: app)
+        tap(app.buttons["priceTags.changedOnly"], app: app)
+        assertInventoryReadyWithoutInteraction(price: "$7", labels: 1, app: app)
+        tap(app.buttons["labels.print"], app: app)
+        tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
+        tap(app.buttons["labelProgress.fixtureFinish"], app: app)
+        assertPrintOrder([("Changed in List A", "$7.00")], app: app)
+        tap(app.buttons["labelReceipt.done"], app: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["priceTags.changedOnly"].exists)
         assertNoBluetoothPrompt(app: app)
     }
 
@@ -67,7 +119,7 @@ import XCTest
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
         tap(app.buttons["list.printPriceTags"], app: app)
-        XCTAssertTrue(app.navigationBars["List Price Tags"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         let count = app.staticTexts["savedListTags.count"]
         XCTAssertTrue(count.waitForExistence(timeout: 5))
         XCTAssertEqual(count.label, "1 label")
@@ -84,8 +136,14 @@ import XCTest
         reveal(preview, app: app)
         XCTAssertTrue(app.buttons["savedListTags.prepare"].isEnabled)
         XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
+        tap(app.buttons["savedListTags.continueReview"], app: app)
+        XCTAssertTrue(app.navigationBars["Preview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.images["labels.bitmapPreview"].firstMatch.waitForExistence(timeout: 10))
+        tap(app.buttons["savedListTags.backToTags"], app: app)
+        XCTAssertTrue(app.buttons["savedListTags.prepare"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["savedListTags.reviewQueue"].exists, "Preview must not create a saved batch")
 
-        backFromPrintScreen("List Price Tags", app: app)
+        backFromPrintScreen("Price Tags", app: app)
         XCTAssertTrue(app.buttons["list.addOwnedInventory"].waitForExistence(timeout: 5))
         backFromPrintScreen("Review & Offer", app: app)
         openTopLoaderInventory(app: app)
@@ -94,13 +152,66 @@ import XCTest
         assertNoBluetoothPrompt(app: app)
     }
 
+    func testSavedListSelectOnlyResultsProtectsHiddenCards() {
+        continueAfterFailure = false
+        // The source contains one priced row and 79 distinct extras.
+        let app = launch(extraArguments: ["--show-transactions-large-incoming", "--label-print-progress-fixture=success"])
+        defer { app.terminate() }
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.lists"], app: app)
+        XCTAssertTrue(app.navigationBars["Print From List"].waitForExistence(timeout: 5))
+        let trade = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                     "priceTags.list.", "Trade 5")).firstMatch
+        tap(trade, app: app)
+        let count = app.staticTexts["savedListTags.count"]
+        let hidden = app.descendants(matching: .any)["savedListTags.hiddenSelection"].firstMatch
+        let select = app.buttons["savedListTags.selectResults"]
+        let showAll = app.buttons["savedListTags.showAll"]
+        let save = app.buttons["savedListTags.prepare"]
+        let printButton = app.buttons["savedListTags.print"]
+        assertContains("80 labels", element: count)
+        XCTAssertTrue(printButton.isEnabled)
+
+        let search = app.searchFields.firstMatch
+        enter("No such card", field: search, app: app)
+        guard UITestInteraction.submitSearch(in: app, doneIdentifier: "savedListTags.keyboardDone") else { return }
+        reveal(hidden, app: app)
+        assertContains("80 selected copies hidden", element: hidden)
+        XCTAssertFalse(printButton.isEnabled)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.buttons["savedListTags.continueReview"].isEnabled)
+        tap(showAll, app: app)
+        XCTAssertTrue(printButton.isEnabled, "Show All must restore the selection without needing a second Select All")
+
+        enter("extra 79", field: search, app: app)
+        guard UITestInteraction.submitSearch(in: app, doneIdentifier: "savedListTags.keyboardDone") else { return }
+        reveal(hidden, app: app)
+        assertContains("79 selected copies hidden", element: hidden)
+        XCTAssertFalse(printButton.isEnabled)
+        XCTAssertFalse(save.isEnabled)
+        assertContains("Select Only Results", element: select)
+        tap(select, app: app)
+        let narrow = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1 label"), object: count)
+        XCTAssertEqual(XCTWaiter.wait(for: [narrow], timeout: 5), .completed)
+        XCTAssertFalse(hidden.exists)
+        XCTAssertTrue(printButton.isEnabled)
+        tap(showAll, app: app)
+        XCTAssertEqual(count.label, "1 label", "A cleared search must keep the narrowed batch")
+        tap(save, app: app)
+        assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
+        assertContains("Trade 5 extra 79", element: firstEntryInForegroundQueue(app: app))
+        XCTAssertTrue(app.buttons["labelQueue.print"].isEnabled)
+        XCTAssertFalse(app.buttons["labelProgress.fixtureConfirm"].exists)
+        assertNoBluetoothPrompt(app: app)
+    }
+
     private func assertScopedLabelPreview(total: Int, copies: [(String, Int)], excluded: [String], app: XCUIApplication,
                                           file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5), file: file, line: line)
         let count = app.staticTexts["labels.totalCount"]
         XCTAssertTrue(count.waitForExistence(timeout: 5), file: file, line: line)
         XCTAssertEqual(count.label, total == 1 ? "1 label" : "\(total) labels", file: file, line: line)
-        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Label Details", app: app, file: file, line: line)
+        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Price Tags", app: app, file: file, line: line)
         let review = app.collectionViews["labels.review"]
         XCTAssertTrue(review.waitForExistence(timeout: 5), file: file, line: line)
         for (id, quantity) in copies {
@@ -150,7 +261,7 @@ import XCTest
         assertFinishedScanCount("pending", equals: 1, app: app)
         tap(app.buttons["priceTags.previewRescanReplacements"], app: app)
         assertInventoryReadyWithoutInteraction(price: "$5", labels: 1, app: app)
-        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Label Details", app: app)
+        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Price Tags", app: app)
         assertContains("$5", element: app.descendants(matching: .any)["labels.review.price." + stagedID])
         assertContains("1", element: app.descendants(matching: .any)["labels.review.copies." + stagedID])
         XCTAssertFalse(app.descendants(matching: .any)["labels.review.price." + otherID].exists)
@@ -196,7 +307,7 @@ import XCTest
         tap(app.buttons["show.priceTags"], app: app)
         tap(app.buttons["priceTags.changed"], app: app)
         assertInventoryReadyWithoutInteraction(price: "$5", labels: 1, app: app)
-        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Label Details", app: app)
+        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Price Tags", app: app)
         assertContains("$5", element: app.descendants(matching: .any)["labels.review.price." + mixedID])
         assertContains("1", element: app.descendants(matching: .any)["labels.review.copies." + mixedID])
         XCTAssertFalse(app.descendants(matching: .any)["labels.review.price." + keptID].exists)
@@ -226,7 +337,7 @@ import XCTest
         openPriceTags(app: app)
         assertGameChoice("Yu-Gi-Oh!", picker: app.buttons["priceTags.game"])
         tap(app.buttons["priceTags.all"], app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
         XCTAssertTrue(app.buttons["labels.prepare"].isEnabled)
         app.buttons["labels.prepare"].tap()
@@ -244,7 +355,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         chooseGame("All Games", picker: app.buttons["priceTags.game"], app: app)
         tap(app.buttons["priceTags.all"], app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         assertContains("6 labels", element: app.staticTexts["labels.totalCount"])
         tap(app.buttons["labels.close"], app: app)
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
@@ -269,8 +380,8 @@ import XCTest
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
         tap(app.buttons["labels.select." + stockBID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
 
+        tap(app.buttons["labels.layout"], app: app)
         let configuration = app.collectionViews["labels.configuration"]
         let order = configuration.buttons["labels.sortOrder"]
         revealInPrintList(order, list: configuration)
@@ -308,37 +419,52 @@ import XCTest
 
         backFromPrintScreen("Label Print Queue", app: app)
         backFromPrintScreen("Review Labels", app: app)
-        backFromPrintScreen("Label Details", app: app)
-        XCTAssertTrue(app.navigationBars["Select Label Cards"].waitForExistence(timeout: 5))
+        XCTAssertTrue(configuration.waitForExistence(timeout: 5))
         tap(app.buttons["labels.clearSelection"], app: app)
         tap(app.buttons["labels.select." + stockBID], app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
+        XCTAssertTrue(UITestInteraction.reveal(order, in: app, towardTopWhenMissing: true))
+        assertPrintOrderChoice("Price: Low to High", element: order)
+        tap(app.buttons["labels.close"], app: app)
+        tap(app.buttons["priceTags.all"], app: app)
+        tap(app.buttons["labels.layout"], app: app)
         revealInPrintList(order, list: configuration)
         assertPrintOrderChoice("Scan Order", element: order)
         assertNoBluetoothPrompt(app: app)
     }
 
-    func testLeavingUnprintedInventoryQueueClearsItAndAllowsPreparingAgain() {
+    func testUnprintedInventoryQueueSurvivesDismissalAndRelaunch() {
         continueAfterFailure = false
-        let app = launch()
+        let app = launch(extraArguments: ["--label-print-progress-fixture=success"])
         defer { app.terminate() }
         tap(app.buttons["show.priceTags"], app: app)
         tap(app.buttons["priceTags.all"], app: app)
-        app.buttons["labels.prepare"].tap()
+        tap(app.buttons["labels.prepare"], app: app)
         assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
-        backFromPrintScreen("Label Print Queue", app: app)
-        assertInventoryReadyWithoutInteraction(price: "$35", labels: 3, app: app)
-        app.buttons["labels.prepare"].tap()
-        assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
+        let draftID = firstEntryInForegroundQueue(app: app).identifier
         dismissInventoryPrintSheet(app: app)
-        XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["priceTags.queue"].waitForExistence(timeout: 5))
         tap(app.buttons["priceTags.queue"], app: app)
-        assertEmptyPrintQueue(app: app)
+        assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, draftID)
+
+        app.terminate()
+        app.launch()
+        tap(app.buttons["show.priceTags"], app: app)
+        tap(app.buttons["priceTags.queue"], app: app)
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, draftID)
+        assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
+        XCTAssertFalse(app.buttons["labelProgress.fixtureConfirm"].exists, "Reopening must never print a draft")
+        tap(app.buttons["labelQueue.print"], app: app)
+        tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
+        tap(app.buttons["labelProgress.fixtureFinish"], app: app)
+        assertPrintOrder([("Stock A", "$35.00"), ("Stock A", "$35.00"), ("Stock B", "$5.00")], app: app)
+        tap(app.buttons["labelReceipt.done"], app: app)
+        assertReturnedToPriceTags(app: app)
         assertNoBluetoothPrompt(app: app)
     }
 
-    func testQueuedPreviewRetainsUnprintedLabelsUntilQueueIsLeft() {
+    func testQueuedPreviewAndBackRetainTheSameDraft() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
@@ -358,11 +484,14 @@ import XCTest
         backFromPrintScreen("Label Print Queue", app: app)
         XCTAssertTrue(app.navigationBars["Custom Price Tag"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["customLabels.prepare"].isEnabled)
-        XCTAssertFalse(app.buttons["customLabels.clearQueue"].isEnabled)
+        XCTAssertTrue(app.buttons["customLabels.clearQueue"].isEnabled)
+        tap(app.buttons["customLabels.prepare"], app: app)
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, entryID,
+                       "Opening an unchanged draft must reuse the saved copy")
         assertNoBluetoothPrompt(app: app)
     }
 
-    func testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences() {
+    func testCustomAndBulkDraftsRequireExplicitReplacementAndKeepPreferences() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
@@ -374,10 +503,12 @@ import XCTest
         tap(app.buttons["customLabels.keyboardDone"], app: app)
         app.buttons["customLabels.prepare"].tap()
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
+        let original = firstEntryInForegroundQueue(app: app).identifier
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(waitForBackground(app), "Leaving the print screen must keep the app running in the background")
         app.activate()
-        assertEmptyPrintQueue(app: app)
+        assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, original)
         backFromPrintScreen("Label Print Queue", app: app)
         XCTAssertTrue(app.buttons["customLabels.prepare"].isEnabled)
         XCTAssertEqual(app.textFields["customLabels.price"].value as? String, "5")
@@ -387,11 +518,20 @@ import XCTest
         backFromPrintScreen("Custom Price Tag", app: app)
         tap(app.buttons["priceTags.bulk"], app: app)
         XCTAssertTrue(position.buttons["Price Left"].isSelected)
-        app.buttons["customLabels.prepare"].tap()
+        tap(app.buttons["customLabels.prepare"], app: app)
+        tap(app.buttons["labels.keepDraft"], app: app)
+        tap(app.buttons["customLabels.reviewQueue"], app: app)
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, original)
+        backFromPrintScreen("Label Print Queue", app: app)
+        tap(app.buttons["customLabels.prepare"], app: app)
+        tap(app.buttons["labels.replaceDraft"], app: app)
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
+        let replacement = firstEntryInForegroundQueue(app: app)
+        XCTAssertNotEqual(replacement.identifier, original)
+        assertContains("2 for $1", element: replacement)
         backFromPrintScreen("Label Print Queue", app: app)
         XCTAssertTrue(app.buttons["customLabels.prepare"].isEnabled)
-        XCTAssertFalse(app.buttons["customLabels.clearQueue"].isEnabled)
+        XCTAssertTrue(app.buttons["customLabels.clearQueue"].isEnabled)
         XCTAssertTrue(position.buttons["Price Left"].isSelected)
         assertNoBluetoothPrompt(app: app)
     }
@@ -404,7 +544,6 @@ import XCTest
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
 
         assertInventoryReadyWithoutInteraction(price: "$35", labels: 1, app: app)
         app.buttons["labels.prepare"].tap()
@@ -433,15 +572,10 @@ import XCTest
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertInventoryReadyWithoutInteraction(price: "$35", labels: 1, app: app)
 
-        UITestInteraction.tapToolbar(app.navigationBars["Label Details"].buttons.element(boundBy: 0),
-                                     in: app, identifier: "navigation.back")
-        XCTAssertTrue(app.navigationBars["Select Label Cards"].waitForExistence(timeout: 5))
         tap(app.buttons["labels.select." + stockAID], app: app)
         tap(app.buttons["labels.select." + stockBID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertInventoryReadyWithoutInteraction(price: "$5", labels: 1, app: app)
         assertNoBluetoothPrompt(app: app)
     }
@@ -469,7 +603,7 @@ import XCTest
         enterLabelValue("12", field: app.textFields["labels.editor.price"], screen: "Edit Label", app: app)
         tapVisibleLabelControl(app.buttons["labels.editor.cancel"], screen: "Edit Label", app: app)
         assertContains("$35", element: edit)
-        tapVisibleLabelControl(app.buttons["labels.close"], screen: "Label Details", app: app)
+        tapVisibleLabelControl(app.buttons["labels.close"], screen: "Price Tags", app: app)
         assertSingleCardInventoryUnchanged(app: app)
     }
 
@@ -499,14 +633,14 @@ import XCTest
         tapVisibleLabelControl(app.buttons["labels.editor.save"], screen: "Edit Label", app: app)
         assertContains("Blank price · write in", element: edit)
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
-        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Label Details", app: app)
+        tapVisibleLabelControl(app.buttons["labels.continueReview"], screen: "Price Tags", app: app)
         assertContains("Blank price · write in", element: app.descendants(matching: .any)["labels.review.price." + inventoryID])
         assertContains("2", element: app.descendants(matching: .any)["labels.review.copies." + inventoryID])
         tapVisibleLabelControl(app.buttons["labels.close"], screen: "Review Labels", app: app)
         assertSingleCardInventoryUnchanged(app: app)
     }
 
-    func testBatchSearchCopiesPreviewAndLeavingUnprintedQueueClearsBeforeRelaunch() {
+    func testBatchSearchCopiesPreviewAndSavedQueueSurviveRelaunch() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
@@ -514,8 +648,8 @@ import XCTest
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
-        XCTAssertTrue(app.navigationBars["Select Label Cards"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["labels.continueSelection"].isEnabled)
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["labels.continueReview"].isEnabled)
         let search = app.searchFields.firstMatch
         tap(search, app: app)
         search.typeText("Stock A")
@@ -523,54 +657,40 @@ import XCTest
         XCTAssertEqual(search.value as? String, "Stock A")
         XCTAssertFalse(app.buttons["labels.select." + stockBID].exists)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(search, app: app)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        guard UITestInteraction.tap(app.buttons["Cancel"], in: app, identifier: "nativeSearch.cancel") else { return }
-        let keyboardDismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
-                                                         object: app.keyboards.firstMatch)
-        XCTAssertEqual(XCTWaiter.wait(for: [keyboardDismissed], timeout: 5), .completed)
-        let clearedQuery = search.value as? String ?? ""
-        XCTAssertTrue(clearedQuery.isEmpty || clearedQuery == search.placeholderValue,
-                      "Cancel must clear the search without clearing the selected cards")
+        tap(app.buttons["labels.showAll"], app: app)
+        assertContains("1 label", element: app.staticTexts["labels.totalCount"])
         XCTAssertTrue(app.buttons["labels.select." + stockBID].waitForExistence(timeout: 5))
         tap(app.buttons["labels.select." + stockBID], app: app)
-        assertContains("2 cards selected", element: app.staticTexts["labels.selectedCount"])
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
         assertInitialInventoryPreview("$35", app: app)
 
-        backFromFocusedLabelScreen("Label Details", app: app)
-        XCTAssertTrue(app.navigationBars["Select Label Cards"].waitForExistence(timeout: 5))
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("1 label", element: app.staticTexts["labels.totalCount"])
         assertInitialInventoryPreview("$5", app: app)
 
-        backFromFocusedLabelScreen("Label Details", app: app)
-        XCTAssertTrue(app.navigationBars["Select Label Cards"].waitForExistence(timeout: 5))
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
         assertInitialInventoryPreview("$35", app: app)
+        tap(app.buttons["labels.layout"], app: app)
         tap(app.buttons["labels.matchQuantities"], app: app)
         assertContains("3 labels", element: app.staticTexts["labels.totalCount"])
         tap(app.buttons["labels.oneEach"], app: app)
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
 
-        tap(app.buttons["labels.individualEdits"], app: app)
-        tap(app.buttons["labels.edit." + stockAID], app: app)
+        guard openInventoryLabelEditor(app.buttons["labels.edit." + stockAID], app: app) else { return }
         enter("32.50", field: app.textFields["labels.editor.price"], app: app)
         XCTAssertFalse(app.buttons["labels.editor.save"].isEnabled, "Individual tags reject cents")
         enter("32", field: app.textFields["labels.editor.price"], app: app)
         tap(app.buttons["labels.editor.keyboardDone"], app: app)
         tap(app.buttons["labels.editor.save"], app: app)
 
+        XCTAssertTrue(UITestInteraction.reveal(app.buttons["labels.style"], in: app, towardTopWhenMissing: true))
         tap(app.buttons["labels.style"], app: app)
         tap(app.buttons["PokéDen price"], app: app)
         tap(app.buttons["labels.paper"], app: app)
         tap(app.buttons["40 × 12 mm"], app: app)
         let preview = app.images["labels.bitmapPreview"].firstMatch
-        reveal(preview, app: app)
+        XCTAssertTrue(UITestInteraction.reveal(preview, in: app, towardTopWhenMissing: true))
         XCTAssertTrue((preview.value as? String ?? "").contains("PokéDen price"))
         XCTAssertTrue((preview.value as? String ?? "").contains("40 × 12 mm"))
         tap(app.buttons["labels.continueReview"], app: app)
@@ -600,10 +720,13 @@ import XCTest
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
-        XCTAssertTrue(app.buttons["labels.prepare"].isEnabled, "Leaving without printing clears the old batch")
-        XCTAssertFalse(app.buttons["labels.reviewSavedQueue"].exists)
-        app.buttons["labels.prepare"].tap()
+        XCTAssertTrue(app.buttons["labels.prepare"].isEnabled)
+        tap(app.buttons["labels.reviewSavedQueue"], app: app)
+        assertUnstartedQueue(app: app)
+        assertContains("$32", element: firstEntryInForegroundQueue(app: app))
+        tap(app.buttons["Back to Batch"], app: app)
+        tap(app.buttons["labels.prepare"], app: app)
+        tap(app.buttons["labels.replaceDraft"], app: app)
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
         let queued = firstEntryInForegroundQueue(app: app)
         queued.tap()
@@ -620,7 +743,6 @@ import XCTest
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("1 label", element: app.staticTexts["labels.totalCount"])
         tap(app.buttons["labels.continueReview"], app: app)
         let keepSticker = app.switches["labels.keepExistingSticker." + stockAID]
@@ -634,7 +756,8 @@ import XCTest
         XCTAssertFalse(keepSticker.exists, "The partial draft must not offer a whole-lot confirmation")
 
         backFromPrintScreen("Review Labels", app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
+        tap(app.buttons["labels.layout"], app: app)
         tap(app.buttons["labels.matchQuantities"], app: app)
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
         tap(app.buttons["labels.continueReview"], app: app)
@@ -656,8 +779,9 @@ import XCTest
                        "Keep Existing Sticker must be on before saving label choices")
         assertContains("0", element: app.descendants(matching: .any)["labels.reviewCount"])
         tap(app.buttons["labels.prepare"], app: app)
-        assertContains("Label choices saved. No individual labels need printing.",
-            element: app.staticTexts["labels.preparationNotice"])
+        let saved = app.staticTexts["labels.preparationNotice"]
+        XCTAssertTrue(UITestInteraction.reveal(saved, in: app, towardTopWhenMissing: true))
+        assertContains("Label choices saved. No labels need printing.", element: saved)
         XCTAssertTrue(app.navigationBars["Review Labels"].exists)
         XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
         closeBatchToInventory(app: app)
@@ -670,7 +794,6 @@ import XCTest
         assertContains("Last printed: $35", element: inventory("Stock A", app: app))
         openBatch(app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("1 label", element: app.staticTexts["labels.totalCount"])
         let preview = app.images["labels.bitmapPreview"].firstMatch
         reveal(preview, app: app)
@@ -715,11 +838,11 @@ import XCTest
         XCTAssertTrue(app.buttons["priceTags.custom"].exists)
         tap(app.buttons["priceTags.all"], app: app)
 
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars["Select Label Cards"].exists, "Print All opens details directly")
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Price Tags"].firstMatch.exists)
         assertContains("3 labels", element: app.staticTexts["labels.totalCount"])
         XCTAssertTrue(app.buttons["labels.continueReview"].isHittable,
-                      "Review stays pinned and does not require scrolling through the stock list")
+                      "Preview stays pinned while browsing the stock list")
         XCTAssertTrue(app.buttons["labels.continueReview"].isEnabled)
         let preview = app.images["labels.bitmapPreview"].firstMatch
         reveal(preview, app: app)
@@ -759,26 +882,29 @@ import XCTest
         let stockAID = inventoryID(of: inventory("Stock A", app: app))
         let stockBID = inventoryID(of: inventory("Stock B", app: app))
         openBatch(app: app)
-        XCTAssertTrue(app.navigationBars["Select Label Cards"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         tap(app.buttons["labels.selectAll"], app: app)
-        assertContains("2 cards selected", element: app.staticTexts["labels.selectedCount"])
-        tap(app.buttons["labels.continueSelection"], app: app)
+        let selected = app.staticTexts["labels.selectedCount"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        XCTAssertEqual(selected.label.lowercased(), "2 cards selected")
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
-        tap(app.buttons["labels.individualEdits"], app: app)
+        tap(app.buttons["labels.layout"], app: app)
 
         tap(app.buttons["labels.setBatchPrice"], app: app)
         enter("6", field: app.textFields["labels.batchPrice.amount"], app: app)
         tap(app.buttons["labels.batchPrice.cancel"], app: app)
-        attachLabelHierarchyIfMissing(app.buttons["labels.edit." + stockAID],
-                                      name: "Individual edit after batch-price Cancel", app: app)
+        reveal(app.buttons["labels.edit." + stockAID], app: app)
         assertContains("$35", element: app.buttons["labels.edit." + stockAID])
+        reveal(app.buttons["labels.edit." + stockBID], app: app)
         assertContains("$5", element: app.buttons["labels.edit." + stockBID])
 
+        XCTAssertTrue(UITestInteraction.reveal(app.buttons["labels.setBatchPrice"], in: app, towardTopWhenMissing: true))
         tap(app.buttons["labels.setBatchPrice"], app: app)
         enter("7", field: app.textFields["labels.batchPrice.amount"], app: app)
         tap(app.buttons["labels.batchPrice.keyboardDone"], app: app)
         tap(app.buttons["labels.batchPrice.apply"], app: app)
         for id in [stockAID, stockBID] {
+            reveal(app.buttons["labels.edit." + id], app: app)
             assertContains("$7", element: app.buttons["labels.edit." + id])
         }
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
@@ -918,9 +1044,7 @@ import XCTest
 
         tap(app.buttons["priceTags.chooseCards"], app: app)
         for name in names { tap(app.buttons["labels.select." + ids[name]!], app: app) }
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
-        tap(app.buttons["labels.individualEdits"], app: app)
         tap(app.buttons["labels.edit." + ids["Zero Stock"]!], app: app)
         enter("", field: app.textFields["labels.editor.price"], app: app)
         XCTAssertTrue(app.buttons["labels.editor.save"].isEnabled, "A blank field is an intentional write-in label")
@@ -981,7 +1105,6 @@ import XCTest
 
         tap(app.buttons["priceTags.chooseCards"], app: app)
         tap(app.buttons["labels.select." + bulkID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
         assertContains("1 label", element: app.staticTexts["labels.totalCount"])
         reveal(preview, app: app)
         XCTAssertTrue((preview.value as? String ?? "").contains("2 for $1"),
@@ -1016,7 +1139,7 @@ import XCTest
         assertBalances(app: app)
     }
 
-    func testBulkTagsPrepareWithoutPriceAndPreservePaperAfterUnprintedQueueCleanup() {
+    func testBulkTagsPrepareWithoutPriceAndPreservePaperAcrossRelaunch() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
@@ -1068,8 +1191,8 @@ import XCTest
         openPriceTags(app: app)
         assertContains("Last used: 30 × 15 mm", element: app.staticTexts["priceTags.paperSize"])
         tap(app.buttons["priceTags.queue"], app: app)
-        assertEmptyPrintQueue(app: app)
-        XCTAssertFalse(app.buttons[entryID].exists, "The abandoned bulk batch cannot return after relaunch")
+        assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, entryID)
         XCTAssertFalse(app.buttons["labelQueue.pause"].exists)
         assertNoBluetoothPrompt(app: app)
     }
@@ -1081,12 +1204,12 @@ import XCTest
         assertBalances(app: app)
         tap(app.buttons["show.priceTags"], app: app)
         tap(app.buttons["priceTags.all"], app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Review Labels"].exists)
         assertContains("3 labels", element: app.staticTexts["labels.totalCount"])
         assertNoPrintingPricePrompts(app: app)
         XCTAssertTrue(app.buttons["labels.prepare"].isEnabled, "Known prices prepare directly even when acquisition costs are unknown")
-        assertContains("Review Queue", element: app.buttons["labels.prepare"])
+        assertContains("Save Batch", element: app.buttons["labels.prepare"])
         tap(app.buttons["labels.prepare"], app: app)
         XCTAssertTrue(app.navigationBars["Label Print Queue"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["Review Labels"].exists, "The primary action prepares the queue without an extra review screen")
@@ -1176,7 +1299,7 @@ import XCTest
         assertNoBluetoothPrompt(app: app)
     }
 
-    func testRememberedLabelSizeIsSharedAcrossPreparationAndSurvivesUnprintedQueueCleanup() {
+    func testRememberedLabelSizeIsSharedWithoutChangingUnprintedQueue() {
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
@@ -1204,8 +1327,9 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         assertContains("Last used: 50 × 14 mm", element: app.staticTexts["priceTags.paperSize"])
         tap(app.buttons["priceTags.queue"], app: app)
-        assertEmptyPrintQueue(app: app)
-        XCTAssertFalse(app.buttons[queuedID].exists, "The old unsent paper snapshot is removed when leaving its queue")
+        assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
+        assertContains("40 × 12 mm", element: app.descendants(matching: .any)["labelQueue.paper"])
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, queuedID)
         XCTAssertFalse(app.buttons["labelQueue.pause"].exists)
         assertNoBluetoothPrompt(app: app)
 
@@ -1218,7 +1342,8 @@ import XCTest
         assertContains("50 × 14 mm", element: app.descendants(matching: .any)["customLabels.paper"])
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         tap(app.buttons["priceTags.all"], app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
+        tap(app.buttons["labels.layout"], app: app)
         assertContains("50 × 14 mm", element: app.descendants(matching: .any)["labels.paper"])
         let preview = app.images["labels.bitmapPreview"].firstMatch
         reveal(preview, app: app)
@@ -1282,8 +1407,8 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Custom Price Tag"].waitForExistence(timeout: 5))
         reveal(customPreview, app: app)
         XCTAssertTrue((customPreview.value as? String ?? "").contains("Price Right"), "New previews follow the changed position")
-        XCTAssertTrue(app.buttons["customLabels.prepare"].isEnabled, "Leaving an unprinted queue allows a fresh preparation")
-        XCTAssertFalse(app.buttons["customLabels.reviewQueue"].exists)
+        XCTAssertTrue(app.buttons["customLabels.prepare"].isEnabled)
+        XCTAssertTrue(app.buttons["customLabels.reviewQueue"].waitForExistence(timeout: 5))
         tap(customPosition.buttons["Price Left"], app: app)
         backFromPrintScreen("Custom Price Tag", app: app)
 
@@ -1309,6 +1434,7 @@ import XCTest
         XCTAssertTrue((customPreview.value as? String ?? "").contains("Price Left"))
         UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         tap(app.buttons["priceTags.all"], app: app)
+        tap(app.buttons["labels.layout"], app: app)
         let batchPosition = app.segmentedControls["labels.pricePosition"]
         reveal(batchPosition, app: app)
         XCTAssertTrue(batchPosition.buttons["Price Left"].isSelected)
@@ -1323,7 +1449,7 @@ import XCTest
         tap(app.buttons["labels.close"], app: app)
         tap(app.buttons["priceTags.chooseCards"], app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
+        tap(app.buttons["labels.layout"], app: app)
         reveal(batchPosition, app: app)
         XCTAssertTrue(batchPosition.buttons["Price Left"].isSelected, "Newly selected inventory drafts use the remembered side")
         tap(app.buttons["labels.edit." + stockAID], app: app)
@@ -1331,8 +1457,8 @@ import XCTest
         reveal(batchPreview, app: app)
         XCTAssertTrue((batchPreview.value as? String ?? "").contains("Price Left"))
         tap(app.buttons["labels.editor.save"], app: app)
-        XCTAssertFalse(app.buttons["labels.clearQueue"].isEnabled, "The abandoned custom queue was cleared")
         tap(app.buttons["labels.prepare"], app: app)
+        tap(app.buttons["labels.replaceDraft"], app: app)
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
         XCTAssertFalse(app.buttons["labelQueue.print"].isEnabled)
         XCTAssertFalse(app.buttons["labelQueue.pause"].exists)
@@ -1421,7 +1547,7 @@ import XCTest
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
     }
 
-    func testPaperModePreferenceSurvivesRelaunchAfterUnprintedQueueCleanup() {
+    func testPaperModePreferenceAndUnprintedQueueSurviveRelaunch() {
         continueAfterFailure = false
         let app = launch()
         defer { restoreGapAndTerminate(app) }
@@ -1475,8 +1601,8 @@ import XCTest
         backFromFocusedLabelScreen("Label Printer", app: app)
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         tap(app.buttons["priceTags.queue"], app: app)
-        assertEmptyPrintQueue(app: app)
-        XCTAssertFalse(app.buttons[queuedID].exists, "The old batch was cleared when leaving without printing")
+        assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
+        XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, queuedID)
         assertNoBluetoothPrompt(app: app)
     }
 
@@ -1504,10 +1630,13 @@ import XCTest
         assertContains("0/3 completed", element: app.staticTexts["labelQueue.progress"])
         backFromFocusedLabelScreen("Label Print Queue", app: app)
         XCTAssertTrue(app.navigationBars["Custom Price Tag"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["customLabels.clearQueue"].isEnabled, "Leaving without printing clears the old queue")
+        XCTAssertTrue(app.buttons["customLabels.clearQueue"].isEnabled)
         XCTAssertEqual(app.textFields["customLabels.price"].value as? String, "5")
         XCTAssertEqual(app.textFields["customLabels.copies"].value as? String, "3")
-        tapVisibleLabelControl(app.buttons["customLabels.prepare"], screen: "Custom Price Tag", app: app)
+        // Replacing a pending batch from a new editor requires an explicit choice.
+        backFromFocusedLabelScreen("Custom Price Tag", app: app)
+        prepareThreeCustomLabels(app: app)
+        tap(app.buttons["labels.replaceDraft"], app: app)
         revealInForegroundQueue(mode, app: app)
         XCTAssertTrue(mode.buttons["Gap"].isSelected, "Settings and the saved queue use the same paper preference")
         let queueConnection = connection.label, queueStatus = status.label
@@ -1617,8 +1746,7 @@ import XCTest
             format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "labels.select.", "Stock B")).firstMatch
         XCTAssertTrue(choice.waitForExistence(timeout: 5))
         tap(choice, app: app)
-        tap(app.buttons["labels.continueSelection"], app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         tap(app.buttons["labels.print"], app: app)
         assertLiveProgress("Confirmed printed: 0 of 1", app: app)
         XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
@@ -1651,7 +1779,7 @@ import XCTest
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         tap(app.buttons["list.addOwnedInventory"], app: app)
         tap(app.buttons["list.addAndPrepareTags"], app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 8))
         assertContains("1 label", element: app.staticTexts["labels.totalCount"])
         XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
         XCTAssertFalse(app.buttons["labelProgress.fixtureConfirm"].exists)
@@ -1673,7 +1801,8 @@ import XCTest
         defer { app.terminate() }
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         tap(app.buttons["list.printPriceTags"], app: app)
-        XCTAssertTrue(app.navigationBars["List Price Tags"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
+        tap(app.buttons["savedListTags.layout"], app: app)
         let style = app.buttons["savedListTags.style"]
         XCTAssertTrue(style.waitForExistence(timeout: 5))
         XCTAssertEqual(style.value as? String, "PokéDen price")
@@ -1685,6 +1814,28 @@ import XCTest
         assertContains("Synthetic set", element: app.buttons["labelReceipt.row.1"])
         tap(app.buttons["labelReceipt.done"], app: app)
         XCTAssertTrue(app.buttons["list.addOwnedInventory"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
+
+        // Explicit reprint via saved batch must complete at the same list, too.
+        tap(app.buttons["list.printPriceTags"], app: app)
+        let mode = app.buttons["savedListTags.mode"]
+        tap(mode, app: app)
+        tap(app.buttons["Missing Tags"], app: app)
+        assertContains("0 labels", element: app.staticTexts["savedListTags.count"])
+        XCTAssertFalse(app.buttons["savedListTags.print"].isEnabled)
+        XCTAssertFalse(app.buttons["savedListTags.prepare"].isEnabled)
+        tap(mode, app: app)
+        tap(app.buttons["All Cards"], app: app)
+        assertContains("1 label", element: app.staticTexts["savedListTags.count"])
+        tap(app.buttons["savedListTags.prepare"], app: app)
+        assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
+        tap(app.buttons["labelQueue.print"], app: app)
+        tap(app.buttons["labelProgress.fixtureConfirm"], app: app)
+        tap(app.buttons["labelProgress.fixtureFinish"], app: app)
+        assertPrintOrder([("Trade 5", "$6.00")], app: app)
+        tap(app.buttons["labelReceipt.done"], app: app)
+        XCTAssertTrue(app.buttons["list.addOwnedInventory"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["savedListTags.print"].exists)
         XCTAssertFalse(app.navigationBars["Label Print Queue"].exists)
         assertNoBluetoothPrompt(app: app)
     }
@@ -1875,6 +2026,11 @@ import XCTest
         assertPrintOrder([("Stock A", "$35.00")], app: app)
         tap(app.buttons["labelProgress.reviewQueue"], app: app)
         assertContains("1/3 completed", element: app.staticTexts["labelQueue.progress"])
+        tap(app.buttons["labelQueue.printOrder"], app: app)
+        assertPrintOrder([("Stock A", "$35.00")], app: app)
+        tap(app.buttons["labelReceipt.done"], app: app)
+        assertContains("1/3 completed", element: app.staticTexts["labelQueue.progress"])
+        XCTAssertFalse(app.buttons["labelProgress.fixtureConfirm"].exists, "Review never resumes a paused send")
         assertManualRetryVisible(in: app)
         assertNoBluetoothPrompt(app: app)
     }
@@ -1921,7 +2077,7 @@ import XCTest
     /// screen's native control instead of traversing every covered navigation bar.
     private func tapVisibleLabelControl(_ element: XCUIElement, screen: String, app: XCUIApplication,
                                         file: StaticString = #filePath, line: UInt = #line) {
-        guard app.navigationBars[screen].waitForExistence(timeout: 5),
+        guard app.navigationBars[screen].firstMatch.waitForExistence(timeout: 5),
               element.waitForExistence(timeout: 5), element.isEnabled, element.isHittable else {
             XCTFail("Expected a visible enabled control on \(screen)", file: file, line: line)
             return
@@ -1985,10 +2141,12 @@ import XCTest
         tapVisibleLabelControl(app.descendants(matching: .any).matching(identifier: "inventory.options").firstMatch,
                                screen: "Card Details", app: app)
         tapVisibleLabelControl(app.buttons["inventory.printLabel"], screen: "Card Details", app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         assertContains("1 label", element: app.staticTexts["labels.totalCount"])
-        tapVisibleLabelControl(app.buttons["labels.style"], screen: "Label Details", app: app)
-        tapVisibleLabelControl(app.buttons["Card details"], screen: "Label Details", app: app)
+        tap(app.buttons["labels.layout"], app: app)
+        tap(app.buttons["labels.style"], app: app)
+        tap(app.buttons["Card details"], app: app)
+        tap(app.buttons["labels.layout"], app: app)
         return inventoryID
     }
 
@@ -2043,15 +2201,15 @@ import XCTest
     }
 
     /// A lazy edit row can be reported hittable while its tap point is behind
-    /// Review Details or Prepare Labels. Keep the complete row above both actions.
+    /// Preview or Save Batch. Keep the complete row above both actions.
     private func openInventoryLabelEditor(_ edit: XCUIElement, app: XCUIApplication,
                                           file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        let navigationBar = app.navigationBars["Label Details"]
+        let navigationBar = app.navigationBars["Price Tags"].firstMatch
         let list = app.collectionViews["labels.configuration"]
         let footer = app.buttons["labels.continueReview"]
         guard navigationBar.waitForExistence(timeout: 5), list.waitForExistence(timeout: 5),
               footer.waitForExistence(timeout: 5), list.isHittable, footer.isHittable else {
-            XCTFail("Expected the foreground Label Details list and its fixed Review Details action", file: file, line: line)
+            XCTFail("Expected the foreground Price Tags list and its fixed Preview action", file: file, line: line)
             return false
         }
         for attempt in 0...8 {
@@ -2077,7 +2235,7 @@ import XCTest
             let end = origin.withOffset(CGVector(dx: x, dy: viewport.minY + viewport.height * 0.24))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-        XCTFail("The card edit row must be fully visible above the fixed Review Details action", file: file, line: line)
+        XCTFail("The card edit row must be fully visible above the fixed Preview action", file: file, line: line)
         return false
     }
 
@@ -2221,7 +2379,7 @@ import XCTest
     /// here could refresh the destination and hide a first-navigation failure.
     private func assertInventoryReadyWithoutInteraction(price: String, labels: Int, app: XCUIApplication,
                                                         file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5), file: file, line: line)
         assertContains(labels == 1 ? "1 label" : "\(labels) labels", element: app.staticTexts["labels.totalCount"], file: file, line: line)
         let prepare = app.buttons["labels.prepare"]
         let ready = XCTNSPredicateExpectation(
@@ -2287,10 +2445,9 @@ import XCTest
     }
 
     private func assertReturnedToPriceTags(app: XCUIApplication) {
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"),
-                                             object: app.buttons["priceTags.all"])
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
-        XCTAssertTrue(app.navigationBars["Price Tags"].exists)
+        XCTAssertTrue(app.navigationBars["Price Tags"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.reveal(app.buttons["priceTags.custom"], in: app, towardTopWhenMissing: true))
+        XCTAssertFalse(app.collectionViews["labels.configuration"].exists)
         XCTAssertFalse(app.buttons["labelProgress.pause"].exists)
     }
 

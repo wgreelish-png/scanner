@@ -1,6 +1,6 @@
 # Scanner and service map
 
-Build 156 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
+Build 157 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
 
 Standalone sellers can scan downloaded games, keep lists, manage local stock, record transactions and print without a website login. New game downloads and fresh quotes require connectivity. **Settings → Feature Access** lists the optional connections.
 
@@ -29,7 +29,7 @@ The [hosted client](CardShowScanner/NSPClient.swift#L79) sends one JPEG with `ga
 
 Individual photos can read stickers during an enabled inventory scan. [Sticker comparison](CardShowScanner/ShowTransactions.swift#L490) keeps a supported tag within **$1 inclusive** of market, treats 2 for $1 as $0.50 per copy and marks larger differences for replacement. Unavailable market values require review. Binder pages skip sticker checks.
 
-[NIIMBOT D110 and D110-M](CardShowScanner/NiimbotPrinter.swift) use Bluetooth. New batches default to scan order and the branded layout. [Print Order](docs/LabelPrintOrder.md) shows confirmed labels. On interruption, compare the physical strip with the queue before retrying uncertain copies. A simulated acknowledgment cannot verify print quality.
+[NIIMBOT D110 and D110-M](CardShowScanner/NiimbotPrinter.swift) use Bluetooth. New batches default to scan order and the branded layout. [Print Order](docs/LabelPrintOrder.md) shows confirmed labels. Saved batches persist across interruptions. Compare the physical strip with the queue before retrying uncertain copies. Standalone list prices stay in the active profile’s local queue journal. A simulated acknowledgment cannot verify print quality.
 
 ## Feedback and distribution
 

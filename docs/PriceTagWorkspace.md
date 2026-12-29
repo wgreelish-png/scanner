@@ -1,5 +1,7 @@
 # Show Price Tags — build 50
 
+For the current editor, saved batches and print recovery, see the [Build 157 workflow](LabelPrintOrder.md). The notes below describe earlier releases.
+
 Build 52 corrects Custom Price Tag to a standalone price/copies form, available
 without inventory or approvals. The inventory selector remains under Choose
 Inventory Cards. See [standalone stickers](StandalonePriceTags.md).

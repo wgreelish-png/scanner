@@ -68,6 +68,7 @@
         811C56D028286E43C1EB65DC /* CustomPriceTag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E172021C3E2B0854087F6F7; };
         8C5D4FCCDB0C4D28A9D21F58 /* InventoryLabelBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E9F41D1E9A9A13C6898A419; };
         7315DDE9944EB46FDF19027A /* PriceTagsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9D20839E20FBA33C1647A94; };
+        9AFAA2DE36AD453188DD8CE4 /* LabelBatchControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD9B9F7DA59078864640E643; };
         CD42EE19358413AF2E6F33F4 /* LabelBatchPriceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68C4339E98F48DB1FA8677EE; };
         C666ED381B43EA35D41E1F86 /* InventoryLabelBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEF113A68E174E51CE1E31A1; };
         7763FCCA92644545BE4F3580 /* InventoryCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEE4D7EF207249188BD3CDA4; };
@@ -403,6 +404,7 @@
         7E172021C3E2B0854087F6F7 /* CustomPriceTag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomPriceTag.swift; sourceTree = "<group>"; };
         7E9F41D1E9A9A13C6898A419 /* InventoryLabelBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryLabelBatchTests.swift; sourceTree = "<group>"; };
         D9D20839E20FBA33C1647A94 /* PriceTagsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PriceTagsView.swift; sourceTree = "<group>"; };
+        CD9B9F7DA59078864640E643 /* LabelBatchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelBatchControls.swift; sourceTree = "<group>"; };
         68C4339E98F48DB1FA8677EE /* LabelBatchPriceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabelBatchPriceEditor.swift; sourceTree = "<group>"; };
         EEF113A68E174E51CE1E31A1 /* InventoryLabelBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryLabelBatch.swift; sourceTree = "<group>"; };
         FEE4D7EF207249188BD3CDA4 /* InventoryCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryCheckTests.swift; sourceTree = "<group>"; };
@@ -862,6 +864,7 @@
                 773DE2FFDCF091FA6971B5BC /* CustomPriceTagView.swift */,
                 7E172021C3E2B0854087F6F7 /* CustomPriceTag.swift */,
                 D9D20839E20FBA33C1647A94 /* PriceTagsView.swift */,
+                CD9B9F7DA59078864640E643 /* LabelBatchControls.swift */,
                 68C4339E98F48DB1FA8677EE /* LabelBatchPriceEditor.swift */,
                 EEF113A68E174E51CE1E31A1 /* InventoryLabelBatch.swift */,
                 7C4A30ABC54C44D882190E92 /* InventoryCheck.swift */,
@@ -1335,6 +1338,7 @@
                 2247332A2F2394DAEB08CD33 /* CustomPriceTagView.swift in Sources */,
                 811C56D028286E43C1EB65DC /* CustomPriceTag.swift in Sources */,
                 7315DDE9944EB46FDF19027A /* PriceTagsView.swift in Sources */,
+                9AFAA2DE36AD453188DD8CE4 /* LabelBatchControls.swift in Sources */,
                 CD42EE19358413AF2E6F33F4 /* LabelBatchPriceEditor.swift in Sources */,
                 C666ED381B43EA35D41E1F86 /* InventoryLabelBatch.swift in Sources */,
                 0563091C992C428EB975229B /* InventoryCheck.swift in Sources */,
@@ -1553,7 +1557,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 156;
+				CURRENT_PROJECT_VERSION = 157;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1590,7 +1594,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 156;
+				CURRENT_PROJECT_VERSION = 157;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

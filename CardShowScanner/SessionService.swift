@@ -116,7 +116,8 @@ enum ListQuantityFailure: LocalizedError {
 
     /// Only a full card edit supplies updateFields. A quantity edit never re-encodes a card snapshot.
     static func editRow(_ item: InventoryCard, in list: CardList, to quantity: Int, expectedQuantity: Int,
-                        context: ModelContext, save: @MainActor (ModelContext) throws -> Void = { try $0.save() },
+                        context: ModelContext, labelQueue: LabelPrintQueue? = nil,
+                        save: @MainActor (ModelContext) throws -> Void = { try $0.save() },
                         updateFields: (() throws -> Void)? = nil) throws {
         guard list.modelContext === context, item.modelContext === context, item.list === list,
               list.cards.contains(where: { $0 === item }),
@@ -150,6 +151,7 @@ enum ListQuantityFailure: LocalizedError {
         // Save a clean baseline so a failed row edit cannot roll back unrelated pending work.
         if context.hasChanges { try context.save() }
         let previousPrice = updateFields == nil ? nil : item.snapshot.marketPrice
+        let previousIdentity = updateFields == nil ? nil : SavedListLabelProof.identity(for: item.snapshot)
         let previousDetails = updateFields == nil ? nil :
             (item.data, item.cashOverrideText, item.tradeOverrideText, item.maximumOverrideText)
         var previousTotals: (session: ScanSession, quantity: Int, knownValue: String, unpriced: Int)?
@@ -164,6 +166,22 @@ enum ListQuantityFailure: LocalizedError {
                     let session = sessions[index]
                     previousTotals = (session, session.addedQuantity, session.knownValueText, session.unpricedQuantity)
                     updateScanTotals(session, from: list, until: index > 0 ? sessions[index - 1].startedAt : nil)
+                }
+            }
+            // A removed copy must not regain its sticker history if the row
+            // grows again. Retire only the affected proof before committing.
+            // A later SwiftData failure can leave a label eligible for review,
+            // but can never assign an old sticker to a newly added copy.
+            let changedCard = previousIdentity.map { $0 != SavedListLabelProof.identity(for: item.snapshot) } ?? false
+            if changedCard || quantity < expectedQuantity {
+                let queue = labelQueue ?? LabelPrintQueue.shared
+                // An unreadable journal can look like a list with no labels.
+                // Re-read it before retiring copies, or roll this edit back.
+                if !queue.isLoaded { queue.reload() }
+                guard queue.isLoaded else { throw LabelPrintQueueFailure.notLoaded }
+                if queue.savedListHistory.contains(item.id) ||
+                    queue.entries.contains(where: { $0.savedListRowID == item.id && $0.savedListProof != nil }) {
+                    try queue.trimSavedListHistory(rowID: item.id, to: changedCard ? 0 : quantity)
                 }
             }
             try save(context)

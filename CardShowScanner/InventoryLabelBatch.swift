@@ -141,11 +141,11 @@ struct InventoryLabelScanOrder {
                 var needed = count
                 if let price = source.printedPrices?[scan.id], left == scan.quantity {
                     if mode == .unprinted { needed -= 1 }
-                    if mode == .priceChanged, scannedLabels[lot.id]?.result.operationID == recount.operationID {
+                    if mode.usesPriceChanges, scannedLabels[lot.id]?.result.operationID == recount.operationID {
                         let read = ShowMarketStickerRead(reading: .detected(price), marketPrice: scan.card.marketPrice)
                         needed = read?.disposition == .replace ? 1 : 0
                     }
-                } else if mode == .priceChanged, scannedLabels[lot.id]?.result.operationID == recount.operationID {
+                } else if mode.usesPriceChanges, scannedLabels[lot.id]?.result.operationID == recount.operationID {
                     needed = 0
                 }
                 if needed > 0, let index = rank[scan.id] { matches.append((index, lot.id, needed)) }
@@ -203,13 +203,17 @@ struct InventoryLabelScanOrder {
 }
 
 enum InventoryLabelBatchMode: String, CaseIterable, Identifiable, Sendable {
-    case all, priceChanged, unprinted, custom
+    case all, priceChanged, changedOnly, unprinted, custom
+
+    var usesPriceChanges: Bool { self == .priceChanged || self == .changedOnly }
+    var limitsCopies: Bool { usesPriceChanges || self == .unprinted }
 
     var id: Self { self }
     var title: String {
         switch self {
         case .all: return "Print All"
-        case .priceChanged: return "Price Changed"
+        case .priceChanged: return "New & Changed Prices"
+        case .changedOnly: return "Changed Prices Only"
         case .unprinted: return "Missing Tags"
         case .custom: return "Choose Cards"
         }
@@ -362,23 +366,22 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
                              inventoryStore: ShowBudgetStore, sourceID: ShowInventorySource.ID?,
                              inventoryLocation: ShowInventoryLocation = .legacyDefault,
                              approvals: TagApprovalStore, queueEntries: [LabelQueueEntry]) -> Requirements {
-        guard mode == .priceChanged || mode == .unprinted else { return Requirements() }
+        guard mode.limitsCopies else { return Requirements() }
         let quantities = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.quantity) })
         let coverage = approvals.ordinaryLabelCoverage(in: inventoryStore, scopeID: sourceID,
             scopedQuantities: quantities, queueEntries: queueEntries, location: inventoryLocation)
         let results = inventoryStore.inventoryTagResults(in: inventoryLocation)
         let restocked = inventoryStore.restockedLotsAfterTagCheck(in: inventoryLocation)
-        if mode == .unprinted {
-            return Requirements(unprintedCopies: unprintedCopies(inventory: inventory, results: results,
-                approvals: approvals, restockedLots: restocked, printedCopies: coverage.mapValues(\.printed),
-                printedBeyondScan: coverage.mapValues(\.printedBeyondScan)))
-        }
+        let missing = unprintedCopies(inventory: inventory, results: results, approvals: approvals,
+            restockedLots: restocked, printedCopies: coverage.mapValues(\.printed),
+            printedBeyondScan: coverage.mapValues(\.printedBeyondScan))
+        if mode == .unprinted { return Requirements(unprintedCopies: missing) }
         let changed = Dictionary(uniqueKeysWithValues: inventory.map { item in
             (item.id, max(0, item.quantity - (coverage[item.id]?.currentPrice ?? 0)))
         })
         return Requirements(scannedLabels: scannedLabels(inventory: inventory, results: results, approvals: approvals,
             queueEntries: queueEntries, restockedLots: restocked, liveInventory: inventoryStore.inventory(in: inventoryLocation)),
-            changedCopies: changed)
+            unprintedCopies: missing, changedCopies: changed)
     }
 
     static func selectedIDs(mode: InventoryLabelBatchMode, inventory: [ShowInventoryItem],
@@ -428,10 +431,15 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
         case .unprinted:
             if let copies = unprintedCopies[item.id] { return min(item.quantity, copies) }
             return store.record(for: item.id)?.lastPrintedTag == nil ? item.quantity : 0
-        case .priceChanged:
+        case .changedOnly, .priceChanged:
+            // A scan plan already identifies the mismatched physical copies.
+            // Unknown or missing stickers must never displace those positions.
             if let scan = scannedLabels[item.id] { return min(item.quantity, scan.pendingCopies) }
-            if let copies = changedCopies[item.id] { return min(item.quantity, copies) }
-            return store.record(for: item.id)?.needsLabels != false ? item.quantity : 0
+            let approval = store.record(for: item.id)
+            let due = changedCopies[item.id] ?? (approval?.needsLabels != false ? item.quantity : 0)
+            guard mode == .changedOnly else { return min(item.quantity, due) }
+            let missing = unprintedCopies[item.id] ?? (approval?.lastPrintedTag == nil ? item.quantity : 0)
+            return max(0, min(item.quantity, due) - missing)
         }
     }
 
@@ -440,7 +448,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
                       store: TagApprovalStore? = nil,
                       scannedLabel: InventoryScannedLabelPlan? = nil) -> InventoryLabelDraft {
         let store = store ?? .shared
-        if mode == .priceChanged, let scannedLabel {
+        if mode.usesPriceChanges, let scannedLabel {
             return scannedDraft(for: item, plan: scannedLabel, store: store)
         }
         // Local acquisitions keep their saved market. Imported lots can use the
@@ -645,7 +653,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
     /// Only the automatic Price Changed mode suppresses unchanged labeled tags.
     static func shouldPrint(_ draft: InventoryLabelDraft, approval: TagApprovalRecord?,
                             mode: InventoryLabelBatchMode, keepExisting: Bool = false) -> Bool {
-        shouldPrint(draft, approval: approval, reprintAll: mode != .priceChanged, keepExisting: keepExisting)
+        shouldPrint(draft, approval: approval, reprintAll: !mode.usesPriceChanges, keepExisting: keepExisting)
     }
 
     static func shouldPrint(_ draft: InventoryLabelDraft, approval: TagApprovalRecord?,

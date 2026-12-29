@@ -53,6 +53,11 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     let customBulk: Bool?
     /// A standalone saved-list label keeps its row as provenance, separate from inventory approvals.
     private(set) var savedListRowID: UUID? = nil
+    private(set) var savedListProof: SavedListLabelProof? = nil
+    // These display fields survive retirement of the price evidence. They
+    // never authorize a stock change or change the printer's batch index.
+    private(set) var savedListPosition: Int? = nil
+    private(set) var savedListDestination: ShowInventoryLocation? = nil
     /// Graded stickers carry a card and grade in the checklist, without linking inventory.
     private(set) var isGraded: Bool? = nil
     /// A saved inventory deal is distinct from an ordinary zero-dollar sticker.
@@ -79,6 +84,14 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
 
     var stockLocation: ShowInventoryLocation? {
         source == .custom ? nil : inventoryLocation ?? .legacyDefault
+    }
+
+    var displayCopyNumber: Int { savedListPosition ?? savedListProof?.position ?? copyNumber }
+
+    var copyDescription: String {
+        let number = displayCopyNumber.formatted()
+        guard let savedListDestination else { return number }
+        return number + " · " + savedListDestination.title
     }
 
     func isStaleInventoryLabel(currentRescanID: UUID?, location: ShowInventoryLocation? = nil) -> Bool {
@@ -150,22 +163,28 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
                       isGraded: gradedCardName != nil)
     }
 
-    init(savedListDraft draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int) throws {
+    init(savedListDraft draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int,
+         proof: SavedListLabelProof? = nil, destination: ShowInventoryLocation? = nil) throws {
         try draft.validate()
         guard draft.isBlankPrice || draft.tag != nil, (1...draft.copies).contains(copyNumber) else {
             throw LabelPrintQueueFailure.invalidEntry
         }
         try self.init(standaloneName: draft.cardName, priceCents: draft.tag?.integerPriceCents ?? 0,
                       raster: raster, copyNumber: copyNumber, paper: draft.paperSize, style: draft.style,
-                      isBulk: draft.isBulk, savedRowID: draft.id, cardDetails: draft.cardDetails)
+                      isBulk: draft.isBulk, savedRowID: draft.id, cardDetails: draft.cardDetails, proof: proof,
+                      destination: destination)
     }
 
     private init(standaloneName: String, priceCents: Int64, raster: LabelRaster, copyNumber: Int,
                  paper: InventoryLabelSize, style: InventoryLabelStyle, isBulk: Bool, savedRowID: UUID?,
-                 cardDetails: LabelCardDetails? = nil, isGraded: Bool = false) throws {
+                 cardDetails: LabelCardDetails? = nil, isGraded: Bool = false, proof: SavedListLabelProof? = nil,
+                 destination: ShowInventoryLocation? = nil) throws {
         self.id = UUID()
         self.source = .custom
         self.savedListRowID = savedRowID
+        self.savedListProof = proof
+        self.savedListPosition = proof?.position
+        self.savedListDestination = destination
         self.isGraded = isGraded ? true : nil
         self.inventoryID = nil
         self.cardName = standaloneName
@@ -188,9 +207,29 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         try validate()
     }
 
+    /// Keep the physical print and checklist immutable if its source copy is
+    /// retired. A later print of this snapshot must not cover a new copy.
+    fileprivate mutating func retireProof(rowID: UUID, remaining: Int) {
+        guard state != .completed, savedListRowID == rowID,
+              let proof = savedListProof, proof.position > remaining else { return }
+        savedListProof = nil
+    }
+
     func validate() throws {
         if let scanPosition, !(0..<LabelPrintQueue.maximumLabels).contains(scanPosition) {
             throw LabelPrintQueueFailure.invalidEntry
+        }
+        if let savedListProof {
+            guard source == .custom, savedListRowID != nil, savedListProof.isValid else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
+        }
+        if savedListPosition != nil || savedListDestination != nil {
+            guard source == .custom, savedListRowID != nil,
+                  SavedListLabelProof.validPositions.contains(displayCopyNumber),
+                  savedListProof.map({ $0.position == displayCopyNumber }) ?? true else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
         }
         guard isGraded != true || (source == .custom && savedListRowID == nil && customBulk != true) else {
             throw LabelPrintQueueFailure.invalidEntry
@@ -296,6 +335,17 @@ enum LabelPrintQueueFailure: LocalizedError, Equatable, Sendable {
 private struct LabelQueueFile: Codable {
     var version = 1
     var entries: [LabelQueueEntry] = []
+
+    // Optional in v1 journals written before Build 157. Each sending marker
+    // and acknowledgement carries the same run ID in its existing atomic write.
+    // The entry order is the actual send order, including retries of a subset.
+    struct Run: Codable {
+        let id: UUID
+        let requestedIDs: Set<UUID>
+        var updatedAt: Date
+    }
+    var run: Run?
+    var savedListHistory: SavedListLabelHistory?
 }
 
 /// The durable queue never starts by itself. Each copy or bounded firmware copy
@@ -392,6 +442,7 @@ private struct LabelQueueFile: Codable {
     private static let maximumInFlightLabels = 16
 
     private(set) var entries: [LabelQueueEntry] = []
+    private(set) var savedListHistory = SavedListLabelHistory()
     private(set) var isPrinting = false
     private(set) var isLoaded = false
     private(set) var error: String?
@@ -404,12 +455,26 @@ private struct LabelQueueFile: Codable {
     @ObservationIgnored private var artworkCache: [UUID: [UUID: LabelPrintReceipt.Artwork]] = [:]
 
     var canStart: Bool { isLoaded && !isPrinting && pendingCount > 0 }
-    /// A new explicit Print or Review action can supersede an abandoned draft.
+    /// Only a confirmed replacement can supersede an entirely unsent draft.
     /// A partially printed strip or ambiguous output still needs review.
     var canPrepareNewBatch: Bool {
         isLoaded && !isPrinting && (entries.allSatisfy { $0.state == .completed }
             || entries.allSatisfy { $0.state == .pending || $0.state == .failed })
     }
+    var hasUnsentDraft: Bool {
+        canPrepareNewBatch && !entries.isEmpty && completedCount == 0
+    }
+
+    /// A paused run can be revisited from the queue even if the editor or
+    /// progress sheet no longer exists. Never show a different job here.
+    var currentPrintReceipt: LabelPrintReceipt? {
+        let output = Set(entries.lazy.filter { $0.state == .completed || $0.state == .uncertain }.map(\.id))
+        guard !output.isEmpty else { return nil }
+        return printReceipts.first { receipt in
+            receipt.confirmed.contains { output.contains($0.id) } || receipt.uncertain.contains { output.contains($0.id) }
+        }
+    }
+
     var canReorder: Bool { isLoaded && !isPrinting && pendingCount > 1 }
     var pendingCount: Int { entryCount(in: .pending) }
     var completedCount: Int { entryCount(in: .completed) }
@@ -433,8 +498,8 @@ private struct LabelQueueFile: Codable {
     @ObservationIgnored private let approvalIssue: @MainActor (LabelQueueEntry) -> String?
     @ObservationIgnored private let archiveCompletedScanCopies: @MainActor ([LabelQueueEntry]) throws -> Void
     private var stopRequested = false
-    private var activeSessionID: UUID?
-    private var clearUnprintedAfterSession: UUID?
+    private var activeSessionID: UUID? { activeRun?.id }
+    @ObservationIgnored private var activeRun: LabelQueueFile.Run?
     @ObservationIgnored private weak var activePrinter: (any LabelPrinterSending)?
 
     init(url: URL? = nil, read: Reader? = nil, write: Writer? = nil,
@@ -530,12 +595,21 @@ private struct LabelQueueFile: Codable {
         guard !isPrinting else { return }
         do {
             var next: [LabelQueueEntry] = []
+            var run: LabelQueueFile.Run?
+            var history = SavedListLabelHistory()
             if let data = try read(url) {
                 guard data.count <= Self.maximumBytes else { throw LabelPrintQueueFailure.fileTooLarge }
                 let saved = try JSONDecoder().decode(LabelQueueFile.self, from: data)
                 guard saved.version == 1 else { throw LabelPrintQueueFailure.invalidVersion }
                 next = saved.entries
                 try Self.validate(next)
+                if let savedHistory = saved.savedListHistory {
+                    guard savedHistory.isValid else { throw LabelPrintQueueFailure.invalidEntry }
+                    history = savedHistory
+                }
+                if let savedRun = saved.run, savedRun.requestedIDs.isSubset(of: Set(next.map(\.id))) {
+                    run = savedRun
+                }
             }
             let interrupted = next.indices.filter { next[$0].state == .sending }
             for index in interrupted {
@@ -543,7 +617,7 @@ private struct LabelQueueFile: Codable {
                 next[index].lastIssue = .connectionLost
             }
             if !interrupted.isEmpty {
-                do { try save(next) }
+                do { try save(next, run: run, history: history) }
                 catch {
                     // The recovered status can be shown while storage is
                     // unavailable, but it cannot enable any new send.
@@ -552,13 +626,43 @@ private struct LabelQueueFile: Codable {
                 }
             }
             entries = next
+            savedListHistory = history
             isLoaded = true
             error = nil
+            // iOS can end the app between an acknowledgement and the printer
+            // task returning. Recover only recorded confirmations and unknown
+            // output. Pending rows stay pending and require a fresh Print tap.
+            if let run, !printReceipts.contains(where: { $0.id == run.id }),
+               let receipt = LabelPrintReceipt(id: run.id, entries: next, requestedIDs: run.requestedIDs,
+                                               finishedAt: run.updatedAt) {
+                remember(receipt)
+            }
             onChanged(next)
         } catch {
             isLoaded = false
             self.error = (error as? LabelPrintQueueFailure)?.errorDescription
                 ?? LabelPrintQueueFailure.loadFailed.errorDescription
+        }
+    }
+
+    /// A removed physical copy cannot count toward a later increase in stock.
+    /// Unlike clearing a batch, decreasing a source quantity retires its slots.
+    func trimSavedListHistory(rowID: UUID, to quantity: Int) throws {
+        guard quantity >= 0 else { throw LabelPrintQueueFailure.invalidSelection }
+        try requireWritable()
+        var updated = savedListHistory
+        updated.trim(rowID: rowID, to: quantity)
+        var next = entries
+        for index in next.indices { next[index].retireProof(rowID: rowID, remaining: quantity) }
+        guard updated != savedListHistory || next != entries else { return }
+        do {
+            try save(next, run: nil, history: updated)
+            savedListHistory = updated
+            entries = next
+        } catch {
+            isLoaded = false
+            self.error = LabelPrintQueueFailure.saveFailed.errorDescription
+            throw LabelPrintQueueFailure.saveFailed
         }
     }
 
@@ -609,12 +713,10 @@ private struct LabelQueueFile: Codable {
         isPrinting = true
         stopRequested = false
         let sessionID = UUID()
-        activeSessionID = sessionID
-        clearUnprintedAfterSession = nil
+        activeRun = LabelQueueFile.Run(id: sessionID, requestedIDs: requestedIDs, updatedAt: Date())
         activePrinter = printer
         error = nil
         defer {
-            let clearUnprintedOnExit = clearUnprintedAfterSession == sessionID
             let completedIDs = Set(entries.filter { $0.state == .completed }.map(\.id))
             lastRunCompletedSuccessfully = activeSessionID == sessionID && isLoaded && error == nil
                 && !stopRequested && !Task.isCancelled && !requestedIDs.isEmpty
@@ -623,11 +725,9 @@ private struct LabelQueueFile: Codable {
                 remember(receipt)
             }
             activePrinter = nil
-            activeSessionID = nil
-            clearUnprintedAfterSession = nil
+            activeRun = nil
             isPrinting = false
             stopRequested = false
-            if clearUnprintedOnExit { try? clearIfUnprinted() }
         }
         onStarted?(sessionID)
 
@@ -972,7 +1072,7 @@ private struct LabelQueueFile: Codable {
     func discardStaleInventoryLabels(currentRescanID: UUID, location: ShowInventoryLocation? = nil) throws {
         try requireWritable()
         let next = entries.filter {
-            $0.state == .completed || !$0.isStaleInventoryLabel(currentRescanID: currentRescanID, location: location ?? .legacyDefault)
+            $0.state == .completed || $0.state == .uncertain || !$0.isStaleInventoryLabel(currentRescanID: currentRescanID, location: location ?? .legacyDefault)
         }
         if next.count != entries.count { try commit(next) }
     }
@@ -980,20 +1080,6 @@ private struct LabelQueueFile: Codable {
     func clear() throws {
         try requireWritable()
         try commit([])
-    }
-
-    /// Leaving preparation discards work that has no physical output to review.
-    /// Keep active sends, confirmed receipts, uncertain output and unreadable
-    /// storage under the existing explicit review/recovery handling.
-    @discardableResult func clearIfUnprinted() throws -> Bool {
-        if isPrinting {
-            clearUnprintedAfterSession = activeSessionID
-            return false
-        }
-        guard isLoaded, !entries.isEmpty,
-              entries.allSatisfy({ $0.state == .pending || $0.state == .failed }) else { return false }
-        try clear()
-        return true
     }
 
     /// Explicit destructive recovery, including an unreadable queue. Ordinary
@@ -1025,7 +1111,18 @@ private struct LabelQueueFile: Codable {
             if !retiringProof.isEmpty { try archiveCompletedScanCopies(retiringProof) }
         }
         do {
-            try save(next)
+            activeRun?.updatedAt = Date()
+            // The durable acknowledgement and its standalone list proof must
+            // land together, even if the app closes before Print Order appears.
+            // Queue replacement and clearing never remove saved-list history.
+            var history = savedListHistory
+            let recording = activeRun != nil && zip(entries, next).contains { before, after in
+                before.id == after.id && before.state == .sending &&
+                    after.state == .completed && after.savedListProof != nil
+            }
+            if recording { history.record(entries: next, previous: entries) }
+            try save(next, run: activeRun, history: history)
+            if recording { savedListHistory = history }
             entries = next
             isLoaded = true
             error = nil
@@ -1037,8 +1134,9 @@ private struct LabelQueueFile: Codable {
         }
     }
 
-    private func save(_ next: [LabelQueueEntry]) throws {
-        let data = try JSONEncoder().encode(LabelQueueFile(entries: next))
+    private func save(_ next: [LabelQueueEntry], run: LabelQueueFile.Run?, history: SavedListLabelHistory) throws {
+        let document = LabelQueueFile(entries: next, run: run, savedListHistory: history.isEmpty ? nil : history)
+        let data = try JSONEncoder().encode(document)
         guard data.count <= Self.maximumBytes else { throw LabelPrintQueueFailure.fileTooLarge }
         try write(data, url)
     }

@@ -1,4 +1,5 @@
 import XCTest
+import SwiftData
 @testable import CardShowScanner
 
 @MainActor final class CustomLabelQueueTests: XCTestCase {
@@ -97,6 +98,271 @@ import XCTest
         let completed = self.queue(storage, approvals: approvals)
         XCTAssertEqual(completed.completedCount, 2)
         XCTAssertFalse(completed.canStart, "Completed standalone labels cannot restart automatically")
+    }
+
+    private func savedRow(_ product: Int, _ name: String, location: ShowInventoryLocation?, copies: Int = 1,
+                          selected: Bool = true) -> SavedListLabelSelection.Row {
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:\(product)", printing: "Holofoil"),
+            name: name, set: "Practice set", number: "\(product)/100", marketPrice: 9, confidence: 100,
+            printings: ["Holofoil"])
+        var draft = InventoryLabelDraft(savedRowID: UUID(), card: card)
+        draft.copies = copies
+        return .init(card: card, quantity: copies, location: location, selected: selected, draft: draft)
+    }
+
+    func testSelectOnlyResultsReplacesHiddenCopiesAndKeepsScanOrderAndEdits() {
+        let first = savedRow(1, "Pikachu", location: .binder, copies: 3)
+        let middle = savedRow(2, "Mew", location: .topLoaders)
+        let last = savedRow(1, "Pikachu", location: .binder)
+        var selection = SavedListLabelSelection(rows: [first, middle, last])
+        selection.rows[0].draft.copies = 2
+        selection.rows[0].draft.askingPriceText = "15"
+        selection.search = "  mEw "
+        XCTAssertEqual(selection.summary.matches, [1])
+        XCTAssertEqual(selection.summary.totalCopies, 4)
+        XCTAssertEqual(selection.summary.visibleCopies, 1)
+        XCTAssertFalse(selection.summary.canPrepare)
+        selection.selectOnlyResults()
+        XCTAssertEqual(selection.selected.map(\.id), [middle.id])
+        XCTAssertEqual(selection.summary.totalCopies, 1)
+        XCTAssertTrue(selection.summary.canPrepare)
+        selection.search = "Pikachu"
+        selection.selectOnlyResults()
+        XCTAssertEqual(selection.selected.map(\.id), [first.id, last.id])
+        XCTAssertEqual(selection.summary.totalCopies, 3)
+        XCTAssertEqual(selection.selected.first?.draft.askingPriceText, "15")
+        selection.showAll()
+        XCTAssertFalse(selection.filtered)
+        XCTAssertEqual(selection.summary.totalCopies, 3, "Removing a filter keeps the explicit subset")
+        selection.selectOnlyResults()
+        XCTAssertEqual(selection.selected.map(\.id), [first.id, middle.id, last.id])
+        XCTAssertEqual(selection.summary.totalCopies, 4)
+    }
+
+    func testSavedListMixedDestinationsAndEmptyResultsNeverSilentlyPrintHiddenRows() {
+        let noDestination = savedRow(7, "Eevee", location: nil)
+        let unassigned = savedRow(7, "Eevee", location: .unassigned)
+        let local = ShowInventoryLocation.local(UUID())
+        let custom = savedRow(7, "Eevee", location: local, copies: 2)
+        var selection = SavedListLabelSelection(rows: [noDestination, unassigned, custom])
+        XCTAssertEqual(Set(selection.locations), [.destination(nil), .destination(.unassigned), .destination(local)])
+        selection.location = .destination(local)
+        selection.search = "7/100"
+        XCTAssertEqual(selection.summary.matches, [2])
+        XCTAssertEqual(selection.summary.visibleCopies, 2)
+        XCTAssertFalse(selection.summary.canPrepare)
+        selection.selectOnlyResults()
+        XCTAssertTrue(selection.summary.canPrepare)
+        selection.search = "not here"
+        XCTAssertTrue(selection.summary.matches.isEmpty)
+        XCTAssertEqual(selection.summary.visibleCopies, 0)
+        XCTAssertFalse(selection.summary.canPrepare)
+        selection.showAll()
+        XCTAssertEqual(selection.selected.map(\.id), [custom.id])
+        selection.location = .destination(nil)
+        selection.selectOnlyResults()
+        XCTAssertEqual(selection.selected.map(\.id), [noDestination.id])
+        selection.clearSelection()
+        XCTAssertFalse(selection.summary.canPrepare)
+        XCTAssertEqual(selection.summary.totalCopies, 0)
+    }
+
+    func testSavedListCollectsRowsAcrossSearchesAndChecksPhysicalBatchLimit() {
+        var selection = SavedListLabelSelection(rows: [
+            savedRow(11, "Pikachu", location: .binder, copies: 100, selected: false),
+            savedRow(12, "Eevee", location: .binder, copies: 100, selected: false),
+            savedRow(13, "Mew", location: .binder, copies: 51, selected: false)
+        ])
+        for (i, query) in ["Pikachu", "Eevee", "Mew"].enumerated() {
+            selection.search = query
+            selection.rows[i].selected = true
+            XCTAssertEqual(selection.summary.canPrepare, i == 0)
+        }
+        selection.showAll()
+        XCTAssertEqual(selection.summary.totalCopies, 251)
+        XCTAssertFalse(selection.summary.canPrepare)
+        selection.rows[2].draft.copies = 50
+        XCTAssertTrue(selection.summary.canPrepare)
+        XCTAssertEqual(selection.summary.totalCopies, 250)
+    }
+
+    private func savedEntry(_ row: SavedListLabelSelection.Row, position: Int,
+                            price: StickerPrice?) throws -> LabelQueueEntry {
+        var draft = row.draft
+        draft.copies = 1
+        draft.isBulk = price == .twoForOne
+        draft.askingPriceText = price?.integerPriceCents.map(InventoryLabelDraft.inputText) ?? ""
+        return try LabelQueueEntry(savedListDraft: draft, raster: raster(), copyNumber: 1,
+                                   proof: SavedListLabelProof(card: row.card, position: position), destination: row.location)
+    }
+
+    func testFilteredSavedListStripKeepsOriginalCopyNumbersAndDestinationsWithoutLinkingStock() async throws {
+        let row = savedRow(8, "Mew", location: .binder, copies: 103)
+        var draft = row.draft
+        draft.copies = 2
+        let entries = try [2, 103].enumerated().map { offset, position in
+            try LabelQueueEntry(savedListDraft: draft, raster: raster(), copyNumber: offset + 1,
+                                proof: SavedListLabelProof(card: row.card, position: position), destination: row.location)
+        }
+        XCTAssertThrowsError(try savedEntry(row, position: ShowBudgetBook.maximumQuantity + 1, price: nil))
+        let conflicting = try decodedEntry(document(entries[0]) { $0["savedListPosition"] = 3 })
+        XCTAssertThrowsError(try conflicting.validate())
+        let storage = CustomLabelQueueStorage()
+        let labels = queue(storage)
+        try labels.replaceForNewBatch(with: entries)
+        try labels.trimSavedListHistory(rowID: row.id, to: 2)
+        let restored = queue(storage)
+        XCTAssertEqual(restored.entries.map(\.copyNumber), [1, 2])
+        XCTAssertEqual(restored.entries.map(\.displayCopyNumber), [2, 103])
+        XCTAssertTrue(restored.entries.allSatisfy { $0.stockLocation == nil })
+        XCTAssertNil(restored.entries.last?.savedListProof)
+        await restored.start(using: CustomLabelQueuePrinter())
+        let receipt = try XCTUnwrap(restored.currentPrintReceipt)
+        XCTAssertTrue(receipt.isValid)
+        XCTAssertEqual(receipt.confirmed.map(\.copyNumber), [2, 103])
+        XCTAssertEqual(receipt.confirmed.map(\.id), entries.map(\.id))
+        XCTAssertTrue(receipt.confirmed.allSatisfy { $0.location == ShowInventoryLocation.binder.title })
+        let prices = restored.savedListHistory.prices(for: row.id, card: row.card, quantity: 103)
+        XCTAssertEqual(Array(prices.keys), [2], "The retired slot must not update price history")
+    }
+
+    func testConfirmedSavedListLabelsKeepExactSlotsAndSeparateMissingFromChanged() async throws {
+        let storage = CustomLabelQueueStorage()
+        let first = savedRow(11, "Eevee", location: .binder, copies: 4)
+        let identical = savedRow(11, "Eevee", location: .binder)
+        let price = try XCTUnwrap(first.draft.tag)
+        let original = self.queue(storage)
+        let inputs = try [
+            savedEntry(first, position: 1, price: price),
+            savedEntry(first, position: 3, price: .individual(2_500)),
+            savedEntry(first, position: 4, price: .twoForOne)
+        ]
+        try original.replaceForNewBatch(with: inputs)
+        XCTAssertTrue(original.savedListHistory.isEmpty)
+        let printer = CustomLabelQueuePrinter()
+        await original.start(using: printer)
+        XCTAssertEqual(printer.sent, 3)
+        try original.clear()
+        let restored = self.queue(storage)
+        XCTAssertTrue(restored.isLoaded)
+        XCTAssertTrue(restored.entries.isEmpty)
+        XCTAssertTrue(restored.savedListHistory.isValid)
+        XCTAssertTrue(self.queue(CustomLabelQueueStorage()).savedListHistory.isEmpty)
+        var selection = SavedListLabelSelection(rows: [first, identical])
+        selection.apply(.unprinted, history: restored.savedListHistory)
+        XCTAssertEqual(selection.selected.map(\.positions), [[2], [1]])
+        selection.apply(.changedOnly, history: restored.savedListHistory)
+        XCTAssertEqual(selection.selected.map(\.positions), [[3, 4]])
+        selection.apply(.priceChanged, history: restored.savedListHistory)
+        XCTAssertEqual(selection.selected.map(\.positions), [[2, 3, 4], [1]])
+        selection.rows[0].setCopies(2)
+        XCTAssertEqual(selection.selected.map(\.positions), [[2, 3], [1]])
+        selection.apply(.all, history: restored.savedListHistory)
+        XCTAssertEqual(selection.selected.map(\.positions), [[1, 2], [1]], "Explicit reprints keep the edited count")
+        try restored.replaceForNewBatch(with: [savedEntry(first, position: 3, price: price)])
+        await restored.start(using: printer)
+        selection.apply(.changedOnly, history: restored.savedListHistory)
+        XCTAssertEqual(selection.selected.map(\.positions), [[4]])
+        try restored.replaceForNewBatch(with: [savedEntry(first, position: 1, price: nil)])
+        await restored.start(using: printer)
+        selection.apply(.unprinted, history: restored.savedListHistory)
+        XCTAssertEqual(selection.selected.map(\.positions), [[1, 2], [1]], "Blank stickers cannot prove a price")
+    }
+
+    func testSavedListEditsRetireRemovedCopyProofBeforeRegrowthAndPreserveItForQuoteRefresh() async throws {
+        let container = try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let list = CardList(name: "Personal list")
+        context.insert(list)
+        let card = savedRow(8, "Eevee", location: nil).card
+        try CardListService.add(card, to: list, context: context)
+        let item = try XCTUnwrap(list.cards.first)
+        item.quantity = 2
+        try context.save()
+
+        let saved = SavedListLabelSelection.Row(card: card, quantity: 2, location: nil, selected: true,
+            draft: InventoryLabelDraft(savedRowID: item.id, card: card))
+        let storage = CustomLabelQueueStorage()
+        let original = queue(storage)
+        try original.replaceForNewBatch(with: [
+            savedEntry(saved, position: 1, price: .individual(500)),
+            savedEntry(saved, position: 2, price: .individual(600))
+        ])
+        await original.start(using: CustomLabelQueuePrinter())
+        try original.clear()
+        XCTAssertEqual(original.savedListHistory.prices(for: item.id, card: card, quantity: 2).count, 2)
+        let journal = try XCTUnwrap(storage.bytes)
+        storage.bytes = Data("unreadable".utf8)
+        let labels = queue(storage)
+        XCTAssertFalse(labels.isLoaded)
+        XCTAssertThrowsError(try SessionService.editRow(item, in: list, to: 1, expectedQuantity: 2,
+                                                        context: context, labelQueue: labels)) {
+            XCTAssertEqual($0 as? LabelPrintQueueFailure, .notLoaded)
+        }
+        XCTAssertEqual(item.quantity, 2)
+        XCTAssertEqual(storage.bytes, Data("unreadable".utf8))
+        storage.bytes = journal
+        try SessionService.editRow(item, in: list, to: 1, expectedQuantity: 2, context: context, labelQueue: labels)
+        XCTAssertTrue(labels.isLoaded, "A transient read failure should recover on the next edit")
+        try SessionService.editRow(item, in: list, to: 2, expectedQuantity: 1, context: context, labelQueue: labels)
+        var refreshed = card
+        refreshed.marketPrice = 25
+        refreshed.identity.skuID = "923"
+        try SessionService.editRow(item, in: list, to: 2, expectedQuantity: 2, context: context,
+            labelQueue: labels, updateFields: { try item.update(refreshed) })
+        XCTAssertEqual(queue(storage).savedListHistory.prices(for: item.id, card: refreshed, quantity: 2),
+                       [1: .individual(500)])
+        refreshed.identity.printing = "Reverse Holofoil"
+        try SessionService.editRow(item, in: list, to: 2, expectedQuantity: 2, context: context,
+            labelQueue: labels, updateFields: { try item.update(refreshed) })
+        XCTAssertTrue(queue(storage).savedListHistory.isEmpty)
+    }
+
+    func testOnlyFreshConfirmedSavedListCopiesAffectHistory() throws {
+        let row = savedRow(4, "Eevee", location: .binder, copies: 3)
+        let input = try savedEntry(row, position: 2, price: .individual(500))
+        var history = SavedListLabelHistory()
+        var sending = input
+        sending.state = .sending
+        for status in [LabelQueueState.failed, .pending, .uncertain, .sending] {
+            var output = sending
+            output.state = status
+            history.record(entries: [output], previous: [sending])
+            XCTAssertTrue(history.isEmpty)
+        }
+        var confirmed = sending
+        confirmed.state = .completed
+        history.record(entries: [confirmed], previous: [input])
+        XCTAssertTrue(history.isEmpty)
+        history.record(entries: [confirmed], previous: [sending])
+        XCTAssertEqual(history.prices(for: row.id, card: row.card, quantity: 3), [2: .individual(500)])
+        var refreshed = row.card
+        refreshed.marketPrice = 11
+        refreshed.identity.skuID = "444"
+        XCTAssertEqual(history.prices(for: row.id, card: refreshed, quantity: 3), [2: .individual(500)])
+        refreshed.identity.condition = "Heavily Played"
+        XCTAssertTrue(history.prices(for: row.id, card: refreshed, quantity: 3).isEmpty)
+        history.trim(rowID: row.id, to: 1)
+        history.record(entries: [confirmed], previous: [confirmed])
+        XCTAssertTrue(history.prices(for: row.id, card: row.card, quantity: 3).isEmpty)
+        XCTAssertThrowsError(try savedEntry(row, position: 0, price: .individual(500)))
+    }
+
+    func testLargeSavedRowContinuesAfterFirstHundredWithoutReprintingEarlierSlots() throws {
+        let row = savedRow(13, "Mew", location: nil, copies: 103)
+        var history = SavedListLabelHistory()
+        var selection = SavedListLabelSelection(rows: [row])
+        selection.apply(.unprinted, history: history)
+        XCTAssertTrue(selection.selected.isEmpty, "Large lots require explicit selection")
+        selection.selectOnlyResults()
+        XCTAssertEqual(selection.selected.first?.positions, Array(1...100))
+        let inputs = try (1...100).map { try savedEntry(row, position: $0, price: .individual(500)) }
+        let sending = inputs.map { entry in var result = entry; result.state = .sending; return result }
+        let completed = inputs.map { entry in var result = entry; result.state = .completed; return result }
+        history.record(entries: completed, previous: sending)
+        selection.apply(.unprinted, history: history)
+        XCTAssertEqual(selection.selected.first?.positions, [101, 102, 103])
     }
 
     func testSavedListCardLabelsSurviveRelaunchWithoutMarkingInventoryCopiesPrinted() async throws {

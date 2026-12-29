@@ -1,5 +1,7 @@
 # Price labels — build 74
 
+For the current editor, saved batches and print recovery, see the [Build 157 workflow](LabelPrintOrder.md). The notes below describe earlier releases.
+
 Build 74 uses [direct inventory label preparation](DirectInventoryLabels.md):
 saved sticker prices, optional edits and Prepare Labels, without suggested-price
 actions or warning approvals.

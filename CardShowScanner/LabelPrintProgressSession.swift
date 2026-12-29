@@ -27,8 +27,8 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
             cardName = entry.cardName
             cardDetails = entry.cardDetails
             priceText = entry.priceText
-            copyNumber = entry.copyNumber
-            location = entry.stockLocation?.title
+            copyNumber = entry.displayCopyNumber
+            location = (entry.stockLocation ?? entry.savedListDestination)?.title
         }
     }
 
@@ -39,13 +39,13 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
     let uncertain: [Row]
     var applied: Set<UUID> = []
 
-    init?(id: UUID, entries: [LabelQueueEntry], requestedIDs: Set<UUID>) {
+    init?(id: UUID, entries: [LabelQueueEntry], requestedIDs: Set<UUID>, finishedAt: Date = Date()) {
         // Pending entries were sent in queue order. Earlier runs may have
         // completed copies interleaved with this run after a retry or sort.
         let run = entries.filter { requestedIDs.contains($0.id) }
         guard run.contains(where: { $0.source != .custom || $0.savedListRowID != nil || $0.isGraded == true }) else { return nil }
         self.id = id
-        finishedAt = Date()
+        self.finishedAt = finishedAt
         total = requestedIDs.count
         confirmed = run.filter { $0.state == .completed }.map(Row.init)
         uncertain = run.filter { $0.state == .uncertain || $0.state == .sending }.map(Row.init)
@@ -56,7 +56,7 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
         let rows = confirmed + uncertain
         return !rows.isEmpty && rows.count <= total && Set(rows.map(\.id)).count == rows.count
             && applied.isSubset(of: Set(confirmed.map(\.id)))
-            && rows.allSatisfy { $0.copyNumber > 0 && $0.cardDetails?.isValid != false }
+            && rows.allSatisfy { SavedListLabelProof.validPositions.contains($0.copyNumber) && $0.cardDetails?.isValid != false }
     }
 }
 
@@ -99,11 +99,11 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
                deferUntilPresented: Bool = false,
                canFinish: @escaping @MainActor () -> Bool = { true }) -> Bool {
         guard task == nil, !isRunning, !isPresented, queue.canStart else { return false }
-        let ids = Set(queue.entries.lazy.filter { $0.state == .pending }.map(\.id))
-        guard !ids.isEmpty else { return false }
+        let pending = queue.entries.filter { $0.state == .pending }
+        guard !pending.isEmpty else { return false }
         let current = UUID()
         generation = current
-        requestedIDs = ids
+        requestedIDs = Set(pending.map(\.id))
         isPresented = true
         isRunning = true
         didSucceed = false
@@ -115,10 +115,10 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
         queueRunID = nil
         if deferUntilPresented {
             startWhenPresented = { [weak self] in
-                self?.launch(queue: queue, using: sender, ids: ids, generation: current, canFinish: canFinish)
+                self?.launch(queue: queue, using: sender, pending: pending, generation: current, canFinish: canFinish)
             }
         } else {
-            launch(queue: queue, using: sender, ids: ids, generation: current, canFinish: canFinish)
+            launch(queue: queue, using: sender, pending: pending, generation: current, canFinish: canFinish)
         }
         return true
     }
@@ -129,10 +129,11 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
         start?()
     }
 
-    private func launch(queue: LabelPrintQueue, using sender: any LabelPrinterSending, ids: Set<UUID>,
+    private func launch(queue: LabelPrintQueue, using sender: any LabelPrinterSending, pending: [LabelQueueEntry],
                         generation current: UUID, canFinish: @escaping @MainActor () -> Bool) {
         guard generation == current, !didRequestStop else { return }
-        guard queue.canStart, Set(queue.entries.lazy.filter { $0.state == .pending }.map(\.id)) == ids else {
+        let ids = requestedIDs
+        guard queue.canStart, queue.entries.filter({ $0.state == .pending }) == pending else {
             isRunning = false
             issue = "The saved queue changed. Review it before printing."
             return
@@ -143,6 +144,14 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
                     self.task = nil; self.isRunning = false
                     self.issue = "Printing paused before any labels were sent."
                 }
+                return
+            }
+            // A review can be replaced, reordered or paused during dismissal
+            // and task scheduling. Never print a different strip for that tap.
+            guard queue.canStart, queue.entries.filter({ $0.state == .pending }) == pending else {
+                self?.task = nil
+                self?.isRunning = false
+                self?.issue = "The saved queue changed. Review it before printing."
                 return
             }
             await queue.start(using: sender, expectedPendingIDs: ids, onStarted: { [weak self] runID in

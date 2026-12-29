@@ -161,7 +161,7 @@ class UIRunnerFlowTests(unittest.TestCase):
     def test_ui_navigation_has_a_bounded_longer_allowance_without_relaxing_native_test_limits(self):
         label_targets = tuple("CardShowScannerUITests/InventoryLabelsUITests/" + name for name in (
             "testPaperModeCanBeChosenOfflineWithoutStartingBluetooth",
-            "testPaperModePreferenceSurvivesRelaunchAfterUnprintedQueueCleanup",
+            "testPaperModePreferenceAndUnprintedQueueSurviveRelaunch",
             "testPaperModeQueueReplacementPreservesLabelContentAndInventory",
             "testPauseDuringUploadKeepsEveryUnconfirmedCopyAvailableForReview",
             "testPauseKeepsProgressForQueueReviewInsteadOfReturningToPriceTags",
@@ -169,7 +169,7 @@ class UIRunnerFlowTests(unittest.TestCase):
             "testSingleCardDraftIsIsolatedAndAcceptsZeroWithoutClampingCopies",
             "testSingleCardDraftCancelPreservesInventoryAndBudget",
             "testInventoryPrintOrderSortsNumericPricesAndRemembersSelection",
-            "testLeavingCustomAndBulkPrintQueuesClearsThemAndPreservesPreferences"))
+            "testCustomAndBulkDraftsRequireExplicitReplacementAndKeepPreferences"))
         navigation_targets = tuple("CardShowScannerUITests/AppNavigationUITests/" + name for name in (
             "testEditableCardRetainsMainTabsAndUnsavedDraftThroughResearchAndConnection",
             "testEditableCardSavesOnlyWhenExplicitlySavedAfterSwitchingTabs"))

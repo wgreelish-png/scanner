@@ -1,15 +1,13 @@
 # Proposed workflow improvements
 
-These are review recommendations for the build after 155. They describe intended outcomes, with no committed release date. See [open findings](KNOWN_ISSUES.md) for reproduction details and [project context](PROJECT_CONTEXT.md) for current behavior.
+These are outstanding recommendations from the Build 155 review. Build 157 implements [price-tag search protection and batch recovery](docs/LabelPrintOrder.md). They describe intended outcomes, with no committed release date. See [open findings](KNOWN_ISSUES.md) for reproduction details and [project context](PROJECT_CONTEXT.md) for current behavior.
 
 ## Protect stock, cash and labels first
 
 | Change | Acceptance example |
 | --- | --- |
-| Show hidden selected copies and add **Select Only Results** when printing a list. | For A, B, A, searching for B and selecting only results prints one sticker. An empty search result cannot silently print three. Explicitly selecting the whole list still prints A, B, A. |
 | Reuse mixed-location checkout or confirm before removing cart items. | Start with a Binder card, enter cash and add a Toploaders card. The final review clearly accounts for both cards and the agreed cash. Undo restores the correct copies and amounts. |
 | Validate paused counts before reopening the camera. Keep the final stock check and offer a way to inspect or export the saved rows. | Pause a Binder recount, move a Binder card and resume. Explain the conflict before scanning more. An unrelated change in another location leaves the count usable. |
-| Preserve an unsent batch across app switches. Make discard explicit and return to the same list after either printing path. | Switch apps and return without losing the draft. After a disconnect, distinguish confirmed, uncertain and pending copies. Never send uncertain output automatically. |
 
 ## Simplify everyday actions
 

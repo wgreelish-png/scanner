@@ -43,6 +43,71 @@ import XCTest
         return try (1...copies).map { try LabelQueueEntry(draft: draft, raster: raster, copyNumber: $0) }
     }
 
+    private func standaloneBatch(_ count: Int) throws -> (card: CardCandidate, row: UUID, copies: [LabelQueueEntry]) {
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Holofoil"),
+            name: "Practice", set: "Example", number: "42", marketPrice: 12, confidence: 100, printings: ["Holofoil"])
+        let row = UUID()
+        var draft = InventoryLabelDraft(savedRowID: row, card: card)
+        draft.copies = count
+        draft.askingPriceText = "12"
+        let raster = try labels(copies: 1, paperSize: draft.paperSize)[0].raster
+        XCTAssertThrowsError(try LabelQueueEntry(savedListDraft: draft, raster: raster, copyNumber: 1,
+            proof: SavedListLabelProof(card: card, position: 0)))
+        let copies = try (1...count).map { copy in
+            try LabelQueueEntry(savedListDraft: draft, raster: raster, copyNumber: copy,
+                                proof: SavedListLabelProof(card: card, position: copy))
+        }
+        return (card, row, copies)
+    }
+
+    func testAcknowledgedStandaloneProofAndCopyAreRecoveredFromTheSameAtomicWrite() async throws {
+        for persisted in [false, true] {
+            let batch = try standaloneBatch(1)
+            let storage = LabelQueueTestStorage(entries: batch.copies)
+            storage.failOnWrite = 2
+            storage.failAfterPersist = persisted
+            let current = queue(storage)
+            let printer = LabelQueueTestPrinter()
+            await current.start(using: printer)
+            XCTAssertFalse(current.isLoaded)
+            XCTAssertTrue(current.savedListHistory.isEmpty, "A failed write cannot publish new pricing evidence")
+            storage.failOnWrite = nil
+            let restored = queue(storage)
+            let prices = restored.savedListHistory.prices(for: batch.row, card: batch.card, quantity: 1)
+            XCTAssertEqual(restored.entries.first?.state, persisted ? .completed : .uncertain)
+            XCTAssertEqual(prices[1], persisted ? StickerPrice.individual(1200) : nil)
+            XCTAssertFalse(restored.canStart)
+            await restored.start(using: printer)
+            XCTAssertEqual(printer.rasters.count, 1)
+        }
+    }
+
+    func testReducedQuantityRetiresPendingAndFailedProofWithoutChangingPrintedArtwork() async throws {
+        let batch = try standaloneBatch(3)
+        let storage = LabelQueueTestStorage(entries: batch.copies)
+        let current = queue(storage)
+        let printer = LabelQueueTestPrinter()
+        printer.outcomes = [.completed, .notSent(.notConnected)]
+        await current.start(using: printer)
+        XCTAssertEqual(current.entries.map(\.state), [.completed, .failed, .pending])
+        try current.trimSavedListHistory(rowID: batch.row, to: 1)
+        let resumed = queue(storage)
+        XCTAssertEqual(resumed.entries.map(\.raster), batch.copies.map(\.raster))
+        XCTAssertEqual(resumed.entries.map(\.id), batch.copies.map(\.id))
+        XCTAssertNotNil(resumed.entries[0].savedListProof)
+        XCTAssertNil(resumed.entries[1].savedListProof)
+        XCTAssertNil(resumed.entries[2].savedListProof)
+        try resumed.retry(ids: [batch.copies[1].id])
+        await resumed.start(using: printer)
+        XCTAssertEqual(resumed.completedCount, 3)
+        try resumed.clear()
+        let reopened = queue(storage)
+        XCTAssertEqual(reopened.savedListHistory.prices(for: batch.row, card: batch.card, quantity: 3),
+                       [1: StickerPrice.individual(1200)])
+        try reopened.trimSavedListHistory(rowID: batch.row, to: 0)
+        XCTAssertTrue(queue(storage).savedListHistory.isEmpty)
+    }
+
     func testRescanDiscardsStaleInventoryDraftsAndPreservesCustomLabels() throws {
         let rescanID = UUID()
         let stale = try labels(copies: 1)[0]
@@ -51,14 +116,16 @@ import XCTest
             copyNumber: 1, paperSize: stale.paperSize)
         var receipt = try labels(copies: 1)[0]
         receipt.state = .completed
-        let storage = LabelQueueTestStorage(entries: [stale, custom, current, receipt])
+        var uncertain = try labels(copies: 1)[0]
+        uncertain.state = .uncertain; uncertain.lastIssue = .connectionLost
+        let storage = LabelQueueTestStorage(entries: [stale, custom, current, receipt, uncertain])
         let queue = queue(storage)
 
         XCTAssertTrue(stale.isStaleInventoryLabel(currentRescanID: rescanID))
         XCTAssertFalse(custom.isStaleInventoryLabel(currentRescanID: rescanID))
         try queue.discardStaleInventoryLabels(currentRescanID: rescanID)
-        XCTAssertEqual(queue.entries, [custom, current, receipt])
-        XCTAssertEqual(self.queue(storage).entries, [custom, current, receipt])
+        XCTAssertEqual(queue.entries, [custom, current, receipt, uncertain])
+        XCTAssertEqual(self.queue(storage).entries, [custom, current, receipt, uncertain])
     }
 
     func testBinderRescanLeavesOtherInventoryQueueAndCannotStartItsReplacementBatch() async throws {
@@ -1232,32 +1299,40 @@ import XCTest
         }
     }
 
-    func testClearIfUnprintedDurablyClearsPendingAndKnownUnsentFailures() throws {
-        let clearable: [[LabelQueueState]] = [[.pending, .pending], [.failed, .failed], [.pending, .failed]]
-        for states in clearable {
+    func testUnsentDraftSurvivesReopeningAndOnlyExplicitDiscardErasesIt() throws {
+        let drafts: [[LabelQueueState]] = [[.pending, .pending], [.failed, .failed], [.pending, .failed]]
+        for states in drafts {
             var entries = try labels(copies: states.count)
             for index in entries.indices {
                 entries[index].state = states[index]
                 entries[index].lastIssue = states[index] == .failed ? .notConnected : nil
             }
             let storage = LabelQueueTestStorage(entries: entries), queue = queue(storage)
-            XCTAssertTrue(try queue.clearIfUnprinted())
+            XCTAssertTrue(queue.hasUnsentDraft)
+            let before = storage.bytes
+            queue.reload()
+            let reopened = self.queue(storage)
+            XCTAssertEqual(queue.entries, entries)
+            XCTAssertEqual(reopened.entries, entries)
+            XCTAssertTrue(reopened.hasUnsentDraft)
+            XCTAssertEqual(storage.bytes, before)
+            XCTAssertEqual(storage.writeAttempts, 0)
+            try queue.clear()
             XCTAssertTrue(queue.entries.isEmpty)
             XCTAssertTrue(queue.isLoaded)
             XCTAssertFalse(queue.canStart)
             XCTAssertEqual(try storage.entries(), [])
-            XCTAssertEqual(self.queue(storage).entries, [], "Leaving the screen must clear the durable queue too")
+            XCTAssertEqual(self.queue(storage).entries, [], "Only explicit discard clears the saved batch")
             XCTAssertEqual(storage.writeAttempts, 1)
-            XCTAssertFalse(try queue.clearIfUnprinted())
-            XCTAssertEqual(storage.writeAttempts, 1, "Repeated disappearance callbacks must not rewrite the empty queue")
+            XCTAssertFalse(queue.hasUnsentDraft)
         }
     }
 
-    func testClearIfUnprintedDoesNotCreateOrRewriteAnEmptyQueue() throws {
+    func testEmptyQueueNeedsNoReplacementConfirmationOrWrite() throws {
         for persisted in [false, true] {
             let storage = persisted ? LabelQueueTestStorage(entries: []) : LabelQueueTestStorage()
             let queue = queue(storage), before = storage.bytes
-            for _ in 0..<3 { XCTAssertFalse(try queue.clearIfUnprinted()) }
+            for _ in 0..<3 { queue.reload(); XCTAssertFalse(queue.hasUnsentDraft) }
             XCTAssertTrue(queue.isLoaded)
             XCTAssertTrue(queue.entries.isEmpty)
             XCTAssertEqual(storage.bytes, before)
@@ -1265,7 +1340,7 @@ import XCTest
         }
     }
 
-    func testClearIfUnprintedPreservesCompletedUncertainAndRecoveredSendingReceipts() throws {
+    func testACompletedUncertainOrRecoveredStripIsNeverAnUnsentDraft() throws {
         let protected: [[LabelQueueState]] = [
             [.completed], [.uncertain], [.sending], [.completed, .pending],
             [.pending, .uncertain], [.failed, .completed, .pending]
@@ -1283,7 +1358,7 @@ import XCTest
             let storage = LabelQueueTestStorage(entries: entries), queue = queue(storage)
             // A restored sending marker is first durably recovered as uncertain.
             let recovered = queue.entries, bytes = storage.bytes, writes = storage.writeAttempts
-            XCTAssertFalse(try queue.clearIfUnprinted())
+            XCTAssertFalse(queue.hasUnsentDraft)
             XCTAssertEqual(queue.entries, recovered)
             XCTAssertEqual(storage.bytes, bytes)
             XCTAssertEqual(storage.writeAttempts, writes)
@@ -1292,11 +1367,12 @@ import XCTest
         }
     }
 
-    func testClearIfUnprintedLeavesUnreadableAndFailedReloadStorageUntouched() throws {
+    func testUnreadableAndFailedReloadStorageCannotBeReplacedAsAnUnsentDraft() throws {
         let corrupt = Data("unreadable queue".utf8)
         let corruptStorage = LabelQueueTestStorage(bytes: corrupt), unreadable = self.queue(corruptStorage)
         XCTAssertFalse(unreadable.isLoaded)
-        XCTAssertFalse(try unreadable.clearIfUnprinted())
+        XCTAssertFalse(unreadable.hasUnsentDraft)
+        XCTAssertThrowsError(try unreadable.replaceForNewBatch(with: labels(copies: 1)))
         XCTAssertEqual(corruptStorage.bytes, corrupt)
         XCTAssertEqual(corruptStorage.writeAttempts, 0)
 
@@ -1306,7 +1382,8 @@ import XCTest
         storage.failRead = true
         queue.reload()
         XCTAssertFalse(queue.isLoaded)
-        XCTAssertFalse(try queue.clearIfUnprinted())
+        XCTAssertFalse(queue.hasUnsentDraft)
+        XCTAssertThrowsError(try queue.replaceForNewBatch(with: entries))
         XCTAssertEqual(queue.entries, entries)
         XCTAssertEqual(storage.bytes, before)
         XCTAssertEqual(storage.writeAttempts, 0)
@@ -1315,30 +1392,30 @@ import XCTest
         XCTAssertEqual(queue.entries, entries)
     }
 
-    func testClearIfUnprintedSaveFailureKeepsOriginalWorkAndRequiresReload() throws {
+    func testExplicitDraftDiscardSaveFailureKeepsWorkAndRequiresReload() throws {
         let entries = try labels(copies: 2)
         let storage = LabelQueueTestStorage(entries: entries), queue = queue(storage)
         let before = storage.bytes
         storage.failOnWrite = 1
-        XCTAssertThrowsError(try queue.clearIfUnprinted()) {
+        XCTAssertThrowsError(try queue.clear()) {
             XCTAssertEqual($0 as? LabelPrintQueueFailure, .saveFailed)
         }
         XCTAssertEqual(queue.entries, entries)
         XCTAssertEqual(storage.bytes, before)
         XCTAssertFalse(queue.isLoaded)
         XCTAssertNotNil(queue.error)
-        XCTAssertFalse(try queue.clearIfUnprinted())
-        XCTAssertEqual(storage.writeAttempts, 1, "An automatic cleanup must not retry a failed save")
+        XCTAssertFalse(queue.hasUnsentDraft)
+        XCTAssertEqual(storage.writeAttempts, 1)
         storage.failOnWrite = nil
         queue.reload()
         XCTAssertTrue(queue.isLoaded)
         XCTAssertEqual(queue.entries, entries)
-        XCTAssertTrue(try queue.clearIfUnprinted())
+        try queue.clear()
         XCTAssertEqual(try storage.entries(), [])
         XCTAssertEqual(storage.writeAttempts, 2)
     }
 
-    func testClearIfUnprintedWaitsForActiveTransportEvenBeforeAnyCopyIsDispatched() async throws {
+    func testPausingBeforeDispatchPreservesEntireDraftAcrossRelaunch() async throws {
         let storage = LabelQueueTestStorage(), printer = LabelQueueTestContinuousPrinter()
         let queue = queue(storage), entries = try labels(copies: 2)
         try queue.replace(with: entries)
@@ -1349,22 +1426,23 @@ import XCTest
         let bytes = storage.bytes, writes = storage.writeAttempts
         XCTAssertTrue(queue.isPrinting)
         XCTAssertEqual(queue.entries, entries, "The active driver has not yet journaled a sending marker")
-        XCTAssertFalse(try queue.clearIfUnprinted())
+        XCTAssertFalse(queue.hasUnsentDraft)
         XCTAssertEqual(storage.bytes, bytes)
         XCTAssertEqual(storage.writeAttempts, writes)
         queue.stop(using: printer)
         XCTAssertTrue(queue.isPrinting, "Stop still waits for the driver's result")
-        XCTAssertFalse(try queue.clearIfUnprinted())
+        XCTAssertFalse(queue.hasUnsentDraft)
         printer.release()
         await job.value
         XCTAssertTrue(printer.dispatched.isEmpty)
         XCTAssertFalse(queue.isPrinting)
-        XCTAssertTrue(queue.entries.isEmpty, "The pending clear runs only after the active driver has stopped")
-        XCTAssertEqual(try storage.entries(), [])
-        XCTAssertFalse(try queue.clearIfUnprinted(), "The settled cleanup is already durable")
+        XCTAssertTrue(queue.hasUnsentDraft)
+        XCTAssertEqual(queue.entries, entries)
+        XCTAssertEqual(try storage.entries(), entries)
+        XCTAssertEqual(self.queue(storage).entries, entries)
     }
 
-    func testDeferredClearIfUnprintedClearsKnownUnsentResultAfterTransportSettles() async throws {
+    func testPausedFailureRetainsPendingCopiesAndRequiresAnExplicitRetry() async throws {
         let storage = LabelQueueTestStorage(), printer = LabelQueueTestPrinter()
         let queue = queue(storage)
         try queue.replace(with: labels(copies: 2))
@@ -1374,27 +1452,28 @@ import XCTest
         try await printer.waitForSends(1)
         let bytes = storage.bytes, writes = storage.writeAttempts
         XCTAssertEqual(queue.entries.map(\.state), [.sending, .pending])
-        XCTAssertFalse(try queue.clearIfUnprinted())
+        XCTAssertFalse(queue.hasUnsentDraft)
         XCTAssertTrue(queue.isPrinting)
         XCTAssertEqual(storage.bytes, bytes)
         XCTAssertEqual(storage.writeAttempts, writes)
+        queue.stop(using: printer)
         printer.finish(0, with: .notSent(.notConnected))
         await job.value
         XCTAssertFalse(queue.isPrinting)
         XCTAssertTrue(queue.isLoaded)
-        XCTAssertTrue(queue.entries.isEmpty, "Known-unsent failed and pending copies are cleared after settlement")
+        XCTAssertTrue(queue.hasUnsentDraft)
         XCTAssertFalse(queue.lastRunCompletedSuccessfully)
-        XCTAssertEqual(try storage.entries(), [])
-        XCTAssertEqual(self.queue(storage).entries, [])
-        XCTAssertEqual(printer.rasters.count, 1, "Cleanup never dispatches the next copy")
-        let replacement = try labels(copies: 1)
-        try queue.replace(with: replacement)
-        queue.reload()
-        XCTAssertEqual(queue.entries, replacement, "The old session's cleanup intent cannot erase a later batch")
+        XCTAssertEqual(queue.entries.map(\.state), [.failed, .pending])
+        let restored = self.queue(storage)
+        XCTAssertEqual(restored.entries, queue.entries)
         XCTAssertEqual(printer.rasters.count, 1)
+        try restored.retry(ids: [restored.entries[0].id])
+        XCTAssertEqual(restored.entries.map(\.state), [.pending, .pending])
+        XCTAssertEqual(printer.rasters.count, 1, "Retry only requeues the selected label")
+        XCTAssertTrue(restored.hasUnsentDraft)
     }
 
-    func testClearIfUnprintedPreservesLateCompletionOrUncertainOutcomeAfterStop() async throws {
+    func testPausingPreservesLateCompletionOrUncertainOutcomeAfterStop() async throws {
         for outcome in [LabelSendOutcome.completed, .uncertain(.cancelled)] {
             let storage = LabelQueueTestStorage(), printer = LabelQueueTestPrinter()
             let queue = queue(storage)
@@ -1405,9 +1484,9 @@ import XCTest
             try await printer.waitForSends(1)
             let before = storage.bytes, writes = storage.writeAttempts
             XCTAssertEqual(queue.entries.map(\.state), [.sending, .pending])
-            XCTAssertFalse(try queue.clearIfUnprinted())
+            XCTAssertFalse(queue.hasUnsentDraft)
             queue.stop(using: printer)
-            XCTAssertFalse(try queue.clearIfUnprinted())
+            XCTAssertFalse(queue.hasUnsentDraft)
             XCTAssertEqual(storage.bytes, before)
             XCTAssertEqual(storage.writeAttempts, writes)
             printer.finish(0, with: outcome)
@@ -1415,13 +1494,68 @@ import XCTest
             let state: LabelQueueState = outcome == .completed ? .completed : .uncertain
             XCTAssertEqual(queue.entries.map(\.state), [state, .pending])
             let finished = queue.entries, durable = storage.bytes, finishedWrites = storage.writeAttempts
-            XCTAssertFalse(try queue.clearIfUnprinted())
+            XCTAssertFalse(queue.hasUnsentDraft)
             XCTAssertEqual(queue.entries, finished)
             XCTAssertEqual(storage.bytes, durable)
             XCTAssertEqual(storage.writeAttempts, finishedWrites)
             XCTAssertEqual(self.queue(storage).entries, finished)
             XCTAssertEqual(printer.rasters.count, 1, "Closing must not dispatch or replay the next label")
         }
+    }
+
+    func testRecoveredPrintOrderExcludesEarlierRunsAndNeverReplaysInFlightLabels() async throws {
+        let storage = LabelQueueTestStorage()
+        let source = queue(storage)
+        let rows = try labels(copies: 4)
+        var original = rows
+        original[0].state = .completed
+        storage.bytes = try JSONEncoder().encode(LabelQueueTestDocument(entries: original))
+        source.reload()
+        let printer = LabelQueueTestContinuousPrinter()
+        printer.steps = [.send([0, 1]), .confirm([0]), .hold, .finish(.uncertain(.connectionLost))]
+        defer { printer.release() }
+        let job = Task { await source.start(using: printer) }
+        try await printer.waitUntilHeld()
+        // Snapshot the exact bytes a terminated process would leave before the
+        // transport returns and before normal checklist generation can run.
+        let snapshot = try XCTUnwrap(storage.bytes)
+        XCTAssertTrue(source.printReceipts.isEmpty)
+        printer.release()
+        await job.value
+        let url = location()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try snapshot.write(to: url, options: .atomic)
+        let recovered = LabelPrintQueue(url: url)
+        XCTAssertEqual(recovered.entries.map(\.state), [.completed, .completed, .uncertain, .pending])
+        let receipt = try XCTUnwrap(recovered.currentPrintReceipt)
+        XCTAssertEqual(receipt.id, source.printReceipts.first?.id)
+        XCTAssertEqual(receipt.total, 3)
+        XCTAssertEqual(receipt.confirmed.map(\.id), [rows[1].id])
+        XCTAssertEqual(receipt.uncertain.map(\.id), [rows[2].id])
+        XCTAssertEqual(recovered.artwork(for: receipt)[rows[1].id]?.raster, rows[1].raster)
+        recovered.toggleApplied(entryID: rows[1].id, receiptID: receipt.id)
+        let reopened = LabelPrintQueue(url: url)
+        XCTAssertEqual(reopened.printReceipts.count, 1)
+        XCTAssertEqual(reopened.currentPrintReceipt?.applied, Set([rows[1].id]))
+        let resumed = LabelQueueTestPrinter()
+        XCTAssertTrue(resumed.rasters.isEmpty)
+        await reopened.start(using: resumed)
+        XCTAssertEqual(resumed.rasters.count, 1, "Only the never-sent copy can print on resume")
+        XCTAssertEqual(reopened.currentPrintReceipt?.confirmed.map(\.id), [rows[3].id])
+        XCTAssertEqual(reopened.uncertainCount, 1)
+        XCTAssertFalse(reopened.canStart)
+        XCTAssertThrowsError(try reopened.retry(ids: [rows[2].id]))
+        try reopened.retry(ids: [rows[2].id], acknowledgeUncertain: true)
+        XCTAssertEqual(resumed.rasters.count, 1)
+        await reopened.start(using: resumed)
+        XCTAssertEqual(resumed.rasters.count, 2)
+        XCTAssertEqual(reopened.currentPrintReceipt?.confirmed.map(\.id), [rows[2].id])
+        XCTAssertTrue(reopened.canPrepareNewBatch)
+        XCTAssertFalse(reopened.hasUnsentDraft)
+        try reopened.replaceForNewBatch(with: labels(copies: 1))
+        XCTAssertNil(reopened.currentPrintReceipt)
+        XCTAssertEqual(reopened.printReceipts.count, 3)
     }
 
     func testUnfinishedBatchRequiresExplicitClearAndClearCompletedPreservesFailuresAndPending() throws {

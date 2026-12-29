@@ -196,7 +196,7 @@ import UIKit
         assertContains("2 selected", element: selected)
 
         tap(tags, app: app)
-        XCTAssertTrue(app.navigationBars["Label Details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
         assertContains("2 labels", element: app.staticTexts["labels.totalCount"])
         tap(app.buttons["labels.continueReview"], app: app)
         XCTAssertTrue(app.navigationBars["Review Labels"].waitForExistence(timeout: 5))

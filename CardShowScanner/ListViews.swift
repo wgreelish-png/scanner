@@ -503,7 +503,7 @@ struct ListDeletionConfirmationView: View {
                                              initialSourceName: list.name, initialLocation: location)
                 case let .inventoryPriceTags(source, location):
                     PriceTagsView(store: transactionStore, initialSourceID: source, initialSourceName: list.name,
-                                  inventoryLocation: location)
+                                  inventoryLocation: location, returnToSource: true)
                 }
             }
             .toolbar {

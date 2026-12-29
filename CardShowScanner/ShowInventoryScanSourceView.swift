@@ -42,7 +42,7 @@ import UniformTypeIdentifiers
                 if let labelStore, let labelSourceID {
                     NavigationLink {
                         PriceTagsView(store: labelStore, initialSourceID: .list(labelSourceID), initialSourceName: title,
-                            inventoryLocation: inventoryLocation)
+                            inventoryLocation: inventoryLocation, returnToSource: true)
                     } label: { Label("Print Price Tags for This Source", systemImage: "printer") }
                         .accessibilityIdentifier("scanSource.printTags")
                         .accessibilityHint("Review labels for copies from this source that are available in inventory.")

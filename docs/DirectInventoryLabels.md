@@ -1,5 +1,7 @@
 # Direct inventory label preparation — build 74
 
+For the current editor, saved batches and print recovery, see the [Build 157 workflow](LabelPrintOrder.md). The notes below describe earlier releases.
+
 Label preparation uses the selected inventory sticker price without a separate
 repricing or warning-approval step. The screen focuses on price, copies, style,
 physical paper and the actual print preview. **Prepare Labels** replaces

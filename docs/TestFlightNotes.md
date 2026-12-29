@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 156 • TestFlight submission text
+# PokeDen Collectibles • Build 157 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,9 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 156, try a practice page with two identical cards. Tap the last pocket first. Cancel a search, save a correction and skip another pocket. Verify the remaining copies and their order in the saved list, **Scan Order** and the physical label strip. Compare a stamped card to its ordinary version and check the selected product and printing. Try a missed single photo and open **Look Up PSA Slab**, then return to the camera. Cloud testing is optional. Use a non-sensitive photo and check the upload notice first.
+For Build 157, open **Show → Price Tags → Lists**. Choose a practice list containing A, B, A. Search for B. Confirm that the app warns about the two hidden copies. Tap **Select Only Results**, preview one label and tap **Save Batch**. Switch apps and reopen **Resume Saved Batch**. With a connected printer, verify the strip against **Print Order**, then tap **Done**. Try **Missing Tags** again and verify that B is excluded. Repeat with a stock list or a finished count and confirm the location and source.
+
+For binder scanning, try a practice page with two identical cards. Tap the last pocket first. Cancel a search, save a correction and skip another pocket. Verify the remaining copies and their order in the saved list, **Scan Order** and the physical label strip. Compare a stamped card to its ordinary version and check the selected product and printing. Try a missed single photo and open **Look Up PSA Slab**, then return to the camera. Cloud testing is optional. Use a non-sensitive photo and check the upload notice first.
 
 1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Finish** to add it to inventory. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that the folder beside Scan into Inventory offers it after relaunch.
 2. Optionally open **Settings → Review Scanner Setup → Connect TCGTracking**. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.
