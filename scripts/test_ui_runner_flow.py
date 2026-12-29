@@ -377,13 +377,15 @@ class UIRunnerFlowTests(unittest.TestCase):
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         expected = {
             "native": tuple("CardShowScannerTests/" + name for name in (
-                "ScannerQuickActionTests", "ScannerUndoTests", "OwnedListInventoryTests", "ShowTransactionListServiceTests",
+                "BetaFeedbackTests", "ScannerQuickActionTests", "ScannerUndoTests", "OwnedListInventoryTests", "ShowTransactionListServiceTests",
                 "ShowInventoryReconciliationTests", "CardShowInventoryModelTests", "CardShowInventoryServiceTests",
                 "ScannerPageRecoveryTests",
                 "ManualCardSearchTests", "CardEditorPricingTests",
                 "ManualCatalogFilterTests", "LocalScannerServerTests", "ScannerDiagnosticsTests",
                 "ScannerManualSearchLifecycleTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests")),
             "ui": (
+                "CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackPreservesCameraAndMatchReview",
+                "CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackIsAvailableOnEveryHomeTab",
                 "CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans",
                 "CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft",
                 "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",

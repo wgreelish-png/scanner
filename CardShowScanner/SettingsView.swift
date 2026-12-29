@@ -110,6 +110,9 @@ enum DiagnosticFileClipboard {
                 NavigationLink { BetaFeedbackView() } label: {
                     SettingsDestinationLabel("Send Feedback", subtitle: "Preview a report for TestFlight or share it", symbol: "bubble.left.and.bubble.right", tint: .blue)
                 }.accessibilityIdentifier("settings.feedback")
+                NavigationLink { FeedbackHistoryView() } label: {
+                    SettingsDestinationLabel("My Feedback", subtitle: "Saved reports and delivery status", symbol: "ladybug", tint: .indigo)
+                }.accessibilityIdentifier("settings.feedbackHistory")
                 NavigationLink { DiagnosticsSettingsView() } label: {
                     SettingsDestinationLabel("Diagnostics", subtitle: "Export logs or manage recording", symbol: "waveform.path.ecg", tint: .pink)
                 }.accessibilityIdentifier("settings.diagnostics")
@@ -119,6 +122,7 @@ enum DiagnosticFileClipboard {
             }
         }
         .navigationTitle("Settings")
+        .quickFeedback(.account, screen: "Settings")
         .fullScreenCover(isPresented: $showingSetup) {
             BetaSetupView(accountStatus: profiles.activeName, reviewing: true) { path in
                 if let path { profiles.finishSetup(for: generation, path: path) }
@@ -665,6 +669,7 @@ private struct AboutPrivacySettingsView: View {
                 Text("Website sign-in details, Direct Beta API credentials and the separate New Scan Plus key use device-only Keychain storage. Manage each credential from its own settings screen.")
             }
             Section("Internet requests & sharing") {
+                Text("Quick feedback saves reports on this iPhone. If direct delivery is enabled, Send submits your note, screen name, app and iOS versions and any chosen image or diagnostics to a private GitHub repository through the developer’s service. Pending reports retry while this profile is active. Deleting the device copy cannot remove a submitted report or its attachments from GitHub.")
                 Text("Game databases download from TCGTracking. Card artwork and market quotes use internet requests. Market activity and Research send selected catalog identifiers to TCGTracking or through your configured server.")
                 Text("Photo recognition stays on this iPhone in On-Device mode. Cloud and Hybrid can send a photo directly to New Scan Plus after you confirm that upload. New Scan Plus says it stores matched photos to improve recognition. Retention periods and handling of unmatched photos are unspecified.")
                 Text("PSA lookup sends the certification number to your configured server and its certification service. CSV and diagnostic exports use the iOS share sheet.")

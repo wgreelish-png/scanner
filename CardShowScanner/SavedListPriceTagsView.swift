@@ -127,6 +127,7 @@ enum SavedListLabelSource: Equatable {
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, set, or card number")
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("List Price Tags").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "List Price Tags")
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
                 if preparation != nil { ProgressView("Preparing labels…") }

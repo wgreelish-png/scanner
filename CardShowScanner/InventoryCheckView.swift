@@ -168,6 +168,7 @@ import UniformTypeIdentifiers
             }
         }
         .navigationTitle("Review Count").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.inventory, screen: "Review Count")
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) { confirmationBar(totals) }
         .toolbar {

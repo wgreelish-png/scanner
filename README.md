@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (153) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (154) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 154 adds a small **Quick Feedback** button to the five tabs, scanner, match review and frequently used inventory and printing screens. Write a note without leaving the current task. Use **Save** for a local report or **Share Report** to choose a recipient. [Connect a private feedback inbox](server/feedback/README.md) before archiving to enable **Send**, offline retries and issue status in **My Feedback**. Reports saved locally require a separate send action even after setup.
 
 Build 153 adds a [White Flare version picker](docs/ScannerRecognition.md#white-flare-patterns) for English Pokémon. When Mienfoo 052/086 comes up, select **Poké Ball** and tap the card to add it. You can also search for `Mienfoo pokeball`.
 

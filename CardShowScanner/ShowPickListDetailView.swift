@@ -79,6 +79,7 @@ import SwiftUI
             }
         }
         .navigationTitle(list?.name ?? "Pick List")
+        .quickFeedback(.inventory, screen: "Pick list details")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("showPickList.detail")
         .toolbar {

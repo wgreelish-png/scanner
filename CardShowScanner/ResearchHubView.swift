@@ -35,6 +35,7 @@ struct ResearchHubView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Research")
+        .quickFeedback(.prices, screen: "Research")
         .scrollDismissesKeyboard(.interactively)
         .navigationDestination(item: $selectedCard) { card in
             CardResearchView(card: card)

@@ -230,6 +230,7 @@ import UIKit
             }
         }
         .navigationTitle(edit == nil ? "New Pick List" : "Edit Pick List")
+        .quickFeedback(.inventory, screen: "Pick list builder")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) { reviewActions }

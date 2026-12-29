@@ -152,6 +152,7 @@ import SwiftData
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Price Tags").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Price Tags")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 ClearLabelPrintQueueButton(identifier: "priceTags.clearQueue", activityScreen: .priceTags,

@@ -49,6 +49,7 @@ import SwiftUI
             }
         }
         .navigationTitle("Pick Lists")
+        .quickFeedback(.inventory, screen: "Pick Lists")
         .toolbar {
             if store.isLoaded && !store.lists.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { newListButton }

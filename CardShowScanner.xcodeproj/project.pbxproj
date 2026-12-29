@@ -52,6 +52,8 @@
         117C82789D1557FA91C375F0 /* TCGGameRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8673CF1D925E68E84977CDC1; };
         0D874FCEBBB5E8A45AF558A1 /* NSPCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB8191198914E9887BF2B531; };
         1913674009E63371430BB949 /* BetaFeedbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92A0DAED2BF79AE74AF06404; };
+        EDA154FDA3C73DAA04000001 /* FeedbackOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDA154FDA3C73DAA04000002; };
+        EDA154FDA3C73DAA04100001 /* QuickFeedbackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDA154FDA3C73DAA04100002; };
         5867873B49186FF47C6CB624 /* BetaSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB01CD99D56C52645B9CE410; };
         AE20F0C1B16D6AEF95248411 /* InventoryProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5409457CAF914FA3C967FF; };
         C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667B0BFF64475D76A9F3D259; };
@@ -384,6 +386,8 @@
         8673CF1D925E68E84977CDC1 /* TCGGameRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TCGGameRegistry.swift; sourceTree = "<group>"; };
         EB8191198914E9887BF2B531 /* NSPCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPCatalog.swift; sourceTree = "<group>"; };
         92A0DAED2BF79AE74AF06404 /* BetaFeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaFeedbackView.swift; sourceTree = "<group>"; };
+        EDA154FDA3C73DAA04000002 /* FeedbackOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackOutbox.swift; sourceTree = "<group>"; };
+        EDA154FDA3C73DAA04100002 /* QuickFeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickFeedbackView.swift; sourceTree = "<group>"; };
         CB01CD99D56C52645B9CE410 /* BetaSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BetaSetupView.swift; sourceTree = "<group>"; };
         2A5409457CAF914FA3C967FF /* InventoryProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryProfiles.swift; sourceTree = "<group>"; };
         667B0BFF64475D76A9F3D259 /* NSPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClient.swift; sourceTree = "<group>"; };
@@ -843,6 +847,8 @@
                 8673CF1D925E68E84977CDC1 /* TCGGameRegistry.swift */,
                 EB8191198914E9887BF2B531 /* NSPCatalog.swift */,
                 92A0DAED2BF79AE74AF06404 /* BetaFeedbackView.swift */,
+                EDA154FDA3C73DAA04000002 /* FeedbackOutbox.swift */,
+                EDA154FDA3C73DAA04100002 /* QuickFeedbackView.swift */,
                 CB01CD99D56C52645B9CE410 /* BetaSetupView.swift */,
                 2A5409457CAF914FA3C967FF /* InventoryProfiles.swift */,
                 667B0BFF64475D76A9F3D259 /* NSPClient.swift */,
@@ -1313,6 +1319,8 @@
                 117C82789D1557FA91C375F0 /* TCGGameRegistry.swift in Sources */,
                 0D874FCEBBB5E8A45AF558A1 /* NSPCatalog.swift in Sources */,
                 1913674009E63371430BB949 /* BetaFeedbackView.swift in Sources */,
+                EDA154FDA3C73DAA04000001 /* FeedbackOutbox.swift in Sources */,
+                EDA154FDA3C73DAA04100001 /* QuickFeedbackView.swift in Sources */,
                 5867873B49186FF47C6CB624 /* BetaSetupView.swift in Sources */,
                 AE20F0C1B16D6AEF95248411 /* InventoryProfiles.swift in Sources */,
                 C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */,
@@ -1541,7 +1549,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 153;
+				CURRENT_PROJECT_VERSION = 154;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1578,7 +1586,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 153;
+				CURRENT_PROJECT_VERSION = 154;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

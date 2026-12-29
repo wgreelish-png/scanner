@@ -7,5 +7,6 @@ xcuserdata/
 
 # Personal Xcode signing settings
 Config/Signing.local.xcconfig
+Config/Feedback.local.xcconfig
 __pycache__/
 *.pyc

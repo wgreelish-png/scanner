@@ -474,6 +474,7 @@ enum ShowInventorySourceEntry {
     var body: some View {
         sourceList
         .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.inventory, screen: "Inventory source and count")
         .safeAreaInset(edge: .bottom, spacing: 0) { importActions }
         .toolbar {
             if entry == .postShow {

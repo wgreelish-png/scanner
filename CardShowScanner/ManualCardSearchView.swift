@@ -116,6 +116,7 @@ struct ManualCardSearchView: View {
                     }
                 }
             }.navigationTitle("Search & Add").navigationBarTitleDisplayMode(.inline)
+                .quickFeedback(.scan, screen: "Search & Add")
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -281,6 +282,7 @@ private struct ManualCardConfirmationView: View {
                 if let error = model.error { Section { Text(error).foregroundStyle(.red) } }
                 addActions
             }.navigationTitle("Confirm Card").navigationBarTitleDisplayMode(.inline)
+                .quickFeedback(.scan, screen: "Confirm Card")
                 .navigationBarBackButtonHidden(true)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

@@ -50,6 +50,7 @@ struct PickListRunLocation: Identifiable {
                     .accessibilityIdentifier("showPickList.run.jump.\(location.id)")
                 }
                 .navigationTitle("Pick From Location").navigationBarTitleDisplayMode(.inline)
+                .quickFeedback(.inventory, screen: "Pick From Location")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { choosingLocation = false } } }
             }
         }

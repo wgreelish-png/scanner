@@ -94,6 +94,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check -r scripts/requirements-ci.txt
       - run: node --experimental-vm-modules --test Tests/JavaScript/*.cjs
       - run: node --test server/research/tests/*.test.mjs
+      - run: node --test server/feedback/*.test.mjs
       - run: node --test postman/test_*.mjs
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: python3 scripts/check_xcode_sources.py
@@ -242,6 +243,7 @@ jobs:
               CardShowScannerTests/ScannerDiagnosticsTests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/BetaFeedbackTests \
               CardShowScannerTests/ScannerQuickActionTests \
               CardShowScannerTests/ScannerUndoTests \
               CardShowScannerTests/OwnedListInventoryTests \
@@ -547,6 +549,8 @@ jobs:
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ScannerDownloadPreviewUITests
           elif [ "$SCANNER_TEST_SCOPE" = scanner_polish ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackPreservesCameraAndMatchReview \
+              CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackIsAvailableOnEveryHomeTab \
               CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans \
               CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft \
               CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \

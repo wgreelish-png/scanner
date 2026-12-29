@@ -47,6 +47,14 @@ struct HomeView: View {
                 .tag(Section.settings)
         }
         .environment(\.openFinishedScanList, openFinishedScanList)
+        .task(id: scenePhase == .active && FeedbackOutbox.current.hasPendingDelivery) {
+            guard scenePhase == .active else { return }
+            let feedback = FeedbackOutbox.current
+            while feedback.hasPendingDelivery && !Task.isCancelled {
+                await feedback.retryQueued()
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
         .tint(.indigo)
         .toolbarBackground(.visible, for: .tabBar)
         .onChange(of: section) { _, _ in
@@ -158,6 +166,7 @@ private struct ScanHomeView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Scan")
+        .quickFeedback(.scan, screen: "Scan")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $destination) { id in
             if let session = sessions.first(where: { $0.id == id }) { BatchScannerDestination(session: session) }

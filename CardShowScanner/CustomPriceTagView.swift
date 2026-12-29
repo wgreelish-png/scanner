@@ -125,6 +125,7 @@ import SafariServices
             LabelEditorPrinterStatus(controller: printing, printer: printer)
         }
         .navigationTitle(model.graded == nil ? "Custom Price Tag" : "Graded Price Tag").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Custom price tag")
         .scrollDismissesKeyboard(.interactively)
         .navigationDestination(isPresented: $showingQueue) {
             LabelPrintQueueView(onPrintingCompleted: onPrintingCompleted)

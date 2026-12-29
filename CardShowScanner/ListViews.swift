@@ -123,6 +123,7 @@ struct SavedListRoute: Hashable {
         }
         .listStyle(.insetGrouped)
         .navigationTitle("My Lists")
+        .quickFeedback(.lists, screen: "My Lists")
         .navigationDestination(for: SavedListRoute.self) { route in
             if let list = lists.first(where: { $0.id == route.id }) {
                 if LeftoverStockStore.shared.active?.countListIDs.contains(list.id) == true {
@@ -431,6 +432,7 @@ struct ListDeletionConfirmationView: View {
             if reviewSection == .cards { cardRows }
             else { offerSection }
         }.navigationTitle(reviewSession == nil ? list.name : "Review & Offer")
+            .quickFeedback(.lists, screen: "List review")
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 0) {

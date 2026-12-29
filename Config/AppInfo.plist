@@ -8,7 +8,9 @@
 		<true/>
 	</dict>
 	<key>ScannerWorkflowRevision</key>
-	<string>white-flare-patterns</string>
+	<string>quick-feedback</string>
+	<key>FeedbackServiceHost</key>
+	<string>$(POKEDEN_FEEDBACK_HOST)</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Find the NIIMBOT printer you select and print inventory price labels while this app is open.</string>
 	<key>UIRequiresFullScreen</key>

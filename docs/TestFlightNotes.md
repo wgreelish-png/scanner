@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 153 • TestFlight submission text
+# PokeDen Collectibles • Build 154 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -17,7 +17,8 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 7. For practice stock only, finish the two-card recount with **Replace Inventory**. Return to **Post-Show Count**, scan one additional copy and check that the review offers 3 total for **Add to Inventory** and 1 for **Replace Inventory**. Cancel once, then confirm **Add to Inventory**. Reopen the app and verify all three copies, the other locations and the original conditions.
 8. In **Show → Post-Show Count**, select **Binder** and leave **Read printed price tags** on. Tap **Start Scanning**, choose **Photo Scan** and tap **Scan Binder Page**. Confirm one pocket, skip another and take a single photo of a tagged card. Save, resume and tap **Finish**. Check that only the single photo has a tag reading and both save options show the right totals. Discard the practice scan if you are using real inventory.
 9. Scan White Flare Mienfoo 052/086. Select **Poké Ball**, check the Holofoil printing and tap the card. Verify one Poké Ball copy in the list. Try **Search** with “Mienfoo pokeball” and check that Mienfoo 133/086 stays separate.
-10. Use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
+10. Tap the small bug icon on the scanner or match screen. Add a note, cancel and confirm that you can keep editing. Discard it and verify the same scan and card count. Try **Save** for a local copy or, if this build has **Send**, submit a harmless practice report. Check **My Feedback** for the status. Attach screenshots or recent diagnostics only after checking for private information.
+11. For a detailed TestFlight report, use **Settings → Send Feedback**. Explain what happened and how to reproduce it. Preview your report and copy the summary into TestFlight. Leave out credentials, private inventory details and customer information.
 
 ## Beta App Review notes
 

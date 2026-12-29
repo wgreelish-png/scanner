@@ -1,6 +1,76 @@
 import XCTest
 
 @MainActor final class PhotoScanUITests: XCTestCase {
+    func testQuickFeedbackPreservesCameraAndMatchReview() {
+        continueAfterFailure = false
+        let app = launchPhotoLayoutFixture()
+        defer { app.terminate() }
+        let context = app.staticTexts["quickFeedback.context"]
+        let cancel = app.buttons["quickFeedback.cancel"]
+        let note = app.descendants(matching: .any)["quickFeedback.note"].firstMatch
+        let review = app.navigationBars["Choose the Card"]
+        let add = app.buttons["scanReview.add.mock:photo-layout"]
+
+        assertFullPhotoPreview(in: app)
+        let open = app.buttons["quickFeedback.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5) && open.isEnabled)
+        XCTAssertGreaterThan(open.frame.midX, app.windows.firstMatch.frame.midX)
+        XCTAssertFalse(open.frame.intersects(app.buttons["scanner.options"].frame))
+        // The camera controls sit over WebKit, just like the shutter.
+        open.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("Scanner"))
+        UITestInteraction.tapToolbar(cancel, in: app)
+        waitToClose(cancel)
+        assertFullPhotoPreview(in: app)
+
+        tapShutter(app.buttons["photoScan.capture"])
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        UITestInteraction.tapToolbar(review.buttons["quickFeedback.open"], in: app)
+        XCTAssertTrue(context.waitForExistence(timeout: 5))
+        XCTAssertTrue(context.label.contains("Match review"))
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.tap()
+        note.typeText("Wrong match")
+        UITestInteraction.tapToolbar(cancel, in: app)
+        let discard = app.buttons["Discard Draft"].firstMatch
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), "Cancel must protect a nonempty report")
+        discard.tap()
+        waitToClose(cancel)
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        UITestInteraction.tap(add, in: app)
+        waitToClose(review)
+        assertFullPhotoPreview(in: app)
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
+    }
+
+    func testQuickFeedbackIsAvailableOnEveryHomeTab() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
+            app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
+        }
+        app.launchArguments = ["--uitest-persistent-navigation", "-tcgTrackingConnectionIntroduced", "YES",
+                               "-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.buttons["Scan"].waitForExistence(timeout: 10))
+        for title in ["Scan", "Lists", "Show", "Research", "Settings"] {
+            let tab = app.tabBars.buttons[title]
+            if !tab.isSelected { UITestInteraction.tapToolbar(tab, in: app) }
+            let bar = app.navigationBars[title == "Lists" ? "My Lists" : title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            UITestInteraction.tapToolbar(bar.buttons["quickFeedback.open"], in: app)
+            XCTAssertTrue(app.staticTexts["quickFeedback.context"].waitForExistence(timeout: 5))
+            let cancel = app.buttons["quickFeedback.cancel"]
+            UITestInteraction.tapToolbar(cancel, in: app)
+            waitToClose(cancel)
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            XCTAssertTrue(tab.isSelected, "Closing feedback should stay in \(title)")
+        }
+    }
+
     func testCloudPreviewRequiresConfirmationAndASeparateSave() {
         continueAfterFailure = false
         let app = launchPhotoLayoutFixture(extra: ["--uitest-nsp-cloud"])

@@ -62,6 +62,7 @@ struct StockCountPricing: MarketPricing {
                 }
             }
         }.navigationTitle("Counted Cards").navigationBarTitleDisplayMode(.inline)
+            .quickFeedback(.inventory, screen: "Counted Cards")
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search counted cards")
             .scrollDismissesKeyboard(.interactively)
             .failureAlert($error)
@@ -119,6 +120,8 @@ struct StockCountPricing: MarketPricing {
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
     @State private var showingNSPSettings = false
+    @State private var showingCameraFeedback = false
+    @State private var showingReviewFeedback = false
     @State private var comparisonPhoto: NSPPhotoRequest?
     @State private var endingBinderReview: UUID?
     @State private var reopenPhotoPreview = false
@@ -234,7 +237,7 @@ struct StockCountPricing: MarketPricing {
                         Task { @MainActor in
                             guard live.manualSearchSuggested else { return }
                             guard visible, session.isActive, !model.paused, model.selected == nil,
-                                  !showingListReview, !showingConnection,
+                                  !showingListReview, !showingConnection, !showingCameraFeedback,
                                   !returningFromConnection, !showingManualSearch,
                                   !pendingManualSearchFromReview, selectedRecentCard == nil else {
                                 live.resumeAfterManualSearchPrompt(); return
@@ -296,6 +299,12 @@ struct StockCountPricing: MarketPricing {
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .interactiveDismissDisabled()
+                .sheet(isPresented: $showingReviewFeedback, onDismiss: startIfReady) {
+                    QuickFeedbackSheet(area: .scan, screen: "Match review")
+                }
+        }
+        .sheet(isPresented: $showingCameraFeedback, onDismiss: startIfReady) {
+            QuickFeedbackSheet(area: .scan, screen: "Scanner")
         }
         .onChange(of: model.selected != nil) { _, presenting in
             guard captureMode == .photo else { return }
@@ -586,11 +595,37 @@ struct StockCountPricing: MarketPricing {
                 } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .accessibilityLabel("Scanner options")
                     .accessibilityIdentifier("scanner.options")
+                cameraFeedbackButton
         }.foregroundStyle(.primary).tint(.primary)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(.regularMaterial, ignoresSafeAreaEdges: .top)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("scanner.header")
+    }
+
+    @ViewBuilder private var cameraFeedbackButton: some View {
+        let button = QuickFeedbackButton {
+            guard visible, scenePhase == .active, canInterruptCapture, !showingManualSearchPrompt,
+                  !pendingManualSearchFromReview, !model.manualSearchSuspended else { return }
+            // A resting still already holds capture. Suspending it would discard
+            // the photo available for a hosted retry after a missed match.
+            if !model.paused, model.liveProvider?.photoState.isResting != true {
+                guard model.suspendForManualSearch() else { return }
+            }
+            showingCameraFeedback = true
+        }.disabled(reviewActionsBlocked || model.selected != nil || rescanTagCheck?.isReadingTags == true)
+        if let live = model.liveProvider {
+            button.modifier(ScanPreferenceCaptureAvailability(provider: live))
+        } else {
+            button
+        }
+    }
+
+    private var reviewFeedbackButton: some View {
+        // Keep the held recognition, condition choices and remaining binder
+        // pockets intact while the feedback sheet covers this review.
+        QuickFeedbackButton { showingReviewFeedback = true }
+            .disabled(reviewActionsBlocked)
     }
 
     private var scanIssueMenu: some View {
@@ -725,7 +760,7 @@ struct StockCountPricing: MarketPricing {
             if let draft = rescanTagCheck {
                 ForEach(scanLocationOptions) { location in
                     Button {
-                        guard location != draft.location, canChangeScanLocation else { return }
+                        guard location != draft.location, canInterruptCapture else { return }
                         let mode = savedScanModeAtLocation?(location) ?? draft.mode
                         let destination = InventoryDestination(location: location, mode: mode)
                         if draft.mode == .replace || mode == .replace {
@@ -740,7 +775,7 @@ struct StockCountPricing: MarketPricing {
                 }
             } else {
                 Picker("Scan location", selection: Binding(get: { model.scanInventoryLocation }, set: { location in
-                    guard canChangeScanLocation, let location else { return }
+                    guard canInterruptCapture, let location else { return }
                     model.setScanInventoryLocation(location)
                 })) {
                     if scanInventoryLocation == nil { Text("No destination").tag(nil as ShowInventoryLocation?) }
@@ -754,17 +789,17 @@ struct StockCountPricing: MarketPricing {
             .accessibilityValue(scanLocationLabel)
             .accessibilityHint("Sets the destination for upcoming cards.")
             .accessibilityIdentifier("scanner.inventoryLocation")
-            .disabled(!canChangeScanLocation || scanLocationOptions.isEmpty)
+            .disabled(!canInterruptCapture || scanLocationOptions.isEmpty)
     }
 
-    private var canChangeScanLocation: Bool {
+    private var canInterruptCapture: Bool {
         session.isActive && model.selected == nil && !model.saving && !model.selectionInProgress &&
             model.liveProvider?.photoState != .processing && model.liveProvider?.textRecognitionBusy != true &&
             rescanTagCheck?.isReadingTags != true
     }
 
     private func switchInventoryLocation(to destination: InventoryDestination) {
-        guard canChangeScanLocation, availableScanLocations.contains(destination.location), let onSwitchInventoryLocation else { return }
+        guard canInterruptCapture, availableScanLocations.contains(destination.location), let onSwitchInventoryLocation else { return }
         do {
             try onSwitchInventoryLocation(destination.location, destination.mode)
             model.stop()
@@ -1057,6 +1092,7 @@ struct StockCountPricing: MarketPricing {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { model.cancelConditionChoice() }
                     }
+                    ToolbarItem(placement: .topBarTrailing) { reviewFeedbackButton }
                 }
             }
         } else {
@@ -1193,6 +1229,7 @@ struct StockCountPricing: MarketPricing {
                 .toolbar(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) { scanIssueMenu }
+                    ToolbarItem(placement: .topBarTrailing) { reviewFeedbackButton }
                 }
                 .safeAreaInset(edge: .top) {
                     if let card = model.selected {
@@ -1387,7 +1424,8 @@ struct StockCountPricing: MarketPricing {
         startIfReady()
     }
     private func startIfReady() {
-        guard !showingNSPSettings, countReview == nil, !closingAfterReview else { return }
+        guard !showingNSPSettings, !showingCameraFeedback, !showingReviewFeedback,
+              countReview == nil, !closingAfterReview else { return }
         if pendingManualSearchFromReview, manualSearchTransitionReady,
            visible, session.isActive, scenePhase == .active, !model.paused,
            !showingConnection, !returningFromConnection, !showingListReview, selectedRecentCard == nil {

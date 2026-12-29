@@ -85,6 +85,7 @@ import UIKit
             }.background(Color(uiColor: .systemGroupedBackground))
         }
         .navigationTitle("Show")
+        .quickFeedback(.inventory, screen: "Show")
         .sheet(isPresented: $showingTransaction) { ShowTransactionForm(store: store, initialKind: .sale) }
         .onAppear {
             isVisible = true; seedInventory()
@@ -229,6 +230,7 @@ private struct ShowHomeRouteCard: View {
         }
         .accessibilityIdentifier("showInventory.screen")
         .navigationTitle("Show Inventory").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.inventory, screen: "Show Inventory")
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if choosingMove {
@@ -242,17 +244,19 @@ private struct ShowHomeRouteCard: View {
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarLeading) {
                 if selecting {
                     Button("Cancel") { finishSelection() }
                         .accessibilityIdentifier("showInventory.cancelSelection")
-                } else if !choosingMove {
-                    if !stock.isEmpty {
-                        Button("Select") {
-                            endSearchEditing()
-                            selecting = true
-                        }.accessibilityIdentifier("showInventory.select")
-                    }
+                } else if !choosingMove && !stock.isEmpty {
+                    Button("Select") {
+                        endSearchEditing()
+                        selecting = true
+                    }.accessibilityIdentifier("showInventory.select")
+                }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !selecting && !choosingMove {
                     Button { endSearchEditing(); checkingInventory = true } label: { Image(systemName: "checklist") }
                         .accessibilityLabel("Post-Show Count").accessibilityIdentifier("showInventory.check")
                     Button { endSearchEditing(); showingSettings = true } label: { Image(systemName: "gearshape") }
@@ -904,6 +908,7 @@ private struct ShowHomeRouteCard: View {
                 }
             } else { ContentUnavailableView("Card unavailable", systemImage: "shippingbox") }
         }.navigationTitle("Card Details").navigationBarTitleDisplayMode(.inline)
+            .quickFeedback(.inventory, screen: "Card Details")
         .onAppear { DiagnosticLog.shared.activity(.screen, screen: .inventoryDetail, state: .init(cardCount: item?.quantity)) }
         .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .inventoryDetail) }
         .toolbar {
@@ -1130,6 +1135,7 @@ struct ShowInventoryArtwork: View {
             }
         }
         .navigationTitle("Transaction History").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.inventory, screen: "Transaction History")
         .searchable(text: $search, prompt: "Show or card name")
         .onAppear { DiagnosticLog.shared.activity(.screen, screen: .transactionHistory) }
         .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .transactionHistory) }

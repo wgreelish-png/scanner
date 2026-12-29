@@ -1,4 +1,4 @@
-# PokeDen Collectibles 1.0 (153) • External TestFlight beta
+# PokeDen Collectibles 1.0 (154) • External TestFlight beta
 
 Use **PokeDen Collectibles** for the app name in App Store Connect. If you created a record under an earlier name, edit **App Information → Name** on that record and save. Keep the existing bundle ID and SKU. Xcode still shows **CardShowScanner** as the project, target and scheme.
 
@@ -27,8 +27,10 @@ Choose **Create**. If the bundle ID is missing from the dropdown, check the team
 
 ## 3. Upload from Xcode
 
+For one-tap bug reports, follow the [private inbox setup](../server/feedback/README.md) before archiving. Verify the signed app’s feedback service hostname, use a synthetic report and check the issue and its status on the phone. Without a configured service, **Quick Feedback** offers local saving and manual sharing. A friend needs no GitHub or TCGTracking login to file a report.
+
 1. Check the Release build result for the commit you intend to archive. In Xcode select the **CardShowScanner** scheme and **Any iOS Device (arm64)**. If Archive is disabled, check that you have a device destination selected.
-2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (153)**. Use a fresh build number if Apple has already accepted that number.
+2. Choose **Product → Archive**. When it finishes, open **Window → Organizer → Archives** and select version **1.0 (154)**. Use a fresh build number if Apple has already accepted that number.
 3. Choose **Distribute App → App Store Connect**, use automatic signing and follow the prompts to upload. Some versions call this **TestFlight & App Store**. Avoid **TestFlight Internal Only** because that upload cannot go to friends outside your team.
 4. Open the app’s **TestFlight** tab in App Store Connect. Wait for processing, check for email from Apple about validation, and complete any **Missing Compliance** questions based on the app’s encryption use. Verify the build number Apple received.
 
@@ -86,7 +88,8 @@ Profiles do not lock out other users of an unlocked device. Scanner databases, d
 
 ## Privacy and acceptance
 
-Review the archive privacy report against the actual deployment. The manifest declares linked photos for functionality and analytics without tracking. Live scans and price-tag checks run locally. New Scan Plus reports storing matched uploads. Retention periods and handling of unmatched images are unspecified. Review website sign-in and identifiers, artwork and price queries, optional server logs and PSA certificate lookups, support links and the privacy policy. The optional feedback attachment includes device-wide diagnostics and may include aggregated counts across profiles.
+
+Review the archive privacy report against the actual deployment. The manifest declares linked photos for functionality and analytics, plus support and diagnostic data for app functionality, without tracking. Live scans and price-tag checks run locally. New Scan Plus reports storing matched uploads. Retention periods and handling of unmatched images are unspecified. Review website sign-in and identifiers, artwork and price queries, optional server logs and PSA certificate lookups, support links and the privacy policy. The optional feedback attachment includes device-wide diagnostics and may include aggregated counts across profiles.
 
 The **testflight** GitHub Actions scope runs tooling, selected native and UI tests and an unsigned device Release build. CI performs no signing or submission. Build 141’s UI job timed out without identifying a failing test. Build 142 reports the stalled phase before cleanup. See [runner details](TestWorkflow.md).
 

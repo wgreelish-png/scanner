@@ -160,6 +160,7 @@ struct ProfileDirectory: Codable, Equatable {
     lazy var shows = ShowBudgetStore(url: profile.directory.appendingPathComponent("show-budgets.json"))
     lazy var picks = ShowPickListStore(directory: profile.directory.appendingPathComponent("CardShowScanner/PickLists", isDirectory: true))
     lazy var counts = LeftoverStockStore(directory: profile.directory.appendingPathComponent("LeftoverStock", isDirectory: true))
+    lazy var feedback = FeedbackOutbox(directory: profile.directory.appendingPathComponent("Feedback", isDirectory: true))
     lazy var labels = LabelPrintQueue.forCurrentProfile()
     lazy var approvals = TagApprovalStore()
     lazy var nsp = NSPAccount.forCurrentProfile()

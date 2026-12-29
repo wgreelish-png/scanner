@@ -74,6 +74,8 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerUITests/ShowTransactionsUITests/testPostShowCountCanAddMoreCardsWithoutReplacingEarlierStock) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testWhiteFlarePatternSelectionSavesTheChosenProduct) ;;
+    CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackPreservesCameraAndMatchReview) ;;
+    CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackIsAvailableOnEveryHomeTab) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testMixedScanDestinationsSurviveRelaunchAndAddToTheirInventories|CardShowScannerUITests/ScanConfirmationUITests/testScannerSelectsAndRemembersArbitraryWebsiteDestination) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections|CardShowScannerUITests/ShowTransactionsUITests/testAccessibilitySizeSelectionMenuClearsTheChosenLotWithoutChangingStock) ;;

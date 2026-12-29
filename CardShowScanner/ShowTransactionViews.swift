@@ -214,6 +214,7 @@ import UIKit
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top) { checkoutBar(evaluation.amounts, accounting: evaluation.accounting) }
             .navigationTitle(confirmingSelection || contextualList ? "Confirm Transaction" : "Record \(kind.title)")
+            .quickFeedback(.inventory, screen: "Transaction")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1268,6 +1269,7 @@ import UIKit
             }
         }
         .navigationTitle("Transaction Receipt").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.inventory, screen: "Transaction Receipt")
         .onAppear { DiagnosticLog.shared.activity(.screen, screen: .transactionDetail) }
         .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .transactionDetail) }
         .safeAreaInset(edge: .bottom) {

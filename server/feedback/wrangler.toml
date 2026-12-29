@@ -1,0 +1,23 @@
+name = "pokeden-feedback"
+main = "worker.mjs"
+compatibility_date = "2025-06-01"
+workers_dev = true
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "RECEIPTS"
+class_name = "FeedbackReceipt"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FeedbackReceipt"]
+
+[[ratelimits]]
+name = "FEEDBACK_LIMIT"
+namespace_id = "15401"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "SUBMISSION_LIMIT"
+namespace_id = "15402"
+simple = { limit = 6, period = 60 }

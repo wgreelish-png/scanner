@@ -216,6 +216,7 @@ import Observation
             }
         }
         .navigationTitle("Label Printer").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Label Printer")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 ClearLabelPrintQueueButton(identifier: "labelPrinter.clearQueue", activityScreen: .printerSettings,
@@ -969,6 +970,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         // Scope the list identifier before adding independent footer controls.
         .accessibilityIdentifier("labels.selection")
         .navigationTitle("Select Label Cards").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Select Label Cards")
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, set, or card number")
         .scrollDismissesKeyboard(.interactively)
         .onSubmit(of: .search) { endEditing() }
@@ -1120,6 +1122,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         .accessibilityIdentifier("labels.configuration")
         .navigationTitle("Label Details").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Label Details")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if canManageQueue {
@@ -1276,6 +1279,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         .accessibilityIdentifier("labels.review")
         .navigationTitle("Review Labels").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Review Labels")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if canManageQueue {
@@ -1944,6 +1948,7 @@ private struct LabelActionBar<Content: View>: View {
         }
         .accessibilityIdentifier("labelQueue.screen")
         .navigationTitle("Label Print Queue").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Label Print Queue")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 ClearLabelPrintQueueButton(identifier: "labelQueue.clearQueue", inventoryLocation: inventoryLocation)
@@ -2331,6 +2336,7 @@ private struct LabelActionBar<Content: View>: View {
         .id(current.id)
         .task(id: current.id) { stickers = queue.artwork(for: current) }
         .navigationTitle("Print Order").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.labels, screen: "Print Order")
         .toolbar {
             if showsHistory && queue.printReceipts.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {

@@ -121,6 +121,7 @@ struct CardResearchView: View {
         }
         .listSectionSpacing(8)
         .navigationTitle("Card Research").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.prices, screen: "Card Research")
         .toolbar(.visible, for: .tabBar)
         .safeAreaInset(edge: .top) {
             VStack(spacing: 7) {

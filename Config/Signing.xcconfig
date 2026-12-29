@@ -1,2 +1,5 @@
 // Shared configuration. Personal signing settings belong in the ignored file below.
+// Optional HTTPS hostname only. Keep all service credentials on the worker.
+POKEDEN_FEEDBACK_HOST =
 #include? "Signing.local.xcconfig"
+#include? "Feedback.local.xcconfig"

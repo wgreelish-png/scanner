@@ -56,6 +56,7 @@ import SwiftUI
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Check Inventory").navigationBarTitleDisplayMode(.inline)
+        .quickFeedback(.inventory, screen: "Check Inventory")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Review", action: onReview).bold().accessibilityIdentifier("inventoryCheck.review")
