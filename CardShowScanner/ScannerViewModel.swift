@@ -13,22 +13,37 @@ struct RescanConditionOption: Equatable, Sendable {
 /// language rules as reconciliation. The condition is what we are looking up.
 @MainActor final class RescanConditionIndex {
     private typealias Variant = LeftoverStockReconciliation.Identity
+    private struct Copies {
+        var total = 0
+        var identified: [ShowRescanMatching.Identifier: Int] = [:]
+
+        mutating func add(_ quantity: Int, identifier: ShowRescanMatching.Identifier?) {
+            total += quantity
+            if let identifier { identified[identifier, default: 0] += quantity }
+        }
+    }
     private let purpose: LeftoverStockReconciliation.Purpose
-    private var stock: [Variant: [String: Int]] = [:]
-    private var counted: [Variant: [String: Int]] = [:]
+    private let baselineMatching: ShowRescanMatching?
+    private var matching: ShowRescanMatching?
+    private var stock: [Variant: [String: Copies]] = [:]
+    private var counted: [Variant: [String: Copies]] = [:]
 
     init(inventory: [ShowInventoryItem], location: ShowInventoryLocation) {
         purpose = .workingInventory
-        for lot in inventory {
-            include(lot.card.identity, quantity: lot.quantity(in: location))
+        let eligible = inventory.filter { $0.quantity(in: location) > 0 }
+        baselineMatching = ShowRescanMatching(scanned: [], inventory: eligible)
+        matching = baselineMatching
+        for lot in eligible {
+            include(lot.recountMatchingCard, quantity: lot.quantity(in: location))
         }
     }
 
     init(baseline: LeftoverStockBaseline, otherLists: [CardList] = []) {
         purpose = .leftoverCount
-        for row in baseline.rows { include(row.card.identity, quantity: row.quantity) }
+        baselineMatching = nil
+        for row in baseline.rows { include(row.card, quantity: row.quantity) }
         for list in otherLists {
-            for row in list.cards { include(row.snapshot.identity, quantity: -row.quantity) }
+            for row in list.cards { include(row.snapshot, quantity: -row.quantity) }
         }
     }
 
@@ -38,23 +53,28 @@ struct RescanConditionOption: Equatable, Sendable {
         return Variant(base, purpose: purpose)
     }
 
-    private func include(_ identity: CardIdentity, quantity: Int) {
+    private func include(_ card: CardCandidate, quantity: Int) {
         guard quantity != 0 else { return }
-        let variant = Variant(identity, purpose: purpose)
+        let variant = Variant(card.identity, purpose: purpose)
         guard variant.isComplete else { return }
-        stock[key(identity), default: [:]][variant.condition, default: 0] += quantity
+        let id = matching == nil ? nil : ShowRescanMatching.identifier(card)
+        stock[key(card.identity), default: [:]][variant.condition, default: .init()].add(quantity, identifier: id)
     }
 
     /// A resume or editor can change arbitrary rows. Normal camera captures
     /// update one entry after a successful save, even on long binder runs.
     func refresh(from list: CardList) {
+        matching = baselineMatching
         counted.removeAll(keepingCapacity: true)
         for row in list.cards { record(row) }
     }
 
     fileprivate func record(_ row: InventoryCard) {
-        let identity = row.snapshot.identity
-        counted[key(identity), default: [:]][Variant(identity, purpose: purpose).condition, default: 0] += row.quantity
+        let card = row.snapshot
+        matching?.index(card)
+        let id = matching == nil ? nil : ShowRescanMatching.identifier(card)
+        let condition = Variant(card.identity, purpose: purpose).condition
+        counted[key(card.identity), default: [:]][condition, default: .init()].add(row.quantity, identifier: id)
     }
 
     func options(for card: CardCandidate) -> [RescanConditionOption] {
@@ -62,7 +82,23 @@ struct RescanConditionOption: Equatable, Sendable {
         guard let available = stock[variant] else { return [] }
         return CatalogOptions.conditions.compactMap { condition in
             let code = condition.lowercased()
-            let remaining = (available[code] ?? 0) - (counted[variant]?[code] ?? 0)
+            guard let saved = available[code], saved.total > 0 else { return nil }
+            var remaining = saved.total
+            if let scanned = counted[variant]?[code] {
+                // A conflicting SKU can make an earlier unpriced scan ambiguous.
+                // In that case the ledger consumes only exact identifiers. Keep
+                // the other copies available when choosing the next condition.
+                var probe = card
+                probe.identity.condition = condition
+                probe.identity.skuID = nil
+                if let matching, !matching.canRetain(matching.key(for: probe)) {
+                    for (id, quantity) in scanned.identified {
+                        remaining -= min(quantity, saved.identified[id] ?? 0)
+                    }
+                } else {
+                    remaining -= scanned.total
+                }
+            }
             return remaining > 0 ? RescanConditionOption(condition: condition, quantity: remaining) : nil
         }
     }
@@ -143,7 +179,13 @@ struct ScannerManualSearchPromptPolicy {
     }
     private var pocketEdits: [UUID: PocketEdits] = [:]
     private var manualPocket: ScanResult?
-    var manualPageScanDate: Date? { manualPocket?.pageScanDate }
+    private var manualInsertion: BinderPlacement?
+    var manualPageScanDate: Date? { manualInsertion?.date ?? manualPocket?.pageScanDate }
+    var manualPlacement: BinderPlacement? {
+        if let manualInsertion { return manualInsertion }
+        guard let position = manualPocket?.binderPosition, let date = manualPocket?.pageScanDate else { return nil }
+        return BinderPlacement(position: position, date: date)
+    }
     private var catalogTask: Task<Void, Never>?
     private var catalogRequestID = UUID()
     private var hostedCatalog: [String: CardCandidate] = [:]
@@ -368,11 +410,13 @@ struct ScannerManualSearchPromptPolicy {
             // All stock, saved-list and label paths already use this order.
             let last = (scanDraft?.list ?? actionList)?.orderedCards.last?.addedAt ?? Date.distantPast
             let sessionStart = (scanDraft?.session ?? session)?.startedAt ?? Date.distantPast
-            let start = max(Date.now, sessionStart, last.addingTimeInterval(0.001))
+            let start = max(Date.now, sessionStart, last).addingTimeInterval(0.02)
+            let positions = BinderPosition.positions(for: cards)
             for i in cards.indices {
-                cards[i].binderIndex = i + 1
-                cards[i].binderCount = cards.count
-                cards[i].pageScanDate = start.addingTimeInterval(Double(i) * 0.001)
+                cards[i].binderPosition = positions[i]
+                cards[i].binderIndex = positions[i].slot
+                cards[i].binderCount = positions.last?.slot
+                cards[i].pageScanDate = start.addingTimeInterval(Double(positions[i].slot) * 0.02)
             }
             binderPage = BinderReviewPage(reviews: cards, preview: scan.binderPreview)
             firstReview = cards.removeFirst()
@@ -542,12 +586,59 @@ struct ScannerManualSearchPromptPolicy {
         if manualPocket == nil { provider.suspendForManualSearch() }
         return true
     }
+    @discardableResult func suspendForBinderInsertion(at slot: Int) -> Bool {
+        guard let current = result, let position = current.binderPosition, binderPage != nil,
+              !quickActionCoolingDown, conditionRequest == nil, let list = scanDraft?.list ?? actionList else { return false }
+        var dates: [Int: Date] = [:]
+        for review in [current] + pendingBinderCards {
+            if let index = review.binderIndex { dates[index] = review.pageScanDate }
+        }
+        var previous = (scanDraft?.session ?? session)?.startedAt
+        for row in list.cards {
+            if row.binderPageID == position.pageID, let index = row.binderSlot { dates[index] = row.addedAt }
+            else { previous = max(previous ?? .distantPast, row.addedAt) }
+        }
+        guard let placement = BinderPlacement(pageID: position.pageID, slot: slot, dates: dates,
+                                               before: previous, after: nil, columns: position.columns),
+              suspendForManualSearch(discardSelection: true) else { return false }
+        manualInsertion = placement
+        return true
+    }
+
     @discardableResult func resumeBinderAfterManualSearch() -> Bool {
-        guard manualSearchSuspended, let pocket = manualPocket else { return false }
+        guard manualSearchSuspended, var pocket = manualPocket else { return false }
         manualPocket = nil
         let list = scanDraft?.list ?? actionList
+        if let insertion = manualInsertion {
+            manualInsertion = nil
+            if let row = list?.cards.first(where: { $0.binderPosition == insertion.position &&
+                abs($0.addedAt.timeIntervalSince(insertion.date)) < 0.000001 }) {
+                additions.removeAll()
+                do { try binderTagDraft?.skipBinderPageTag(for: row.id) }
+                catch { diagnostics.record("show_inventory.draft_tag_save_failed") }
+                binderPage?.insert(insertion, rowID: row.id, name: row.snapshot.name)
+                let last = binderPage?.pockets.last?.index
+                func reindex(_ review: inout ScanResult) {
+                    guard let index = review.binderIndex else { return }
+                    let slot = insertion.shifted(index)
+                    review.binderPosition = BinderPosition(pageID: insertion.position.pageID, slot: slot,
+                                                           columns: insertion.position.columns)
+                    review.binderIndex = slot
+                    review.binderCount = last
+                }
+                reindex(&pocket)
+                for index in pendingBinderCards.indices { reindex(&pendingBinderCards[index]) }
+                refreshRescanCount()
+            }
+            // Search inserted a separate card (or was cancelled). Restore the
+            // seller's current selection and continue with the same detection.
+            guard let first = pocket.candidates.first else { return false }
+            manualSearchSuspended = false
+            presentReview(pocket, first: first)
+            return true
+        }
         let saved = pocket.pageScanDate.flatMap { date in
-            list?.cards.first { abs($0.addedAt.timeIntervalSince(date)) < 0.0001 }
+            list?.cards.first { $0.binderPosition == pocket.binderPosition && abs($0.addedAt.timeIntervalSince(date)) < 0.000001 }
         }
         guard let saved else {
             // Closing Search without saving is not an instruction to skip this pocket.
@@ -568,6 +659,11 @@ struct ScannerManualSearchPromptPolicy {
         manualSearchSuspended = false
         return advanceBinderReview()
     }
+    func didInsertSavedPocket() {
+        additions.removeAll()
+        refreshRescanCount()
+    }
+
     func resumeAfterManualSearch() {
         guard manualSearchSuspended, manualPocket == nil, pendingBinderCards.isEmpty else { return }
         refreshRescanCount()
@@ -839,7 +935,10 @@ struct ScannerManualSearchPromptPolicy {
         let episode = result?.id
         let previousIDs = Set(list.cards.map(\.id)), previousRef = session.lastConsumedRecognitionRef
         let review = result, printingChoices = candidatePrintings
-        let saveCard = customSave ?? SessionService.scannerSave(at: review?.pageScanDate)
+        let placement = review?.binderPosition.flatMap { position in
+            review?.pageScanDate.map { BinderPlacement(position: position, date: $0) }
+        }
+        let saveCard = customSave ?? SessionService.scannerSave(at: review?.pageScanDate, placement: placement)
         do {
             let savedSession: ScanSession, savedList: CardList
             if let draft = scanDraft {
@@ -1035,6 +1134,7 @@ struct ScannerManualSearchPromptPolicy {
         pocketEdits.removeAll()
         binderPage = nil
         manualPocket = nil
+        manualInsertion = nil
         catalogTask?.cancel()
         catalogRequestID = UUID()
         loadingHostedPrintings = false

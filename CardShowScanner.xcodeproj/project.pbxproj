@@ -59,6 +59,9 @@
         C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667B0BFF64475D76A9F3D259; };
         F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F86C22B; };
         F458CCDAF0ADC9A2049BB101 /* BinderReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F8BB101; };
+        F458CCDAF0ADC9A2049BB104 /* BinderPageChecklist.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F8BB104; };
+        F458CCDAF0ADC9A2049BB103 /* PostShowComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F8BB103; };
+        F458CCDAF0ADC9A2049BB102 /* BinderPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FE22422E6C49706F8BB102; };
         4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DE65E6FCCEC40F5B44431DD; };
         1B12CD3D6F2558BF07093D6C /* NSPPhotoReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6095DA14FB3677A6E3EEE84A; };
         E33F36F44A9692E78F612A17 /* ScannerGameCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A61C1F93E239C17ECAC08A5; };
@@ -395,6 +398,9 @@
         667B0BFF64475D76A9F3D259 /* NSPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPClient.swift; sourceTree = "<group>"; };
         C9FE22422E6C49706F86C22B /* NSPRecognition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPRecognition.swift; sourceTree = "<group>"; };
         C9FE22422E6C49706F8BB101 /* BinderReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinderReview.swift; sourceTree = "<group>"; };
+        C9FE22422E6C49706F8BB104 /* BinderPageChecklist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinderPageChecklist.swift; sourceTree = "<group>"; };
+        C9FE22422E6C49706F8BB103 /* PostShowComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostShowComparison.swift; sourceTree = "<group>"; };
+        C9FE22422E6C49706F8BB102 /* BinderPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinderPages.swift; sourceTree = "<group>"; };
         0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPSettings.swift; sourceTree = "<group>"; };
         6095DA14FB3677A6E3EEE84A /* NSPPhotoReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NSPPhotoReview.swift; sourceTree = "<group>"; };
         6A61C1F93E239C17ECAC08A5 /* ScannerGameCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerGameCatalog.swift; sourceTree = "<group>"; };
@@ -858,6 +864,9 @@
                 667B0BFF64475D76A9F3D259 /* NSPClient.swift */,
                 C9FE22422E6C49706F86C22B /* NSPRecognition.swift */,
                 C9FE22422E6C49706F8BB101 /* BinderReview.swift */,
+                C9FE22422E6C49706F8BB104 /* BinderPageChecklist.swift */,
+                C9FE22422E6C49706F8BB103 /* PostShowComparison.swift */,
+                C9FE22422E6C49706F8BB102 /* BinderPages.swift */,
                 0DE65E6FCCEC40F5B44431DD /* NSPSettings.swift */,
                 6095DA14FB3677A6E3EEE84A /* NSPPhotoReview.swift */,
                 6A61C1F93E239C17ECAC08A5 /* ScannerGameCatalog.swift */,
@@ -1332,6 +1341,9 @@
                 C1C3D362A3E2ED6E4AC68E7D /* NSPClient.swift in Sources */,
                 F458CCDAF0ADC9A20493AC32 /* NSPRecognition.swift in Sources */,
                 F458CCDAF0ADC9A2049BB101 /* BinderReview.swift in Sources */,
+                F458CCDAF0ADC9A2049BB104 /* BinderPageChecklist.swift in Sources */,
+                F458CCDAF0ADC9A2049BB103 /* PostShowComparison.swift in Sources */,
+                F458CCDAF0ADC9A2049BB102 /* BinderPages.swift in Sources */,
                 4D25F3502CBB6E0AF0132516 /* NSPSettings.swift in Sources */,
                 1B12CD3D6F2558BF07093D6C /* NSPPhotoReview.swift in Sources */,
                 E33F36F44A9692E78F612A17 /* ScannerGameCatalog.swift in Sources */,
@@ -1557,7 +1569,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 158;
+				CURRENT_PROJECT_VERSION = 159;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1594,7 +1606,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 158;
+				CURRENT_PROJECT_VERSION = 159;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

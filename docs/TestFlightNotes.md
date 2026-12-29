@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 158 • TestFlight submission text
+# PokeDen Collectibles • Build 159 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,9 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 158, use a practice show. In **Show → Record Transaction**, select a Binder card, enter a sale amount and add a Toploaders card using **Edit Cart**. Verify both locations, both copies and your original amount. Record the sale once. Tap **Undo**, review the copies and money, then confirm. Check both locations and the show balance. Try a purchase and a trade with cash. Check the payment direction before recording.
+For Build 159, use a practice profile. Open **Show → Post-Show Count → Binder**. Try **Add Missed Card** in the middle of a page. Cancel once, then add the card. Confirm the rest out of order. Open **Pages**, tap cards to check them and verify your marks after reopening. In **Review Differences**, mark a missing copy **Still Owned**, save and reopen. Check both totals, then confirm one action. Verify stock and cash separately.
+
+For checkout, use a practice show. In **Show → Record Transaction**, select a Binder card, enter a sale amount and add a Toploaders card using **Edit Cart**. Verify both locations, both copies and your original amount. Record the sale once. Tap **Undo**, review the copies and money, then confirm. Check both locations and the show balance. Try a purchase and a trade with cash. Check the payment direction before recording.
 
 For price tags, open **Show → Price Tags → Lists**. Choose a practice list containing A, B, A. Search for B. Confirm that the app warns about the two hidden copies. Tap **Select Only Results**, preview one label and tap **Save Batch**. Switch apps and reopen **Resume Saved Batch**. With a connected printer, verify the strip against **Print Order**, then tap **Done**. Try **Missing Tags** again and verify that B is excluded. Repeat with a stock list or a finished count and confirm the location and source.
 

@@ -807,6 +807,10 @@ struct InventorySourcePicker: View {
                 .accessibilityIdentifier("priceTags.finishedScanSummary.copies")
             LabeledContent(scan.mode == .add ? "Added to" : "Replaced inventory in", value: scan.location.title)
                 .accessibilityIdentifier("priceTags.finishedScanSummary.action")
+            BinderPagesLink(rows: store.scanSourceRows(for: scan.sourceID), sourceID: scan.sourceID)
+            if scan.mode == .replace {
+                CountResolutionHistoryView(store: store, sourceID: scan.sourceID, location: scan.location)
+            }
             if onClose != nil {
                 let total = store.inventory(in: scan.location).reduce(0) { $0 + $1.quantity }
                 LabeledContent("Now in this location", value: total.formatted())

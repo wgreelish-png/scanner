@@ -97,6 +97,11 @@ import Observation
         }
     }
 
+    private struct SavedDecision: Codable, Equatable {
+        let missing: Int
+        let value: ShowCountDecision
+    }
+
     private struct Document: Codable {
         static let currentVersion = 2
 
@@ -109,6 +114,7 @@ import Observation
         var checkPriceTags: Bool
         let continuationOf: UUID?
         var reads: [UUID: StoredRead] = [:]
+        var decisions: [UUID: SavedDecision]? = nil
         var uncheckedRowIDs: Set<UUID>? = nil
         var location: ShowInventoryLocation? = nil
 
@@ -155,6 +161,14 @@ import Observation
         location = document.effectiveLocation
         let currentIDs = Set(batch.list.cards.map(\.id))
         tagReadings = document.reads.filter { currentIDs.contains($0.key) }.mapValues(\.reading)
+        // SwiftData may have saved a pocket immediately before the process
+        // stopped, before the separate sticker manifest could be written.
+        if checkPriceTags {
+            let pockets = batch.list.cards.compactMap { $0.binderPosition == nil ? nil : $0.id }
+            if !pockets.isEmpty {
+                self.document.uncheckedRowIDs = (document.uncheckedRowIDs ?? []).union(pockets)
+            }
+        }
         Self.leases = Self.leases.filter { $0.value.draft != nil }
         Self.leases[directory] = Lease(self)
     }
@@ -205,9 +219,14 @@ import Observation
         let directory = draftDirectory(store: store, location: location)
         guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
         guard leases[directory]?.draft == nil else { throw ShowInventoryRescanFailure.draftInUse }
+        guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
         do {
             var document = try load(in: directory, location: location)
-            if store.isLoaded, isFinished(document, in: store) {
+            // Recheck the durable book even if the preview was current. Another
+            // screen can have moved stock before a shortcut or location switch.
+            store.reload()
+            guard store.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+            if isFinished(document, in: store) {
                 try retire(at: directory)
                 return nil
             }
@@ -216,9 +235,11 @@ import Observation
                 try retire(at: directory)
                 return nil
             }
+            // No lease, condition lookup or preference migration for a stale
+            // count. The original scan remains available through savedPreview.
+            guard try isCurrent(document, in: store) else { throw ShowInventoryRescanFailure.stockChanged }
             var needsSave = false
-            if document.location == nil, store.isLoaded,
-               try document.baseline?.matchesLegacyStock(in: store) ?? true {
+            if document.location == nil {
                 if document.baseline != nil { document.baseline = try Baseline(store: store, location: location) }
                 document.location = location
                 needsSave = true
@@ -231,6 +252,10 @@ import Observation
             }
             if needsSave { try save(document, in: directory) }
             return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document, store: store)
+        } catch let error as ShowBudgetStoreFailure {
+            throw error
+        } catch ShowInventoryRescanFailure.stockChanged {
+            throw ShowInventoryRescanFailure.stockChanged
         } catch {
             throw ShowInventoryRescanFailure.draftUnavailable
         }
@@ -290,6 +315,10 @@ import Observation
     }
 
     func isCurrent(in store: ShowBudgetStore) throws -> Bool {
+        try Self.isCurrent(document, in: store)
+    }
+
+    private static func isCurrent(_ document: Document, in store: ShowBudgetStore) throws -> Bool {
         guard store.isLoaded else { return false }
         guard let baseline = document.baseline else { return true }
         guard let location = document.location else { return try baseline.matchesLegacyStock(in: store) }
@@ -348,7 +377,41 @@ import Observation
         }
         let scannedRows = try rows()
         let plan = try store.rescanPlan(for: scannedRows, in: location).plan
-        return ShowRescanReview(id: id, location: location, scannedRows: scannedRows, plan: plan)
+        var review = ShowRescanReview(id: id, location: location, scannedRows: scannedRows, plan: plan)
+        if let check = tagCheck() {
+            review.stickers = scannedRows.map { .init(row: $0, check: check) }
+        }
+        if let decisions = document.decisions {
+            for row in review.missingRows {
+                guard let saved = decisions[row.id], saved.missing == row.quantity else { continue }
+                review.decisions[row.id] = saved.value
+            }
+            // A newly counted copy may have filled a shortage. Do not apply
+            // a previous answer to a different number of missing copies.
+            if review.decisions.count != decisions.count { try saveDecisions(review) }
+        }
+        return review
+    }
+
+    func saveDecisions(_ review: ShowRescanReview) throws {
+        try verifyCurrentDraft()
+        guard mode == .replace, review.id == id, review.location == location, try rows() == review.scannedRows else {
+            throw ShowInventoryRescanFailure.stockChanged
+        }
+        var decisions: [UUID: SavedDecision] = [:]
+        for row in review.missingRows {
+            guard let value = review.decisions[row.id] else { continue }
+            guard value.isValid(forMissing: row.quantity), value != ShowCountDecision() else {
+                throw ShowInventoryRescanFailure.draftSaveFailed
+            }
+            decisions[row.id] = SavedDecision(missing: row.quantity, value: value)
+        }
+        guard decisions.count == review.decisions.count else { throw ShowInventoryRescanFailure.draftSaveFailed }
+        var updated = document
+        updated.decisions = decisions.isEmpty ? nil : decisions
+        do { try Self.save(updated, in: directory) }
+        catch { throw ShowInventoryRescanFailure.draftSaveFailed }
+        document = updated
     }
 
     func finish(in store: ShowBudgetStore, approvals: TagApprovalStore? = nil,
@@ -372,6 +435,9 @@ import Observation
         switch action ?? mode {
         case .replace:
             guard mode == .replace else { throw ShowInventoryRescanFailure.draftUnavailable }
+            guard (reviewed?.decisions ?? [:]) == (document.decisions?.mapValues(\.value) ?? [:]) else {
+                throw ShowInventoryRescanFailure.stockChanged
+            }
             try store.replaceWithOwnedCount(stagedRows, expectedInventory: store.inventory(in: location),
                 expectedRescanID: document.baseline?.rescanID, tagCheck: tagCheck, operationID: id,
                 sourceListID: batch.list.id, sourceListName: batch.list.name, sourceGame: batch.session.game,
@@ -458,8 +524,9 @@ import Observation
         let readings = readingsForCurrentRows()
         guard checkPriceTags || !readings.isEmpty else { return nil }
         let tags = approvals.isLoaded ? Dictionary(uniqueKeysWithValues: approvals.records.map { ($0.id, $0.approvedTag) }) : [:]
+        let pockets = batch.list.cards.compactMap { $0.binderPosition == nil ? nil : $0.id }
         return ShowRescanTagCheck(readings: readings, approvedTags: tags, reviewUnobservedRows: checkPriceTags,
-            uncheckedRowIDs: document.uncheckedRowIDs ?? [])
+            uncheckedRowIDs: (document.uncheckedRowIDs ?? []).union(pockets))
     }
 
     private func readingsForCurrentRows() -> [UUID: ScannerPriceTagReading] {
@@ -475,7 +542,7 @@ import Observation
     private static func incomingRows(in list: CardList) throws -> [ShowIncomingCard] {
         try list.orderedCards.map {
             ShowIncomingCard(id: $0.id, card: try JSONDecoder().decode(CardCandidate.self, from: $0.data),
-                quantity: $0.quantity, inventoryLocation: $0.inventoryLocation)
+                quantity: $0.quantity, inventoryLocation: $0.inventoryLocation, binderPosition: $0.binderPosition)
         }
     }
 
@@ -558,6 +625,10 @@ import Observation
         guard document.effectiveLocation == location,
               (1...Document.currentVersion).contains(document.version),
               document.reads.count <= ShowBudgetBook.maximumInventoryItems,
+              document.decisions.map({ choices in
+                  document.mode == .replace && choices.count <= ShowBudgetBook.maximumInventoryItems &&
+                      choices.values.allSatisfy { $0.value.isValid(forMissing: $0.missing) && $0.value != ShowCountDecision() }
+              }) ?? true,
               (document.uncheckedRowIDs?.count ?? 0) <= ShowBudgetBook.maximumInventoryItems,
               document.version != 1 || document.uncheckedRowIDs == nil,
               document.mode == .replace ? document.baseline?.inventoryHash.count == 32
@@ -614,11 +685,15 @@ struct ShowRescanReview: Identifiable, Equatable, Sendable {
     let missingRows: [Row]
     let addedRows: [Row]
     let missingGames: [Game]
+    let differences: [Difference]
+    var decisions: [UUID: ShowCountDecision] = [:]
+    var stickers: [Sticker] = []
 
     init(id: UUID, location: ShowInventoryLocation, scannedRows: [ShowIncomingCard], plan: ShowRescanMatching.Plan) {
         self.id = id
         self.location = location
         self.scannedRows = scannedRows
+        differences = Difference.compare(plan, rows: scannedRows, location: location)
         kept = plan.retained.reduce(0) { $0 + $1.quantity }
         missingRows = plan.retained.compactMap { entry in
             let removed = entry.lot.quantity(in: location) - entry.quantity
@@ -644,19 +719,27 @@ struct ShowRescanReview: Identifiable, Equatable, Sendable {
     func csv() -> String {
         let title = location.title
         var lines = ["Location,Change,Quantity,Game,Card,Set,Number,Printing,Condition,Language,SKU,Product ID"]
-        for (change, rows) in [("Missing", missingRows), ("Added", addedRows)] {
-            for row in rows {
-                let card = row.card, identity = card.identity
-                let fields = [title, change, String(row.quantity), identity.game, card.name, card.set, card.number,
-                              identity.printing, identity.condition, identity.language,
-                              ShowInventoryCSVExport.storedSKU(for: card) ?? "", identity.productID]
-                lines.append(fields.map(Self.safeCSV).joined(separator: ","))
-            }
+        func append(_ change: String, _ quantity: Int, _ card: CardCandidate) {
+            guard quantity > 0 else { return }
+            let identity = card.identity
+            let fields = [title, change, String(quantity), identity.game, card.name, card.set, card.number,
+                          identity.printing, identity.condition, identity.language,
+                          ShowInventoryCSVExport.storedSKU(for: card) ?? "", identity.productID]
+            lines.append(fields.map(Self.safeCSV).joined(separator: ","))
         }
+        for row in missingRows {
+            let answer = decisions[row.id] ?? ShowCountDecision()
+            append("Missing", row.quantity - answer.resolved, row.card)
+            append("Still owned", answer.stillOwned, row.card)
+            append("Sold", answer.sold, row.card)
+            append("Misplaced", answer.misplaced, row.card)
+        }
+        for row in addedRows { append("Added", row.quantity, row.card) }
+        for change in differences { append("Matched", min(change.before, change.counted), change.card) }
         return lines.joined(separator: "\r\n") + "\r\n"
     }
 
-    private static func safeCSV(_ value: String) -> String {
+    static func safeCSV(_ value: String) -> String {
         let first = value.unicodeScalars.first {
             !CharacterSet.whitespacesAndNewlines.contains($0) && $0.properties.generalCategory != .format
         }
@@ -676,6 +759,30 @@ struct ShowInventoryPendingScanPreview {
     let printedTags: [UUID: StickerPrice]
     let newQuantity: Int
     let totalQuantity: Int
+    let stockChanged: Bool
+
+    /// A recovery file always follows physical scan order. It contains only
+    /// staged copies, never old source rows or inferred stock changes.
+    func csv() -> String {
+        var lines = ["Location,Scan Order,Quantity,Game,Card,Set,Number,Printing,Condition,Language,SKU,Product ID,Binder Page,Pocket,Market Price,First Copy Tag"]
+        var pages: [UUID: Int] = [:]
+        for (offset, row) in rows.enumerated() {
+            let card = row.card, identity = card.identity
+            var page = "", pocket = ""
+            if let position = row.binderPosition {
+                let number = pages[position.pageID] ?? (pages.count + 1)
+                pages[position.pageID] = number
+                page = String(number)
+                pocket = String(position.slot)
+            }
+            let fields = [location.title, String(offset + 1), String(row.quantity), identity.game,
+                          card.name, card.set, card.number, identity.printing, identity.condition,
+                          identity.language, ShowInventoryCSVExport.storedSKU(for: card) ?? "", identity.productID,
+                          page, pocket, CSVExportService.number(card.marketPrice), printedTags[row.id]?.displayText ?? ""]
+            lines.append(fields.map(ShowRescanReview.safeCSV).joined(separator: ","))
+        }
+        return lines.joined(separator: "\r\n") + "\r\n"
+    }
 }
 
 extension ShowInventoryScanDraft {
@@ -708,7 +815,8 @@ extension ShowInventoryScanDraft {
                 return ShowInventoryPendingScanPreview(draftID: document.id, sourceID: sourceID,
                     name: batch.list.name, mode: document.mode, location: location,
                     isContinuation: document.continuationOf != nil,
-                    rows: rows, printedTags: tags, newQuantity: newQuantity, totalQuantity: previousQuantity + newQuantity)
+                    rows: rows, printedTags: tags, newQuantity: newQuantity, totalQuantity: previousQuantity + newQuantity,
+                    stockChanged: try !isCurrent(document, in: store))
             }
         } catch {
             throw ShowInventoryRescanFailure.draftUnavailable

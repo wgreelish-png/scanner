@@ -7,17 +7,34 @@ Open **Show → Post-Show Count**. The checklist button in **Show → Inventory*
 1. Choose one location, such as **Toploaders**, **Binder** or **Unassigned**. The number in inventory includes every game and source there, after recorded sales, trades and moves.
 2. Choose a starting game and whether to read printed price tags. Tap **Start Scanning**. The app keeps your current inventory until you confirm.
 3. If you finished earlier and found more cards, scan just the extra copies. For a complete recount, scan every remaining copy in this location across all games. You can switch games in the scanner menu or use **Search** for a missed match.
-4. Tap **Finish** at the bottom left of the scanner to see the current quantity, this scan and both possible totals. **Continue Scanning** returns to this count. **Export Comparison CSV** saves the differences for a replacement.
-5. Choose how to save and confirm the location and total. Neither option records a sale, changes receipts or touches other locations.
+4. Tap **Finish → Review Differences**. Search by name, set, number, SKU or condition. Compare the original and counted quantities. Open the menu under a shortage to explain it. **Continue Scanning** returns to the count.
+5. Check **Price Tags** if you enabled sticker reading. **Export Comparison CSV** saves matched, added and missing quantities and any decisions. Review both totals and confirm the location. Neither choice records a sale, changes receipts or touches another location.
 
-**Counting a binder** — In **Binder** or a location such as **Card Show - Binder**, tap **Use Photo Scan for Binder Pages** in Live Scan or choose **… → Photo Scan**. Frame one page and tap **Scan Binder Page**. Check each detected pocket and confirm or skip it. Count any missing pockets with **Take Photo**. Only confirmed copies enter the count. You can leave **Read printed price tags** on. The page stays on-device and skips sticker checks, and individual photos still read tags.
+### Fill a missed pocket
+
+In **Binder** or a location such as **Card Show - Binder**, choose **… → Photo Scan**. Frame one page and tap **Scan Binder Page**. Confirm or skip each detected card. Only confirmed cards enter the scan.
+
+- If a detection is wrong, use **Search Manually** to correct that pocket.
+- If the camera missed a card, tap **Add Missed Card**. Choose an empty pocket, the card it belongs before, or **After last card**. Search, verify the condition and add it. You return to the same detection. Cancelling leaves the page alone. An insertion shifts occupied pockets up to the next gap and keeps label order.
+- After closing the page, use **Pages** in the inventory camera or **… → Binder Pages** during a personal scan. You can still insert a missing card on a page in the active scan. Switch to the page’s game first. Pages hold up to 20 cards.
+- With reliable outlines the app can keep gaps such as an empty center. Otherwise it uses the numbered detection order. Check against the physical binder. A whole missing row or column cannot always be inferred. The app saves positions and card details without retaining the page photo. Individual photos can still read stickers. Page pockets remain unchecked for stickers.
+
+### Check a binder later
+
+Open **Binder Pages** from **Finished Scan**, a saved personal list, or **Show → Inventory → Inventory Settings → Scan Lists → select a scan**. Tap each card you find. **Highlight unchecked** dims checked cards in place. Use the arrows or the page menu to move around. Page options let you choose two to five columns or reset checks for one page or the entire list. Checks stay on this phone for the active seller. They do not change inventory, print labels or record sales. Scans made before build 159 have no saved page positions.
+
+### Decide what stays in stock
+
+**Review Differences** groups missing, quantity-changed, new and matched variants. On a shortage choose **Still Owned** to retain those copies on their original lot. **Sold** and **Misplaced** explain copies removed from available stock on replacement. **Split Copies** lets you choose a different outcome for each copy in a lot. A sale note adds no cash. Record a financial transaction separately before starting a new count if you need revenue in the show book.
 
 | Finish option | With 100 in stock and 5 scanned |
 | --- | --- |
 | **Add to Inventory** | 105 copies. Keeps all existing stock and adds every copy in this scan, including matches. Use this only for extra physical copies. |
-| **Replace Inventory** | 5 copies. Sets this location to exactly the scanned cards. Unscanned copies across all games are removed. Check the missing games warning first. |
+| **Replace Inventory** | 5 copies plus any marked **Still Owned**. Removes every other unscanned copy across all games, including unmarked copies. Check the missing games warning first. |
 
-**Save and Close** keeps a partial count. Return to **Post-Show Count** and use **Resume Count** or **Review Count**. **Start Over** asks before discarding the unfinished count. If you have an unfinished addition, finish adding those cards or discard that draft first. If the saved stock changes during a count, start a fresh count for that location.
+**Add** ignores missing-card choices. Export the comparison first if you want to keep them. After **Replace**, **Count Decisions** shows the saved choices in the finished scan and scan source. Manually retained copies do not receive scanned sticker evidence or an extra label in that source.
+
+**Save and Close** keeps a partial count and your answers. Scanning more copies clears the answer on a lot whose shortage changed. Return to **Post-Show Count** and use **Resume Count** or **Review Count**. **Start Over** asks before discarding the unfinished count. If you have an unfinished addition, finish adding those cards or discard that draft first. If that location changed, choose **Inspect Saved Count → Export Saved Cards CSV** before **Start Over**. The file contains the staged rows in scan order, binder page and pocket where available, conditions, prices and detected stickers. A change limited to another location leaves the count usable.
 
 An empty count cannot erase stock. If a location is completely empty, confirm the location and quantity under **Show → Inventory → Inventory Settings → Clear Inventory**.
 

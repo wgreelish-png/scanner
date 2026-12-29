@@ -315,6 +315,10 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         usesLocatedOutgoing || costMutations.contains { $0.kind == .deletion }
     }
 
+    var usesCountDecisions: Bool {
+        costMutations.contains { $0.scanSource?.decisions != nil }
+    }
+
     /// A book with split stock requires a reader that preserves both locations on save.
     var usesPhysicalLocations: Bool {
         inventory.contains { $0.binderQuantity != nil } ||
@@ -428,7 +432,8 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard (8...11).contains(version) || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
+        guard (8...12).contains(version) || (!usesSKURecounts && (version == 7 || (version == 6 && !usesPhysicalLocations))) else { throw ShowBudgetFailure.invalidVersion }
+        guard (version >= 12) == usesCountDecisions else { throw ShowBudgetFailure.invalidVersion }
         guard version >= 11 || !usesLocatedOperations else { throw ShowBudgetFailure.invalidVersion }
         guard version >= 10 || !usesDynamicInventories else { throw ShowBudgetFailure.invalidVersion }
         if version >= 9 {
@@ -483,7 +488,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, locatedOperationsSchema, dynamicInventorySchema, websiteRescanReports, websiteRetainedTags, websiteLocationSchema, firstScopedWebsiteReconciliation, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
+        case version, countDecisionSchema, locatedOperationsSchema, dynamicInventorySchema, websiteRescanReports, websiteRetainedTags, websiteLocationSchema, firstScopedWebsiteReconciliation, inventoryLocationSchema, rescanMatchingSchema, firstSKURecountPosition, shows, activeShowID, listOutcomeUpdates, inventory, transactions, inventorySourceLocationID, costAdjustments,
              costLedgerBaseline, costMutations, legacyTransactionIDs, legacyReversedTransactionIDs, inventoryReconciliations, inventoryListAdditions,
              rescanTagReport, retainedInventoryTagResults, binderRescanTagReport, binderRetainedInventoryTagResults
     }
@@ -497,7 +502,9 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         firstScopedWebsiteReconciliation = try values.decodeIfPresent(Int.self, forKey: .firstScopedWebsiteReconciliation)
         let dynamicSchema = try values.decodeIfPresent(Int.self, forKey: .dynamicInventorySchema)
         let locatedOperationsSchema = try values.decodeIfPresent(Int.self, forKey: .locatedOperationsSchema)
-        guard (1...11).contains(storedVersion), locatedOperationsSchema == (storedVersion >= 11 ? 1 : nil),
+        let countDecisionSchema = try values.decodeIfPresent(Int.self, forKey: .countDecisionSchema)
+        guard (1...12).contains(storedVersion), countDecisionSchema == (storedVersion >= 12 ? 1 : nil),
+              locatedOperationsSchema == (storedVersion >= 11 ? 1 : nil),
               dynamicSchema == (storedVersion >= 10 ? 1 : nil), websiteSchema == (storedVersion >= 9 ? 1 : nil), locationSchema == (storedVersion >= 7 ? 1 : nil),
               rescanSchema == (storedVersion >= 8 ? 1 : nil) else {
             throw ShowBudgetFailure.invalidVersion
@@ -586,6 +593,7 @@ struct ShowBudgetBook: Codable, Equatable, Sendable {
         try values.encode(version, forKey: .version)
         if version >= 7 { try values.encode(1, forKey: .inventoryLocationSchema) }
         if version >= 11 { try values.encode(1, forKey: .locatedOperationsSchema) }
+        if version >= 12 { try values.encode(1, forKey: .countDecisionSchema) }
         if version >= 10 {
             try values.encode(1, forKey: .dynamicInventorySchema)
             try values.encodeIfPresent(websiteRescanReports, forKey: .websiteRescanReports)

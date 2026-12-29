@@ -360,6 +360,22 @@ extension CardCandidate {
     }
 }
 
+/// The seller's accounting of copies missing from a physical count. Only
+/// stillOwned affects the replacement quantity. Sold is a note, never cash.
+struct ShowCountDecision: Codable, Equatable, Sendable {
+    var stillOwned: Int = 0
+    var sold: Int = 0
+    var misplaced: Int = 0
+
+    func isValid(forMissing quantity: Int) -> Bool {
+        // Bound each field before adding values decoded from a saved file.
+        guard (0...ShowBudgetBook.maximumQuantity).contains(quantity),
+              (0...quantity).contains(stillOwned), (0...quantity).contains(sold),
+              (0...quantity).contains(misplaced) else { return false }
+        return stillOwned + sold + misplaced <= quantity
+    }
+}
+
 /// Index the variant evidence before changing any stock. A disappearing second
 /// SKU must not make a previously ambiguous scan look unambiguous during replay.
 struct ShowRescanMatching {
@@ -379,6 +395,30 @@ struct ShowRescanMatching {
         var additions: [ShowIncomingCard] = []
         var confirmations: [UUID: String] = [:]
         var observations: [UUID: String] = [:]
+
+        /// Reapply the exact per-lot choices both at commit and journal replay.
+        /// Manual keeps cannot compete for scan matches or create extra lots.
+        mutating func apply(_ decisions: [UUID: ShowCountDecision], in location: ShowInventoryLocation) throws {
+            guard !decisions.isEmpty else { return }
+            var found = 0
+            for index in retained.indices {
+                let entry = retained[index], id = entry.lot.id
+                guard let decision = decisions[id] else { continue }
+                let missing = entry.lot.quantity(in: location) - entry.quantity
+                guard decision != ShowCountDecision(), decision.isValid(forMissing: missing) else {
+                    throw ShowBudgetFailure.invalidBook
+                }
+                found += 1
+                guard decision.stillOwned > 0 else { continue }
+                retained[index] = Retention(lot: entry.lot, quantity: entry.quantity + decision.stillOwned)
+                // The scans cover only part of the resulting lot. Preserve the
+                // observed SKU for matching without publishing it for every copy.
+                if let sku = confirmations.removeValue(forKey: id), entry.lot.observedRescanSKU == nil {
+                    observations[id] = sku
+                }
+            }
+            guard found == decisions.count else { throw ShowBudgetFailure.invalidBook }
+        }
     }
 
     private var codes: [Variant: Set<Identifier>] = [:]
@@ -389,7 +429,7 @@ struct ShowRescanMatching {
         for item in inventory where item.quantity > 0 { index(item.recountMatchingCard) }
     }
 
-    private static func identifier(_ card: CardCandidate) -> Identifier? {
+    static func identifier(_ card: CardCandidate) -> Identifier? {
         if let sku = ShowInventoryCSVExport.storedSKU(for: card) { return .confirmed(sku) }
         // Native catalog variant IDs and malformed legacy values can match the
         // same explicit token within their variant, but never a TCGplayer SKU.
@@ -397,7 +437,7 @@ struct ShowRescanMatching {
         return .catalog(raw)
     }
 
-    private mutating func index(_ card: CardCandidate) {
+    mutating func index(_ card: CardCandidate) {
         guard let id = Self.identifier(card) else { return }
         let variant = Variant(card.identity, purpose: .workingInventory)
         codes[variant, default: []].insert(id)
@@ -410,6 +450,10 @@ struct ShowRescanMatching {
         if variant.isComplete, let ids = codes[variant], ids.count == 1, case .confirmed(let sku)? = ids.first,
            variantsByCode[sku]?.count == 1 { return Key(variant: variant, identifier: .confirmed(sku)) }
         return Key(variant: variant, identifier: nil)
+    }
+
+    func canRetain(_ id: Key) -> Bool {
+        id.identifier != nil || (id.variant.isComplete && (codes[id.variant] ?? []).isEmpty)
     }
 
     func orderedScans(_ rows: [ShowIncomingCard]) -> [ShowIncomingCard] {
@@ -439,8 +483,7 @@ struct ShowRescanMatching {
         for entry in lots {
             let item = entry.item
             let id = key(for: item.recountMatchingCard)
-            let uncertain = id.identifier == nil && (!id.variant.isComplete || !(codes[id.variant] ?? []).isEmpty)
-            let count = uncertain ? 0 : min(item.quantity(in: location), remaining[id, default: 0])
+            let count = canRetain(id) ? min(item.quantity(in: location), remaining[id, default: 0]) : 0
             let identified = min(exact[id, default: 0], count)
             if identified > 0, !entry.known, case .confirmed(let sku)? = id.identifier {
                 if item.quantity(in: location) == item.quantity && identified == count {
@@ -630,7 +673,7 @@ struct ShowRescanTagCheck {
     /// The recount's matching context includes conflicting SKUs that may have
     /// been retired. Each camera read describes only the first copy on its row.
     func report(rescanID: UUID, scanned: [ShowIncomingCard], inventory: [ShowInventoryItem],
-                matching: ShowRescanMatching? = nil) -> ShowRescanTagReport {
+                matching: ShowRescanMatching? = nil, decisions: [UUID: ShowCountDecision] = [:]) -> ShowRescanTagReport {
         let matching = matching ?? ShowRescanMatching(scanned: scanned, inventory: inventory)
         let scansByIdentity = Dictionary(grouping: matching.orderedScans(scanned), by: { matching.key(for: $0.card) })
         let lotsByIdentity = Dictionary(grouping: inventory, by: { matching.key(for: $0.recountMatchingCard) })
@@ -641,8 +684,8 @@ struct ShowRescanTagCheck {
             var used = 0
             for lot in lots {
                 var reads: [ShowMarketStickerRead] = []
-                var unchecked = 0
-                var remaining = lot.quantity
+                var unchecked = decisions[lot.id]?.stillOwned ?? 0
+                var remaining = lot.quantity - unchecked
                 while remaining > 0 && scanIndex < scans.count {
                     let scan = scans[scanIndex]
                     let quantity = min(remaining, scan.quantity - used)
@@ -724,6 +767,7 @@ struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
         // A legacy or unchecked addition has no read associated with it.
         var tagRead: TagRead? = nil
         var comparedTagsToMarket: Bool? = nil
+        var binderPosition: BinderPosition? = nil
 
         var tagResult: ShowRescanTagRow? {
             guard let tagRead else { return nil }
@@ -756,6 +800,7 @@ struct ShowOwnedInventoryAddition: Codable, Equatable, Identifiable, Sendable {
               Set(rows.map(\.sourceRowID)).count == rows.count,
               Set(rows.map(\.inventoryID)).count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) &&
+                  ($0.binderPosition?.isValid ?? true) &&
                   ($0.tagRead?.isValid ?? true) && ($0.comparedTagsToMarket != true || $0.tagRead != nil) }) else {
             throw ShowTransactionFailure.invalidInventory
         }
@@ -792,12 +837,14 @@ struct ShowIncomingCard: Codable, Equatable, Identifiable, Sendable {
     /// A saved list can place different physical rows in different inventories.
     /// Unassigned rows use the receiving operation's selected destination.
     var inventoryLocation: ShowInventoryLocation?
+    var binderPosition: BinderPosition?
     init(id: UUID = UUID(), card: CardCandidate, quantity: Int = 1,
          costWeightCents: Int64? = nil, allocatedCostCents: Int64? = nil,
-         inventoryLocation: ShowInventoryLocation? = nil) {
+         inventoryLocation: ShowInventoryLocation? = nil, binderPosition: BinderPosition? = nil) {
         self.id = id; self.card = card; self.quantity = quantity
         self.costWeightCents = costWeightCents; self.allocatedCostCents = allocatedCostCents
         self.inventoryLocation = inventoryLocation
+        self.binderPosition = binderPosition
     }
 }
 
@@ -933,6 +980,7 @@ struct ShowTransactionDraft: Codable, Equatable, Sendable {
               Set(incoming.map(\.id)).count == incoming.count,
               Set(outgoing.map { $0.selectionKey(fallback: location) }).count == outgoing.count,
               incoming.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) &&
+                  ($0.binderPosition?.isValid ?? true) &&
                   ($0.costWeightCents.map(ShowBudgetMoney.isValid) ?? true) && ($0.allocatedCostCents.map(ShowBudgetMoney.isValid) ?? true) }),
               outgoing.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
                   ($0.allocatedProceedsCents.map(ShowBudgetMoney.isValid) ?? true) && (kind == .sale || $0.allocatedProceedsCents == nil) }),
@@ -1657,6 +1705,7 @@ extension ShowBudgetBook {
                 lastRescanPositions[mutation.location] = mutationIndex
             case .rescan:
                 guard mutation.scanSource?.location.map({ $0 == mutation.location }) ?? true,
+                      mutation.scanSource?.decisions == nil || mutation.finishedScan != nil,
                       rescans.insert(mutation.operationID).inserted,
                       rescanListIDs.insert(mutation.scanSource?.listID ?? mutation.operationID).inserted else {
                     throw ShowBudgetFailure.invalidBook
@@ -1674,7 +1723,8 @@ extension ShowBudgetBook {
                         return item
                     }
                     let matching = ShowRescanMatching(scanned: source.rows, inventory: before)
-                    let plan = matching.plan(scanned: source.rows, inventory: before, location: mutation.location)
+                    var plan = matching.plan(scanned: source.rows, inventory: before, location: mutation.location)
+                    try plan.apply(source.decisions ?? [:], in: mutation.location)
                     let changes = Dictionary(uniqueKeysWithValues: mutation.changes.map { ($0.after.id, $0) })
                     let additions = mutation.changes.filter { $0.before == nil }
                     guard plan.confirmations == (mutation.confirmedRescanSKUs ?? [:]),
@@ -1777,14 +1827,21 @@ extension ShowBudgetBook {
                         ShowCostStockState(id: state.id, quantity: state.quantity(in: mutation.location), remainingCostCents: nil)
                     }
                     try report?.validate(stock: countedStates)
+                    if let decisions = mutation.scanSource?.decisions, let report {
+                        guard report.rows.allSatisfy({ row in
+                            (row.uncheckedCopies ?? 0) >= (decisions[row.inventoryID]?.stillOwned ?? 0)
+                        }) else { throw ShowBudgetFailure.invalidBook }
+                    }
                     if let source = mutation.scanSource, source.matchingPolicy == nil {
                         try source.validateHistoricalQuantities(stock: countedStates, lots: stock)
                     }
                     if let finished = mutation.finishedScan {
-                        let copies = countedStates.values.reduce(0) { $0 + $1.quantity }
+                        let kept = mutation.scanSource?.manuallyKept ?? 0
+                        let copies = countedStates.values.reduce(0) { $0 + $1.quantity } - kept
                         try finished.validate(rowCount: mutation.scanSource?.rows.count, copies: copies)
                         if mutation.operationID == latestRescans[mutation.location] {
-                            let expected = report.map(ShowInventoryFinishedTagCounts.init(report:)) ?? .init(unchecked: copies)
+                            let expected = report.map { ShowInventoryFinishedTagCounts(report: $0, manuallyKept: kept) }
+                                ?? .init(unchecked: copies)
                             guard finished.tags == expected else { throw ShowBudgetFailure.invalidBook }
                         }
                     }

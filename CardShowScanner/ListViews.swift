@@ -643,6 +643,9 @@ struct ListDeletionConfirmationView: View {
             }.failureAlert($error)
     }
     @ViewBuilder private var cardRows: some View {
+        if !transactionEditing, list.cards.contains(where: { $0.binderPageID != nil }) {
+            BinderPagesLink(rows: SavedBinderPage.rows(in: list), sourceID: list.id)
+        }
         if !transactionEditing, let labelSource = SavedListLabelSource.forList(list, store: transactionStore) {
             savedListPriceTags(labelSource)
         }

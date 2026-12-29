@@ -45,7 +45,7 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
                   !card.name.isEmpty, !card.identity.productID.isEmpty else {
                 throw ShowTransactionListFailure.invalidCards
             }
-            return ShowIncomingCard(id: row.id, card: card, quantity: row.quantity, inventoryLocation: row.inventoryLocation)
+            return ShowIncomingCard(id: row.id, card: card, quantity: row.quantity, inventoryLocation: row.inventoryLocation, binderPosition: row.binderPosition)
         }
     }
 
@@ -279,13 +279,13 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
                       return committedHere.contains(row.id) && prior.card == row.card && prior.quantity == row.quantity
                   }) else { throw ShowTransactionListFailure.sourceChanged }
             rows = review.rows.map { row in
-                ShowIncomingCard(id: row.id, card: row.card, quantity: row.quantity, inventoryLocation: location)
+                ShowIncomingCard(id: row.id, card: row.card, quantity: row.quantity, inventoryLocation: location, binderPosition: row.binderPosition)
             }
         } else {
             rows = incoming.map { row in
                 // Acquired rows retain their original receipt even if the saved list was edited.
                 guard let committed = committedRows[row.id] else { return row }
-                return ShowIncomingCard(id: row.id, card: committed.card, quantity: committed.quantity)
+                return ShowIncomingCard(id: row.id, card: committed.card, quantity: committed.quantity, binderPosition: committed.binderPosition)
             }
         }
         let result = try store.addOwnedInventory(listID: listID, listName: saved.name, rows: rows, location: location)

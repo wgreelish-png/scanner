@@ -15,6 +15,7 @@ Use the workflow's `job_scope` and `test_scope` inputs:
 - `ui`, `research_ui`, `evidence_ui`, `budget_ui`: the selected UI group. Existing
   narrow `test_scope` selections remain available.
 - `log_review`: the native and two manual-add UI regressions for build 106.
+- Use `test_scope=inventory_check` with `job_scope=native` for migration, condition matching, pocket insertion, decision recovery, costs and tag coverage. Use `job_scope=ui` for saved checks, count decisions and confirmation on the simulator.
 - Use `test_scope=checkout` with `job_scope=native` for cart, source, ledger, trade and cost tests. Use the same scope with `job_scope=ui` for checkout, offers, receipts and Undo on the simulator.
 - `ui_diagnostic`: only the previously timed-out
   `InventoryLabelsUITests/testBatchSearchCopiesPreviewAndSavedQueueSurviveRelaunch`.

@@ -23,6 +23,7 @@ struct ManualCardSearchView: View {
     private let inventoryLocation: ShowInventoryLocation?
     private let inventoryDestination: ManualCardInventoryDestination?
     private let pageScanDate: Date?
+    private let placement: BinderPlacement?
     private let initialQuery: String
     @State private var startedSearch = false
     @Environment(\.dismiss) private var dismiss
@@ -40,7 +41,8 @@ struct ManualCardSearchView: View {
          pricing: any MarketPricing = StandardMarketPricing(),
          usesIsolatedDraft: Bool = false, initialCondition: String = "Near Mint",
          inventoryLocation: ShowInventoryLocation? = nil,
-         inventoryDestination: ManualCardInventoryDestination? = nil, pageScanDate: Date? = nil, initialQuery: String = "",
+         inventoryDestination: ManualCardInventoryDestination? = nil, pageScanDate: Date? = nil,
+         placement: BinderPlacement? = nil, initialQuery: String = "",
          rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])? = nil) {
         self.list = list; self.allowsGameChange = allowsGameChange; self.draft = draft
         self.focusSearchOnAppear = focusSearchOnAppear
@@ -51,6 +53,7 @@ struct ManualCardSearchView: View {
         self.inventoryLocation = inventoryLocation
         self.inventoryDestination = inventoryDestination
         self.pageScanDate = pageScanDate
+        self.placement = placement
         self.initialQuery = initialQuery
         _model = State(initialValue: ManualCardSearchModel(game: TCGGameRegistry.scannerKey(for: game) != nil ? game : "Pokémon", catalog: catalog))
     }
@@ -140,7 +143,7 @@ struct ManualCardSearchView: View {
                 .navigationDestination(item: $selection) { selected in
                     ManualCardConfirmationView(card: selected.card, list: list, draft: draft, pricing: pricing,
                         usesIsolatedDraft: usesIsolatedDraft, initialCondition: initialCondition, inventoryLocation: inventoryLocation,
-                        inventoryDestination: inventoryDestination, pageScanDate: pageScanDate, rescanConditions: rescanConditions,
+                        inventoryDestination: inventoryDestination, pageScanDate: pageScanDate, placement: placement, rescanConditions: rescanConditions,
                         onBack: { selection = nil }) { _ in
                             didAddCard = true; focusedField = nil; closeSearch()
                         }
@@ -223,6 +226,7 @@ private struct ManualCardConfirmationView: View {
     let usesIsolatedDraft: Bool
     let inventoryLocation: ShowInventoryLocation?
     let inventoryDestination: ManualCardInventoryDestination?
+    let binderSlot: Int?
     @Environment(\.modelContext) private var context
     @State private var model: ManualCardAddModel
     @State private var hasRequestedPrice = false
@@ -230,15 +234,16 @@ private struct ManualCardConfirmationView: View {
     @FocusState private var quantityFocused: Bool
     init(card: CardCandidate, list: CardList?, draft: ScanBatchDraft?, pricing: any MarketPricing,
          usesIsolatedDraft: Bool, initialCondition: String, inventoryLocation: ShowInventoryLocation?,
-         inventoryDestination: ManualCardInventoryDestination?, pageScanDate: Date?,
+         inventoryDestination: ManualCardInventoryDestination?, pageScanDate: Date?, placement: BinderPlacement?,
          rescanConditions: (@MainActor (CardCandidate) -> [RescanConditionOption])?,
          onBack: @escaping () -> Void, onAdded: @escaping (CardCandidate) -> Void) {
         self.list = list; self.draft = draft; self.onAdded = onAdded; self.onBack = onBack
         self.usesIsolatedDraft = usesIsolatedDraft
         self.inventoryLocation = inventoryLocation
         self.inventoryDestination = inventoryDestination
+        self.binderSlot = placement?.position.slot
         _model = State(initialValue: ManualCardAddModel(card: card, pricing: pricing, initialCondition: initialCondition,
-                                                       rescanConditions: rescanConditions, saveCard: SessionService.scannerSave(at: pageScanDate)))
+                                                       rescanConditions: rescanConditions, saveCard: SessionService.scannerSave(at: pageScanDate, placement: placement)))
     }
     private var validPrinting: Bool {
         model.pricing.card.printings.isEmpty || model.pricing.card.printings.contains(model.pricing.card.identity.printing)
@@ -359,7 +364,11 @@ private struct ManualCardConfirmationView: View {
                 }
                 Button("Add to List", systemImage: "plus.circle.fill") { add() }
                     .disabled(!canAdd).accessibilityIdentifier("catalog.confirmAdd")
-                Text("Adds one physical card as a new row at the end of this list.").font(.caption).foregroundStyle(.secondary)
+                if let binderSlot {
+                    Text("Adds one card to pocket \(binderSlot) in page order.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Adds one physical card as a new row at the end of this list.").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }

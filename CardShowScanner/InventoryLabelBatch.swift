@@ -129,7 +129,14 @@ struct InventoryLabelScanOrder {
             lots = stock.lotsAtCount(recount)
         }
         let matching = ShowRescanMatching(scanned: source.rows, inventory: lots)
-        var pending = Dictionary(grouping: lots.reversed(), by: { matching.key(for: $0.recountMatchingCard) })
+        // Manual keeps retain stock, but must never consume a scanned pocket
+        // or its sticker evidence when several lots have the same identity.
+        let scannedLots = lots.compactMap { item -> ShowInventoryItem? in
+            var lot = item
+            lot.quantity -= source.decisions?[lot.id]?.stillOwned ?? 0
+            return lot.quantity > 0 ? lot : nil
+        }
+        var pending = Dictionary(grouping: scannedLots.reversed(), by: { matching.key(for: $0.recountMatchingCard) })
         let rank = Dictionary(uniqueKeysWithValues: source.rows.enumerated().map { ($1.id, $0) })
         var matches: [(index: Int, lot: UUID, count: Int)] = []
         // Apply SKU priority while assigning lots, then restore camera order.
@@ -372,15 +379,30 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
             scopedQuantities: quantities, queueEntries: queueEntries, location: inventoryLocation)
         let results = inventoryStore.inventoryTagResults(in: inventoryLocation)
         let restocked = inventoryStore.restockedLotsAfterTagCheck(in: inventoryLocation)
+        let live = inventoryStore.inventory(in: inventoryLocation)
+        // For this particular source we know which outside copies were kept
+        // manually. None of its sticker reads belong to those copies.
+        var manualOutside: [UUID: Int] = [:]
+        if case let .list(source)? = sourceID,
+           let count = inventoryStore.book.costMutations.last(where: { $0.kind.resetsInventory && $0.location == inventoryLocation }),
+           count.scanSource?.listID == source, let decisions = count.scanSource?.decisions {
+            let stock = Dictionary(uniqueKeysWithValues: live.map { ($0.id, $0.quantity) })
+            for result in results where result.operationID == count.operationID {
+                let row = result.row
+                guard stock[row.id] == row.stockQuantity, !restocked.contains(row.id),
+                      let decision = decisions[row.id], decision.stillOwned > 0 else { continue }
+                manualOutside[row.id] = decision.stillOwned
+            }
+        }
         let missing = unprintedCopies(inventory: inventory, results: results, approvals: approvals,
             restockedLots: restocked, printedCopies: coverage.mapValues(\.printed),
-            printedBeyondScan: coverage.mapValues(\.printedBeyondScan))
+            printedBeyondScan: coverage.mapValues(\.printedBeyondScan), manualOutside: manualOutside)
         if mode == .unprinted { return Requirements(unprintedCopies: missing) }
         let changed = Dictionary(uniqueKeysWithValues: inventory.map { item in
             (item.id, max(0, item.quantity - (coverage[item.id]?.currentPrice ?? 0)))
         })
         return Requirements(scannedLabels: scannedLabels(inventory: inventory, results: results, approvals: approvals,
-            queueEntries: queueEntries, restockedLots: restocked, liveInventory: inventoryStore.inventory(in: inventoryLocation)),
+            queueEntries: queueEntries, restockedLots: restocked, liveInventory: live, manualOutside: manualOutside),
             unprintedCopies: missing, changedCopies: changed)
     }
 
@@ -464,7 +486,8 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
     static func scannedLabels(inventory: [ShowInventoryItem], results: [ShowInventoryTagResult],
                               approvals: TagApprovalStore, queueEntries: [LabelQueueEntry],
                               restockedLots: Set<UUID> = [],
-                              liveInventory: [ShowInventoryItem]? = nil) -> [UUID: InventoryScannedLabelPlan] {
+                              liveInventory: [ShowInventoryItem]? = nil,
+                              manualOutside: [UUID: Int] = [:]) -> [UUID: InventoryScannedLabelPlan] {
         let scopedQuantities = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0.quantity) })
         let quantities = liveInventory.map { inventory in
             Dictionary(uniqueKeysWithValues: inventory.compactMap { item in
@@ -518,7 +541,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
                 review = min(quantity, row.checkedQuantity)
                 comparisonAvailable = false
             }
-            let outsideScope = max(0, quantity - scoped)
+            let outsideScope = max(0, quantity - scoped - manualOutside[row.id, default: 0])
             return (row.inventoryID, InventoryScannedLabelPlan(result: result, stockQuantity: quantity,
                 keepCopies: max(0, keep - outsideScope), pendingCopies: max(0, pending - outsideScope),
                 reviewCopies: min(scoped, review), comparisonAvailable: comparisonAvailable))
@@ -528,7 +551,8 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
     static func unprintedCopies(inventory: [ShowInventoryItem], results: [ShowInventoryTagResult],
                                 approvals: TagApprovalStore, restockedLots: Set<UUID> = [],
                                 printedCopies: [UUID: Int] = [:],
-                                printedBeyondScan: [UUID: Int] = [:]) -> [UUID: Int] {
+                                printedBeyondScan: [UUID: Int] = [:],
+                                manualOutside: [UUID: Int] = [:]) -> [UUID: Int] {
         let readings = Dictionary(uniqueKeysWithValues: results.map { result in
             let row = result.row
             let tagged = row.detectedTags?.reduce(0) { $0 + $1.copies } ?? 0
@@ -538,7 +562,7 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
             let printed = printedCopies[item.id] ?? (approvals.record(for: item.id)?.lastPrintedTag == nil ? 0 : item.quantity)
             let tagged: Int
             if let reading = readings[item.id], !restockedLots.contains(item.id) {
-                let outsideScope = max(0, reading.quantity - item.quantity)
+                let outsideScope = max(0, reading.quantity - item.quantity - manualOutside[item.id, default: 0])
                 tagged = max(0, reading.count - outsideScope)
             } else {
                 tagged = 0

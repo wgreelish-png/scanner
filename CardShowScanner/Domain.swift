@@ -66,6 +66,7 @@ struct ScanResult: Identifiable {
     var binderOutline: BinderOutline?
     var binderPreview: Data?
     var pageScanDate: Date?
+    var binderPosition: BinderPosition?
     var variantFlagged = false
 
     var needsVariantReview: Bool {

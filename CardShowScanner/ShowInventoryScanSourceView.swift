@@ -5,12 +5,14 @@ import UniformTypeIdentifiers
     @Environment(\.dismiss) private var dismiss
     @State private var finishError: String?
     @State private var finished = false
+    @State private var exporting = false
+    @State private var exportText = ""
+    @State private var exportError: String?
 
     let title: String
     let savedRows: [ShowIncomingCard]
-    let pendingRows: [ShowIncomingCard]
+    let pending: ShowInventoryPendingScanPreview?
     let printedTags: [UUID: StickerPrice]
-    let pendingMode: ShowInventoryScanDraft.Mode?
     let inventoryLocation: ShowInventoryLocation
     let labelStore: ShowBudgetStore?
     let labelSourceID: UUID?
@@ -18,16 +20,17 @@ import UniformTypeIdentifiers
     let onContinue: () -> Void
     let onFinish: () throws -> Void
 
-    init(title: String, savedRows: [ShowIncomingCard], pendingRows: [ShowIncomingCard],
-         printedTags: [UUID: StickerPrice], pendingMode: ShowInventoryScanDraft.Mode?,
+    private var pendingRows: [ShowIncomingCard] { pending?.rows ?? [] }
+
+    init(title: String, savedRows: [ShowIncomingCard], pending: ShowInventoryPendingScanPreview?,
+         printedTags: [UUID: StickerPrice],
          inventoryLocation: ShowInventoryLocation,
          labelStore: ShowBudgetStore? = nil, labelSourceID: UUID? = nil, canContinue: Bool,
          onContinue: @escaping () -> Void, onFinish: @escaping () throws -> Void) {
         self.title = title
         self.savedRows = savedRows
-        self.pendingRows = pendingRows
+        self.pending = pending
         self.printedTags = printedTags
-        self.pendingMode = pendingMode
         self.inventoryLocation = inventoryLocation
         self.labelStore = labelStore
         self.labelSourceID = labelSourceID
@@ -39,7 +42,23 @@ import UniformTypeIdentifiers
     var body: some View {
         NavigationStack {
             List {
+                if let pending {
+                    Section {
+                        if pending.stockChanged {
+                            Label("Inventory changed in \(inventoryLocation.title)", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange).font(.headline)
+                                .accessibilityIdentifier("scanSource.stockChanged")
+                            Text("This count is saved for reference. Export the cards before choosing Start Over in Post-Show Count. Your current stock is unchanged.")
+                                .font(.subheadline)
+                        }
+                        Button("Export Saved Cards CSV", systemImage: "arrow.up.doc") {
+                            exportText = pending.csv()
+                            exporting = true
+                        }.accessibilityIdentifier("scanSource.exportPending")
+                    }
+                }
                 if let labelStore, let labelSourceID {
+                    CountResolutionHistoryView(store: labelStore, sourceID: labelSourceID, location: inventoryLocation)
                     NavigationLink {
                         PriceTagsView(store: labelStore, initialSourceID: .list(labelSourceID), initialSourceName: title,
                             inventoryLocation: inventoryLocation, returnToSource: true)
@@ -47,9 +66,10 @@ import UniformTypeIdentifiers
                         .accessibilityIdentifier("scanSource.printTags")
                         .accessibilityHint("Review labels for copies from this source that are available in inventory.")
                 }
+                BinderPagesLink(rows: savedRows + pendingRows, sourceID: labelSourceID)
                 if !savedRows.isEmpty { rowSection("In this source", rows: savedRows) }
                 if !pendingRows.isEmpty {
-                    rowSection(pendingMode == .replace ? "Counted for \(inventoryLocation.title) rescan"
+                    rowSection(pending?.mode == .replace ? "Counted in \(inventoryLocation.title)"
                         : "Waiting to add to \(inventoryLocation.title)", rows: pendingRows)
                 } else if savedRows.isEmpty {
                     ContentUnavailableView("No cards scanned yet", systemImage: "viewfinder")
@@ -62,7 +82,14 @@ import UniformTypeIdentifiers
                     Button("Close") { dismiss() }.accessibilityIdentifier("scanSource.close")
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if pending?.stockChanged != true { actions }
+            }
+            .fileExporter(isPresented: $exporting, document: CSVDocument(text: exportText),
+                          contentType: .commaSeparatedText, defaultFilename: "Saved Cards.csv") { result in
+                if case .failure(let error) = result { exportError = error.localizedDescription }
+            }
+            .failureAlert($exportError)
             .accessibilityIdentifier("scanSource.detail")
         }
     }
@@ -103,7 +130,7 @@ import UniformTypeIdentifiers
             Button(action: onContinue) {
                 Label("Continue Scanning", systemImage: "viewfinder").frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.bordered).accessibilityIdentifier("scanSource.continue")
-            if let pendingMode, !pendingRows.isEmpty {
+            if let pendingMode = pending?.mode, !pendingRows.isEmpty {
                 Button {
                     do { try onFinish(); finished = true }
                     catch { finishError = error.localizedDescription }
@@ -120,10 +147,21 @@ import UniformTypeIdentifiers
 }
 
 @MainActor struct PostShowCountReviewView: View {
-    let review: ShowRescanReview
+    @State private var review: ShowRescanReview
+    let onDecision: (ShowRescanReview) throws -> Void
     let onContinue: () -> Void
     let onSave: () throws -> Void
-    let onApply: (ShowInventoryScanDraft.Mode) throws -> Void
+    let onApply: (ShowRescanReview, ShowInventoryScanDraft.Mode) throws -> Void
+
+    init(review: ShowRescanReview, onDecision: @escaping (ShowRescanReview) throws -> Void,
+         onContinue: @escaping () -> Void, onSave: @escaping () throws -> Void,
+         onApply: @escaping (ShowRescanReview, ShowInventoryScanDraft.Mode) throws -> Void) {
+        _review = State(initialValue: review)
+        self.onDecision = onDecision
+        self.onContinue = onContinue
+        self.onSave = onSave
+        self.onApply = onApply
+    }
 
     @State private var pendingAction: ShowInventoryScanDraft.Mode?
     @State private var applied = false
@@ -142,7 +180,7 @@ import UniformTypeIdentifiers
                 } header: {
                     Text(review.location.title).textCase(nil).font(.headline)
                 } footer: {
-                    Text("Add keeps your current stock and adds every scanned copy. Replace sets this location to exactly what you scanned.")
+                    Text("Add keeps all stock and adds every scan. Replace keeps counted cards and any copies marked Still Owned.")
                 }
                 Section {
                     LabeledContent("Matched", value: review.kept.formatted())
@@ -150,11 +188,27 @@ import UniformTypeIdentifiers
                         .accessibilityIdentifier("postShow.missing")
                     LabeledContent("New", value: review.added.formatted())
                         .accessibilityIdentifier("postShow.added")
+                    if review.totals.resolved > 0 {
+                        Text(review.totals.summary).font(.subheadline.weight(.medium))
+                            .accessibilityIdentifier("postShow.decisions")
+                    }
+                    NavigationLink {
+                        CountDifferenceList(review: $review, onDecision: onDecision)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Review Differences", systemImage: "checklist")
+                            let changed = review.differences.filter { $0.kind == .changed }.count
+                            Text("\(changed) quantity changes · \(review.unclassified) unmarked copies")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.accessibilityIdentifier("postShow.differences")
                 } header: {
-                    Text("If you replace inventory")
+                    Text("Compare copies")
                 } footer: {
-                    Text("Replacement covers all games in this location. Missing copies are removed without recording sales.")
+                    Text("Replace covers every game in this location. Unmarked missing copies are removed. No sales or cash are recorded.")
                 }
+                BinderPagesLink(rows: review.scannedRows, sourceID: review.id)
+                CountStickersLink(stickers: review.stickers)
                 if !review.missingGames.isEmpty {
                     Section {
                         Label("No cards counted for these games", systemImage: "exclamationmark.triangle.fill")
@@ -163,19 +217,13 @@ import UniformTypeIdentifiers
                             LabeledContent(game.name, value: copies(game.quantity))
                         }
                     } footer: {
-                        Text("Replacing inventory removes these copies. Adding cards keeps them.")
+                        Text("Replace removes these copies unless you mark them Still Owned. Add keeps them.")
                     }
                 }
                 Button("Export Comparison CSV", systemImage: "arrow.up.doc") {
                     exportText = review.csv()
                     exporting = true
                 }.accessibilityIdentifier("postShow.export")
-                if !review.missingRows.isEmpty {
-                    changes("Removed only if you replace", rows: review.missingRows)
-                }
-                if !review.addedRows.isEmpty {
-                    changes("New copies", rows: review.addedRows)
-                }
             }
             .navigationTitle("Review Count")
             .navigationBarTitleDisplayMode(.inline)
@@ -220,7 +268,7 @@ import UniformTypeIdentifiers
     private func apply(_ action: ShowInventoryScanDraft.Mode) {
         guard !applied else { return }
         do {
-            try onApply(action)
+            try onApply(review, action)
             applied = true
         } catch { self.error = error.localizedDescription }
     }
@@ -233,32 +281,17 @@ import UniformTypeIdentifiers
                 let match = review.kept == 1 ? "1 copy matches" : "\(review.kept.formatted()) copies match"
                 text += "\n\n\(match) existing stock. Add only if you have the extra copies."
             }
+            if !review.decisions.isEmpty { text += "\n\nAdd ignores your missing-card choices. Export the comparison first to keep them." }
             return text + "\n\n" + scope
         }
-        var text = "Replace \(copies(review.expected)) with \(copies(review.scanned)) across all games. This removes \(copies(review.missing)) and adds \(copies(review.added))."
+        var text = "Set stock to \(copies(review.totalAfterReplacing)) across all games. This removes \(copies(review.missing - review.totals.stillOwned)) and adds \(copies(review.added))."
+        if !review.decisions.isEmpty { text += "\n\n" + review.totals.summary }
+        if review.unclassified > 0 { text += "\n\nUnmarked copies to remove · \(review.unclassified)" }
+        text += "\n\nNo sales or cash will be recorded."
         if !review.missingGames.isEmpty {
             text += "\n\nNo cards counted for " + review.missingGames.map(\.name).joined(separator: ", ") + "."
         }
         return text + "\n\n" + scope
-    }
-
-    private func changes(_ title: String, rows: [ShowRescanReview.Row]) -> some View {
-        Section(title) {
-            ForEach(rows) { row in
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(row.card.name).font(.headline)
-                        Text([row.card.identity.game, row.card.set, row.card.number, row.card.identity.printing,
-                              row.card.identity.condition, row.card.identity.language]
-                            .filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text("×\(row.quantity.formatted())").monospacedDigit()
-                        .accessibilityLabel(copies(row.quantity))
-                }.accessibilityElement(children: .combine)
-            }
-        }
     }
 
     private var actions: some View {
@@ -271,12 +304,12 @@ import UniformTypeIdentifiers
             .accessibilityValue("\(review.totalAfterAdding.formatted()) total in \(review.location.title)")
             .accessibilityIdentifier("postShow.add")
             Button { pendingAction = .replace } label: {
-                finishLabel("Replace Inventory", total: review.scanned)
+                finishLabel("Replace Inventory", total: review.totalAfterReplacing)
             }
             .buttonStyle(.bordered)
             .tint(.red)
             .accessibilityLabel("Replace Inventory")
-            .accessibilityValue("\(review.scanned.formatted()) total in \(review.location.title)")
+            .accessibilityValue("\(review.totalAfterReplacing.formatted()) total in \(review.location.title)")
             .accessibilityIdentifier("postShow.apply")
         }
         .disabled(applied || review.scanned == 0)

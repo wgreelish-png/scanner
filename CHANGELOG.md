@@ -4,7 +4,8 @@ Selected milestones in the scanner repository, newest first. Build numbers descr
 
 | Build | Changes | Commit |
 | --- | --- | --- |
-| 158 | Unified mixed-location checkout, kept agreed cash during cart edits, added market and cash summaries, and brought receipt review and Undo back to the starting screen. | `codex/2026-12-29` |
+| 159 | Added saved binder grids, manual pocket insertion, seller checkmarks, paused-count validation, recovery export and per-copy decisions on count differences. | `codex/2026-12-29` |
+| 158 | Unified mixed-location checkout, kept agreed cash during cart edits, added market and cash summaries, and brought receipt review and Undo back to the starting screen. | `e9d5772` |
 | 157 | Unified price-tag selection, search, preview and direct printing across lists and inventory. Preserved saved batches, confirmed copy prices and physical print order across interruptions. | `c425875` |
 | 156 | Added interactive binder review, edition checks, page-order labels, PSA lookup after missed photos and 15 recognition module updates. | `75382ba` |
 | 155 | Corrected Worker request handling, added delivery explanations and retry controls, and added a Cloudflare runtime check. | `6d9cb49` |

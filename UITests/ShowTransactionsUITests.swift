@@ -891,6 +891,40 @@ import UIKit
         assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
     }
 
+    func testPostShowMissingChoiceSurvivesReviewAndReplacement() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
+                                     "-defaultGame", "Pokémon"])
+        defer { app.terminate() }
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.reviewSaved"], app: app)
+        assertCountReview(missing: 3, added: 1, app: app)
+        tap(app.buttons["postShow.differences"], app: app)
+        let resolve = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "postShow.resolve.")).firstMatch
+        tap(resolve, app: app)
+        let keep = app.buttons["postShow.stillOwned"]
+        tap(keep.waitForExistence(timeout: 1) ? keep : app.buttons["Still Owned"], app: app)
+        UITestInteraction.tapToolbar(app.navigationBars["Review Differences"].buttons.element(boundBy: 0),
+                                     in: app, identifier: "navigation.back")
+        let status = app.staticTexts["postShow.decisions"]
+        assertContains("still owned", element: status)
+        let kept = status.label.contains("2 still owned") ? 2 : 1
+        assertContains("\(1 + kept) total", element: app.buttons["postShow.apply"])
+        assertContains("4 total", element: app.buttons["postShow.add"])
+        tap(app.buttons["postShow.save"], app: app)
+        XCTAssertTrue(app.buttons["postShow.reviewSaved"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["postShow.reviewSaved"], app: app)
+        assertContains("\(kept) still owned", element: status)
+        applyCount(in: app)
+        assertContains(String(1 + kept), element: app.descendants(matching: .any)["priceTags.finishedScanSummary.total"].firstMatch)
+        XCTAssertTrue(app.buttons["scanSource.decisions"].waitForExistence(timeout: 5))
+        closeFinishedScanSummary(copies: 1, app: app)
+    }
+
     func testPostShowCountCanAddMoreCardsWithoutReplacingEarlierStock() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
@@ -994,6 +1028,7 @@ import UIKit
 
         let progress = app.staticTexts["scanReview.binderProgress"]
         assertContains("Card 1 of 2", element: progress)
+        XCTAssertTrue(app.buttons["binder.insert"].exists)
         tap(app.buttons["scanReview.add.p:88001"], app: app)
         let next = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", "Card 2 of 2"),
                                              object: progress)
@@ -1016,8 +1051,20 @@ import UIKit
         }
         XCTAssertLessThanOrEqual(finish.frame.maxX, search.frame.minX, "Finish should be on the left of Search")
         XCTAssertEqual(finish.frame.midY, search.frame.midY, accuracy: 2)
+        tap(app.buttons["scanner.binderPages"], app: app)
+        let pocket = app.buttons["binder.slot.1"]
+        XCTAssertTrue(pocket.waitForExistence(timeout: 5))
+        XCTAssertEqual(pocket.value as? String, "Unchecked")
+        tap(pocket, app: app)
+        XCTAssertEqual(pocket.value as? String, "Checked")
+        tap(app.navigationBars["Binder Pages"].buttons["Done"], app: app)
         tap(finish, app: app)
         assertCountReview(missing: 0, added: 1, app: app)
+        tap(app.buttons["binder.pages"], app: app)
+        XCTAssertTrue(pocket.waitForExistence(timeout: 5))
+        XCTAssertEqual(pocket.value as? String, "Checked")
+        UITestInteraction.tapToolbar(app.navigationBars["Binder Pages"].buttons.element(boundBy: 0),
+                                     in: app, identifier: "navigation.back")
         applyCount(.add, in: app)
         closeFinishedScanSummary(copies: 1, app: app)
         XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))

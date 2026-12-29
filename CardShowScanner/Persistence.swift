@@ -31,6 +31,17 @@ import SwiftData
     var sourceInventoryID: Int? = nil
     /// Nil preserves the distinction between a legacy row and an explicit Top Loaders stamp.
     var inventoryLocationRaw: String? = nil
+    var binderPageID: UUID? = nil
+    var binderSlot: Int? = nil
+    var binderColumns: Int? = nil
+    var binderPosition: BinderPosition? {
+        get {
+            guard let binderPageID, let binderSlot else { return nil }
+            let value = BinderPosition(pageID: binderPageID, slot: binderSlot, columns: binderColumns)
+            return value.isValid ? value : nil
+        }
+        set { binderPageID = newValue?.pageID; binderSlot = newValue?.slot; binderColumns = newValue?.columns }
+    }
     var inventoryLocation: ShowInventoryLocation? {
         get { inventoryLocationRaw.flatMap(ShowInventoryLocation.init(rawValue:)) }
         set { inventoryLocationRaw = newValue?.rawValue }
@@ -101,10 +112,12 @@ import SwiftData
 
 @MainActor enum CardListService {
     static func add(_ card: CardCandidate, to list: CardList, context: ModelContext,
-                    inventoryLocation: ShowInventoryLocation? = nil, scannedAt: Date? = nil) throws {
+                    inventoryLocation: ShowInventoryLocation? = nil, scannedAt: Date? = nil,
+                    binderPosition: BinderPosition? = nil) throws {
         guard !list.isCardShowInventory else { throw CardShowInventoryFailure.readOnlyList }
         // Every confirmation is a physical card, including exact duplicates.
         let item = try InventoryCard(card: card, inventoryLocation: inventoryLocation)
+        item.binderPosition = binderPosition
         if let scannedAt {
             // One photo has a fixed reading order, regardless of tap order.
             item.addedAt = scannedAt
@@ -133,12 +146,18 @@ import SwiftData
     static func duplicate(_ list: CardList, context: ModelContext) throws {
         // Copies intentionally have neither source metadata nor source row IDs.
         let copy = CardList(name: list.name + " Copy"); context.insert(copy)
+        var pageIDs: [UUID: UUID] = [:]
         for card in list.orderedCards {
             let item = try InventoryCard(card: card.snapshot, quantity: card.quantity)
             item.addedAt = card.addedAt
             item.cashOverrideText = card.cashOverrideText; item.tradeOverrideText = card.tradeOverrideText
             item.maximumOverrideText = card.maximumOverrideText
             item.inventoryLocationRaw = card.inventoryLocationRaw
+            if let pocket = card.binderPosition {
+                let copyID = pageIDs[pocket.pageID] ?? UUID()
+                pageIDs[pocket.pageID] = copyID
+                item.binderPosition = BinderPosition(pageID: copyID, slot: pocket.slot, columns: pocket.columns)
+            }
             context.insert(item); copy.cards.append(item)
         }
         try context.save()

@@ -121,6 +121,8 @@ struct StockCountPricing: MarketPricing {
     @State private var pendingManualSearchFromReview = false
     @State private var manualSearchTransitionReady = false
     @State private var showingNSPSettings = false
+    @State private var showingBinderPages = false
+    @State private var savedPagePlacement: BinderPlacement?
     @State private var showingCameraFeedback = false
     @State private var showingReviewFeedback = false
     @State private var comparisonPhoto: NSPPhotoRequest?
@@ -243,7 +245,7 @@ struct StockCountPricing: MarketPricing {
                         Task { @MainActor in
                             guard live.manualSearchSuggested else { return }
                             guard visible, session.isActive, !model.paused, model.selected == nil,
-                                  !showingListReview, !showingConnection, !showingCameraFeedback,
+                                  !showingListReview, !showingBinderPages, !showingConnection, !showingCameraFeedback,
                                   !returningFromConnection, !showingManualSearch,
                                   !pendingManualSearchFromReview, selectedRecentCard == nil else {
                                 live.resumeAfterManualSearchPrompt(); return
@@ -298,6 +300,24 @@ struct StockCountPricing: MarketPricing {
         .statusBarHidden(false)
     }
 
+    private var savedBinderPages: some View {
+        let current = draft?.list ?? list
+        return NavigationStack {
+            BinderPageChecklist(rows: SavedBinderPage.rows(in: current), onInsert: { placement in
+                let page = current.cards.filter { $0.binderPageID == placement.position.pageID }
+                let locations = Set(page.compactMap(\.inventoryLocation))
+                manualSearchReviewCondition = model.scanCondition
+                manualSearchReviewLocation = rescanTagCheck?.location ??
+                    (locations.count == 1 ? locations.first : scanInventoryLocation)
+                savedPagePlacement = placement
+                showingBinderPages = false
+            }, list: current, session: draft?.session ?? session)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { showingBinderPages = false } }
+            }
+        }
+    }
+
     private var scannerPresentations: some View {
         cameraSurface
         .sheet(isPresented: Binding(get: { model.selected != nil }, set: { _ in }), onDismiss: finishRecognitionReview) {
@@ -333,26 +353,36 @@ struct StockCountPricing: MarketPricing {
                     }
             }
         }
+        .sheet(isPresented: $showingBinderPages, onDismiss: {
+            if savedPagePlacement != nil { showingManualSearch = true }
+            else { startIfReady() }
+        }) {
+            savedBinderPages
+        }
         .sheet(isPresented: $showingManualSearch, onDismiss: finishManualSearch) {
             ManualCardSearchView(list: list, game: session.game ?? game, allowsGameChange: false, draft: draft,
                                  focusSearchOnAppear: true, pricing: scannerPricing,
                                  usesIsolatedDraft: purpose.updatesShowInventory,
                                  initialCondition: model.rescanConditions == nil ? (manualSearchReviewCondition ?? model.scanCondition) : model.scanCondition,
                                  inventoryLocation: manualSearchReviewCondition == nil ? scanInventoryLocation : manualSearchReviewLocation,
-                                 pageScanDate: model.manualPageScanDate, initialQuery: manualQuery,
+                                 pageScanDate: model.manualPageScanDate, placement: savedPagePlacement ?? model.manualPlacement,
+                                 initialQuery: manualQuery,
                                  rescanConditions: manualConditionLookup)
         }
         .sheet(item: $countReview, onDismiss: {
             if closingAfterReview { dismiss() } else { startIfReady() }
         }) { review in
-            PostShowCountReviewView(review: review, onContinue: { countReview = nil }, onSave: {
+            PostShowCountReviewView(review: review, onDecision: { updated in
+                guard let rescanTagCheck else { throw ShowInventoryRescanFailure.draftUnavailable }
+                try rescanTagCheck.saveDecisions(updated)
+            }, onContinue: { countReview = nil }, onSave: {
                 guard let onSaveAndClose else { throw ShowInventoryRescanFailure.draftUnavailable }
                 try onSaveAndClose()
                 closingAfterReview = true
                 countReview = nil
-            }, onApply: { action in
+            }, onApply: { updated, action in
                 guard let onFinishRescan, !closingAfterReview else { throw ShowInventoryRescanFailure.draftUnavailable }
-                try onFinishRescan(review, action)
+                try onFinishRescan(updated, action)
                 DiagnosticLog.shared.activity(.outcome, screen: .scanner, action: .finishSession, state: activityState)
                 closingAfterReview = true
                 countReview = nil
@@ -567,6 +597,11 @@ struct StockCountPricing: MarketPricing {
                         Toggle("Text Recognition Fallback", isOn: $textRecognitionEnabled)
                             .accessibilityIdentifier("scanner.textRecognitionOption")
                             .accessibilityHint("Reads card text once after a photo has no match. Live Scan offers Read Card Text.")
+                    }
+                    if onFinishRescan == nil, hasSavedBinderPages {
+                        Button("Binder Pages", systemImage: "square.grid.3x3", action: openBinderPages)
+                            .disabled(!canInterruptCapture || model.selected != nil || model.paused)
+                            .accessibilityIdentifier("scanner.binderPages")
                     }
                     if purpose != .leftoverStock {
                         Picker("Game", selection: $game) { ForEach(CatalogOptions.games(including: game), id: \.self) { Text($0) } }
@@ -882,10 +917,27 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
+    private var hasSavedBinderPages: Bool {
+        (draft?.list ?? list).cards.contains { $0.binderPageID != nil }
+    }
+
+    private func openBinderPages() {
+        guard canInterruptCapture, !model.paused, model.suspendForManualSearch() else { return }
+        showingBinderPages = true
+    }
+
     private var footerNavigationActions: some View {
         HStack(spacing: 8) {
             finishAction
-            if onFinishRescan == nil {
+            if onFinishRescan != nil && hasSavedBinderPages {
+                Button(action: openBinderPages) {
+                    navigationLabel("Pages", icon: "square.grid.3x3")
+                }
+                .buttonStyle(ScannerControlStyle(.secondary))
+                .accessibilityLabel("Binder Pages")
+                .accessibilityIdentifier("scanner.binderPages")
+                .disabled(!canInterruptCapture || model.paused)
+            } else if onFinishRescan == nil {
                 Button {
                     guard !showingListReview else { return }
                     DiagnosticLog.shared.activity(.action, screen: .scanner, action: .openList, state: activityState)
@@ -1008,11 +1060,26 @@ struct StockCountPricing: MarketPricing {
         model.selectionInProgress || model.saving || !session.isActive
     }
 
+    private func binderProgress(_ index: Int, _ count: Int) -> some View {
+        Text("Card \(index) of \(count)")
+            .font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("scanReview.binderProgress")
+    }
+
+    @ViewBuilder private var insertMissedCard: some View {
+        if let page = model.binderPage {
+            BinderInsertionMenu(names: page.occupiedNames) { slot in
+                openManualSearchFromReview(insertingAt: slot)
+            }.disabled(reviewActionsBlocked || model.quickActionCoolingDown || model.conditionRequest != nil)
+        }
+    }
+
     private func binderReviewHeader(index: Int, count: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Card \(index) of \(count)")
-                .font(.headline).accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("scanReview.binderProgress")
+            ViewThatFits(in: .horizontal) {
+                HStack { binderProgress(index, count); Spacer(); insertMissedCard }
+                VStack(alignment: .leading) { binderProgress(index, count); insertMissedCard }
+            }
             if let page = model.binderPage, let review = model.result {
                 BinderPageNavigator(page: page, active: review.id) { id in
                     model.selectBinderPocket(id, from: review.id)
@@ -1423,12 +1490,17 @@ struct StockCountPricing: MarketPricing {
         DiagnosticLog.shared.activity(.action, screen: .scanner, action: .openManualSearch, state: activityState)
         DiagnosticLog.shared.record("scanner.manual_search_opened")
     }
-    private func openManualSearchFromReview() {
+    private func openManualSearchFromReview(insertingAt slot: Int? = nil) {
         let location = scanInventoryLocation
         guard session.isActive, !showingManualSearch, !pendingManualSearchFromReview,
-              let condition = model.selected?.identity.condition,
-              model.suspendForManualSearch(discardSelection: true) else { return }
-        manualSearchReviewCondition = condition
+              let condition = model.selected?.identity.condition else { return }
+        if let slot {
+            guard model.suspendForBinderInsertion(at: slot) else { return }
+            manualSearchReviewCondition = model.scanCondition
+        } else {
+            guard model.suspendForManualSearch(discardSelection: true) else { return }
+            manualSearchReviewCondition = condition
+        }
         manualSearchReviewLocation = location
         showingManualSearchPrompt = false
         DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .openManualSearch, state: activityState)
@@ -1451,6 +1523,16 @@ struct StockCountPricing: MarketPricing {
         startIfReady()
     }
     private func finishManualSearch() {
+        if let placement = savedPagePlacement {
+            savedPagePlacement = nil
+            let current = draft?.list ?? list
+            if let row = current.cards.first(where: { $0.binderPosition == placement.position &&
+                abs($0.addedAt.timeIntervalSince(placement.date)) < 0.000001 }) {
+                model.didInsertSavedPocket()
+                do { try rescanTagCheck?.skipBinderPageTag(for: row.id) }
+                catch { model.error = error.localizedDescription }
+            }
+        }
         manualQuery = ""
         manualSearchReviewCondition = nil
         manualSearchReviewLocation = nil
@@ -1482,7 +1564,7 @@ struct StockCountPricing: MarketPricing {
         startIfReady()
     }
     private func startIfReady() {
-        guard !showingNSPSettings, !showingCameraFeedback, !showingReviewFeedback,
+        guard !showingBinderPages, !showingNSPSettings, !showingCameraFeedback, !showingReviewFeedback,
               countReview == nil, !closingAfterReview else { return }
         if pendingManualSearchFromReview, manualSearchTransitionReady,
            visible, session.isActive, scenePhase == .active, !model.paused,

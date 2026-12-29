@@ -1,8 +1,14 @@
-# Open findings through Build 158
+# Open findings through Build 159
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
+## Post-show count and binder checks
+
+Build 159 checks paused counts before opening the camera. Check [recovery and binder pages](docs/InventoryCheck.md) on a practice profile. Confirm that moving stock in another location does not block this count. Move a counted lot in this location, reopen the count and export the saved rows. Verify page positions with glare, a skipped center, an identical pair and a partial last row. Older scans have no pocket coordinates. Check sticker reads on individual photos and the physical label order after a manual insertion.
+
+The [Build 157 native label run](https://github.com/wgreelish-png/scanner/actions/runs/52577593366) also flagged the old completed-job success event in `LabelPrintRunOutcomeTests`. The focused count suite does not exercise that printer lifecycle test.
 
 ## Checkout changes awaiting verification
 
@@ -26,7 +32,6 @@ These are code paths identified during workflow review. Physical reproduction re
 
 | Priority | Scenario | Current precaution |
 | --- | --- | --- |
-| High | A [paused count](CardShowScanner/ShowInventoryScanDraft.swift#L202) can reopen after changes to the same location. The [stale-stock check](CardShowScanner/ShowInventoryScanDraft.swift#L346) can then block review or completion. | Finish the count before moving, selling or adding other stock there. |
 | Medium | [Skipping setup](CardShowScanner/InventoryProfiles.swift#L247) on a fresh profile can hide the [standalone inventory shortcut](CardShowScanner/AppNavigation.swift#L143). The final setup screen can say “Ready to scan” before downloading a game. | Reopen setup, choose Use Standalone and complete the first scan download online. |
 | Medium | [Settings → Send Feedback](CardShowScanner/SettingsView.swift#L110) opens the manual TestFlight or share form. | For direct delivery, use the bug icon and check Settings → My Feedback. |
 | Medium | [Research](CardShowScanner/ResearchHubView.swift#L6) shares Scan’s game preference. [PSA lookup](CardShowScanner/PSAResearchFlow.swift#L6) initializes to Pokémon. | Verify the game before the next scan and slab lookup. |

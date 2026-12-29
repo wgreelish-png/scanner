@@ -24,7 +24,7 @@ enum ShowInventoryRescanFailure: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .stockChanged: return "Stock changed during this count. Close the scanner, then choose Start Over in Post-Show Count to count this location again."
+        case .stockChanged: return "Stock changed during this count. Open Post-Show Count for this location to inspect or export the saved cards before you start over."
         case .printing: return "Wait for price-tag printing to finish, then try again."
         case .draftExists: return "Resume or discard the existing inventory scan before starting another."
         case .draftInUse: return "This inventory scan is already open. Save and close it before resuming or discarding it here."
@@ -511,7 +511,8 @@ struct InventoryCheckChange: Sendable {
         guard !name.isEmpty, name.count <= 500, !rows.isEmpty,
               rows.count <= ShowOwnedInventoryAddition.maximumRows(for: source),
               Set(rows.map(\.id)).count == rows.count,
-              rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) && ShowTransactionMath.validCard($0.card) }) else {
+              rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
+                  ($0.binderPosition?.isValid ?? true) && ShowTransactionMath.validCard($0.card) }) else {
             throw ShowTransactionFailure.invalidInventory
         }
         guard transaction(forListID: listID) == nil else { throw ShowTransactionFailure.incomingListAlreadyUsed }
@@ -539,10 +540,12 @@ struct InventoryCheckChange: Sendable {
         var newRows: [ShowIncomingCard] = [], alreadyAdded = 0
         for row in rows {
             if let original = prior[row.id] {
-                guard original.card == row.card, original.quantity == row.quantity else { throw ShowBudgetStoreFailure.conflictingEntry }
+                guard original.card == row.card, original.quantity == row.quantity,
+                      original.binderPosition == row.binderPosition else { throw ShowBudgetStoreFailure.conflictingEntry }
                 alreadyAdded += row.quantity
             } else if let original = previouslyCounted[row.id] {
-                guard original.card.identity == row.card.identity, original.quantity == row.quantity else {
+                guard original.card.identity == row.card.identity, original.quantity == row.quantity,
+                      original.binderPosition == row.binderPosition else {
                     throw ShowBudgetStoreFailure.conflictingEntry
                 }
                 alreadyAdded += row.quantity
@@ -572,7 +575,7 @@ struct InventoryCheckChange: Sendable {
                         return ShowOwnedInventoryAddition.TagRead(reading)
                     }
                     return .init(sourceRowID: row.id, inventoryID: UUID(), card: row.card, quantity: row.quantity,
-                        tagRead: tagRead, comparedTagsToMarket: tagRead.map { _ in true })
+                        tagRead: tagRead, comparedTagsToMarket: tagRead.map { _ in true }, binderPosition: row.binderPosition)
                 }, source: source)
             addition.location = destination
             try addition.validate()
@@ -608,7 +611,7 @@ struct InventoryCheckChange: Sendable {
         guard rows.count <= ShowBudgetBook.maximumInventoryItems,
               Set(rows.map(\.id)).count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
-                  ShowTransactionMath.validCard($0.card) }) else {
+                  ($0.binderPosition?.isValid ?? true) && ShowTransactionMath.validCard($0.card) }) else {
             throw ShowTransactionFailure.invalidInventory
         }
         let eligible = inventory.filter { $0.quantity(in: location) > 0 }
@@ -633,10 +636,13 @@ struct InventoryCheckChange: Sendable {
         }
         guard !rows.isEmpty else { throw ShowTransactionFailure.invalidInventory }
         guard !hasInventoryRescan(operationID) else { throw ShowBudgetStoreFailure.conflictingEntry }
-        let (matching, plan) = try rescanPlan(for: rows, in: location)
-        if let reviewed, reviewed != ShowRescanReview(id: operationID, location: location, scannedRows: rows, plan: plan) {
+        let (matching, originalPlan) = try rescanPlan(for: rows, in: location)
+        if let reviewed, reviewed.stockComparison != ShowRescanReview(id: operationID, location: location, scannedRows: rows, plan: originalPlan) {
             throw ShowInventoryRescanFailure.stockChanged
         }
+        var plan = originalPlan
+        let decisions = reviewed?.decisions ?? [:]
+        try plan.apply(decisions, in: location)
         let timestamp = max(now(), book.costMutations.map(\.recordedAt).max() ?? .distantPast)
         let positions = Dictionary(uniqueKeysWithValues: inventory.indices.map { (inventory[$0].id, $0) })
         var next = book
@@ -675,17 +681,21 @@ struct InventoryCheckChange: Sendable {
                    ShowOwnedInventoryAddition.TagRead.detected(price).isValid { printedPrices[row.id] = price }
             }
         }
-        mutation.scanSource = ShowInventoryScanSnapshot(listID: sourceListID ?? operationID, name: sourceListName ?? "Show inventory rescan",
-            game: sourceGame, rows: rows, printedPrices: printedPrices.isEmpty ? nil : printedPrices, location: location, matchingPolicy: .skuAware)
+        let source = ShowInventoryScanSnapshot(listID: sourceListID ?? operationID, name: sourceListName ?? "Show inventory rescan",
+            game: sourceGame, rows: rows, printedPrices: printedPrices.isEmpty ? nil : printedPrices, location: location,
+            matchingPolicy: .skuAware, decisions: decisions.isEmpty ? nil : decisions)
+        mutation.scanSource = source
         let report = tagCheck.map { tagCheck in
             let retained = plan.retained.compactMap { positions[$0.lot.id].map { next.inventory[$0] } }
             let added = next.inventory.dropFirst(inventory.count)
             return tagCheck.report(rescanID: operationID, scanned: rows,
-                inventory: (retained + Array(added)).compactMap { $0.projected(in: location) }, matching: matching)
+                inventory: (retained + Array(added)).compactMap { $0.projected(in: location) },
+                matching: matching, decisions: decisions)
         }
         next.setRescanReport(report, in: location)
         let totalCopies = rows.reduce(0) { $0 + $1.quantity }
-        let tags = report.map(ShowInventoryFinishedTagCounts.init(report:)) ?? .init(unchecked: totalCopies)
+        let tags = report.map { ShowInventoryFinishedTagCounts(report: $0, manuallyKept: source.manuallyKept) }
+            ?? .init(unchecked: totalCopies)
         mutation.finishedScan = ShowInventoryScanCompletion(rowCount: rows.count, tags: tags)
         next.costMutations.append(mutation)
         let retainedTags = carryingTagResults(into: next, location: location)
@@ -1212,12 +1222,14 @@ struct InventoryCheckChange: Sendable {
                 next.version = 8
             } else if next.version == 6 && next.usesPhysicalLocations { next.version = 7 }
             let needsLocatedOperations = next.version < 11 && next.usesLocatedOperations
-            if next.version < 10 && (needsLocatedOperations || next.usesDynamicInventories) {
+            let needsCountDecisions = next.version < 12 && next.usesCountDecisions
+            if next.version < 10 && (needsLocatedOperations || needsCountDecisions || next.usesDynamicInventories) {
                 next.firstSKURecountPosition = next.firstSKURecountPosition ?? book.costMutations.count
                 next.firstScopedWebsiteReconciliation = next.firstScopedWebsiteReconciliation ?? next.inventoryReconciliations.count
                 next.version = 10
             }
             if needsLocatedOperations { next.version = 11 }
+            if needsCountDecisions { next.version = 12 }
             try next.validate()
             let data = try JSONEncoder().encode(next)
             guard data.count <= Self.maximumBytes else { throw ShowBudgetStoreFailure.fileTooLarge }

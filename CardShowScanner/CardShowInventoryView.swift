@@ -290,6 +290,7 @@ enum ShowInventorySourceEntry {
                 .accessibilityIdentifier("cardShowInventory.scanMore")
             }
             Toggle("Read printed price tags", isOn: priceTagPreference)
+                .disabled(pendingList?.stockChanged == true)
                 .accessibilityIdentifier("cardShowInventory.checkPriceTags")
             if model.workingStore.hasInventoryTagResults(in: inventoryLocation) {
                 NavigationLink {
@@ -327,11 +328,29 @@ enum ShowInventorySourceEntry {
         } footer: {
             if pendingList?.mode == .add {
                 Text("You have an unfinished inventory addition here. Finish it or discard that scan before starting a post-show count.")
-            } else {
-                Text("Found more cards? Scan just those and choose Add to Inventory at the end. For a full recount, scan every card in this location across all games, then choose Replace Inventory.")
+            } else if pendingList?.stockChanged != true {
+                Text("For a full count, scan every game in this location. To add extra cards, scan just those. Review your count before choosing Add or Replace.")
                     .accessibilityIdentifier("postShow.instructions")
             }
         }
+        if pendingList?.stockChanged != true {
+            countOptions
+        }
+        if hasPendingScan {
+            Section {
+                if let pendingList, pendingList.mode == .replace, !pendingList.stockChanged {
+                    Button("Review Count", systemImage: "list.clipboard") {
+                        openScan(mode: .replace, expectedDraftID: pendingList.draftID, reviewFirst: true)
+                    }.disabled(!canRescan).accessibilityIdentifier("postShow.reviewSaved")
+                }
+                Button(pendingList?.mode == .replace ? "Start Over" : "Discard Unfinished Scan",
+                       role: .destructive) { confirmingDiscard = true }
+                    .accessibilityIdentifier("cardShowInventory.discardScan")
+            }
+        }
+    }
+
+    private var countOptions: some View {
         Section {
             if !hasPendingScan {
                 Picker("Starting game", selection: Binding(get: { selectedCountGame ?? startingGame },
@@ -346,25 +365,21 @@ enum ShowInventorySourceEntry {
                 if model.websiteLocations.isBinderLocation(inventoryLocation) {
                     Text("Use Photo Scan to scan a whole binder page. Only single-card scans read price tags.")
                 }
-                Text("Switch games in the scanner menu. Matches keep their saved condition. If several conditions match, you choose.")
-            }
-        }
-        if hasPendingScan {
-            Section {
-                if let pendingList, pendingList.mode == .replace {
-                    Button("Review Count", systemImage: "list.clipboard") {
-                        openScan(mode: .replace, expectedDraftID: pendingList.draftID, reviewFirst: true)
-                    }.disabled(!canRescan).accessibilityIdentifier("postShow.reviewSaved")
-                }
-                Button(pendingList?.mode == .replace ? "Start Over" : "Discard Unfinished Scan",
-                       role: .destructive) { confirmingDiscard = true }
-                    .accessibilityIdentifier("cardShowInventory.discardScan")
+                Text("Switch games in the scanner menu. Matches keep their condition. You choose if several conditions match.")
             }
         }
     }
 
     private var sourceList: some View {
         List {
+            if pendingList?.stockChanged == true {
+                Section {
+                    Label("Inventory changed in \(locationName)", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).font(.headline).accessibilityIdentifier("postShow.stockChanged")
+                    Text("This count can’t be resumed or applied. Inspect or export your saved cards before starting over.")
+                        .font(.subheadline)
+                }
+            }
             if entry == .postShow {
                 countSetup
             } else if entry.showsScans {
@@ -530,8 +545,8 @@ enum ShowInventorySourceEntry {
                 catch { actionError = error.localizedDescription }
                 refreshPendingScan()
             }
-            Button("Keep Scanning Later", role: .cancel) {}
-        } message: { Text("This deletes the unfinished count. Cards already in show inventory are kept.") }
+            Button("Keep Saved Scan", role: .cancel) {}
+        } message: { Text("This deletes the unfinished scan in \(locationName). Cards already in inventory are kept.") }
         .failureAlert($actionError)
         .sheet(item: Binding(get: { model.preview }, set: { value in
             if value == nil { model.discardPreview() }
@@ -606,7 +621,14 @@ enum ShowInventorySourceEntry {
                 }
             }
             if entry == .postShow || (entry.showsScans && hasPendingScan) {
-                if let pendingList {
+                if let pendingList, pendingList.stockChanged {
+                    Button { showPendingList(pendingList) } label: {
+                        Label("Inspect Saved Count", systemImage: "list.clipboard")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("postShow.inspectSaved")
+                } else if let pendingList {
                     let replacing = pendingList.mode == .replace
                     Button {
                         openScan(mode: pendingList.mode, expectedDraftID: pendingList.draftID)
@@ -697,8 +719,8 @@ enum ShowInventorySourceEntry {
         let stock = model.workingStore
         let savedRows = selection.saved.map { stock.scanSourceRows(for: $0.id) } ?? []
         let tags = stock.scanSourcePrices(for: selection.id).merging(selection.pending?.printedTags ?? [:]) { _, pending in pending }
-        return ShowInventoryScanSourceView(title: selection.title, savedRows: savedRows, pendingRows: selection.pending?.rows ?? [],
-            printedTags: tags, pendingMode: selection.pending?.mode, inventoryLocation: inventoryLocation,
+        return ShowInventoryScanSourceView(title: selection.title, savedRows: savedRows, pending: selection.pending,
+            printedTags: tags, inventoryLocation: inventoryLocation,
             labelStore: stock, labelSourceID: selection.saved?.id,
             canContinue: canRescan && (!hasPendingScan || selection.pending != nil), onContinue: {
                 continueAfterPreview = selection
@@ -768,6 +790,13 @@ enum ShowInventorySourceEntry {
                 }
             } else {
                 presentScan(draft)
+            }
+        } catch ShowInventoryRescanFailure.stockChanged {
+            refreshPendingScan()
+            if let pendingList, pendingList.stockChanged {
+                showPendingList(pendingList)
+            } else {
+                actionError = ShowInventoryRescanFailure.stockChanged.localizedDescription
             }
         } catch {
             refreshPendingScan()

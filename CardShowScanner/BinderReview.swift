@@ -55,7 +55,7 @@ struct BinderReviewPage {
     struct Pocket: Identifiable {
         enum State { case pending, added, skipped }
         let id: UUID
-        let index: Int
+        var index: Int
         var name: String
         let outline: BinderOutline?
         var check: Bool
@@ -71,7 +71,7 @@ struct BinderReviewPage {
             let outline = card.binderOutline.flatMap { outline in
                 aspect.map { outline.fits(aspectRatio: $0) } == true ? outline : nil
             }
-            return Pocket(id: card.id, index: offset + 1, name: card.candidates.first?.name ?? "Card",
+            return Pocket(id: card.id, index: card.binderPosition?.slot ?? (offset + 1), name: card.candidates.first?.name ?? "Card",
                           outline: outline, check: card.needsVariantReview || !card.accepted)
         }
     }
@@ -86,6 +86,17 @@ struct BinderReviewPage {
             return Pocket(id: detection.id, index: offset + 1, name: detection.matches.first?.name ?? "Card",
                           outline: outline, check: detection.needsVariantReview || !detection.accepted)
         }
+    }
+
+    var occupiedNames: [Int: String] {
+        Dictionary(uniqueKeysWithValues: pockets.filter { $0.state != .skipped }.map { ($0.index, $0.name) })
+    }
+
+    mutating func insert(_ placement: BinderPlacement, rowID: UUID, name: String) {
+        pockets.removeAll { $0.index == placement.firstFree && $0.state == .skipped }
+        for i in pockets.indices { pockets[i].index = placement.shifted(pockets[i].index) }
+        pockets.append(Pocket(id: rowID, index: placement.position.slot, name: name, outline: nil, check: false, state: .added))
+        pockets.sort { $0.index < $1.index }
     }
 
     mutating func update(_ id: UUID, name: String?, check: Bool) {

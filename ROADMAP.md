@@ -2,11 +2,7 @@
 
 Outstanding items from the Build 155 review have no committed release date. Build 157 added [price-tag search protection and batch recovery](docs/LabelPrintOrder.md). Build 158 added [mixed-location checkout](docs/ShowInventoryTransactions.md). See [open findings](KNOWN_ISSUES.md) for reproduction details and [project context](PROJECT_CONTEXT.md) for current behavior.
 
-## Protect stock, cash and labels first
-
-| Change | Acceptance example |
-| --- | --- |
-| Validate paused counts before reopening the camera. Keep the final stock check and offer a way to inspect or export the saved rows. | Pause a Binder recount, move a Binder card and resume. Explain the conflict before scanning more. An unrelated change in another location leaves the count usable. |
+Build 159 added [paused-count validation, recovery export and saved binder pages](docs/InventoryCheck.md). The physical checks remain open.
 
 ## Simplify everyday actions
 

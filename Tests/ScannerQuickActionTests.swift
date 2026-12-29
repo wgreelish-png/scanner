@@ -210,6 +210,8 @@ import SwiftData
         model.selectAndAdd(card(20), list: list, context: context, reviewID: second.id)
         try await waitForIdle(model)
         XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:20", "p:10"])
+        XCTAssertEqual(list.orderedCards.compactMap(\.binderSlot), [1, 2, 4])
+        XCTAssertEqual(Set(list.orderedCards.compactMap(\.binderPageID)).count, 1)
         XCTAssertEqual(session.addedQuantity, 4)
     }
 
@@ -228,13 +230,170 @@ import SwiftData
         try await waitForIdle(model)
         XCTAssertTrue(model.suspendForManualSearch(discardSelection: true))
         let date = try XCTUnwrap(model.manualPageScanDate)
-        try SessionService.scannerSave(at: date)(card(11), session, list, context, nil, .binder)
+        try SessionService.scannerSave(at: date, placement: model.manualPlacement)(card(11), session, list, context, nil, .binder)
         XCTAssertFalse(model.resumeBinderAfterManualSearch())
         model.resumeAfterManualSearch()
         XCTAssertFalse(model.canUndoLastAdd)
         XCTAssertFalse(model.canAddAnotherCopy)
         XCTAssertNil(model.binderPage)
         XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:11", "p:20"])
+        XCTAssertEqual(list.orderedCards.compactMap(\.binderSlot), [1, 2])
+    }
+
+    func testMissingBinderCardCanCancelThenInsertBeforeActivePocketWithoutLosingEdits() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+        try SessionService.add(card(5), session: session, list: list, context: context)
+        let page = binderPage([10, 30, 40])
+        let active = page.binderRemainder[0], last = page.binderRemainder[1]
+        model.receive(page)
+        model.selectBinderPocket(last.id, from: page.id)
+        model.selectAndAdd(card(40), list: list, context: context, reviewID: last.id)
+        try await waitForIdle(model)
+        let savedLast = try XCTUnwrap(list.orderedCards.last)
+        let pageID = try XCTUnwrap(savedLast.binderPageID)
+        let originalDate = savedLast.addedAt
+        model.selectBinderPocket(active.id, from: page.id)
+        model.changePrinting("Holofoil")
+        model.changeCondition("Lightly Played")
+        try await waitForIdle(model)
+
+        XCTAssertTrue(model.suspendForBinderInsertion(at: 2))
+        XCTAssertEqual(model.manualPlacement?.position, BinderPosition(pageID: pageID, slot: 2))
+        XCTAssertTrue(model.resumeBinderAfterManualSearch())
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.id, active.id)
+        XCTAssertEqual(model.result?.binderIndex, 2)
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        XCTAssertEqual(savedLast.binderSlot, 3)
+        XCTAssertEqual(session.addedQuantity, 2)
+
+        XCTAssertTrue(model.suspendForBinderInsertion(at: 2))
+        let placement = try XCTUnwrap(model.manualPlacement)
+        XCTAssertEqual(placement.firstFree, 4)
+        let save = SessionService.scannerSave(at: model.manualPageScanDate, placement: placement)
+        try save(card(20), session, list, context, nil, .binder)
+        XCTAssertTrue(model.resumeBinderAfterManualSearch())
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.id, active.id)
+        XCTAssertEqual(model.result?.binderPosition, BinderPosition(pageID: pageID, slot: 3))
+        XCTAssertEqual(model.selected?.identity.printing, "Holofoil")
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        XCTAssertEqual(savedLast.binderPosition, BinderPosition(pageID: pageID, slot: 4))
+        XCTAssertEqual(savedLast.addedAt, originalDate)
+        model.selectAndAdd(card(30), list: list, context: context, reviewID: active.id)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.result?.id, page.id)
+        model.selectAndAdd(card(10), list: list, context: context, reviewID: page.id)
+        try await waitForIdle(model)
+        XCTAssertNil(model.binderPage)
+        XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:20", "p:30", "p:40"])
+        XCTAssertEqual(list.orderedCards.compactMap(\.binderSlot), [1, 2, 3, 4])
+        XCTAssertEqual(session.addedQuantity, 5)
+    }
+
+    func testSavedBinderChecksFollowRowsThroughInsertAndStayWithinPageAndSeller() throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pageID = UUID(), nextPageID = UUID()
+        let suite = "BinderChecks-" + UUID().uuidString, otherSuite = suite + "-other"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let otherSeller = try XCTUnwrap(UserDefaults(suiteName: otherSuite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            otherSeller.removePersistentDomain(forName: otherSuite)
+        }
+        try SessionService.add(card(1), session: session, list: list, context: context)
+        for slot in [1, 2, 3, 5] {
+            try SessionService.add(card(10), session: session, list: list, context: context,
+                                   inventoryLocation: .binder, binderPosition: .init(pageID: pageID, slot: slot, columns: 3))
+        }
+        try SessionService.add(card(10), session: session, list: list, context: context,
+                               inventoryLocation: .binder, binderPosition: .init(pageID: nextPageID, slot: 1))
+        let pages = SavedBinderPage.pages(in: SavedBinderPage.rows(in: list))
+        XCTAssertEqual(pages.map(\.id), [pageID, nextPageID])
+        let page = try XCTUnwrap(pages.first)
+        let marked = try XCTUnwrap(page.slots[2]?.id)
+        let unrelated = try XCTUnwrap(pages.last?.slots[1]?.id)
+        page.saveChecks([marked, unrelated], in: defaults)
+        XCTAssertEqual(page.checked(in: defaults), [marked])
+        XCTAssertTrue(page.checked(in: otherSeller).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(pages.last).checked(in: defaults).isEmpty)
+
+        let placement = try XCTUnwrap(page.placement(at: 2, in: list))
+        XCTAssertEqual(placement.firstFree, 4)
+        XCTAssertEqual(placement.position.columns, 3)
+        let save = SessionService.scannerSave(at: nil, placement: placement)
+        var wrongGame = card(20)
+        wrongGame.identity.game = "Magic: The Gathering"
+        XCTAssertThrowsError(try save(wrongGame, session, list, context, nil, .binder))
+        XCTAssertEqual(list.orderedCards.compactMap(\.binderSlot), [1, 2, 3, 5, 1])
+        try save(card(20), session, list, context, nil, .binder)
+        XCTAssertThrowsError(try save(card(21), session, list, context, nil, .binder))
+        XCTAssertEqual(session.addedQuantity, 7)
+        let reader = ModelContext(container)
+        let saved = try XCTUnwrap(SessionService.list(for: session, context: reader))
+        let rows = SavedBinderPage.rows(in: saved)
+        XCTAssertEqual(rows.compactMap { $0.binderPosition?.slot }, [1, 2, 3, 4, 5, 1])
+        let reloaded = try XCTUnwrap(SavedBinderPage.pages(in: rows).first)
+        XCTAssertEqual(reloaded.slots[2]?.card.identity.productID, "p:20")
+        XCTAssertTrue(reloaded.slots.values.allSatisfy { $0.binderPosition?.columns == 3 })
+        XCTAssertEqual(reloaded.slots[3]?.id, marked)
+        XCTAssertEqual(reloaded.slots[5]?.id, page.slots[5]?.id)
+        XCTAssertEqual(reloaded.checked(in: defaults), [marked])
+        let removed = try XCTUnwrap(SavedBinderPage.pages(in: rows.filter { $0.id != marked }).first)
+        XCTAssertTrue(removed.checked(in: defaults).isEmpty)
+        reloaded.saveChecks([], in: defaults)
+        XCTAssertTrue(reloaded.checked(in: defaults).isEmpty)
+    }
+
+    func testBinderPlacementRequiresAValidFreeSlotAndSpaceBetweenNeighbors() throws {
+        let pageID = UUID(), now = Date.now
+        XCTAssertFalse(BinderPosition(pageID: pageID, slot: 0).isValid)
+        XCTAssertTrue(BinderPosition(pageID: pageID, slot: 20).isValid)
+        XCTAssertFalse(BinderPosition(pageID: pageID, slot: 21).isValid)
+        let dates = Dictionary(uniqueKeysWithValues: (1...20).map { ($0, now.addingTimeInterval(Double($0))) })
+        XCTAssertNil(BinderPlacement(pageID: pageID, slot: 1, dates: dates, before: nil, after: nil))
+        XCTAssertNil(BinderPlacement(pageID: pageID, slot: 20, dates: [20: now], before: nil, after: nil))
+        XCTAssertNil(BinderPlacement(pageID: pageID, slot: 2, dates: [1: now, 3: now], before: nil, after: nil))
+        let first = try XCTUnwrap(BinderPlacement(pageID: pageID, slot: 1, dates: [2: now], before: now.addingTimeInterval(-1), after: nil))
+        XCTAssertLessThan(first.date, now)
+        XCTAssertGreaterThan(first.date, now.addingTimeInterval(-1))
+        XCTAssertEqual(first.shifted(2), 2)
+    }
+
+    func testBinderGridLeavesTheMissingCenterOpenAndFallsBackWhenCoordinatesAreUnreliable() throws {
+        let slots = [1, 2, 3, 4, 6, 7, 8, 9]
+        var reviews: [ScanResult] = []
+        for slot in slots {
+            let x = (slot - 1) % 3 * 100 + 5
+            let y = (slot - 1) / 3 * 140 + 5
+            let corners = [[x, y], [x + 90, y], [x + 90, y + 130], [x, y + 130]]
+            let outline = try XCTUnwrap(BinderOutline.parse(points: corners, width: 300, height: 420))
+            reviews.append(ScanResult(id: UUID(), candidates: [card(slot)], accepted: true, same: false,
+                                      binderOutline: outline))
+        }
+        let positions = BinderPosition.positions(for: reviews)
+        XCTAssertEqual(positions.map(\.slot), slots)
+        XCTAssertTrue(positions.allSatisfy { $0.isValid && $0.columns == 3 })
+        XCTAssertEqual(Set(positions.map(\.pageID)).count, 1)
+        XCTAssertNotEqual(positions.first?.pageID, BinderPosition.positions(for: reviews).first?.pageID)
+
+        var incomplete = reviews
+        incomplete[2].binderOutline = nil
+        var overlapping = reviews
+        overlapping[2].binderOutline = reviews[1].binderOutline
+        var outOfOrder = reviews
+        outOfOrder.swapAt(1, 2)
+        for uncertain in [incomplete, overlapping, outOfOrder] {
+            let sequential = BinderPosition.positions(for: uncertain)
+            XCTAssertEqual(sequential.map(\.slot), Array(1...slots.count))
+            XCTAssertTrue(sequential.allSatisfy { $0.columns == nil })
+        }
     }
 
     func testHybridPreservesLocalAlternativesEditsAndPendingBinderPockets() async throws {
@@ -478,7 +637,7 @@ import SwiftData
         model.stop()
         // The catalog commits its chosen replacement through the existing list service.
         let scanDate = try XCTUnwrap(model.manualPageScanDate)
-        try SessionService.add(card(202), session: session, list: list, context: context, scannedAt: scanDate)
+        try SessionService.scannerSave(at: scanDate, placement: model.manualPlacement)(card(202), session, list, context, nil, .binder)
         XCTAssertTrue(model.resumeBinderAfterManualSearch())
         XCTAssertFalse(model.resumeBinderAfterManualSearch())
         XCTAssertEqual(model.result?.binderIndex, 3)
@@ -885,6 +1044,73 @@ import SwiftData
         XCTAssertTrue(Set(original.orderedCards.map(\.id)).isDisjoint(with: duplicate.orderedCards.map(\.id)))
     }
 
+    func testV5MigrationKeepsExistingBinderStockUnpositionedAndPersistsNewV6Pockets() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("binder-migration.store")
+        let listID: UUID, rowID: UUID, sessionID: UUID
+        var original = card(100).withCondition("Lightly Played")
+        original.identity.skuID = "1001"
+        original.marketPrice = Decimal(25) / 2
+        let data = try JSONEncoder().encode(original)
+        do {
+            let schema = Schema(versionedSchema: ScannerSchemaV5.self)
+            let config = ModelConfiguration("default", schema: schema, url: url, cloudKitDatabase: .none)
+            let container = try ModelContainer(for: schema, configurations: [config]), context = container.mainContext
+            let list = ScannerSchemaV5.CardList(name: "Saturday binder")
+            let row = ScannerSchemaV5.InventoryCard(data: data, quantity: 2)
+            row.inventoryLocationRaw = ShowInventoryLocation.binder.rawValue
+            let session = ScannerSchemaV5.ScanSession(listName: list.name)
+            session.listID = list.id
+            session.game = "Pokémon"
+            session.statusRaw = "active"
+            session.addedQuantity = 2
+            session.knownValueText = "25"
+            listID = list.id
+            rowID = row.id
+            sessionID = session.id
+            context.insert(list)
+            context.insert(row)
+            list.cards.append(row)
+            context.insert(session)
+            try context.save()
+        }
+        let position = BinderPosition(pageID: UUID(), slot: 5, columns: 3)
+        do {
+            let migrated = try AppPersistence.open(url: url), context = migrated.mainContext
+            let session = try XCTUnwrap(SessionService.active(context: context))
+            let list = try XCTUnwrap(SessionService.list(for: session, context: context))
+            let row = try XCTUnwrap(list.cards.first)
+            XCTAssertEqual(list.id, listID)
+            XCTAssertEqual(list.name, "Saturday binder")
+            XCTAssertEqual(session.id, sessionID)
+            XCTAssertEqual(row.id, rowID)
+            XCTAssertEqual(row.data, data)
+            XCTAssertEqual(row.quantity, 2)
+            XCTAssertEqual(row.snapshot, original)
+            XCTAssertEqual(row.inventoryLocation, .binder)
+            XCTAssertNil(row.binderPageID)
+            XCTAssertNil(row.binderSlot)
+            XCTAssertNil(row.binderColumns)
+            XCTAssertTrue(SavedBinderPage.rows(in: list).isEmpty)
+            try SessionService.add(card(101), session: session, list: list, context: context,
+                                   inventoryLocation: .binder, binderPosition: position)
+        }
+        let reopened = try AppPersistence.open(url: url), context = reopened.mainContext
+        let session = try XCTUnwrap(SessionService.active(context: context))
+        let list = try XCTUnwrap(SessionService.list(for: session, context: context))
+        XCTAssertEqual(list.id, listID)
+        XCTAssertEqual(session.id, sessionID)
+        XCTAssertEqual(session.addedQuantity, 3)
+        XCTAssertEqual(list.orderedCards.first?.id, rowID)
+        XCTAssertEqual(list.orderedCards.first?.snapshot.marketPrice, original.marketPrice)
+        XCTAssertEqual(list.orderedCards.map(\.inventoryLocation), [.binder, .binder])
+        XCTAssertEqual(list.orderedCards.map(\.quantity), [2, 1])
+        XCTAssertEqual(list.orderedCards.map(\.binderPosition), [nil, position])
+        XCTAssertEqual(SavedBinderPage.rows(in: list).map(\.card.identity.productID), ["p:101"])
+    }
+
     func testRescanPreselectsOnlyRemainingVariantAtThisLocationBeforePricing() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)
@@ -995,6 +1221,69 @@ import SwiftData
         model.scanNextCard()
         let restored = try await confirm(scan, model: model, list: list, context: context)
         XCTAssertEqual(restored.snapshot.identity.condition, "Lightly Played")
+    }
+
+    func testBinderConditionChoicesKeepConflictingCopiesUntilTheirExactSKUIsCounted() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let scan = card(170)
+        var mint = scan, played = scan.withCondition("Lightly Played")
+        mint.identity.skuID = "1701"
+        played.identity.skuID = "1702"
+        let stock: [ShowInventoryItem] = [
+            .init(card: mint, quantity: 1, location: .binder),
+            .init(card: played, quantity: 1, location: .binder)
+        ]
+        let pricing = QuickActionPricing(quote: .init(marketPrice: 5, skuID: "1703"))
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing,
+            quickActionCooldown: .zero)
+        let index = RescanConditionIndex(inventory: stock, location: .binder)
+        model.useRescanConditions(index)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+        model.receive(binderPage([170, 170, 170]))
+        for sku in ["1703", "1701"] {
+            XCTAssertFalse(model.confirmed)
+            model.selectAndAdd(scan, list: list, context: context)
+            let request = try XCTUnwrap(model.conditionRequest)
+            XCTAssertEqual(request.options.map(\.condition), ["Near Mint", "Lightly Played"])
+            await pricing.replaceQuote(.init(marketPrice: 5, skuID: sku))
+            model.confirmCondition("Near Mint", request: request, list: list, context: context)
+            try await waitForIdle(model)
+        }
+        XCTAssertEqual(list.orderedCards.map { $0.snapshot.identity.skuID }, ["1703", "1701"])
+        XCTAssertEqual(model.selected?.identity.condition, "Lightly Played")
+        let reopened = RescanConditionIndex(inventory: stock, location: .binder)
+        reopened.refresh(from: list)
+        XCTAssertEqual(reopened.options(for: scan), [.init(condition: "Lightly Played", quantity: 1)])
+        model.skipBinderCard()
+        let exact = try XCTUnwrap(list.orderedCards.last)
+        XCTAssertTrue(model.deleteScannedRow(exact, session: session, list: list, context: context))
+        XCTAssertEqual(index.options(for: scan).map(\.condition), ["Near Mint", "Lightly Played"])
+    }
+
+    func testAConflictingPriceLookupRestoresPreviouslyUnpricedConditionUntilConflictIsRemoved() throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let scan = card(171)
+        var mint = scan, conflict = scan
+        mint.identity.skuID = "1711"
+        conflict.identity.skuID = "1712"
+        let index = RescanConditionIndex(inventory: [
+            .init(card: mint, quantity: 1, location: .binder),
+            .init(card: conflict, quantity: 1, location: .topLoaders)
+        ], location: .binder)
+        try SessionService.add(scan, session: session, list: list, context: context)
+        index.refresh(from: list)
+        XCTAssertTrue(index.options(for: scan).isEmpty)
+        try SessionService.add(conflict, session: session, list: list, context: context)
+        index.refresh(from: list)
+        XCTAssertEqual(index.options(for: scan), [.init(condition: "Near Mint", quantity: 1)])
+        let row = try XCTUnwrap(list.cards.first { $0.snapshot.identity.skuID == "1712" })
+        try CardListService.edit(row, card: mint, quantity: 1, cashOverride: nil, tradeOverride: nil,
+                                 maximumOverride: nil, context: context)
+        index.refresh(from: list)
+        XCTAssertTrue(index.options(for: scan).isEmpty)
     }
 
     func testWebsiteCountMatchesFrozenStockAcrossBinderPocketsWithoutCarryingACondition() async throws {

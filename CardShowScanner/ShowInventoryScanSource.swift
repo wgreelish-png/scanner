@@ -87,6 +87,7 @@ private struct SourceLocationCounts {
         let location: ShowInventoryLocation?
         let baselineCutoff: Int?
         let reportedLots: Set<UUID>?
+        let manuallyKept: [UUID: Int]
     }
 
     private struct Lot {
@@ -175,22 +176,26 @@ private struct SourceLocationCounts {
         func isSplit(_ state: ShowCostStockState) -> Bool {
             state.allocatedLocations.count > 1
         }
-        var movedFamilies = Set(book.costLedgerBaseline.filter(isSplit).map { family(of: $0.id) })
+        var trackedFamilies = Set(book.costLedgerBaseline.filter(isSplit).map { family(of: $0.id) })
         var recounts: [Recount] = []
         var firstMutation: [UUID: Int] = [:]
         for (position, mutation) in book.costMutations.enumerated() {
             for change in mutation.changes {
                 let id = change.after.id
                 if firstMutation[id] == nil { firstMutation[id] = position }
-                if mutation.kind == .move || isSplit(change.after) { movedFamilies.insert(family(of: id)) }
+                if mutation.kind == .move || isSplit(change.after) { trackedFamilies.insert(family(of: id)) }
             }
             guard mutation.kind == .rescan else { continue }
             let id = SourceID.list(mutation.scanSource?.listID ?? mutation.operationID)
             let report = book.rescanTagReport(in: mutation.location).flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
             let reportedLots = report.map { Set($0.rows.filter { $0.stockQuantity > 0 }.map(\.inventoryID)) }
+            let kept: [UUID: Int] = mutation.scanSource?.decisions?.compactMapValues {
+                $0.stillOwned > 0 ? $0.stillOwned : nil
+            } ?? [:]
+            for lot in kept.keys { trackedFamilies.insert(family(of: lot)) }
             recounts.append(.init(id: id, position: position, date: mutation.recordedAt,
                 location: mutation.physicalLocation ?? mutation.scanSource?.location,
-                baselineCutoff: mutation.baselineCountAtRescan, reportedLots: reportedLots))
+                baselineCutoff: mutation.baselineCountAtRescan, reportedLots: reportedLots, manuallyKept: kept))
             register(id, name: mutation.scanSource?.name ?? "Show inventory rescan", symbol: "viewfinder",
                      date: mutation.recordedAt, recount: true)
             for change in mutation.changes where change.before == nil { origins[change.after.id] = id }
@@ -201,10 +206,10 @@ private struct SourceLocationCounts {
         for (child, root) in roots { origins[child] = origins[root] }
         let baseline = Dictionary(uniqueKeysWithValues: book.costLedgerBaseline.enumerated().map { ($1.id, $0) })
         var moved: [SourceID: MovedMembership] = [:]
-        if !movedFamilies.isEmpty, recounts.contains(where: { $0.location != nil }) {
+        if !trackedFamilies.isEmpty, recounts.contains(where: { $0.location != nil }) {
             let liveFamilies = Set(book.inventory.lazy.filter { $0.quantity > 0 }.map { family(of: $0.id) })
-            movedFamilies.formIntersection(liveFamilies)
-            let movingIDs = Set(book.inventory.lazy.filter { movedFamilies.contains(family(of: $0.id)) }.map(\.id))
+            trackedFamilies.formIntersection(liveFamilies)
+            let movingIDs = Set(book.inventory.lazy.filter { trackedFamilies.contains(family(of: $0.id)) }.map(\.id))
             moved = Self.membershipsForMovedLots(movingIDs, recounts: recounts, book: book, items: allLots, origins: origins)
         }
         movedMemberships = moved
@@ -223,7 +228,7 @@ private struct SourceLocationCounts {
             let first = Self.firstRecount(of: root, in: recounts, baselineIndex: baseline[root.id],
                                           firstMutation: firstMutation[root.id])
             let locations = item.allocatedLocations
-            let fixed = movedFamilies.contains(root.id) ? nil : locations.first
+            let fixed = trackedFamilies.contains(root.id) ? nil : locations.first
             var allocation = Counts()
             for location in locations { allocation[location] = item.quantity(in: location) }
             memberships.append(.init(item: item, origin: origin, firstRecount: first, fixedLocation: fixed,
@@ -311,8 +316,8 @@ private struct SourceLocationCounts {
         let changes: [ShowCostStockChange]
     }
 
-    /// Only families with a move or split allocation need individual copy
-    /// tracking. Keep their adoption links and stock changes in journal order.
+    /// A move, split allocation or manual keep can leave only some copies
+    /// in a scan. Track those families individually through later changes.
     private static func membershipsForMovedLots(_ ids: Set<UUID>, recounts: [Recount], book: ShowBudgetBook,
                                                  items: [UUID: ShowInventoryItem], origins: [UUID: SourceID]) -> [SourceID: MovedMembership] {
         guard !ids.isEmpty else { return [:] }
@@ -342,22 +347,22 @@ private struct SourceLocationCounts {
             }
             // Recounts can repeat for months between two changes in these lots.
             // Reuse their immutable result even when unrelated cards were edited.
-            if let prior = cached[location], prior.events == cursor, prior.baseline == baselineCursor {
+            if scan.manuallyKept.isEmpty, let prior = cached[location], prior.events == cursor, prior.baseline == baselineCursor {
                 results[scan.id] = prior.membership
                 continue
             }
             var members: [UUID: Counts] = [:]
             for (_, state) in baseline.prefix(baselineCursor) where states[state.id] == nil {
-                let quantity = state.quantity(in: location)
+                let quantity = state.quantity(in: location) - scan.manuallyKept[state.id, default: 0]
                 if quantity > 0 { members[state.id, default: Counts()][location] = quantity }
             }
             for state in states.values {
-                let quantity = state.quantity(in: location)
+                let quantity = state.quantity(in: location) - scan.manuallyKept[state.id, default: 0]
                 if quantity > 0 { members[state.id, default: Counts()][location] = quantity }
             }
             let surviving = survivingCount(members, events: events[cursor...], items: items)
             let membership = MovedMembership(lots: surviving, origins: origins)
-            cached[location] = (cursor, baselineCursor, membership)
+            if scan.manuallyKept.isEmpty { cached[location] = (cursor, baselineCursor, membership) }
             results[scan.id] = membership
         }
         return results
@@ -561,8 +566,11 @@ struct ShowInventoryFinishedTagCounts: Codable, Equatable, Sendable {
         self.unchecked = unchecked
     }
 
-    init(report: ShowRescanTagReport) {
+    init(report: ShowRescanTagReport, manuallyKept: Int = 0) {
         self = report.rows.reduce(into: Self()) { totals, row in totals.append(row) }
+        // The live lot report covers all stock. A finished scan describes
+        // only its own physical copies, regardless of what was kept by hand.
+        unchecked -= manuallyKept
     }
 
     init(addition: ShowOwnedInventoryAddition) {
@@ -623,14 +631,24 @@ struct ShowInventoryScanSnapshot: Codable, Equatable, Sendable {
     let printedPrices: [UUID: StickerPrice]?
     var location: ShowInventoryLocation? = nil
     var matchingPolicy: MatchingPolicy? = nil
+    var decisions: [UUID: ShowCountDecision]? = nil
+
+    var manuallyKept: Int {
+        decisions?.values.reduce(0) { $0 + $1.stillOwned } ?? 0
+    }
 
     func validate() throws {
         let rowIDs = Set(rows.map(\.id))
+        if let decisions {
+            guard matchingPolicy == .skuAware, location != nil, !decisions.isEmpty,
+                  decisions.count <= ShowBudgetBook.maximumInventoryItems else { throw ShowBudgetFailure.invalidBook }
+        }
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.count <= 500,
               game.map({ !$0.isEmpty && $0.count <= 100 }) ?? true,
               !rows.isEmpty, rows.count <= ShowBudgetBook.maximumInventoryItems,
               rowIDs.count == rows.count,
               rows.allSatisfy({ (1...ShowBudgetBook.maximumQuantity).contains($0.quantity) &&
+                  ($0.binderPosition?.isValid ?? true) &&
                   ShowTransactionMath.validCard($0.card) && $0.costWeightCents == nil && $0.allocatedCostCents == nil &&
                   ($0.inventoryLocation == nil || $0.inventoryLocation == location) }),
               printedPrices?.allSatisfy({ rowIDs.contains($0.key) &&
@@ -682,7 +700,9 @@ extension ShowBudgetStore {
             let snapshot = mutation.scanSource
             let sourceID = snapshot?.listID ?? mutation.operationID
             let report = book.rescanTagReport(in: mutation.location).flatMap { $0.rescanID == mutation.operationID ? $0 : nil }
-            let tags = mutation.finishedScan?.tags ?? report.map(ShowInventoryFinishedTagCounts.init(report:))
+            let tags = mutation.finishedScan?.tags ?? report.map {
+                ShowInventoryFinishedTagCounts(report: $0, manuallyKept: snapshot?.manuallyKept ?? 0)
+            }
             let copies = tags?.totalCopies ?? snapshot?.rows.reduce(0) { $0 + $1.quantity }
                 ?? max(0, (sourceTotals[sourceID] ?? 0) - appendedCopies[sourceID, default: 0])
             return ShowInventoryFinishedScan(id: mutation.operationID, sourceID: sourceID, name: snapshot?.name ?? "Show inventory rescan",
@@ -780,7 +800,8 @@ extension ShowBudgetStore {
     func scanSourceRows(for listID: UUID) -> [ShowIncomingCard] {
         var rows = replacementScanRows(for: listID)
         for addition in inventoryListAdditions where addition.listID == listID && addition.source == .showScan {
-            rows += addition.rows.map { ShowIncomingCard(id: $0.sourceRowID, card: $0.card, quantity: $0.quantity) }
+            rows += addition.rows.map { ShowIncomingCard(id: $0.sourceRowID, card: $0.card, quantity: $0.quantity,
+                binderPosition: $0.binderPosition) }
         }
         return rows
     }

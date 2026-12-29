@@ -399,21 +399,29 @@ enum ListQuantityFailure: LocalizedError {
         session.lastConsumedRecognitionRef = nil
         try CardListService.save(context)
     }
-    static func scannerSave(at scannedAt: Date?) -> CardSave {
+    static func scannerSave(at scannedAt: Date?, placement: BinderPlacement? = nil) -> CardSave {
         { card, session, list, context, ref, location in
-            try add(card, session: session, list: list, context: context, recognitionRef: ref,
-                    inventoryLocation: location, scannedAt: scannedAt)
+            if let placement {
+                try placement.save(in: list) {
+                    try add(card, session: session, list: list, context: context, recognitionRef: ref,
+                            inventoryLocation: location, scannedAt: placement.date, binderPosition: placement.position)
+                }
+            } else {
+                try add(card, session: session, list: list, context: context, recognitionRef: ref,
+                        inventoryLocation: location, scannedAt: scannedAt)
+            }
         }
     }
 
     static func add(_ card: CardCandidate, session: ScanSession, list: CardList, context: ModelContext,
                     recognitionRef: String? = nil, inventoryLocation: ShowInventoryLocation? = nil,
-                    scannedAt: Date? = nil) throws {
+                    scannedAt: Date? = nil, binderPosition: BinderPosition? = nil) throws {
         guard !list.isCardShowInventory else { throw CardShowInventoryFailure.readOnlyList }
         guard session.isActive, session.listID == list.id else { throw BatchFailure.unavailable }
         guard session.game == card.identity.game else { throw BatchFailure.wrongGame }
         try withScanSave(session: session, list: list, context: context) {
-            try CardListService.add(card, to: list, context: context, inventoryLocation: inventoryLocation, scannedAt: scannedAt)
+            try CardListService.add(card, to: list, context: context, inventoryLocation: inventoryLocation,
+                                    scannedAt: scannedAt, binderPosition: binderPosition)
             session.record(card)
             session.lastConsumedRecognitionRef = recognitionRef ?? card.identity.productID
             try context.save()
