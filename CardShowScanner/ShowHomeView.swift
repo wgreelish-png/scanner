@@ -244,7 +244,6 @@ private struct ShowHomeRouteCard: View {
                 }
             }
         }
-        .accessibilityIdentifier("showInventory.screen")
         .navigationTitle("Show Inventory").navigationBarTitleDisplayMode(.inline)
         .quickFeedback(.inventory, screen: "Show Inventory")
         .scrollDismissesKeyboard(.interactively)
@@ -401,6 +400,7 @@ private struct ShowHomeRouteCard: View {
                 }
             }
         }.listStyle(.plain)
+        .accessibilityIdentifier("showInventory.screen")
     }
 
     @ViewBuilder private func scopedRows(in selectedLocation: ShowInventoryLocation, groups: [ShowInventoryGroup]) -> some View {

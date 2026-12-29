@@ -7,14 +7,28 @@ import argparse
 import json
 from pathlib import Path
 import re
+import struct
+import subprocess
+import tempfile
+import zlib
 
-from PIL import Image, ImageChops, ImageOps
+try:
+    from PIL import Image, ImageChops, ImageOps
+except ModuleNotFoundError as error:
+    if error.name != "PIL":
+        raise
+    Image = ImageChops = ImageOps = None
 
 
 DEVICES = ("compact", "standard", "large")
 APPEARANCES = ("light", "dark")
 SLUG = re.compile(r"[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
 IDENTITY = ("slug", "device", "model", "os", "appearance")
+IMAGE_ERRORS = (ValueError, OSError, SyntaxError, RecursionError, subprocess.SubprocessError)
+if Image is not None:
+    IMAGE_ERRORS += (Image.DecompressionBombError,)
+MAX_PNG_BYTES = 32 * 1024 * 1024
+MAX_PIXELS = 16_000_000
 
 
 def require_file(path: Path, limit: int) -> None:
@@ -47,9 +61,9 @@ def metadata(path: Path) -> dict:
 
 
 def screenshot(path: Path) -> Image.Image:
-    require_file(path, 32 * 1024 * 1024)
+    require_file(path, MAX_PNG_BYTES)
     with Image.open(path, formats=["PNG"]) as source:
-        if source.width * source.height > 16_000_000 or source.is_animated:
+        if source.width * source.height > MAX_PIXELS or source.is_animated:
             raise ValueError("Unsupported screenshot dimensions or animation")
         # Compare visible pixels and discard unrelated image metadata.
         image = source.convert("RGB")
@@ -59,7 +73,55 @@ def screenshot(path: Path) -> Image.Image:
         return image
 
 
-def compare(row: dict, image: Image.Image, path: Path, baseline: Path, output: Path) -> dict:
+def png_pixels(path: Path) -> tuple[int, int, bytes]:
+    """Bound the image before decoding and discard ancillary metadata on export."""
+    require_file(path, MAX_PNG_BYTES)
+    data = path.read_bytes()
+    if len(data) < 33 or data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+        raise ValueError("Expected a PNG screenshot")
+    width, height = struct.unpack_from(">II", data, 16)
+    if not width or not height or width * height > MAX_PIXELS:
+        raise ValueError("Unsupported screenshot dimensions")
+    position = 8
+    clean = bytearray(data[:position])
+    has_pixels = False
+    while position + 12 <= len(data):
+        count, kind = struct.unpack_from(">I4s", data, position)
+        end = position + 12 + count
+        if end > len(data) or (position != 8 and kind == b"IHDR"):
+            raise ValueError("Invalid PNG chunk")
+        if kind in (b"acTL", b"fcTL", b"fdAT"):
+            raise ValueError("Animated screenshots are unsupported")
+        if kind in (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"):
+            if zlib.crc32(data[position + 4:end - 4]) != struct.unpack_from(">I", data, end - 4)[0]:
+                raise ValueError("Invalid PNG checksum")
+            clean.extend(data[position:end])
+        has_pixels |= kind == b"IDAT" and count > 0
+        if kind == b"IEND":
+            if count == 0 and has_pixels:
+                return width, height, bytes(clean)
+            break
+        position = end
+    raise ValueError("Incomplete PNG screenshot")
+
+
+def mac_screenshot(path: Path) -> tuple[int, int, bytes]:
+    """Use the system image decoder on Macs without Python imaging packages."""
+    width, height, data = png_pixels(path)
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder) / "input.png", Path(folder) / "output.png"
+        source.write_bytes(data)
+        subprocess.run(["/usr/bin/sips", "-s", "format", "png", str(source), "--out", str(target)],
+                       check=True, timeout=20, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        w, h, clean = png_pixels(target)
+        if (w, h) != (width, height):
+            raise ValueError("Screenshot dimensions changed during conversion")
+        return w, h, clean
+
+
+def compare(row: dict, image: Image.Image, path: Path, baseline: Path, output: Path,
+            *, local: bool = False) -> dict:
     prior = baseline / path
     if prior.parent.parent.is_symlink() or prior.parent.is_symlink():
         raise ValueError("Baseline directory contains a symbolic link")
@@ -83,16 +145,24 @@ def compare(row: dict, image: Image.Image, path: Path, baseline: Path, output: P
         (output / directory).mkdir(parents=True, exist_ok=True)
         result["previous"] = (directory / f"{path.stem}-previous.png").as_posix()
         result["diff"] = (directory / f"{path.stem}-diff.png").as_posix()
-        previous.save(output / result["previous"])
+        previous.save(output / result["previous"], compress_level=1 if local else -1)
         overlay = ImageOps.colorize(ImageOps.grayscale(image), "#101b2b", "#516174")
         overlay.paste("#ff7279", mask=difference.point(lambda v: 255 if v else 0))
-        overlay.save(output / result["diff"])
+        overlay.save(output / result["diff"], compress_level=1 if local else -1)
     return result
 
 
 def build_gallery(source: Path, output: Path, baseline: Path | None = None,
-                  expected: set[str] | None = None) -> dict:
+                  expected: set[str] | None = None, *, devices=DEVICES, appearances=APPEARANCES,
+                  audited: bool = True, local: bool = False, failed_runs=()) -> dict:
     """Keep partial runs inspectable. The caller checks the expected capture matrix."""
+    if Image is None and not local:
+        raise ValueError("Install Pillow from scripts/requirements-ci.txt to build this gallery")
+    devices, appearances = tuple(devices), tuple(appearances)
+    if not devices or not set(devices).issubset(DEVICES):
+        raise ValueError("Choose at least one supported device size")
+    if not appearances or not set(appearances).issubset(APPEARANCES):
+        raise ValueError("Choose at least one supported appearance")
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Input must be a directory")
     if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
@@ -104,8 +174,14 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
             raise ValueError("Use separate input, output and baseline directories")
     output.mkdir(parents=True, exist_ok=True)
     warnings, captures = [], []
+    if failed_runs:
+        warnings.append("Review steps failed on " + ", ".join(failed_runs) + ". Check this run’s Xcode logs.")
     seen = set()
-    if baseline and not baseline.is_dir():
+    comparison_skipped = Image is None and baseline is not None
+    if comparison_skipped:
+        warnings.append("Pixel comparison was skipped because Pillow is unavailable. Current screenshots are shown.")
+        baseline = None
+    elif baseline and not baseline.is_dir():
         warnings.append("The requested baseline folder is missing.")
         baseline = None
 
@@ -116,34 +192,45 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
     for attachment in attachments:
         try:
             row = metadata(attachment)
+            if (row["device"] not in devices or row["appearance"] not in appearances
+                    or (expected is not None and row["slug"] not in expected)):
+                raise ValueError("Outside the requested review")
             path = Path(row["device"]) / row["appearance"] / attachment.name
             if path in seen:
                 raise ValueError("Duplicate capture")
-            image = screenshot(attachment.with_suffix(".png"))
-        except (ValueError, OSError, SyntaxError, RecursionError, Image.DecompressionBombError) as exc:
+            if Image is None:
+                width, height, png = mac_screenshot(attachment.with_suffix(".png"))
+            else:
+                image = screenshot(attachment.with_suffix(".png"))
+                width, height = image.size
+        except IMAGE_ERRORS as exc:
             warnings.append(f"Skipped {attachment.name} · {exc if isinstance(exc, ValueError) else 'Unreadable attachment'}")
             continue
         seen.add(path)
         (output / path.parent).mkdir(parents=True, exist_ok=True)
         (output / path).write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
-        image.save(output / path.with_suffix(".png"))
-        row.update(src=path.with_suffix(".png").as_posix(), width=image.width, height=image.height)
+        target = output / path.with_suffix(".png")
+        if Image is None:
+            target.write_bytes(png)
+        else:
+            image.save(target, compress_level=1 if local else -1)
+        row.update(src=path.with_suffix(".png").as_posix(), width=width, height=height)
         if baseline:
             try:
-                row.update(compare(row, image, path, baseline, output))
-            except (ValueError, OSError, SyntaxError, RecursionError, Image.DecompressionBombError):
+                row.update(compare(row, image, path, baseline, output, local=local))
+            except IMAGE_ERRORS:
                 row["reason"] = "Unreadable baseline"
                 warnings.append(f"Could not compare {path.as_posix()}")
         else:
-            row["reason"] = "No baseline"
+            row["reason"] = "No comparison" if comparison_skipped else "No baseline"
         captures.append(row)
 
     captures.sort(key=lambda r: (r["slug"], APPEARANCES.index(r["appearance"]), DEVICES.index(r["device"])))
     if not captures:
         warnings.append("No usable screenshots were collected. Check the simulator run logs.")
     if expected:
-        for device in DEVICES:
-            for appearance in APPEARANCES:
+        for device in devices:
+            for appearance in appearances:
                 missing = [slug for slug in sorted(expected)
                            if Path(device) / appearance / (slug + ".json") not in seen]
                 if missing:
@@ -157,6 +244,10 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
         "changed": sum(bool(r.get("changedPixels")) for r in captures),
         "warnings": warnings,
     }
+    if local or not audited:
+        summary["audited"] = audited
+    if comparison_skipped:
+        summary["comparisonSkipped"] = True
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     # Escape the HTML raw-text terminator, including in issue messages and filenames.
     payload = json.dumps({"summary": summary, "captures": captures}).replace("<", "\\u003c")
@@ -221,6 +312,11 @@ main { padding-bottom:64px }
 section { margin-top:28px }
 .step { font:600 .88rem ui-monospace,monospace; color:var(--teal); background:#ddf0ed; border-radius:8px; padding:6px 9px }
 .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start; gap:16px; margin-top:14px }
+.overview section { min-width:0; margin-top:0 }
+.overview section>.flex { flex-wrap:nowrap }
+.overview h2 { font-size:1.05rem; overflow-wrap:anywhere }
+.overview article { margin-top:10px }
+@media (min-width:541px) { .overview section>.flex { min-height:4.7rem } }
 article { overflow:hidden; padding:14px; background:white; border:1px solid var(--line); border-radius:18px; box-shadow:0 3px 9px #13213906 }
 .shot { width:100%; border:none; background:#e9edf4; border-radius:10px; margin:12px 0; padding:12px; display:block; cursor:zoom-in }
 .shot:hover { box-shadow:0 0 0 2px var(--teal) }
@@ -322,8 +418,18 @@ function findings(parent, r) {
   }
 }
 $("commit").textContent = [...new Set(captures.map(r => r.commit.slice(0,9)))].join(" · ");
+const skippedAudits = summary.audited === false;
+if (skippedAudits) $("status").querySelector('option[value="issues"]').remove();
+for (const key of ["device","appearance"]) {
+  const available = new Set(captures.map(r => r[key]));
+  $(key).hidden = available.size < 2;
+  for (const option of Array.from($(key).options)) {
+    if (option.value && !available.has(option.value)) option.remove();
+  }
+}
+const auditStat = skippedAudits ? ["", "Accessibility audits skipped"] : [summary.findings, "findings"];
 for (const [count,label] of [[summary.screens,"screens"], [summary.captures,"captures"],
-     [summary.findings,"findings"], summary.compared ?
+     auditStat, summary.compared ?
      [summary.changed + " / " + summary.compared,"compared captures changed"] : ["","No comparable baseline"]]) {
   const stat = node("div");
   stat.append(node("strong", count), label);
@@ -335,7 +441,7 @@ if (summary.warnings.length) {
   const list = node("ul");
   summary.warnings.forEach(w => list.append(node("li", w)));
   details.append(list);
-  details.open = !captures.length;
+  details.open = !captures.length || summary.comparisonSkipped === true || "audited" in summary;
   $("warnings").append(details);
 }
 let visible = [];
@@ -371,6 +477,8 @@ function render() {
   $("notice").textContent = visible.length ? "Showing " + visible.length + " of " + captures.length + " captures" :
     (captures.length ? "No matches. Try resetting the filters." : "No screenshots to display.");
   $("screens").replaceChildren();
+  const single = new Set(visible.map(deviceName)).size === 1;
+  $("screens").className = single ? "overview grid" : "";
   let last, grid;
   visible.forEach((r, i) => {
     if (last !== r.slug) {
@@ -378,7 +486,7 @@ function render() {
       const section = node("section");
       const heading = node("div", "", "flex");
       heading.append(node("span", r.slug.slice(0,2), "step"), node("h2", r.title));
-      grid = node("div", "", "grid");
+      grid = node("div", "", single ? "" : "grid");
       section.append(heading, grid);
       $("screens").append(section);
     }

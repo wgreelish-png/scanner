@@ -525,6 +525,7 @@ struct SavedListLabelSelection {
                     Button(previewID == row.id ? "Hide Details" : "Edit & Preview") {
                         previewID = previewID == row.id ? nil : row.id
                     }.buttonStyle(.borderless)
+                        .accessibilityIdentifier("savedListTags.editor." + row.id.uuidString)
                 }
                 if row.limit > 1 {
                     Stepper("Copies: \(row.draft.copies) of \(row.eligible)", value: Binding(

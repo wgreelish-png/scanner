@@ -1,8 +1,38 @@
 # Automated iPhone review
 
-Run a guided tour of PokeDen on GitHub's macOS runners. Each review opens the native app with test sellers and synthetic cards. You can leave your phone disconnected.
+Run a guided tour of PokeDen on your Mac or on GitHub. Each review opens the native app with test sellers and synthetic cards. You can leave your phone disconnected.
 
-## Get the screenshots
+## Run on your Mac
+
+Open Xcode 16 or newer once and finish setup. In **Xcode → Settings → Components** (or **Platforms**), install an iOS simulator runtime for iOS 17 or newer. The launcher needs Python 3.9 or newer. It uses the macOS image tools if Pillow is unavailable. It does not install packages, use an Apple developer account, or upload screenshots.
+
+Double-click **review.command** in the scanner folder to run Quick Review. For a shorter first check, run these commands in Terminal.
+
+```bash
+cd ~/Documents/scanner
+./review.command tags
+```
+
+The first build takes longer. Repeat runs use the same Xcode build cache and compile changed files before the tests start. Your uncommitted changes are included. Each run creates and removes its own temporary iPhone. It leaves your phone and existing simulators alone.
+
+| Command | What runs |
+| --- | --- |
+| `./review.command` | Quick Review, all 40 screens on one standard iPhone in dark mode, without accessibility audits |
+| `./review.command tags` | Six price-tag screens, including selection, layout, preview and simulated printing |
+| `./review.command scanner --device compact` | Camera and binder workflows on a smaller iPhone |
+| `./review.command lists --appearance both --audit` | Lists in light and dark mode with accessibility audits |
+| `./review.command full` | All 240 captures with audits, one phone size at a time |
+| `./review.command binder --plan` | Show the expected screenshots without building or opening the simulator |
+
+The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventory`, `transactions`, `research`, `picking`, `count`, `settings` and `feedback`. Choose `--device compact`, `standard`, `large` or `all`. Choose `--appearance light`, `dark` or `both`. Focused reviews default to one standard phone in dark mode. Add `--audit` for accessibility checks. Use `--no-open` to skip the browser.
+
+### Find and share a local review
+
+The script opens the gallery and prints the paths to the gallery and **PokeDen-UI-Review.zip**. Each run has its own dated directory in `ReviewGallery/` in this checkout. Keep the ZIP for sharing. It includes the gallery and screenshot metadata. Xcode logs stay in the separate `logs/` folder. Optional pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow.
+
+The script reports progress every 15 seconds during compilation and testing. On failure it returns a nonzero status, saves any completed screens and identifies missing screens. If no captures were recovered, look at the first error in the Terminal output and the device log. Use Control-C to stop an active review. Only one review can use a checkout’s cache at once. You can remove old review folders to reclaim space after saving any ZIPs you want to keep. The build cache lives in `.build/SimulatorReview/`.
+
+## Get screenshots through GitHub Actions
 
 1. Open [iOS workflow checks](https://github.com/wgreelish-png/scanner/actions/workflows/ios.yml) and choose **Run workflow**.
 2. Choose the branch you want to inspect. Set **Jobs to run** to `ui_review`, leave **Regression scope** at `all` and run the workflow.
@@ -14,15 +44,15 @@ The GitHub dropdown follows the workflow on the default branch. Before this chan
 gh workflow run ios.yml --ref "$(git branch --show-current)" -f job_scope=ui_review -f test_scope=all
 ```
 
-The review is opt-in. A regular pull request, push or full regression run skips this gallery to avoid tripling simulator work. The gallery expires after 30 days. Intermediate captures expire after three days. Anyone who can download this repository's Actions artifacts can see the samples. Keep test fixtures free of account details, keys, personal photos and real inventory.
+The GitHub review is opt-in. A regular pull request, push or full regression run skips this gallery to avoid tripling simulator work. The gallery expires after 30 days. Intermediate captures expire after three days. Anyone who can download this repository's Actions artifacts can see the samples. Keep test fixtures free of account details, keys, personal photos and real inventory.
 
-## Follow a running review
+## Follow a GitHub review
 
 Open a phone job and expand **Walk through seller workflows in light and dark mode**. Setup, compilation, each appearance and screenshot export have separate timings. The step timer includes all of them. Each build has a 30-minute limit. Each appearance has a 25-minute test limit.
 
 The runner reports elapsed time, log growth and the latest recognized Xcode phase, test or screen every minute during compilation and testing. A quiet compiler can still be working. The progress messages do not extend any deadline. If a job fails, look for the first error annotation and download its separate `review-log-compact`, `review-log-standard` or `review-log-large` artifact within three days. An export error after a test failure can mean XCTest never finished its result bundle.
 
-The review uses Apple silicon runners and skips the Xcode editor index and localization extraction for simulator builds. App archives and normal regression jobs keep their existing settings.
+The GitHub review uses Apple silicon runners and skips the Xcode editor index and localization extraction for simulator builds. App archives and normal regression jobs keep their existing settings.
 
 ## Inspect the result
 
@@ -46,24 +76,6 @@ The 40 checkpoints run on compact, standard and Pro Max phones in light and dark
 
 Tests use simulated camera results and printer acknowledgments. Verify focus, real card recognition, Bluetooth, alignment, label quality and performance on a physical iPhone and printer. The review sends no feedback and requires no personal API keys.
 
-## Run locally on a Mac
+## Add a screen
 
-Use Xcode 16 or newer with a compatible iOS 17 or later runtime, Python 3.12 and a clean working directory. The commands create new output directories. Move existing results aside before rerunning.
-
-```bash
-python3 -m venv .build/review
-source .build/review/bin/activate
-python3 -m pip install -r scripts/requirements-ci.txt
-export GITHUB_SHA="$(git rev-parse HEAD)"
-for size in compact standard large; do
-  bash scripts/run_ios_tests.sh "review-$size"
-done
-mkdir -p .build/review-input
-mv ReviewCaptures-compact ReviewCaptures-standard ReviewCaptures-large .build/review-input/
-python3 scripts/ui_review_gallery.py --check-screens --input .build/review-input --output ReviewGallery
-python3 scripts/ui_review_capture.py coverage ReviewGallery
-```
-
-For a single phone, run just its command and build a gallery using its capture directory as `--input`. Omit `--check-screens` and the full coverage command. To compare locally, add `--baseline` followed by the path to a previously extracted gallery.
-
-To add a checkpoint, call `reviewCapture(app, "NN-screen-name", "Screen title")` with a unique literal identifier in either walkthrough suite. Verify the intended UI state before the capture. Update the expected coverage totals in the portable tests and this guide.
+To add a checkpoint, call `reviewCapture(app, "NN-screen-name", "Screen title")` with a unique literal identifier in either walkthrough suite. Verify the intended UI state before the capture. Add new walkthrough methods to the relevant entries in `scripts/ui_review_capture.py` and update the expected coverage totals in the portable tests and this guide.

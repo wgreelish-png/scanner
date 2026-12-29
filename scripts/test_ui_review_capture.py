@@ -10,7 +10,8 @@ from unittest.mock import patch
 from PIL import Image
 
 from prepare_ui_simulator import select_device
-from ui_review_capture import APPEARANCES, REVIEW_MODELS, attachments, coverage, export, screens
+from ui_review_capture import (APPEARANCES, FOCUSED, REVIEW_MODELS, attachments, coverage,
+                               export, main, review_targets, screens)
 from ui_review_gallery import build_gallery
 
 
@@ -43,6 +44,50 @@ class ReviewCaptureTests(unittest.TestCase):
         (self.source / "manifest.json").write_text(json.dumps([{"testIdentifier": "walkthrough",
             "attachments": [{"exportedFileName": filename, "suggestedHumanReadableName": name}
                             for filename, name in files]}]))
+
+    def test_focused_methods_cover_all_walkthroughs_and_quick_retains_the_full_screen_set(self):
+        self.assertEqual(screens("quick"), screens())
+        self.assertEqual(review_targets("quick"), review_targets("full"))
+        self.assertEqual(review_targets("full"), ["CardShowScannerUITests/ReviewSellerUITests",
+                                                   "CardShowScannerUITests/ReviewWorkflowUITests"])
+        covered = set()
+        for scope in FOCUSED:
+            with self.subTest(scope=scope):
+                targets = review_targets(scope)
+                self.assertEqual(len(targets), len(set(targets)))
+                for target in targets:
+                    self.assertRegex(target, r"^CardShowScannerUITests/Review(Seller|Workflow)UITests/test\w+$")
+                covered.update(screens(scope))
+        self.assertEqual(covered, screens())
+        self.assertEqual(screens("binder"), {"14-binder-page", "15-binder-next"})
+        self.assertEqual(screens("scanner") - screens("binder"), {"11-camera", "12-confirm-match", "13-camera-return"})
+        self.assertEqual(screens("tags"), {s for s in screens() if s.startswith("3")})
+        with self.assertRaises(ValueError):
+            review_targets("CardShowScannerTests")
+        with patch.dict(FOCUSED, tags=("ReviewSellerUITests/testMissingMethod",)):
+            with self.assertRaisesRegex(ValueError, "Missing review method"):
+                screens("tags")
+
+    def test_cli_lists_only_requested_methods_and_exports_only_their_screens(self):
+        with patch("sys.argv", ["capture", "targets", "tags"]), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(), 0)
+        self.assertEqual(out.getvalue().splitlines(), review_targets("tags"))
+        selection = self.root / "selection.json"
+        selection.write_text(json.dumps(dict(device="compact", model=REVIEW_MODELS["compact"][0], os="18.5")))
+        Image.new("RGB", (3, 4), "blue").save(self.source / "a.png")
+        (self.source / "b").write_text(json.dumps({"slug": "92-quick-feedback", "title": "Feedback", "issues": []}))
+        self.manifest([("a.png", "pokeden-92-quick-feedback.png"), ("b", "pokeden-92-quick-feedback.json"),
+                       ("unrelated", "pokeden-01-setup.png")])
+        argv = ["capture", "export", str(self.source), str(selection), "dark", str(self.captures),
+                "--scope", "feedback"]
+        with patch("sys.argv", argv), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(), 0)
+        self.assertIn("1/1 captures", out.getvalue())
+        self.assertEqual({p.stem for p in self.captures.rglob("*.png")}, {"92-quick-feedback"})
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            missing = export(self.source, self.captures, json.loads(selection.read_text()), "light", "local",
+                             scope="binder")
+        self.assertEqual(missing, ["14-binder-page", "15-binder-next"])
 
     def test_xcode_names_metadata_and_missing_screens(self):
         Image.new("RGB", (3, 4), "blue").save(self.source / "a.png")

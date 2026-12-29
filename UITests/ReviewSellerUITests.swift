@@ -92,9 +92,15 @@ import XCTest
         XCTAssertFalse(app.buttons["savedListTags.print"].isEnabled)
         reviewCapture(app, "30-price-tags", "Price Tags without a connected printer")
 
-        UITestInteraction.tap(app.buttons["savedListTags.layout"], in: app)
-        let style = app.buttons["savedListTags.style"]
-        UITestInteraction.reveal(style, in: app)
+        // Tap the disclosure indicator, then wait for the picker to enter the
+        // hierarchy before trying to scroll. SwiftUI can expose it as a menu.
+        let layout = app.buttons["savedListTags.layout"].firstMatch
+        UITestInteraction.reveal(layout, in: app, identifier: "savedListTags.layout")
+        XCTAssertTrue(layout.isEnabled)
+        layout.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let style = menu("savedListTags.style", label: "Style", in: app)
+        XCTAssertTrue(style.waitForExistence(timeout: 5), "Label layout must expand to show Style")
+        UITestInteraction.reveal(style, in: app, identifier: "savedListTags.style")
         XCTAssertEqual(style.value as? String, "PokéDen price")
         reviewCapture(app, "31-tag-layout", "Label layout and copies")
     }
@@ -108,12 +114,29 @@ import XCTest
         XCTAssertFalse(preview.isEnabled)
         UITestInteraction.tap(app.buttons["savedListTags.selectResults"], in: app)
         XCTAssertEqual(count.label, "1 label")
-        let edit = app.buttons["Edit & Preview"]
-        UITestInteraction.reveal(edit, in: app)
+        let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedListTags.editor.")).firstMatch
+        UITestInteraction.reveal(edit, in: app, identifier: "savedListTags.editor")
+        XCTAssertEqual(edit.label, "Edit & Preview")
         reviewCapture(app, "32-tag-selection", "Select cards for labels")
 
-        UITestInteraction.tap(edit, in: app)
-        XCTAssertTrue(app.buttons["Hide Details"].waitForExistence(timeout: 5))
+        // The audit can scroll the list, and the pinned preview footer can
+        // cover the editor even while XCUITest reports it as hittable.
+        UITestInteraction.reveal(edit, in: app, identifier: "savedListTags.editor")
+        if edit.frame.maxY >= preview.frame.minY {
+            UITestInteraction.scrollContent(in: app, towardTop: false)
+            UITestInteraction.reveal(edit, in: app, identifier: "savedListTags.editor")
+        }
+        XCTAssertLessThan(edit.frame.midY, preview.frame.minY)
+        XCTAssertTrue(edit.isEnabled)
+        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // A bitmap is also visible before expanding the row. Check the
+        // actual editor and its rounded value before capturing the preview.
+        let prompt = "Whole-dollar price or blank"
+        let price = app.textFields.matching(NSPredicate(
+            format: "placeholderValue == %@ OR label == %@", prompt, prompt)).firstMatch
+        XCTAssertTrue(price.waitForExistence(timeout: 5), "Trade 5 must open its inline price editor")
+        XCTAssertEqual(edit.label, "Hide Details")
+        XCTAssertEqual(price.value as? String, "6.00")
         let sticker = app.images["labels.bitmapPreview"].firstMatch
         XCTAssertTrue(sticker.waitForExistence(timeout: 15))
         UITestInteraction.reveal(sticker, in: app)
@@ -146,9 +169,20 @@ import XCTest
         reviewCapture(app, "40-show", "Show dashboard")
 
         UITestInteraction.tap(app.buttons["show.inventory"], in: app)
-        UITestInteraction.selectInventoryScope("topLoaders", in: app)
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+        let scope = menu("showInventory.chooseLocation", label: "Choose inventory", in: app)
+        XCTAssertTrue(scope.waitForExistence(timeout: 5), "Inventory location picker is missing")
+        UITestInteraction.tap(scope, in: app, identifier: "showInventory.chooseLocation")
+        let topLoaders = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "showInventory.location.topLoaders", "Toploaders")).firstMatch
+        XCTAssertTrue(topLoaders.waitForExistence(timeout: 5), "Toploaders must be a location option")
+        XCTAssertTrue(topLoaders.isEnabled)
+        topLoaders.tap()
+        let selected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND value == %@", "Toploaders"), object: scope)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, "Scope must switch to Toploaders")
         let quantity = app.staticTexts["showInventory.quantity"]
+        XCTAssertTrue(quantity.waitForExistence(timeout: 5))
         XCTAssertTrue(quantity.label.contains("3 cards available"))
         reviewCapture(app, "41-inventory", "Toploaders inventory")
 
@@ -169,6 +203,11 @@ import XCTest
         XCTAssertEqual(cart.value as? String, "2 selected")
         XCTAssertFalse(app.buttons["showTransaction.record"].isEnabled)
         reviewCapture(app, "43-sale", "Confirm a sale before entering cash")
+    }
+
+    private func menu(_ identifier: String, label: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", identifier, label)).firstMatch
     }
 
     private func openLists() -> XCUIApplication {

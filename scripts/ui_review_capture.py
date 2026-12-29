@@ -14,16 +14,59 @@ from prepare_ui_simulator import REVIEW_MODELS
 APPEARANCES = ("light", "dark")
 PNG = b"\x89PNG\r\n\x1a\n"
 SLUG = r"[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*"
+SUITES = ("ReviewSellerUITests", "ReviewWorkflowUITests")
+# Scopes select whole XCTest methods. A walkthrough can cover more than one feature.
+FOCUSED = {
+    "lists": ("ReviewSellerUITests/testListsAndSavedMarket",
+              "ReviewSellerUITests/testLongListAndCheckoutControls",
+              "ReviewSellerUITests/testOfferAndPurchaseReceipt",
+              "ReviewSellerUITests/testCardResearchAndEditor"),
+    "scanner": ("ReviewWorkflowUITests/testPhotoMatchAndReturnToCamera",
+                "ReviewWorkflowUITests/testBinderPageAndSkip"),
+    "binder": ("ReviewWorkflowUITests/testBinderPageAndSkip",),
+    "tags": ("ReviewSellerUITests/testPriceTagsWithoutPrinter",
+             "ReviewSellerUITests/testTagSelectionEditorAndPreview",
+             "ReviewSellerUITests/testSimulatedPrintOrder"),
+    "inventory": ("ReviewSellerUITests/testShowInventoryAndSale",),
+    "transactions": ("ReviewSellerUITests/testOfferAndPurchaseReceipt",
+                     "ReviewSellerUITests/testLongListAndCheckoutControls",
+                     "ReviewSellerUITests/testShowInventoryAndSale"),
+    "research": ("ReviewWorkflowUITests/testMarketAndGradedResearch",
+                 "ReviewSellerUITests/testCardResearchAndEditor"),
+    "setup": ("ReviewWorkflowUITests/testStandaloneSetupAndScanHome",),
+    "settings": ("ReviewWorkflowUITests/testSettingsAndFeatureAccess",),
+    "picking": ("ReviewWorkflowUITests/testPickListByGameAndLocation",),
+    "count": ("ReviewWorkflowUITests/testReviewSavedPostShowCount",),
+    "feedback": ("ReviewWorkflowUITests/testQuickFeedbackReturnsToScannerWithoutSending",),
+}
+SCOPES = ("quick", "full", *FOCUSED)
 
 
-def screens() -> set[str]:
+def review_targets(scope: str) -> list[str]:
+    if scope not in SCOPES:
+        raise ValueError(f"Unknown review scope {scope}")
+    return ["CardShowScannerUITests/" + item for item in FOCUSED.get(scope, SUITES)]
+
+
+def screens(scope: str = "full") -> set[str]:
     # Keep the Swift capture sites as the inventory of expected review screens.
     names = []
-    for suite in ("ReviewSellerUITests", "ReviewWorkflowUITests"):
-        source = (Path(__file__).resolve().parents[1] / "UITests" / (suite + ".swift")).read_text()
+    sources = {}
+    for target in review_targets(scope):
+        suite, _, method = target.split("/", 1)[1].partition("/")
+        if suite not in sources:
+            sources[suite] = (Path(__file__).resolve().parents[1] / "UITests" / (suite + ".swift")).read_text()
+        source = sources[suite]
+        if method:
+            # Bound each method by its own closing brace at the declaration's indentation.
+            pattern = r"^([ \t]+)func\s+" + re.escape(method) + r"\(\)[^{]*\{(.*?)^\1\}"
+            match = re.search(pattern, source, re.MULTILINE | re.DOTALL)
+            if not match:
+                raise ValueError(f"Missing review method {target}")
+            source = match[2]
         found = re.findall(r'reviewCapture\(\s*app,\s*"(' + SLUG + r')"\s*,', source)
         if not found or len(found) != source.count("reviewCapture("):
-            raise ValueError(f"Expected literal review identifiers in {suite}")
+            raise ValueError(f"Expected literal review identifiers in {target}")
         names.extend(found)
     if len(set(names)) != len(names):
         raise ValueError("Duplicate review screen identifier")
@@ -54,12 +97,13 @@ def attachments(exports: Path, expected: set[str]) -> dict:
     return pairs
 
 
-def export(exports: Path, output: Path, device: dict, appearance: str, commit: str) -> list[str]:
+def export(exports: Path, output: Path, device: dict, appearance: str, commit: str,
+           scope: str = "full") -> list[str]:
     if device["model"] not in REVIEW_MODELS[device["device"]] or appearance not in APPEARANCES:
         raise ValueError("Unknown review configuration")
+    expected = screens() if scope == "full" else screens(scope)
     destination = output / device["device"] / appearance
     destination.mkdir(parents=True, exist_ok=False)
-    expected = screens()
     pairs = attachments(exports, expected)
     missing = []
     for slug in sorted(expected):
@@ -120,13 +164,18 @@ def main() -> int:
     capture.add_argument("selection", type=Path)
     capture.add_argument("appearance", choices=APPEARANCES)
     capture.add_argument("output", type=Path)
+    capture.add_argument("--scope", choices=SCOPES, default="full")
+    commands.add_parser("targets").add_argument("scope", choices=SCOPES)
     commands.add_parser("coverage").add_argument("gallery", type=Path)
     args = parser.parse_args()
+    if args.command == "targets":
+        print(*review_targets(args.scope), sep="\n")
+        return 0
     if args.command == "coverage":
         return int(not coverage(args.gallery))
     device = json.loads(args.selection.read_text())
     return int(bool(export(args.exports, args.output, device, args.appearance,
-                           os.environ.get("GITHUB_SHA") or "local")))
+                           os.environ.get("GITHUB_SHA") or "local", scope=args.scope)))
 
 
 if __name__ == "__main__":

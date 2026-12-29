@@ -24,7 +24,8 @@ FAKE_TOOL = r'''
 import json, os, pathlib, sys, time
 tool, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
 with open(os.environ["SCANNER_EVENT_LOG"], "a") as output:
-    output.write(json.dumps({"tool": tool, "args": args}) + "\n")
+    output.write(json.dumps({"tool": tool, "args": args,
+                             "skipAudits": os.environ.get("TEST_RUNNER_POKEDEN_REVIEW_SKIP_AUDITS")}) + "\n")
 if (tool == "xcodebuild" and args[0] == os.environ.get("SCANNER_HANG_ACTION")) or (
     tool == "xcrun" and len(args) > 1 and args[1] in os.environ.get("SCANNER_HANG_SIMCTL", "").split(",")
 ):
@@ -40,12 +41,14 @@ if args[:3] == ["xcresulttool", "export", "attachments"]:
     destination = pathlib.Path(args[args.index("--output-path") + 1])
     destination.mkdir()
     items = []
-    for slug in ["01-setup", "20-lists"]:
+    for slug in os.environ.get("REVIEW_FAKE_SCREENS", "01-setup 20-lists").split():
         for ext in ["png", "json"]:
             filename = slug + "." + ext
             items.append({"exportedFileName": filename, "suggestedHumanReadableName": "pokeden-" + filename})
             content = b"\x89PNG\r\n\x1a\n" if ext == "png" else json.dumps(
                 {"slug": slug, "title": "Screen", "issues": []}).encode()
+            if ext == "png" and os.environ.get("REVIEW_FAKE_PNG"):
+                content = pathlib.Path(os.environ["REVIEW_FAKE_PNG"]).read_bytes()
             (destination / filename).write_bytes(content)
     (destination / "manifest.json").write_text(json.dumps([{"attachments": items}]))
 elif args[:3] == ["simctl", "list", "devices"]:

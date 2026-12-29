@@ -44,6 +44,25 @@ extension XCTestCase {
         image.lifetime = .keepAlways
         add(image)
 
+        let findings = reviewFindings(app, slug)
+        do {
+            let data = try JSONEncoder().encode(ReviewScreen(slug: slug, title: title, issues: findings))
+            let metadata = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            metadata.name = "pokeden-\(slug).json"
+            metadata.lifetime = .keepAlways
+            add(metadata)
+            print("PokeDen review \(slug) saved")
+        } catch {
+            XCTFail("Couldn't save review details for \(slug)")
+        }
+    }
+
+    @MainActor
+    private func reviewFindings(_ app: XCUIApplication, _ slug: String) -> [ReviewFinding] {
+        // Xcode forwards TEST_RUNNER_ variables to the UI test process.
+        if ProcessInfo.processInfo.environment["POKEDEN_REVIEW_SKIP_AUDITS"] == "1" {
+            return []
+        }
         print("PokeDen review \(slug) audit")
         var findings = [ReviewFinding]()
         do {
@@ -63,15 +82,6 @@ extension XCTestCase {
         } catch {
             findings.append(ReviewFinding(kind: "Audit unavailable", message: error.localizedDescription))
         }
-        do {
-            let data = try JSONEncoder().encode(ReviewScreen(slug: slug, title: title, issues: findings))
-            let metadata = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-            metadata.name = "pokeden-\(slug).json"
-            metadata.lifetime = .keepAlways
-            add(metadata)
-            print("PokeDen review \(slug) saved")
-        } catch {
-            XCTFail("Couldn't save review details for \(slug)")
-        }
+        return findings
     }
 }

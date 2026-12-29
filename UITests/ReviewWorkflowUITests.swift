@@ -53,11 +53,12 @@ import XCTest
         XCTAssertTrue(app.buttons["scanReview.pocket.2"].exists)
         reviewCapture(app, "14-binder-page", "Check the first pocket on a binder page")
 
-        let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
-        UITestInteraction.tap(add, in: app)
+        tapRow("scanReview.add.p:88001", above: app.buttons["scanReview.manualSearch"], in: app)
         expectLabel("Card 2 of 2", on: progress)
+        XCTAssertTrue(app.buttons["scanReview.pocket.2"].isSelected)
+        XCTAssertTrue(app.buttons["scanReview.pocket.1"].label.contains("Added"))
         reviewCapture(app, "15-binder-next", "Advance to the second pocket")
-        UITestInteraction.tap(app.buttons["scanReview.binderSkip"], in: app)
+        tapOverlay("scanReview.binderSkip", in: app)
         expectOneCardAndCamera(in: app)
     }
 
@@ -68,14 +69,19 @@ import XCTest
         XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 8))
         reviewCapture(app, "70-count-start", "Resume or review a saved post-show count")
 
-        UITestInteraction.tap(app.buttons["postShow.reviewSaved"], in: app)
-        XCTAssertTrue(app.buttons["postShow.add"].waitForExistence(timeout: 5))
+        tapRow("postShow.reviewSaved", above: app.buttons["postShow.resume"], in: app)
+        // Review Count opens a sheet over the resumed full-screen scanner.
+        XCTAssertTrue(app.navigationBars["Review Count"].waitForExistence(timeout: 12))
+        let add = app.buttons["postShow.add"]
+        let replace = app.buttons["postShow.apply"]
+        expectEnabled(add)
+        expectEnabled(replace)
         // Three existing copies and one newly counted copy. Leave both actions uncommitted.
-        XCTAssertEqual(app.buttons["postShow.add"].value as? String, "4 total in Toploaders")
-        XCTAssertEqual(app.buttons["postShow.apply"].value as? String, "1 total in Toploaders")
+        XCTAssertEqual(add.value as? String, "4 total in Toploaders")
+        XCTAssertEqual(replace.value as? String, "1 total in Toploaders")
         reviewCapture(app, "71-count-review", "Compare adding and replacing inventory")
 
-        UITestInteraction.tap(app.buttons["postShow.differences"], in: app)
+        tapRow("postShow.differences", above: add, in: app)
         let resolve = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "postShow.resolve.")).firstMatch
         XCTAssertTrue(UITestInteraction.reveal(resolve, in: app))
         XCTAssertTrue(app.navigationBars["Review Differences"].exists)
@@ -94,10 +100,14 @@ import XCTest
         reviewCapture(app, "75-pick-builder", "Filter a pick list by game")
 
         UITestInteraction.tap(app.buttons["showPickList.builder.preview"], in: app)
-        UITestInteraction.tap(app.buttons["showPickList.builder.selectAll"], in: app)
-        let review = app.buttons["showPickList.builder.reviewSelection"]
-        expectEnabled(review)
-        UITestInteraction.tap(review, in: app)
+        let selection = app.staticTexts["showPickList.builder.selection"]
+        expectLabel("0 copies selected in 0 stock rows", on: selection)
+        let matches = app.staticTexts["showPickList.builder.matches"]
+        XCTAssertTrue(UITestInteraction.reveal(matches, in: app))
+        expectLabel("5 copies in 2 stock rows across 2 locations", on: matches)
+        tapRow("showPickList.builder.selectAll", above: selection, in: app)
+        expectLabel("5 copies selected in 2 stock rows", on: selection)
+        tapOverlay("showPickList.builder.reviewSelection", in: app)
         UITestInteraction.tap(app.buttons["showPickList.builder.destination"], in: app)
         UITestInteraction.tap(app.buttons["showPickList.builder.chooseDestination.8404"], in: app)
         let create = app.buttons["showPickList.builder.create"]
@@ -192,7 +202,23 @@ import XCTest
         XCTAssertEqual(visible.height, window.height, accuracy: 2)
     }
 
-    // Native overlay controls above the simulated WebKit preview can fail AX hit testing.
+    // SwiftUI reports partly visible rows behind safe-area buttons as hittable.
+    // Move the row above the pinned controls before tapping its center.
+    private func tapRow(_ identifier: String, above footer: XCUIElement, in app: XCUIApplication,
+                        file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[identifier].firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 5), file: file, line: line)
+        guard UITestInteraction.reveal(button, in: app, file: file, line: line) else { return }
+        expectEnabled(button, file: file, line: line)
+        if button.frame.midY >= footer.frame.minY - 10 {
+            guard UITestInteraction.scrollContent(in: app, towardTop: false, file: file, line: line),
+                  UITestInteraction.reveal(button, in: app, file: file, line: line) else { return }
+        }
+        XCTAssertLessThan(button.frame.midY, footer.frame.minY, identifier, file: file, line: line)
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    // Use the centers of fixed controls without asking XCTest to scroll them.
     private func tapOverlay(_ identifier: String, in app: XCUIApplication) {
         let button = app.buttons[identifier]
         expectEnabled(button)

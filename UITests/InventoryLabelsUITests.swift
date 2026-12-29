@@ -123,7 +123,7 @@ import XCTest
         let count = app.staticTexts["savedListTags.count"]
         XCTAssertTrue(count.waitForExistence(timeout: 5))
         XCTAssertEqual(count.label, "1 label")
-        let editPreview = app.buttons["Edit & Preview"]
+        let editPreview = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedListTags.editor.")).firstMatch
         reveal(editPreview, app: app)
         let cardTitle = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "savedListTags.card.")).firstMatch

@@ -3,14 +3,42 @@
 set -euo pipefail
 SCANNER_TEST_TARGET="${1:?Expected an allowlisted native or UI suite}"
 SCANNER_REVIEW_SIZE=""
+SCANNER_REVIEW_SCOPE=full
+SCANNER_REVIEW_APPEARANCES=(light dark)
+SCANNER_REVIEW_LOCAL=""
+SCANNER_LOG=NativeTests.log
 case "$SCANNER_TEST_TARGET" in
   review-compact|review-standard|review-large)
-    [ "$#" -eq 1 ] || { echo "Run the simulator review on its own" >&2; exit 2; }
     SCANNER_REVIEW_SIZE=${SCANNER_TEST_TARGET#review-}
+    unset TEST_RUNNER_POKEDEN_REVIEW_SKIP_AUDITS
+    if [ "$#" -eq 6 ] && [ "$2" = --local ]; then
+      # The Mac launcher owns a fresh output folder and holds the build-cache lock.
+      SCANNER_REVIEW_SCOPE=$3
+      case "$4" in
+        light|dark) SCANNER_REVIEW_APPEARANCES=("$4") ;;
+        both) ;;
+        *) echo "Invalid appearance" >&2; exit 2 ;;
+      esac
+      case "$5" in
+        audit) ;;
+        skip) export TEST_RUNNER_POKEDEN_REVIEW_SKIP_AUDITS=1 ;;
+        *) echo "Invalid audit setting" >&2; exit 2 ;;
+      esac
+      SCANNER_REVIEW_LOCAL=$6
+      SCANNER_LOG="$SCANNER_REVIEW_LOCAL/logs/$SCANNER_REVIEW_SIZE.log"
+      SCANNER_REVIEW_OUTPUT="$SCANNER_REVIEW_LOCAL/captures"
+      [ -d "$SCANNER_REVIEW_OUTPUT" ] && [ -d "$SCANNER_REVIEW_LOCAL/logs" ] && [ ! -e "$SCANNER_LOG" ] || {
+        echo "Start a new review with ./review.command" >&2; exit 2;
+      }
+    elif [ "$#" -eq 1 ]; then
+      # A stale capture must never count towards a new review.
+      SCANNER_REVIEW_OUTPUT="ReviewCaptures-$SCANNER_REVIEW_SIZE"
+      mkdir "$SCANNER_REVIEW_OUTPUT"
+    else
+      echo "Run the simulator review on its own" >&2; exit 2
+    fi
     set -- CardShowScannerUITests/ReviewSellerUITests CardShowScannerUITests/ReviewWorkflowUITests
     SCANNER_TEST_TARGET=$1
-    # A stale capture must never count towards a new review.
-    mkdir "ReviewCaptures-$SCANNER_REVIEW_SIZE"
     ;;
 esac
 SCANNER_TEST_SELECTION=(-only-testing:"$SCANNER_TEST_TARGET")
@@ -134,6 +162,15 @@ if [ "$#" -gt 1 ]; then
     SCANNER_TEST_SELECTION+=(-only-testing:"$SCANNER_ADDITIONAL_TARGET")
   done
 fi
+if [ -n "$SCANNER_REVIEW_LOCAL" ]; then
+  # Only the fixed mappings in ui_review_capture may supply a method selector.
+  targets=$(python3 scripts/ui_review_capture.py targets "$SCANNER_REVIEW_SCOPE")
+  [ -n "$targets" ] || { echo "No review tests selected" >&2; exit 2; }
+  SCANNER_TEST_SELECTION=()
+  while IFS= read -r target; do
+    SCANNER_TEST_SELECTION+=(-only-testing:"$target")
+  done <<< "$targets"
+fi
 # Evidence fixtures run in their own job; the broad UI job retains the existing
 # scanner, list, pricing and connection cases without repeating the new charts.
 if [ "$SCANNER_TEST_TARGET" = CardShowScannerUITests ]; then
@@ -185,8 +222,8 @@ scanner_report_failure() {
     failure="${SCANNER_PHASE} timed out after ${elapsed}s (exit 124)."
   fi
   # Publish the original failure even if CoreSimulator stalls during cleanup.
-  printf '::error title=Scanner test runner::%s See NativeTests.log for progress.\n' "$failure" >&2
-  printf '\n%s\n' "$failure" >> NativeTests.log || true
+  printf '::error title=Scanner test runner::%s See %s for progress.\n' "$failure" "$SCANNER_LOG" >&2
+  printf '\n%s\n' "$failure" >> "$SCANNER_LOG" || true
 }
 scanner_finish() {
   SCANNER_EXIT_CODE=$?
@@ -268,15 +305,23 @@ fi
 # Running Keychain tests needs an application identifier, even on the
 # simulator. Ad-hoc signing needs no Apple account or provisioning profile.
 # These entitlements/settings exist only for this simulator CI invocation.
-SCANNER_SIMULATOR_ENTITLEMENTS="$SCANNER_WORK_DIR/ScannerSimulatorTests.entitlements"
+# Keep the entitlements path and content stable across incremental Mac builds.
+SCANNER_BUILD_ROOT="$SCANNER_WORK_DIR"
+if [ -n "$SCANNER_REVIEW_LOCAL" ]; then
+  SCANNER_BUILD_ROOT="$PWD/.build/SimulatorReview"
+fi
+SCANNER_SIMULATOR_ENTITLEMENTS="$SCANNER_BUILD_ROOT/ScannerSimulatorTests.entitlements"
 python3 - "$SCANNER_SIMULATOR_ENTITLEMENTS" <<'PY'
 import plistlib, sys
-with open(sys.argv[1], 'wb') as output:
-    plistlib.dump({
-        'application-identifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
-        'keychain-access-groups': ['$(PRODUCT_BUNDLE_IDENTIFIER)'],
-        'get-task-allow': True,
-    }, output)
+from pathlib import Path
+path = Path(sys.argv[1])
+data = plistlib.dumps({
+    'application-identifier': '$(PRODUCT_BUNDLE_IDENTIFIER)',
+    'keychain-access-groups': ['$(PRODUCT_BUNDLE_IDENTIFIER)'],
+    'get-task-allow': True,
+})
+if not path.exists() or path.read_bytes() != data:
+    path.write_bytes(data)
 PY
 if [ "$SCANNER_UI_RUN" = true ]; then
   # Compile while the cold simulator starts. Neither a failed build nor failed
@@ -284,21 +329,26 @@ if [ "$SCANNER_UI_RUN" = true ]; then
   # The destination selects one simulator architecture; retain every requested test.
   SCANNER_UI_BUILD_OPTIONS=(-parallel-testing-enabled NO -project CardShowScanner.xcodeproj
     -scheme CardShowScanner -destination "platform=iOS Simulator,id=$DEVICE_ID"
-    -derivedDataPath "$SCANNER_WORK_DIR/ScannerUITestBuild"
+    -derivedDataPath "$SCANNER_BUILD_ROOT/ScannerUITestBuild"
     ONLY_ACTIVE_ARCH=YES
     CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual
     CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS="$SCANNER_SIMULATOR_ENTITLEMENTS")
-  SCANNER_UI_LOG_OPTIONS=(--log NativeTests.log)
+  SCANNER_UI_LOG_OPTIONS=(--log "$SCANNER_LOG")
   if [ -n "$SCANNER_REVIEW_SIZE" ]; then
     # The review needs runnable test binaries, not an editor index.
     SCANNER_UI_BUILD_OPTIONS+=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_EMIT_LOC_STRINGS=NO)
-    SCANNER_UI_LOG_OPTIONS+=(--progress-seconds 60)
+    if [ -n "$SCANNER_REVIEW_LOCAL" ]; then
+      SCANNER_UI_BUILD_OPTIONS+=(POKEDEN_FEEDBACK_HOST=)
+      SCANNER_UI_LOG_OPTIONS+=(--progress-seconds 15)
+    else
+      SCANNER_UI_LOG_OPTIONS+=(--progress-seconds 60)
+    fi
     echo "Review on $(uname -m), build limit ${SCANNER_BUILD_TIMEOUT_SECONDS}s, test limit ${SCANNER_TEST_TIMEOUT_SECONDS}s per appearance."
   fi
   scanner_phase "Building UI tests"
   scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_BUILD_TIMEOUT_SECONDS" "${SCANNER_UI_LOG_OPTIONS[@]}" -- xcodebuild build-for-testing "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}"
   scanner_phase "Waiting for UI simulator readiness"
-  scanner_command python3 scripts/prepare_ui_simulator.py ready "$DEVICE_ID" >> NativeTests.log 2>&1
+  scanner_command python3 scripts/prepare_ui_simulator.py ready "$DEVICE_ID" >> "$SCANNER_LOG" 2>&1
   scanner_test_pass() {
     scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" "${SCANNER_UI_LOG_OPTIONS[@]}" --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath "$1"
   }
@@ -314,7 +364,7 @@ if [ "$SCANNER_UI_RUN" = true ]; then
       scanner_report_failure "$1"
       if [ "$review_status" -eq 0 ]; then review_status=$1; fi
     }
-    for appearance in light dark; do
+    for appearance in "${SCANNER_REVIEW_APPEARANCES[@]}"; do
       scanner_phase "Setting $SCANNER_REVIEW_SIZE appearance to $appearance"
       if scanner_command python3 scripts/process_budget.py --seconds 30 -- xcrun simctl ui "$DEVICE_ID" appearance "$appearance"; then
         scanner_phase "Reviewing $SCANNER_REVIEW_SIZE in $appearance mode"
@@ -324,14 +374,14 @@ if [ "$SCANNER_UI_RUN" = true ]; then
       fi
       result="$SCANNER_WORK_DIR/$appearance.xcresult"
       exports="$SCANNER_WORK_DIR/$appearance"
-      printf '\n--- %s ---\n' "$SCANNER_PHASE" >> NativeTests.log
+      printf '\n--- %s ---\n' "$SCANNER_PHASE" >> "$SCANNER_LOG"
       scanner_test_pass "$result" || scanner_review_failure "$?"
       scanner_phase "Exporting $SCANNER_REVIEW_SIZE $appearance attachments"
       if scanner_command python3 scripts/process_budget.py --seconds 180 -- xcrun xcresulttool export attachments \
           --path "$result" --output-path "$exports"; then
         scanner_phase "Checking $SCANNER_REVIEW_SIZE $appearance screenshots"
         scanner_command python3 scripts/ui_review_capture.py export "$exports" "$SCANNER_WORK_DIR/selection.json" \
-          "$appearance" "ReviewCaptures-$SCANNER_REVIEW_SIZE" || scanner_review_failure "$?"
+          "$appearance" "$SCANNER_REVIEW_OUTPUT" --scope "$SCANNER_REVIEW_SCOPE" || scanner_review_failure "$?"
       else
         scanner_review_failure "$?"
       fi

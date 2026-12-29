@@ -2,11 +2,13 @@ import io
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
+import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from ui_review_gallery import build_gallery, main
 
@@ -57,6 +59,105 @@ class ReviewGalleryTests(unittest.TestCase):
             "captures": 4, "screens": 2, "findings": 2, "flagged": 1,
             "changed": 0, "compared": 0, "warnings": [],
         })
+
+    def test_local_dark_review_marks_skipped_audits_and_only_requires_requested_variant(self):
+        self.capture(appearance="dark")
+        summary = build_gallery(self.source, self.output, expected={"01-lists"},
+                                devices=("compact",), appearances=("dark",), audited=False, local=True)
+        self.assertEqual(summary["warnings"], [])
+        self.assertIs(summary["audited"], False)
+        self.assertEqual([row["src"] for row in self.report()], ["compact/dark/01-lists.png"])
+        self.assertIn("Accessibility audits skipped", (self.output / "index.html").read_text())
+
+    def test_partial_review_excludes_other_screens_sizes_and_appearances(self):
+        self.capture()
+        self.capture("other-size", device="large")
+        self.capture("other-appearance", appearance="dark")
+        self.capture("other-screen", slug="03-inventory")
+        summary = build_gallery(self.source, self.output, expected={"01-lists", "02-tags"},
+                                devices=("compact",), appearances=("light",), local=True)
+        self.assertIs(summary["audited"], True)
+        self.assertEqual(summary["findings"], 0)
+        self.assertEqual(summary["captures"], 1)
+        self.assertEqual(sum("Outside the requested review" in w for w in summary["warnings"]), 3)
+        self.assertEqual([w for w in summary["warnings"] if "Missing" in w],
+                         ["compact · light · Missing 02-tags"])
+        self.assertEqual([row["src"] for row in self.report()], ["compact/light/01-lists.png"])
+        self.assertEqual(len(list(self.output.rglob("*.png"))), 1)
+
+    def test_empty_or_invalid_review_variants_are_rejected(self):
+        for options in ({"devices": ()}, {"devices": ("compact", "tablet")},
+                        {"appearances": []}, {"appearances": ("unknown",)}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                build_gallery(self.source, self.output, **options)
+        self.assertFalse(self.output.exists())
+
+    def test_local_comparison_uses_fast_lossless_pngs_for_all_three_views(self):
+        path = self.capture()
+        build_gallery(self.source, self.prior)
+        Image.new("RGB", (3, 2), "black").save(path.with_suffix(".png"))
+        save = Image.Image.save
+        with patch.object(Image.Image, "save", autospec=True, side_effect=save) as recorder:
+            summary = build_gallery(self.source, self.output, self.prior, local=True)
+        self.assertEqual([call.kwargs.get("compress_level") for call in recorder.call_args_list], [1, 1, 1])
+        self.assertEqual(summary["changed"], 1)
+        row, = self.report()
+        for key, color in (("src", (0, 0, 0)), ("previous", (255, 255, 255)), ("diff", (255, 114, 121))):
+            with Image.open(self.output / row[key]) as image:
+                self.assertEqual(image.getpixel((0, 0)), color)
+
+    def test_mac_without_pillow_reencodes_with_sips_and_skips_only_pixel_comparison(self):
+        text = PngImagePlugin.PngInfo()
+        text.add_text("Description", "unrelated metadata")
+        for slug in ("01-lists", "02-tags"):
+            path = self.capture(slug=slug).with_suffix(".png")
+            Image.new("RGB", (3, 2), "blue").save(path, pnginfo=text)
+
+        def convert(command, *, check, timeout, **options):
+            self.assertEqual(command[:4], ["/usr/bin/sips", "-s", "format", "png"])
+            self.assertTrue(check)
+            self.assertGreater(timeout, 0)
+            self.assertNotIn(b"unrelated metadata", Path(command[4]).read_bytes())
+            with Image.open(command[4]) as image:
+                image.save(command[-1], pnginfo=text)
+
+        with patch("ui_review_gallery.Image", None), patch("ui_review_gallery.subprocess.run", side_effect=convert) as sips:
+            with self.assertRaisesRegex(ValueError, "Pillow"):
+                build_gallery(self.source, self.output)
+            summary = build_gallery(self.source, self.output, self.prior, local=True, audited=False)
+        self.assertEqual(sips.call_count, 2)
+        self.assertEqual(summary["compared"], 0)
+        self.assertTrue(summary["comparisonSkipped"])
+        self.assertEqual(len(summary["warnings"]), 1)
+        self.assertIn("Pillow", summary["warnings"][0])
+        self.assertEqual(summary["captures"], 2)
+        for row in self.report():
+            self.assertEqual((row["width"], row["height"]), (3, 2))
+            saved = self.output / row["src"]
+            self.assertNotIn(b"unrelated metadata", saved.read_bytes())
+            with Image.open(saved) as image:
+                self.assertEqual(image.getpixel((0, 0)), (0, 0, 255))
+
+    def test_mac_fallback_bounds_input_before_sips_and_survives_decoder_failure(self):
+        self.capture("timeout", "01-timeout")
+        oversized = self.capture("oversize", "02-large").with_suffix(".png")
+        data = oversized.read_bytes()
+        oversized.write_bytes(data[:16] + struct.pack(">II", 5000, 5000) + data[24:])
+        animated = self.capture("animation", "03-animation").with_suffix(".png")
+        Image.new("RGB", (3, 2), "blue").save(animated, save_all=True,
+            append_images=[Image.new("RGB", (3, 2), "yellow")])
+        corrupt = self.capture("corrupt", "04-corrupt").with_suffix(".png")
+        corrupt.write_bytes(data[:-2])
+        self.capture("linked", "05-link").with_suffix(".png").unlink()
+        (self.source / "linked/05-link.png").symlink_to(oversized)
+        with patch("ui_review_gallery.Image", None), patch("ui_review_gallery.subprocess.run",
+                side_effect=subprocess.TimeoutExpired("sips", 20)) as sips:
+            summary = build_gallery(self.source, self.output, local=True)
+        sips.assert_called_once()
+        self.assertEqual(summary["captures"], 0)
+        self.assertEqual(len(summary["warnings"]), 6)
+        self.assertTrue(any("dimensions" in item for item in summary["warnings"]))
+        self.assertTrue(any("Animated" in item for item in summary["warnings"]))
 
     def test_previous_gallery_is_reusable_and_changes_count_pixels_once(self):
         self.capture()
