@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 160.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 161.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -11,17 +11,17 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 | Goal | Current route and effect |
 | --- | --- |
 | First scan | Choose **Use Standalone**, pick a game and tap **Continue → Go to Scan**. Start on Wi-Fi to download the game. **Settings → Review Scanner Setup** reopens setup. |
-| Make a list | **Scan → Scan into List**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish → Finish & Keep List** opens that list. **Scan** inside the list appends to it. |
+| Make a list | **Scan → Scan into List**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish List** opens that list in one tap. **Scan** inside the list appends to it. |
 | Review a page | **Photo Scan → Scan Binder Page**. Tap an outline or number, verify the edition, then add or skip that copy. **Search Manually** corrects one result. **Add Missed Card** inserts at a chosen position and returns to the current result. **Binder Pages** reopens the numbered grid from lists and finished scans. Checkmarks are private to the seller on this device. **Scan Order** follows the numbered positions. |
 | Print without adding stock | **Show → Price Tags → Lists** or **Cards → Print Price Tags** on a personal list. Search and use **Select Only Results**. Hidden selected copies block sending and saving. |
 | Print stock or count labels | Choose a location, source and game or start with a specific list or finished count. Review **Missing Tags** or **Changed Prices Only**, adjust copies and check the preview. **Save Batch** keeps a resumable queue. **Print** opens [Print Order](docs/LabelPrintOrder.md) after confirmation. |
 | Add owned cards | **Add to Inventory** honors each saved destination. **Add & Prepare Price Tags** commits stock first and prepares only newly added copies. Cancelling labels leaves stock intact. |
-| Scan straight into stock | **Scan → Destination → Scan into Inventory** works after any setup path. New profiles start in Unassigned. **Finish** commits the staged additions locally. |
+| Scan straight into stock | **Scan → Destination → Scan into Inventory** works after any setup path. New profiles start in Unassigned. Tap **Add 1 Card** or the displayed copy count to commit only pending additions locally. |
 | Resume a scan | **Scan → Resume Scanning** opens the active list or a paused inventory addition or post-show count. Expand the section for more locations. The app checks the saved draft ID, mode and location on open. A changed stock baseline sends a count to inspection and export. |
 | Sell across locations | **Show → Record Transaction → Sale → Select Inventory Cards**, or **Inventory → Select → Transaction**. Filter by location, then **Review Cart**. Verify quantities and cash before **Record Sale**. |
 | Trade or buy | Choose **Trade** or **Purchase**, select the incoming scanned list and check destinations. Saved scan destinations take priority over the fallback location. **Review & Offer** can start a deal from the list. Only recording changes local stock and funds. |
 | Review or reverse a deal | The [checkout](docs/ShowInventoryTransactions.md) returns to its starting screen with the saved receipt and **Undo**. For older deals use **Show → Transaction History**. Confirm the stock and cash reversal. The original receipt stays in history. |
-| Count remaining stock | **Show → Post-Show Count** stages one location. Inspect [differences and stickers](docs/InventoryCheck.md). With 100 in stock and five scanned, **Add** gives 105 and **Replace** gives five plus unscanned copies explicitly marked **Still Owned**. Neither records a sale. Changed stock blocks resume with a recovery export. The manual checklist is in count options. |
+| Count remaining stock | **Show → Post-Show Count** stages one location. Tap **Review Count** before choosing how to update it. Inspect [differences and stickers](docs/InventoryCheck.md). With 100 in stock and five scanned, **Add** gives 105 and **Replace** gives five plus unscanned copies explicitly marked **Still Owned**. Neither records a sale. Changed stock blocks resume with a recovery export. The manual checklist is in count options. |
 
 ## Where data lives
 

@@ -48,12 +48,17 @@ import UIKit
 
     func testAddNewCardsMenuOpensTheAdditiveScanner() {
         continueAfterFailure = false
-        let app = launch()
+        let app = launch(arguments: ["--scanner-photo-layout-fixture", "-defaultGame", "Pokémon",
+                                     "-scannerCaptureMode", "photo"])
         defer { app.terminate() }
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
         openInventoryAction("showInventory.scanMore", in: app)
         assertAdditiveScannerOpened(app)
+        let add = app.buttons["scanner.addToInventory"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertEqual(add.label, "Add Cards")
+        XCTAssertFalse(add.isEnabled, "Only newly confirmed copies can be added")
     }
 
     func testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate() {
@@ -732,6 +737,8 @@ import UIKit
         XCTAssertEqual(first.identifier, firstID)
         tap(app.buttons["scanSource.continue"], app: app)
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
+        XCTAssertEqual(app.buttons["scanner.addToInventory"].label, "Add 2 Cards")
+        XCTAssertEqual(app.buttons["scanner.close"].label, "Save and Close")
         let restored = app.buttons["scanner.recentCard." + String(firstID.dropFirst("scanSource.row.".count))]
         assertContains("$5.00", element: restored)
         assertContains("Tag reads $2", element: restored)
@@ -761,6 +768,8 @@ import UIKit
 
         tap(app.buttons["scanSource.continue"], app: app)
         confirmFixtureScan("Continued Show Card", expectedTotal: "3 cards in this source · 1 waiting to add", app: app)
+        XCTAssertEqual(app.buttons["scanner.addToInventory"].label, "Add 1 Card",
+                       "Copies already committed to this source must be excluded")
         let pending = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
             "scanner.recentCard.", "Continued Show Card")).firstMatch
         XCTAssertTrue(pending.waitForExistence(timeout: 5))
@@ -1022,6 +1031,8 @@ import UIKit
         try assertScannerLabelVisible(shutter)
         let finish = app.buttons["scanner.finishRescan"]
         XCTAssertTrue(finish.exists)
+        XCTAssertEqual(finish.label, "Review Count")
+        XCTAssertEqual(app.buttons["scanner.close"].label, "Cancel rescan")
         XCTAssertFalse(finish.isEnabled, "An empty count cannot be finished")
         // Native controls over the WebKit camera surface can fail accessibility hit testing.
         shutter.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -1041,7 +1052,8 @@ import UIKit
         let search = app.buttons["scanner.manualSearch"]
         XCTAssertTrue(search.exists)
         XCTAssertTrue(finish.isEnabled)
-        XCTAssertEqual(finish.label, "Finish")
+        XCTAssertEqual(finish.label, "Review Count")
+        XCTAssertEqual(app.buttons["scanner.close"].label, "Save and Close")
         try assertScannerLabelVisible(finish)
         let window = app.windows.firstMatch.frame
         for button in [finish, search] {
@@ -1049,7 +1061,7 @@ import UIKit
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
             XCTAssertGreaterThanOrEqual(button.frame.width, 44)
         }
-        XCTAssertLessThanOrEqual(finish.frame.maxX, search.frame.minX, "Finish should be on the left of Search")
+        XCTAssertLessThanOrEqual(finish.frame.maxX, search.frame.minX, "Review Count should be on the left of Search")
         XCTAssertEqual(finish.frame.midY, search.frame.midY, accuracy: 2)
         tap(app.buttons["scanner.binderPages"], app: app)
         let pocket = app.buttons["binder.slot.1"]
@@ -1120,17 +1132,20 @@ import UIKit
         }
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
 
+        let finish = app.buttons[replacing ? "scanner.finishRescan" : "scanner.addToInventory"]
+        XCTAssertEqual(finish.label, replacing ? "Review Count" : "Add 2 Cards")
         let destination = app.buttons["scanner.inventoryLocation"]
         XCTAssertEqual(destination.value as? String, "Toploaders")
         tap(destination, app: app)
         tap(app.buttons["Binder"], app: app)
         if replacing { tap(app.buttons["Switch to Binder"], app: app) }
         confirmFixtureScan("Appended Show Card", expectedTotal: "1 card counted", app: app)
+        XCTAssertEqual(finish.label, replacing ? "Review Count" : "Add 1 Card")
         XCTAssertEqual(destination.value as? String, "Binder")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
             "scanner.recentCard.", "Staged Show Card")).firstMatch.exists)
 
-        tap(app.buttons[replacing ? "scanner.finishRescan" : "scanner.addToInventory"], app: app)
+        tap(finish, app: app)
         if replacing {
             assertCountReview(missing: 0, added: 1, app: app)
             applyCount(in: app)

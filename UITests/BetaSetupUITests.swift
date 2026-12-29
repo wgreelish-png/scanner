@@ -109,7 +109,11 @@ import XCTest
     }
 
     func testScanHomeResumesPausedBinderScanAndAddsBothCopies() {
-        assertStandaloneScan(to: "binder", pauseAfterFirst: true)
+        assertStandaloneScan(to: "binder", flow: .resume)
+    }
+
+    func testInventoryAddButtonTracksCopiesAfterEditingOneScan() {
+        assertStandaloneScan(to: "unassigned", flow: .editQuantity)
     }
 
     func testHomeResumesPostShowAsACountAndOffersBothOutcomes() {
@@ -127,7 +131,12 @@ import XCTest
         func confirmCard() {
             XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
             UITestInteraction.tap(app.buttons["scanReview.add.mock:Appended Show Card"], in: app)
-            XCTAssertTrue(app.buttons["scanner.finishRescan"].waitForExistence(timeout: 8))
+            let review = app.buttons["scanner.finishRescan"]
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                                   object: review)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+            XCTAssertEqual(review.label, "Review Count")
+            XCTAssertEqual(app.buttons["scanner.close"].label, "Save and Close")
             XCTAssertFalse(app.buttons["scanner.addToInventory"].exists)
         }
         confirmCard()
@@ -195,7 +204,9 @@ import XCTest
         }
     }
 
-    private func assertStandaloneScan(to destination: String, pauseAfterFirst: Bool = false) {
+    private enum StandaloneScanFlow { case single, resume, editQuantity }
+
+    private func assertStandaloneScan(to destination: String, flow: StandaloneScanFlow = .single) {
         let app = launch(arguments: ["--uitest-beta-setup", "--show-inventory-source-price-fixture",
                                      "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
         defer { app.terminate() }
@@ -208,15 +219,22 @@ import XCTest
         UITestInteraction.tap(app.buttons["home.scanInventory"], in: app)
         let add = app.buttons["scanner.addToInventory"]
         let resume = app.buttons["home.resumeInventory." + destination]
+        func assertPending(_ title: String) {
+            let saved = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND enabled == true AND label == %@", title), object: add)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed, title)
+            XCTAssertEqual(app.buttons["scanner.close"].label, "Save and Close")
+            XCTAssertFalse(app.buttons["scanner.finishRescan"].exists)
+        }
         func confirmCard() {
             XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
             UITestInteraction.tap(app.buttons["scanReview.add.mock:Appended Show Card"], in: app)
-            let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: add)
-            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed)
-            XCTAssertFalse(app.buttons["scanner.finishRescan"].exists)
         }
         confirmCard()
-        if pauseAfterFirst {
+        assertPending("Add 1 Card")
+        switch flow {
+        case .single: break
+        case .resume:
             UITestInteraction.tap(app.buttons["scanner.close"], in: app)
             XCTAssertTrue(resume.waitForExistence(timeout: 8))
             app.terminate()
@@ -224,7 +242,21 @@ import XCTest
             XCTAssertTrue(resume.waitForExistence(timeout: 10))
             UITestInteraction.tap(resume, in: app)
             confirmCard()
+            assertPending("Add 2 Cards")
             XCTAssertEqual(app.buttons["scanner.inventoryLocation"].value as? String, "Binder")
+        case .editQuantity:
+            // The fixture emits a new match on every camera restart. Pause
+            // during the edit so both copies must come from this one row.
+            UITestInteraction.tap(app.buttons["scanner.pause"], in: app)
+            let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.recentCard."))
+            UITestInteraction.tap(recent.firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars["Card Details"].waitForExistence(timeout: 5))
+            let quantity = app.steppers["cardEditor.quantity"]
+            UITestInteraction.tap(quantity.buttons["cardEditor.quantity-Increment"], in: app,
+                                  identifier: "cardEditor.quantity-Increment")
+            UITestInteraction.tapToolbar(app.buttons["cardEditor.save"], in: app)
+            assertPending("Add 2 Cards")
+            XCTAssertEqual(recent.count, 1)
         }
         UITestInteraction.tap(add, in: app)
         XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 8))
@@ -240,7 +272,7 @@ import XCTest
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
                                                      "showInventory.item.", "Appended Show Card")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        let expected = pauseAfterFirst ? "2 cards available" : "1 card available"
+        let expected = flow == .single ? "1 card available" : "2 cards available"
         XCTAssertTrue(app.staticTexts["showInventory.quantity"].label.contains(expected))
         UITestInteraction.selectInventoryScope("topLoaders", in: app)
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)

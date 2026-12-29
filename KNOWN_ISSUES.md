@@ -1,8 +1,12 @@
-# Open findings through Build 160
+# Open findings through Build 161
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
+## Camera controls on iPhone
+
+Use the [camera checklist](docs/ScanConfirmationWorkflow.md#camera-controls) with Live Scan and Photo Scan. On the smallest phone available, check the bottom row, a long location name, large text and price-tag visibility. Confirm that editing copies changes the Add button and that Finish List opens the intended saved list. Test the drawer both open and closed. Check the camera returns full screen after manual search and after reviewing a count.
 
 ## Scan home checks
 

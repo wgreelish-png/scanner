@@ -239,6 +239,12 @@ struct ScannerManualSearchPromptPolicy {
         liveProvider?.setPriceTagCaptureEnabled(draft?.checkPriceTags == true, allowPageWithoutTags: binderTagDraft != nil)
     }
     var lastAddedCard: CardCandidate? { currentAddition?.receipt.card }
+    /// A binder pocket confirmed out of order can precede the last row in scan order.
+    /// Show the exact card affected by Undo and Add Copy in the collapsed controls.
+    var lastAddedItem: InventoryCard? {
+        guard let id = currentAddition?.receipt.inventoryID else { return nil }
+        return actionList?.cards.first { $0.id == id }
+    }
     var canUndoLastAdd: Bool {
         selected == nil && !manualSearchSuspended && !saving && !selectionInProgress && !quickActionCoolingDown && currentAddition != nil
     }

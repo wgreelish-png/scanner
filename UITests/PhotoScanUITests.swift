@@ -231,9 +231,20 @@ import XCTest
         let finish = app.buttons["scanner.finishSession"]
         let list = app.buttons["scanner.viewList"]
         let manual = app.buttons["scanner.manualSearch"]
-        XCTAssertTrue(finish.exists && list.exists && manual.exists)
-        XCTAssertLessThanOrEqual(finish.frame.maxX, list.frame.minX)
-        XCTAssertLessThanOrEqual(list.frame.maxX, manual.frame.minX)
+        func assertCameraActions() {
+            let window = app.windows.firstMatch.frame
+            for button in [finish, list, manual] {
+                XCTAssertTrue(button.exists)
+                XCTAssertTrue(window.contains(button.frame), button.identifier)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 44, button.identifier)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 44, button.identifier)
+            }
+            XCTAssertEqual(finish.label, "Finish List")
+            XCTAssertLessThanOrEqual(finish.frame.maxX, list.frame.minX)
+            XCTAssertLessThanOrEqual(list.frame.maxX, manual.frame.minX)
+            XCTAssertLessThanOrEqual(capture.frame.maxY, finish.frame.minY)
+        }
+        assertCameraActions()
 
         tapShutter(capture)
         XCTAssertTrue(review.waitForExistence(timeout: 5))
@@ -241,6 +252,8 @@ import XCTest
         waitToClose(review)
         assertFullPhotoPreview(in: app)
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
+        assertCameraActions()
+        XCTAssertTrue(finish.isEnabled)
 
         tapShutter(capture)
         XCTAssertTrue(review.waitForExistence(timeout: 5))
@@ -252,6 +265,8 @@ import XCTest
         waitToClose(search)
         waitToClose(app.keyboards.firstMatch)
         assertFullPhotoPreview(in: app)
+        assertCameraActions()
+        XCTAssertTrue(finish.isEnabled)
     }
 
     func testUnmatchedPhotoOffersRetakeAndRemembersMode() {

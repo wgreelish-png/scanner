@@ -7,7 +7,7 @@ Open **Show → Post-Show Count**. The checklist button in **Show → Inventory*
 1. Choose one location, such as **Toploaders**, **Binder** or **Unassigned**. The number in inventory includes every game and source there, after recorded sales, trades and moves.
 2. Choose a starting game and whether to read printed price tags. Tap **Start Scanning**. The app keeps your current inventory until you confirm.
 3. If you finished earlier and found more cards, scan just the extra copies. For a complete recount, scan every remaining copy in this location across all games. You can switch games in the scanner menu or use **Search** for a missed match.
-4. Tap **Finish → Review Differences**. Search by name, set, number, SKU or condition. Compare the original and counted quantities. Open the menu under a shortage to explain it. **Continue Scanning** returns to the count.
+4. Tap **Review Count → Review Differences**. Search by name, set, number, SKU or condition. Compare the original and counted quantities. Open the menu under a shortage to explain it. **Continue Scanning** returns to the count.
 5. Check **Price Tags** if you enabled sticker reading. **Export Comparison CSV** saves matched, added and missing quantities and any decisions. Review both totals and confirm the location. Neither choice records a sale, changes receipts or touches another location.
 
 ### Fill a missed pocket

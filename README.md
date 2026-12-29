@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (160) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (161) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
+
+Build 161 simplifies the [camera controls](docs/ScanConfirmationWorkflow.md#camera-controls). The bottom-left button reads **Finish List**, **Add 3 Cards** for three pending copies, or **Review Count**. **Save & Close** leaves the scan available to resume. Open the drawer beside the total to edit or remove a scanned card.
 
 Build 160 puts **Scan into Inventory**, **Scan into List** and **Resume Scanning** on the [Scan tab](docs/ScanConfirmationWorkflow.md). Set your game, camera, condition and destination before opening the camera. Resume a paused inventory scan, post-show count or active list from the same screen.
 
@@ -20,7 +22,7 @@ Build 154 adds a small **Quick Feedback** button to the five tabs, scanner, matc
 
 Build 153 adds a [White Flare version picker](docs/ScannerRecognition.md#white-flare-patterns) for English Pokémon. When Mienfoo 052/086 comes up, select **Poké Ball** and tap the card to add it. You can also search for `Mienfoo pokeball`.
 
-Build 152 puts **Finish** on the bottom left and **Search** on the right. **Condition** and **Location** have their own row. In **Post-Show Count**, tap **Finish** to review the count and choose **Add to Inventory** or **Replace Inventory**.
+Build 152 moved the main action to the bottom left and **Search** to the right. **Condition** and **Location** have their own row.
 
 Build 151 adds **Scan Binder Page** to Binder inventory scans and post-show counts with tag reading enabled. Use **Photo Scan** to review up to 20 cards per page. Page scans skip stickers. Single-card photos keep your tag setting.
 
@@ -38,7 +40,7 @@ Build 145 shows [Print Order](docs/LabelPrintOrder.md) after printing inventory 
 
 On a new iPhone choose **Use Standalone** for local inventory or **Connect TCGTracking** for website locations, imports and pick lists. You can reopen either path in **Settings → Review Scanner Setup**. Skipping setup remains available. Each installation stores its own inventory and transactions. Installing on another phone does not copy the first phone’s records.
 
-Choose **Scan → Destination** to select a location. New profiles start with **Unassigned**. Tap **Scan into Inventory**, confirm matches and tap **Finish** to add them to local stock. For a list you want to review first, use **Scan into List → Finish → Finish & Keep List**. You can choose **Add to Inventory** later. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
+Choose **Scan → Destination** to select a location. New profiles start with **Unassigned**. Tap **Scan into Inventory**, confirm the matches and check the quantity on the **Add** button before tapping it. For a list you want to review first, use **Scan into List → Finish List**. You can choose **Add to Inventory** later. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
 
 Connecting later keeps the standalone destinations available alongside selected website locations. Local stock stays separate even if a website location has the same name. Website IDs distinguish matching names. A location previously bound by ID keeps that binding. Setup never deletes stock, signs out a user or grants premium access. **Feature Access** shows connection options. **Send Feedback** previews a report before you share it.
 

@@ -18,8 +18,12 @@ import XCTest
         let start = app.buttons["home.startNewScan"], finish = app.buttons["scanner.finishSession"]
         let resumeList = app.buttons["list.continueScanning"]
         func finishAndCheck(_ rowID: String) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                                   object: finish)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+            XCTAssertEqual(finish.label, "Finish List")
+            XCTAssertEqual(app.buttons["scanner.close"].label, "Save and Close")
             tapFixedControl(finish, in: app)
-            tapFixedControl(app.buttons["Finish & Keep List"], in: app)
             XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 8))
             XCTAssertTrue(app.buttons["list.card." + rowID].waitForExistence(timeout: 5))
             XCTAssertEqual(app.staticTexts["list.quantity"].label, "1 cards")
@@ -36,6 +40,9 @@ import XCTest
 
         func startAndAdd(_ match: Int) -> String {
             tapFixedControl(start, in: app)
+            XCTAssertTrue(finish.waitForExistence(timeout: 5))
+            XCTAssertEqual(finish.label, "Finish List")
+            XCTAssertFalse(finish.isEnabled, "A new draft needs its first confirmed card before it can finish")
             tapFixedControl(app.buttons["scanner.pause"], in: app)
             tapFixedControl(app.buttons["scanReview.add.mock:compare:\(match)"], in: app)
             let prefix = "scanner.recentCard."
@@ -111,20 +118,22 @@ import XCTest
         if connectionReturn.waitForExistence(timeout: 3) {
             tapFixedControl(connectionReturn, in: app)
         }
-        // Both ways of closing a zero-card scan must leave saved lists and the
-        // prior continuation unchanged. Reopening must still permit a real Add.
-        for closeID in ["scanner.close", "scanner.finishSession"] {
-            let pendingList = app.buttons["scanner.viewList"]
-            assertOverlayVisible(pendingList, in: app)
-            XCTAssertFalse(pendingList.isEnabled, "An uncommitted scan has no saved list to review")
-            tapFixedControl(app.buttons[closeID], in: app)
-            XCTAssertTrue(start.waitForExistence(timeout: 10))
-            XCTAssertEqual(app.buttons["home.continueScan"].exists, hadActiveScan)
-            listsTab.tap()
-            XCTAssertTrue(savedCount.waitForExistence(timeout: 5))
-            XCTAssertEqual(savedCount.label, initialListCount, "Closing a zero-card scan must not save a list")
-            scanTab.tap(); start.tap()
-        }
+        // Close is the only exit for a new, empty draft. It must leave the
+        // previous session and saved lists intact.
+        let pendingList = app.buttons["scanner.viewList"]
+        let finish = app.buttons["scanner.finishSession"]
+        assertOverlayVisible(pendingList, in: app)
+        XCTAssertFalse(pendingList.isEnabled, "An uncommitted scan has no saved list to review")
+        assertOverlayVisible(finish, in: app)
+        XCTAssertEqual(finish.label, "Finish List")
+        XCTAssertFalse(finish.isEnabled)
+        tapFixedControl(app.buttons["scanner.close"], in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["home.continueScan"].exists, hadActiveScan)
+        listsTab.tap()
+        XCTAssertTrue(savedCount.waitForExistence(timeout: 5))
+        XCTAssertEqual(savedCount.label, initialListCount, "Closing a zero-card scan must not save a list")
+        scanTab.tap(); start.tap()
         // Exercise the live footer before starting Mock's six-second timer.
         let totals = app.staticTexts["scanner.totals"]
         let manualSearch = app.buttons["scanner.manualSearch"]

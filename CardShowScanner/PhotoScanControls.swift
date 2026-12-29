@@ -3,7 +3,7 @@ import SwiftUI
 /// Camera controls sit over a dark panel in both appearances. Pair each fill
 /// with its own foreground so a toolbar tint cannot hide the button label.
 struct ScannerControlStyle: ButtonStyle {
-    enum Kind { case capture, finish, secondary }
+    enum Kind { case capture, finish, secondary, quickAction }
     let kind: Kind
     @Environment(\.isEnabled) private var isEnabled
 
@@ -13,7 +13,7 @@ struct ScannerControlStyle: ButtonStyle {
         switch kind {
         case .capture: Color(red: 0.04, green: 0.34, blue: 0.77)
         case .finish: .white
-        case .secondary: .white.opacity(0.14)
+        case .secondary, .quickAction: .white.opacity(0.14)
         }
     }
 
@@ -22,7 +22,8 @@ struct ScannerControlStyle: ButtonStyle {
             .font(.subheadline.weight(.semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: kind == .capture ? 48 : 44)
+            .frame(minWidth: 44, maxWidth: kind == .quickAction ? nil : .infinity,
+                   minHeight: kind == .capture ? 48 : 44)
             .foregroundStyle(kind == .finish ? Color.black : Color.white)
             .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(Rectangle())

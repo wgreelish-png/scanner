@@ -443,6 +443,10 @@ class UIRunnerFlowTests(unittest.TestCase):
                 "CardShowScannerUITests/PhotoScanUITests/testPhotoPreviewFillsWindowAfterMatchAndManualSearch",
                 "CardShowScannerUITests/ShowTransactionsUITests/testBinderLocationCanScanAPageWithTagChecksEnabled",
                 "CardShowScannerUITests/PhotoScanUITests/testBinderPageReviewsOneCardAtATimeAndReturnsToPhotoPreview",
+                "CardShowScannerUITests/ScanConfirmationUITests/testRecentCardDrawerKeepsActionsOnScreenAtAccessibilityTextSize",
+                "CardShowScannerUITests/ShowTransactionsUITests/testAddNewCardsMenuOpensTheAdditiveScanner",
+                "CardShowScannerUITests/ShowTransactionsUITests/testShowSourceRestoresPrintedPriceAndAppendsCardsToTheSameList",
+                "CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackPreservesCameraAndMatchReview",
             )
         }
         for name, block in jobs.items():

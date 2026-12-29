@@ -4,10 +4,23 @@
 
 Set **Game**, **Camera**, **Condition** and **Destination** on the Scan tab. Changes apply to upcoming cards. The destination is saved per seller. More than six locations open a searchable browser. The app uses Unassigned if a destination is unavailable. Changing games in Research leaves the scanner game alone.
 
-- **Scan into Inventory** stages cards for one location. Tap **Finish** to add them to local inventory. This also works if you skipped setup or connected TCGTracking.
-- **Scan into List** saves a list with the first confirmed card. Leaving an empty draft keeps the previous session active. **Finish → Finish & Keep List** opens the saved list. You can add those cards to inventory later.
+- **Scan into Inventory** stages cards for one location. Tap **Add 1 Card** or the displayed copy count to add them to local inventory. This also works if you skipped setup or connected TCGTracking.
+- **Scan into List** saves a list with the first confirmed card. Leaving an empty draft keeps the previous session active. **Finish List** opens the saved list in one tap. You can add those cards to inventory later.
 - **Resume Scanning** appears when there is work to continue. Tap the list, inventory location or post-show count. Expand the section to see other locations. To start a new inventory scan while one is paused, select a different destination. Post-show counts still require a review and an explicit Add or Replace.
 - **Open Existing List** goes to Lists for older scans. Confirm before switching from an active session to a different saved list.
+
+## Camera controls
+
+The bottom-left button describes what happens next. **Search** stays on the right. Use the top-left arrow to close an empty scan. **Save & Close** keeps a scan available to continue. The pause icon stops the camera while you stay on this screen.
+
+| Scan | Bottom-left action | Verify on a practice profile |
+| --- | --- | --- |
+| Personal list | **Finish List** | Open the exact saved list in one tap. Return to it after resuming from both Scan and Lists. Inventory stays unchanged. |
+| Inventory | **Add 1 Card** or **Add 3 Cards** | Change the quantity of a row or swipe to remove it. Only pending copies count toward Add. The previous copies in a continued source are already in stock. |
+| Post-show | **Review Count** | Check the totals before choosing Add or Replace. Continue Scanning returns to the camera. |
+| Older website comparison | **Finish Game** | Return to the comparison to finish any remaining games. |
+
+The drawer starts collapsed unless you already chose a layout. The latest confirmation and sticker result stay visible beside the camera. Tap the chevron next to the total to show the list, then tap a card to edit or swipe to delete. **Undo** and **+ Copy** act on the most recent eligible confirmation. On a binder page this can be a different card from the final pocket. A condition abbreviation on the copy button identifies the grade being copied.
 
 ## Recognition
 

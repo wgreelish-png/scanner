@@ -15,6 +15,9 @@ Use the workflow's `job_scope` and `test_scope` inputs:
 - `ui`, `research_ui`, `evidence_ui`, `budget_ui`: the selected UI group. Existing
   narrow `test_scope` selections remain available.
 - `log_review`: the native and two manual-add UI regressions for build 106.
+- Use `job_scope=photo_scan` for native scanner checks and simulator coverage of
+  photo and binder scanning, controls at larger text sizes, adding and resuming
+  inventory scans, and closing the feedback form without losing a match.
 - Use `test_scope=scan_home` with `job_scope=native` for seller profiles, scanner preferences, inventory locations, staged counts and list recovery. Use the same scope with `job_scope=ui` for setup, Scan tab navigation, destination selection and resuming lists on the simulator.
 - Use `test_scope=inventory_check` with `job_scope=native` for migration, condition matching, pocket insertion, decision recovery, costs and tag coverage. Use `job_scope=ui` for saved checks, count decisions and confirmation on the simulator.
 - Use `test_scope=checkout` with `job_scope=native` for cart, source, ledger, trade and cost tests. Use the same scope with `job_scope=ui` for checkout, offers, receipts and Undo on the simulator.

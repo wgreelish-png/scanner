@@ -5,6 +5,48 @@ import SwiftData
 @MainActor final class ScannerQuickActionTests: XCTestCase {
     private enum InjectedActionFailure: Error { case writeRefused }
 
+    func testFinishActionsDistinguishAnEmptyDraftFromAnExistingListAndAStockCount() {
+        let draft = ScannerFinishAction(purpose: .standard, pendingQuantity: 0, hasSavedList: false)
+        XCTAssertEqual(draft.title, "Finish List")
+        XCTAssertFalse(draft.isAvailable)
+        XCTAssertEqual(draft.identifier, "scanner.finishSession")
+        // An existing list stays finishable if its last copy was removed.
+        let existing = ScannerFinishAction(purpose: .standard, pendingQuantity: 0, hasSavedList: true)
+        XCTAssertTrue(existing.isAvailable)
+        XCTAssertEqual(existing.title, draft.title)
+        let game = ScannerFinishAction(purpose: .leftoverStock, pendingQuantity: 1, hasSavedList: true)
+        XCTAssertEqual(game.title, "Finish Game")
+        XCTAssertTrue(game.isAvailable)
+        XCTAssertFalse(ScannerFinishAction(purpose: .inventoryRescan, pendingQuantity: 0, hasSavedList: true).isAvailable)
+        let count = ScannerFinishAction(purpose: .inventoryRescan, pendingQuantity: 4, hasSavedList: true)
+        XCTAssertEqual(count.title, "Review Count")
+        XCTAssertEqual(count.identifier, "scanner.finishRescan")
+        XCTAssertTrue(count.isAvailable)
+        XCTAssertTrue(count.hint(location: "Binder").contains("Binder"))
+    }
+
+    func testInventoryFinishCountsPhysicalCopiesAfterEditsAndDeletion() throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        func action() -> ScannerFinishAction {
+            ScannerFinishAction(purpose: .inventoryAddition, pendingQuantity: list.quantity, hasSavedList: true)
+        }
+        XCTAssertEqual(action().title, "Add Cards")
+        XCTAssertFalse(action().isAvailable)
+        try SessionService.add(card(1), session: session, list: list, context: context)
+        XCTAssertEqual(action().identifier, "scanner.addToInventory")
+        XCTAssertTrue(action().isAvailable)
+        XCTAssertEqual(action().title, "Add 1 Card")
+        let row = try XCTUnwrap(list.cards.first)
+        try CardListService.edit(row, card: row.snapshot, quantity: 3, cashOverride: nil, tradeOverride: nil,
+                                 maximumOverride: nil, context: context)
+        XCTAssertEqual(action().title, "Add 3 Cards")
+        XCTAssertTrue(action().hint(location: "TopLoaders").contains("TopLoaders"))
+        try SessionService.removeScannedRow(row, from: list, session: session, context: context)
+        XCTAssertEqual(action().title, "Add Cards")
+        XCTAssertFalse(action().isAvailable)
+    }
+
     private func store() throws -> ModelContainer {
         try ModelContainer(for: CardList.self, InventoryCard.self, ScanSession.self,
                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
@@ -203,6 +245,7 @@ import SwiftData
         XCTAssertEqual(list.orderedCards[1].snapshot.identity.printing, "Holofoil")
         XCTAssertEqual(list.orderedCards.last?.snapshot.identity.printing, "Normal")
         XCTAssertEqual(model.lastAddedCard?.identity.productID, "p:20")
+        XCTAssertEqual(model.lastAddedItem?.id, list.orderedCards[2].id, "Collapsed feedback must match Undo after an out-of-order confirmation")
         model.undoLastAdd(list: list, context: context)
         XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:10"])
         XCTAssertEqual(model.selected?.identity.productID, "p:20")
@@ -1793,6 +1836,7 @@ import SwiftData
                 try SessionService.finish(session, context: context)
             }
             let expectedIDs = list.orderedCards.map(\.id), quantity = session.addedQuantity
+            XCTAssertNil(model.lastAddedItem)
             XCTAssertFalse(model.canAddAnotherCopy); XCTAssertFalse(model.canUndoLastAdd)
             model.addAnotherCopy(list: list, context: context); model.undoLastAdd(list: list, context: context)
             XCTAssertEqual(list.orderedCards.map(\.id), expectedIDs)

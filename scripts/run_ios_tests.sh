@@ -78,6 +78,7 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerUITests/ShowTransactionsUITests/testBinderLocationCanScanAPageWithTagChecksEnabled) ;;
     CardShowScannerUITests/ShowTransactionsUITests/testPostShowCountCanAddMoreCardsWithoutReplacingEarlierStock|CardShowScannerUITests/ShowTransactionsUITests/testPostShowMissingChoiceSurvivesReviewAndReplacement) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades) ;;
+    CardShowScannerUITests/ScanConfirmationUITests/testRecentCardDrawerKeepsActionsOnScreenAtAccessibilityTextSize) ;;
     CardShowScannerUITests/ScanConfirmationUITests/testWhiteFlarePatternSelectionSavesTheChosenProduct) ;;
     CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackPreservesCameraAndMatchReview) ;;
     CardShowScannerUITests/PhotoScanUITests/testQuickFeedbackIsAvailableOnEveryHomeTab) ;;
