@@ -185,6 +185,80 @@ import SwiftData
         XCTAssertFalse(model.reviewHosted(matches, photo: .init(jpeg: photo.jpeg, binder: false), pack: pack, replacing: nil))
     }
 
+    func testWhiteFlareVersionsRequireAnExactLeadAndPreserveRecognizedProducts() throws {
+        var recognized = card(642406, name: "Mienfoo (Poke Ball Pattern)")
+        recognized.identity.printing = "Holofoil"
+        recognized.printings = ["Holofoil"]
+        var scan = ScanResult(id: UUID(), candidates: [recognized, card(642164)], accepted: true, same: false)
+        let versions = PokemonPatternCatalog.versions(for: scan)
+        XCTAssertEqual(versions.filter { $0.identity.productID == "p:642406" }, [recognized])
+        scan.requestedComparison = true
+        XCTAssertTrue(PokemonPatternCatalog.versions(for: scan).isEmpty)
+        scan.requestedComparison = false
+        scan.candidates[0].identity.game = "Pokemon Japan"
+        XCTAssertTrue(PokemonPatternCatalog.versions(for: scan).isEmpty)
+        scan.candidates = [card(642246, name: "Mienfoo"), recognized]
+        XCTAssertTrue(PokemonPatternCatalog.versions(for: scan).isEmpty)
+    }
+
+    func testWhiteFlarePatternPreviewAndConfirmationUseDistinctProductsWithinOnePocket() async throws {
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let pricing = QuickActionPricing(quote: .init(marketPrice: 1, skuID: "101"))
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: pricing, quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+
+        var regular = card(642164, name: "Mienfoo")
+        regular.set = "SV: White Flare"
+        regular.number = "052/086"
+        regular.printings = ["Normal", "Reverse Holofoil"]
+        var illustration = card(642246, name: "Mienfoo - 133/086")
+        illustration.set = regular.set
+        illustration.number = "133/086"
+        illustration.identity.printing = "Holofoil"
+        illustration.printings = ["Holofoil"]
+        var page = binderPage([642164, 642246])
+        page.candidates = [regular, illustration, card(11), card(22), card(33)]
+        page.binderRemainder[0].candidates = [illustration]
+        model.receive(page)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.selected?.identity.skuID, "101")
+        XCTAssertEqual(Set(model.patternVersions.map(\.identity.productID)), ["p:642164", "p:642406", "p:642334"])
+        let pattern = try XCTUnwrap(model.patternVersions.first { $0.identity.productID == "p:642406" })
+        XCTAssertEqual(pattern.name, "Mienfoo (Poke Ball Pattern)")
+        XCTAssertEqual(pattern.identity.printing, "Holofoil")
+        XCTAssertEqual(pattern.printings, ["Holofoil"])
+        XCTAssertNil(pattern.identity.skuID)
+        XCTAssertNil(pattern.marketPrice)
+
+        await pricing.replaceQuote(.init(marketPrice: 4, skuID: "404"))
+        model.choose(pattern)
+        XCTAssertNil(model.selected?.identity.skuID)
+        XCTAssertNil(model.selected?.marketPrice)
+        try await waitForIdle(model)
+        XCTAssertEqual(model.selected?.identity.productID, "p:642406")
+        XCTAssertEqual(model.result?.candidates, page.candidates, "A pattern correction cannot rewrite visual rankings")
+        XCTAssertEqual(model.result?.id, page.id)
+        XCTAssertEqual(list.quantity, 0)
+        let requests = await pricing.identities
+        XCTAssertEqual(requests.map(\.productID), ["p:642164", "p:642406"])
+        XCTAssertEqual(requests.last?.printing, "Holofoil")
+
+        model.selectAndAdd(pattern, list: list, context: context, reviewID: page.id)
+        try await waitForIdle(model)
+        XCTAssertEqual(list.quantity, 1)
+        let saved = try XCTUnwrap(list.orderedCards.first)
+        XCTAssertEqual(saved.inventoryLocation, .binder)
+        XCTAssertEqual(saved.snapshot.identity.productID, "p:642406")
+        XCTAssertEqual(saved.snapshot.identity.printing, "Holofoil")
+        XCTAssertEqual(saved.snapshot.identity.skuID, "404")
+        XCTAssertEqual(saved.snapshot.marketPrice, 4)
+        XCTAssertEqual(model.result?.binderIndex, 2)
+        XCTAssertEqual(model.selected?.identity.productID, "p:642246")
+        XCTAssertTrue(model.patternVersions.isEmpty, "The illustration rare has a different collector number")
+    }
+
     func testBinderRetryAdvancesOnlyAfterSaveAndIgnoresRepeatedTapOnIdenticalCopies() async throws {
         let container = try store(), context = container.mainContext
         let (session, list) = try batch(context)

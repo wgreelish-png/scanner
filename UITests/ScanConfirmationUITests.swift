@@ -258,6 +258,32 @@ import XCTest
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"), "Only the selected match is saved")
     }
 
+    func testWhiteFlarePatternSelectionSavesTheChosenProduct() {
+        continueAfterFailure = false
+        let app = launchRecentCardsFixture(whiteFlare: true)
+        defer { app.terminate() }
+
+        let picker = app.segmentedControls["scanReview.patternVersion"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.buttons["Regular"].isSelected)
+        XCTAssertTrue(picker.buttons["Master Ball"].exists)
+        XCTAssertTrue(app.buttons["scanReview.add.p:642164"].exists)
+        UITestInteraction.tap(picker.buttons["Poké Ball"], in: app)
+
+        let chosen = app.buttons["scanReview.add.p:642406"]
+        XCTAssertTrue(chosen.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.buttons["Poké Ball"].isSelected)
+        XCTAssertTrue(chosen.label.contains("Mienfoo (Poke Ball Pattern)"), chosen.label)
+        UITestInteraction.tap(chosen, in: app)
+
+        let recent = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanner.recentCard.")).firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        for detail in ["Mienfoo (Poke Ball Pattern)", "SV: White Flare", "052/086", "Holofoil"] {
+            XCTAssertTrue(recent.label.contains(detail), recent.label)
+        }
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
+    }
+
     func testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades() {
         continueAfterFailure = false
         let app = launchRecentCardsFixture(preferredConditionFlow: true)
@@ -587,7 +613,8 @@ import XCTest
     }
 
     private func launchRecentCardsFixture(largeText: Bool = false, duplicateCopy: Bool = false,
-                                          compareMatches: Bool = false, preferredConditionFlow: Bool = false) -> XCUIApplication {
+                                          compareMatches: Bool = false, preferredConditionFlow: Bool = false,
+                                          whiteFlare: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
             app.launchEnvironment["DYLD_FALLBACK_LIBRARY_PATH"] = path
@@ -595,15 +622,17 @@ import XCTest
         // A launch-argument default stays in force while the fixture is running.
         app.launchArguments = ["--uitest-scanner-recents", "-scannerDetailsCollapsed", preferredConditionFlow ? "YES" : "NO"]
         if duplicateCopy { app.launchArguments.append("--scanner-recents-duplicate-copy") }
-        if compareMatches || preferredConditionFlow {
+        let startsInReview = compareMatches || whiteFlare
+        if startsInReview || preferredConditionFlow {
             app.launchArguments += ["--scanner-top-matches-fixture", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
         }
+        if whiteFlare { app.launchArguments.append("--scanner-white-flare-fixture") }
         if preferredConditionFlow { app.launchArguments.append("--scanner-preferred-condition-fixture") }
         if largeText {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
         app.launch()
-        if compareMatches {
+        if startsInReview {
             XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
         } else {
             XCTAssertTrue(app.buttons["scanner.detailsToggle"].waitForExistence(timeout: 10))

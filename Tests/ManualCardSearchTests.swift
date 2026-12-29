@@ -32,6 +32,73 @@ import SwiftData
         XCTAssertTrue(results.allSatisfy { $0.marketPrice == nil && $0.identity.skuID == nil })
         XCTAssertEqual(results.first?.printings, ["Normal", "Reverse Holofoil"])
     }
+    func testWhiteFlareMienfooBallPatternsKeepTheirOwnProductsAndPrintings() async throws {
+        let (cache, directory) = try cache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func whiteFlare(_ id: Int, _ name: String, _ print: String, number: String = "052/086") -> [Any] {
+            ["p:\(id)", name, number, "WHT", "SV: White Flare", "", "", [["label": print, "primary": true]]]
+        }
+        var rows = (1...6).map { row($0, "Mienfoo", "052/086", "Another Pokémon Set") }
+        rows += [
+            whiteFlare(642164, "Mienfoo", "Normal"),
+            whiteFlare(642164, "Mienfoo", "Reverse Holofoil"),
+            whiteFlare(642334, "Mienfoo (Master Ball Pattern)", "Holofoil"),
+            whiteFlare(642406, "Mienfoo (Poke Ball Pattern)", "Holofoil"),
+            whiteFlare(642246, "Mienfoo - 133/086", "Holofoil", number: "133/086"),
+            row(7, "Mienfoo (Master Ball Pattern)", "052/086", "Another Pokémon Set", "Holofoil")
+        ]
+        try await install(rows, in: cache)
+        let catalog = CachedCardCatalog(cache: cache)
+        for query in ["mienfoo pokeball", "Mienfoo Poké Ball Pattern", "Mienfoo Poke-Ball WHT", "mienfoo pokéball 52 white flare"] {
+            let matches = try await catalog.search(query, game: "Pokémon")
+            XCTAssertEqual(matches.map(\.identity.productID), ["p:642406"], query)
+            XCTAssertEqual(matches.first?.name, "Mienfoo (Poke Ball Pattern)")
+            XCTAssertEqual(matches.first?.identity.printing, "Holofoil")
+            XCTAssertNil(matches.first?.identity.skuID)
+        }
+        let filters = CardCatalogFilters(set: "WHT", number: "52")
+        let siblings = try await catalog.search("Mienfoo", game: "Pokémon", filters: filters)
+        XCTAssertEqual(Set(siblings.map(\.identity.productID)), ["p:642164", "p:642334", "p:642406"])
+        XCTAssertEqual(siblings.first { $0.identity.productID == "p:642164" }?.printings, ["Normal", "Reverse Holofoil"])
+        let master = try await catalog.search("Mienfoo Masterball", game: "Pokémon", filters: filters)
+        XCTAssertEqual(master.map(\.identity.productID), ["p:642334"])
+    }
+    func testWhiteFlarePatternSearchCanFillGapsOnlyForEnglishPokemon() async throws {
+        let (cache, directory) = try cache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let regular = row(642164, "Mienfoo", "052/086", "SV: White Flare")
+        let catalog = CachedCardCatalog(cache: cache)
+        let packs = [
+            [regular],
+            [row(642246, "Mienfoo - 133/086", "133/086", "SV: White Flare", "Holofoil")],
+            [row(642406, "Mienfoo", "052/086", "SV: White Flare", "Holofoil")]
+        ]
+        for (index, rows) in packs.enumerated() {
+            try await install(rows, in: cache, version: "pack-\(index)")
+            let matches = try await catalog.search("Mienfoo pokeball WHT", game: "Pokémon")
+            XCTAssertEqual(matches.map(\.identity.productID), ["p:642406"])
+            let match = try XCTUnwrap(matches.first)
+            XCTAssertEqual(match.name, "Mienfoo (Poke Ball Pattern)")
+            XCTAssertEqual(match.number, "052/086")
+            XCTAssertEqual(match.printings, ["Holofoil"])
+            XCTAssertNil(match.identity.skuID)
+            XCTAssertNil(match.marketPrice)
+        }
+        try await install([regular], in: cache, game: "tcgp:1")
+        let unrelated = try await catalog.search("Mienfoo pokeball", game: "Magic: The Gathering")
+        XCTAssertTrue(unrelated.isEmpty)
+    }
+
+    func testWhiteFlareCatalogHasOnlyVerifiedVersionsAndNoDuplicateProducts() {
+        let groups = PokemonPatternCatalog.families
+        XCTAssertEqual(groups.count, 80)
+        XCTAssertEqual(groups.filter { $0.count == 2 }.count, 8)
+        let products = groups.flatMap { $0 }
+        XCTAssertEqual(products.count, 232)
+        XCTAssertEqual(Set(products.map(\.ref)).count, products.count)
+        XCTAssertFalse(products.contains { $0.ref == "p:642246" })
+    }
+
     func testNumberSetAndPartialNameNarrowLegendTopInsteadOfOtherDarkraiCards() async throws {
         let (cache, directory) = try cache(); defer { try? FileManager.default.removeItem(at: directory) }
         try await install([row(7001, "Darkrai & Cresselia LEGEND (Top)", "99/102"),

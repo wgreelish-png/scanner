@@ -27,6 +27,14 @@ The weaker pair stays in the current camera session for up to 15 seconds. Compar
 
 With diagnostics enabled, `web.recognition_plugin` records each collector or artwork check's decision and elapsed milliseconds. `web.recognition_review` records the overall result. Candidate indexes there are zero-based positions before any promotion. `recognition.choice` records the position the user saved in the displayed order. `recognition.choice_undone` reverses that choice by its local random ID. These counts describe selections. They cannot establish whether a card was identified correctly. No product references, card names, OCR text or images are included in these events.
 
+## White Flare patterns
+
+Build 153 adds a manual version picker when the top match is a listed English Pokémon White Flare product. Compare the physical card with **Regular**, **Poké Ball** and, where available, **Master Ball**. Tap the card to save the chosen version. The image ranking and the two-card **Compare Matches** flow stay unchanged. A version selection requests pricing for that product, printing and condition.
+
+For Mienfoo 052/086 the regular product is 642164, Poké Ball is 642406 and Master Ball is 642334. Both patterns use Holofoil. Mienfoo 133/086 is a separate illustration. With the English Pokémon pack installed, search also accepts `Mienfoo pokeball`, `Mienfoo Poké Ball` and `Mienfoo Poke-Ball WHT` when an artwork entry is missing.
+
+[PokemonPatternCatalog.swift](../CardShowScanner/PokemonPatternCatalog.swift) loads [WhiteFlarePatterns.json](../CardShowScanner/Resources/WhiteFlarePatterns.json). To update the data, cross-check English group 24326 (WHT) against the [product and finish snapshot](https://raw.githubusercontent.com/nemixis/tcgpricedrop/1661057adfbb0e47991d825dd5e7a7d27baee901/prices/wht.json) and the [second product list](https://raw.githubusercontent.com/Angello15/coleccion-tcg-datos/76616b2a1f7da5df7e2c0e307dbb56c83879d0a3/tcgcsv/24326.json). Keep only verified names, numbers, finishes and distinct product IDs. Never infer missing variants from ID sequences or include prices and SKUs. The current file contains 80 regular products, 80 Poké Ball products and 72 Master Ball products.
+
 ## Where to change a feature
 
 All paths below are relative to [ScannerRuntime](../CardShowScanner/Resources/ScannerRuntime/). The [manifest](../CardShowScanner/Resources/ScannerRuntime/manifest.json) assigns each vendor file to a feature.

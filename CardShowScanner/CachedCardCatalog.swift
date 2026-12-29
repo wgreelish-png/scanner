@@ -72,7 +72,7 @@ actor CachedCardCatalog: CardCatalogSearching {
             if let pending = loading[loadKey] { task = pending }
             else {
                 let cache = cache
-                task = Task { try await Self.load(source, cache: cache, game: game) }
+                task = Task { try await Self.load(source, cache: cache, game: game, gameKey: key) }
                 loading[loadKey] = task
             }
             do {
@@ -84,7 +84,7 @@ actor CachedCardCatalog: CardCatalogSearching {
                 try Task.checkCancellation()
             } catch { loading[loadKey] = nil; throw error }
         }
-        let tokens = Self.normalize(query).split(separator: " ").map(String.init)
+        let tokens = Self.searchText(query, gameKey: key).split(separator: " ").map(String.init)
         guard !tokens.isEmpty || !filters.isEmpty else { return [] }
         let setTokens = Self.normalize(String(filters.set.prefix(256))).split(separator: " ").map(String.init)
         let rawNumber = String(filters.number.prefix(128)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,9 +155,20 @@ actor CachedCardCatalog: CardCatalogSearching {
         guard data.first == 0 else { throw CardCatalogFailure.invalid }
         return try JSONSerialization.jsonObject(with: Data(data.dropFirst()), options: [.fragmentsAllowed])
     }
-    private static func load(_ source: Source, cache: ScannerDatabaseCache, game: String) async throws -> [Entry] {
+    private static func load(_ source: Source, cache: ScannerDatabaseCache, game: String, gameKey: String) async throws -> [Entry] {
         var cards: [String: Entry] = [:]
         var filterSets: [String: String] = [:]
+        func index(_ card: CardCandidate, abbreviation: String) throws {
+            let setKey = card.set + " " + abbreviation
+            let filterSet = filterSets[setKey] ?? normalize(setKey)
+            filterSets[setKey] = filterSet
+            let rankedNumber = canonicalNumber(card.number), filteredNumber = collectorNumber(card.number)
+            let searchName = searchText(card.name, gameKey: gameKey)
+            cards[card.identity.productID] = Entry(card: card, name: searchName, number: rankedNumber,
+                set: filterSet, filterNumber: rankedNumber == filteredNumber ? rankedNumber : filteredNumber,
+                text: searchName + " " + filterSet + " " + normalize(card.number))
+            guard cards.count <= 500_000 else { throw CardCatalogFailure.invalid }
+        }
         for key in source.metadataKeys {
             guard let data = try await cache.read(key) else { throw CardCatalogFailure.incomplete }
             let refs: [Any]
@@ -198,24 +209,41 @@ actor CachedCardCatalog: CardCatalogSearching {
                     let card = CardCandidate(identity: CardIdentity(game: game, productID: ref, printing: printing,
                         language: TCGGameRegistry.defaultLanguage(for: game)),
                         name: name, set: set, number: number, marketPrice: nil, imageURL: image, confidence: 0, printings: printings)
-                    let setKey = set + " " + abbreviation
-                    let filterSet = filterSets[setKey] ?? normalize(setKey)
-                    filterSets[setKey] = filterSet
-                    let rankedNumber = canonicalNumber(number), filteredNumber = collectorNumber(number)
-                    cards[ref] = Entry(card: card, name: normalize(name), number: rankedNumber,
-                        set: filterSet, filterNumber: rankedNumber == filteredNumber ? rankedNumber : filteredNumber,
-                        text: normalize(name + " " + set + " " + abbreviation + " " + number))
-                    guard cards.count <= 500_000 else { throw CardCatalogFailure.invalid }
+                    try index(card, abbreviation: abbreviation)
                 }
             }
         }
         guard !cards.isEmpty else { throw CardCatalogFailure.unavailable }
+        if gameKey == "tcgp:3" {
+            // Identical artwork can leave entire products out of a visual pack.
+            // Search the verified English entries too, preserving pack metadata.
+            for family in PokemonPatternCatalog.families {
+                for product in family {
+                    if let existing = cards[product.ref] {
+                        // The pack may use the same short name for every pattern.
+                        var card = existing.card
+                        if card.name == family.first?.name { card.name = product.name }
+                        try index(card, abbreviation: existing.set + " WHT White Flare")
+                    } else {
+                        try index(product.candidate(game: game), abbreviation: "WHT")
+                    }
+                }
+            }
+        }
         return Array(cards.values)
     }
     private static func normalize(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .replacingOccurrences(of: #"[^\p{L}\p{N}/]+"#, with: " ", options: .regularExpression)
             .split(separator: " ").joined(separator: " ")
+    }
+    /// Treat "Poké Ball" and "pokeball" as one search term. Independent
+    /// "poke" and "ball" tokens could match a Master Ball in a Pokémon set.
+    /// Only the index and query change. Pattern products keep their own IDs.
+    private static func searchText(_ value: String, gameKey: String) -> String {
+        let text = normalize(value)
+        guard gameKey == "tcgp:3" || gameKey == "tcgp:85", text.contains("ball") else { return text }
+        return text.replacingOccurrences(of: #"\b(poke|master) ball\b"#, with: "$1ball", options: .regularExpression)
     }
     private static func canonicalNumber(_ value: String) -> String {
         normalize(value).replacingOccurrences(of: " ", with: "").split(separator: "/", omittingEmptySubsequences: false)

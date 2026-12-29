@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (152) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (153) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 153 adds a [White Flare version picker](docs/ScannerRecognition.md#white-flare-patterns) for English Pokémon. When Mienfoo 052/086 comes up, select **Poké Ball** and tap the card to add it. You can also search for `Mienfoo pokeball`.
 
 Build 152 puts **Finish** on the bottom left and **Search** on the right. **Condition** and **Location** have their own row. In **Post-Show Count**, tap **Finish** to review the count and choose **Add to Inventory** or **Replace Inventory**.
 

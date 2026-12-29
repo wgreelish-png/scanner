@@ -387,6 +387,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                 "CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans",
                 "CardShowScannerUITests/ScanConfirmationUITests/testListQuantityEditsKeepDuplicateRowsIndependentAndCancelDraft",
                 "CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",
+                "CardShowScannerUITests/ScanConfirmationUITests/testWhiteFlarePatternSelectionSavesTheChosenProduct",
                 "CardShowScannerUITests/ReviewPresentationUITests/testSuccessfulManualAddClosesBothSheetsAndCommitsOneRow",
                 "CardShowScannerUITests/ReviewPresentationUITests/testCancellingManualConfirmationKeepsSearchAndDoesNotSave",
                 "CardShowScannerUITests/ReviewPresentationUITests/testManualFiltersAndQuerySurviveConfirmationBack",

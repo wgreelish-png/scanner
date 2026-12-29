@@ -466,9 +466,21 @@ struct ScannerManualSearchPromptPolicy {
         else { start(game: game, list: scanDraft?.list ?? list, context: context,
                      session: scanDraft?.session ?? session, draft: scanDraft, inventoryLocation: scopedInventoryLocation) }
     }
+    /// A catalog choice is never inserted into the visual ranking. Keep the
+    /// original lead for camera release, undo and recognition diagnostics.
+    var patternVersions: [CardCandidate] {
+        guard let result else { return [] }
+        return PokemonPatternCatalog.versions(for: result)
+    }
+
+    private func availableMatch(_ productID: String) -> CardCandidate? {
+        result?.candidates.first { $0.identity.productID == productID }
+            ?? patternVersions.first { $0.identity.productID == productID }
+    }
+
     func choose(_ candidate: CardCandidate) {
-        guard !selectionInProgress, conditionRequest == nil else { return }
-        guard result?.candidates.contains(where: { $0.id == candidate.id }) == true || result == nil else { return }
+        guard !selectionInProgress, !saving, conditionRequest == nil else { return }
+        guard result == nil || availableMatch(candidate.identity.productID)?.id == candidate.id else { return }
         let card = reviewCandidate(candidate)
         selected = card; confirmed = card.requiresPrintingSelection != true && conditionOptions(for: card).count <= 1
         refreshPrice(forceRefresh: false)
@@ -496,11 +508,10 @@ struct ScannerManualSearchPromptPolicy {
                               reviewID: UUID?, resolvingCondition: Bool) {
         guard !selectionInProgress, !saving, conditionRequest == nil, (scanDraft?.session ?? session)?.isActive == true,
               reviewID == nil || reviewID == result?.id,
-              let result,
-              let index = result.candidates.firstIndex(where: { $0.identity.productID == candidate.identity.productID }) else { return }
+              let result, let match = availableMatch(candidate.identity.productID) else { return }
         // Printing and a returned SKU change the draft's Identifiable ID. Match
         // its stable product to the frozen result, then keep the user's edits.
-        var card = reviewCandidate(result.candidates[index])
+        var card = reviewCandidate(match)
         if resolvingCondition { card = applyingCondition(to: card) }
         let choices = conditionOptions(for: card)
         if choices.count > 1 {
@@ -514,7 +525,9 @@ struct ScannerManualSearchPromptPolicy {
         let alreadyQuoted = !resolvingCondition && !priceLoading && selected?.identity.productID == card.identity.productID &&
             selected?.identity.printing == card.identity.printing && selected?.identity.condition == card.identity.condition
         selected = card; confirmed = true; selectionInProgress = true
-        diagnostics.record("recognition.selected", ["candidate_index": String(index)])
+        if let index = result.candidates.firstIndex(where: { $0.identity.productID == match.identity.productID }) {
+            diagnostics.record("recognition.selected", ["candidate_index": String(index)])
+        }
         let inventoryLocation = scanInventoryLocation
         pendingConfirmation = { [weak self] in
             guard let self else { return }
@@ -561,7 +574,7 @@ struct ScannerManualSearchPromptPolicy {
     /// Printing labels belong to a product; never carry a finish to another match.
     func changePrinting(_ printing: String, for candidate: CardCandidate) {
         guard !selectionInProgress, !saving, conditionRequest == nil,
-              result == nil || result?.candidates.contains(where: { $0.identity.productID == candidate.identity.productID }) == true else { return }
+              result == nil || availableMatch(candidate.identity.productID) != nil else { return }
         var card = reviewCandidate(candidate)
         card.printings = printings(for: candidate)
         guard card.printings.contains(printing) || printing == card.identity.printing else { return }
@@ -575,7 +588,7 @@ struct ScannerManualSearchPromptPolicy {
         if let candidate {
             guard rescanConditions != nil, !selectionInProgress, !saving, conditionRequest == nil,
                   CatalogOptions.conditions.contains(condition),
-                  result?.candidates.contains(where: { $0.id == candidate.id }) == true else { return }
+                  availableMatch(candidate.identity.productID)?.id == candidate.id else { return }
             selected = reviewCandidate(candidate)
         }
         guard !selectionInProgress, !saving, conditionRequest == nil, let card = selected,

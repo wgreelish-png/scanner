@@ -1086,6 +1086,29 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
+    private func patternPicker(_ versions: [CardCandidate], current: CardCandidate) -> some View {
+        let reviewID = model.result?.id
+        let picker = Picker("Card version", selection: Binding(get: { current.identity.productID }, set: { id in
+            guard model.result?.id == reviewID, !reviewActionsBlocked,
+                  let version = versions.first(where: { $0.identity.productID == id }) else { return }
+            model.choose(version)
+        })) {
+            ForEach(versions) { version in
+                Text(PokemonPatternCatalog.label(for: version.identity.productID) ?? version.name)
+                    .tag(version.identity.productID)
+            }
+        }.accessibilityIdentifier("scanReview.patternVersion")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Check the pattern on your card").font(.subheadline.weight(.semibold))
+            if dynamicTypeSize.isAccessibilitySize {
+                picker.pickerStyle(.menu)
+            } else {
+                picker.pickerStyle(.segmented)
+            }
+        }
+        .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+    }
+
     private var matchReview: some View {
         let binder = binderPosition
         return NavigationStack {
@@ -1093,12 +1116,17 @@ struct StockCountPricing: MarketPricing {
                 VStack(alignment: .leading, spacing: 18) {
                     if let card = model.selected {
                         let matches = model.result?.candidates ?? []
+                        let versions = model.patternVersions
                         let showsTopMatches = model.result?.source == .visual
                         if let binder {
                             binderReviewHeader(index: binder.index, count: binder.count)
                         }
                         hostedReviewControls
-                        if showsTopMatches {
+                        if let version = versions.first(where: { $0.identity.productID == card.identity.productID })
+                            ?? versions.first(where: { $0.identity.productID == matches.first?.identity.productID }) {
+                            patternPicker(versions, current: version)
+                            matchGrid([version], patternChoice: true)
+                        } else if showsTopMatches {
                             if model.result?.requestedComparison == true {
                                 Label("Both matches are uncertain. Check the set and card number before adding.",
                                       systemImage: "questionmark.circle")
@@ -1133,7 +1161,15 @@ struct StockCountPricing: MarketPricing {
                                 model.refreshPrice()
                             }.disabled(model.priceLoading || model.selectionInProgress)
                         }
-                        if showsTopMatches {
+                        if !versions.isEmpty {
+                            let other = matches.filter { candidate in
+                                !versions.contains { $0.identity.productID == candidate.identity.productID }
+                            }
+                            if !other.isEmpty {
+                                Text("Other matches").font(.headline).accessibilityAddTraits(.isHeader)
+                                matchGrid(other)
+                            }
+                        } else if showsTopMatches {
                             if matches.count > 2 {
                                 Text("Other matches").font(.headline).accessibilityAddTraits(.isHeader)
                                 matchGrid(Array(matches.dropFirst(2)))
@@ -1210,18 +1246,19 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
-    private func matchGrid(_ candidates: [CardCandidate], showsRank: Bool = false) -> some View {
+    private func matchGrid(_ candidates: [CardCandidate], showsRank: Bool = false, patternChoice: Bool = false) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
-            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+            count: patternChoice || dynamicTypeSize.isAccessibilitySize ? 1 : 2)
         let reviewID = model.result?.id
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
             ForEach(candidates) { candidate in
                 let draft = model.reviewCandidate(candidate)
                 let productID = candidate.identity.productID
                 let needsCondition = model.conditionOptions(for: draft).count > 1
-                let matchRank = showsRank ? (candidate.id == candidates.first?.id ? "Closest match" : "Second match") : nil
+                let matchRank = patternChoice ? "Selected version" :
+                    (showsRank ? (candidate.id == candidates.first?.id ? "Closest match" : "Second match") : nil)
                 VStack(alignment: .leading, spacing: 8) {
-                    if let result = model.result, result.source == .hosted {
+                    if let result = model.result, result.source == .hosted, !patternChoice {
                         Text(result.hostedProductIDs.contains(productID) ? "NSP match" : "On-device match")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }

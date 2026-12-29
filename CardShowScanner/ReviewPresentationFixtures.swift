@@ -205,7 +205,7 @@ private struct ManualAddFixturePricing: MarketPricing {
             let conditionFlow = ProcessInfo.processInfo.arguments.contains("--scanner-preferred-condition-fixture")
             let defaults = conditionFlow ? UserDefaults(suiteName: "ScannerConditionFixture-" + UUID().uuidString)! : .standard
             model = ScannerViewModel(provider: ScannerTopMatchesFixtureProvider(), pricing: ScannerTopMatchesFixturePricing(),
-                                     conditionDefaults: defaults)
+                                     conditionDefaults: defaults, matchArtwork: ScannerMatchArtworkCache { _ in Data() })
             // Starting each fixture recognition from the Resume button avoids
             // a timer that might open the review while its grade menu is used.
             model.paused = conditionFlow
@@ -272,15 +272,25 @@ private struct ManualAddFixturePricing: MarketPricing {
     private(set) var results = AsyncStream<ScanResult> { $0.finish() }
 
     func start(game: String) {
-        let metadata = [("Alpha Set", "101/200"), ("Beta Set", "201/250"), ("Gamma Set", "003/300")]
-        let candidates = metadata.enumerated().map { index, details in
-            CardCandidate(identity: .init(game: game, productID: "mock:compare:\(index + 1)", printing: "Normal"),
-                name: "Comparable card", set: details.0, number: details.1, marketPrice: nil,
-                confidence: Double(96 - index * 12), printings: ["Normal", "Holofoil", "Reverse Holofoil"])
-        }
+        let candidates = matches(game: game)
         results = AsyncStream { stream in
             stream.yield(ScanResult(id: UUID(), candidates: candidates, accepted: true, same: false))
             stream.finish()
+        }
+    }
+
+    private func matches(game: String) -> [CardCandidate] {
+        if ProcessInfo.processInfo.arguments.contains("--scanner-white-flare-fixture") {
+            // Only the regular product is recognized. The picker must supply the patterns.
+            return [CardCandidate(identity: .init(game: game, productID: "p:642164", printing: "Normal"),
+                name: "Mienfoo", set: "SV: White Flare", number: "052/086", confidence: 96,
+                printings: ["Normal", "Reverse Holofoil"])]
+        }
+        let metadata = [("Alpha Set", "101/200"), ("Beta Set", "201/250"), ("Gamma Set", "003/300")]
+        return metadata.enumerated().map { index, details in
+            CardCandidate(identity: .init(game: game, productID: "mock:compare:\(index + 1)", printing: "Normal"),
+                name: "Comparable card", set: details.0, number: details.1, marketPrice: nil,
+                confidence: Double(96 - index * 12), printings: ["Normal", "Holofoil", "Reverse Holofoil"])
         }
     }
 
