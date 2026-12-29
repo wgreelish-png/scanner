@@ -466,7 +466,7 @@ jobs:
   ui_review:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.job_scope == 'ui_review' }}
     name: Review on a ${{ matrix.device }} iPhone
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 115
     strategy:
       fail-fast: false
@@ -483,9 +483,21 @@ jobs:
         env:
           SCANNER_TEST_TIMEOUT_SECONDS: '1500'
         run: bash scripts/run_ios_tests.sh "review-${{ matrix.device }}"
+      - name: Show the XCTest results from both appearances
+        if: always()
+        run: python3 scripts/report_xcode_test_summary.py NativeTests.log
       - name: Report failed steps
         if: failure()
         run: python3 scripts/annotate_xcode_errors.py NativeTests.log --fallback 'Check the review job for the last completed screen.'
+      - name: Retain failed build or test log separately from the gallery
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-log-${{ matrix.device }}
+          path: NativeTests.log
+          if-no-files-found: warn
+          retention-days: 3
+          overwrite: true
       - name: Keep completed captures even after a failed step
         if: always()
         uses: actions/upload-artifact@v4

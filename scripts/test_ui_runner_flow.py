@@ -35,6 +35,8 @@ if tool == "xcodebuild":
 runtime = "com.apple.CoreSimulator.SimRuntime.iOS-18-5"
 owned = "10000000-0000-0000-0000-000000000002"
 if args[:3] == ["xcresulttool", "export", "attachments"]:
+    if os.environ.get("SCANNER_FAIL_EXPORT"):
+        sys.exit(21)
     destination = pathlib.Path(args[args.index("--output-path") + 1])
     destination.mkdir()
     items = []
@@ -130,6 +132,7 @@ class UIRunnerFlowTests(unittest.TestCase):
         test = next(i for i, row in enumerate(commands) if row["args"][0] == "test-without-building")
         self.assertLess(boot, build); self.assertLess(build, ready); self.assertLess(ready, test)
         builds = [row["args"] for row in commands if row["tool"] == "xcodebuild"]
+        self.assertNotIn("COMPILER_INDEX_STORE_ENABLE=NO", builds[0])
         self.assertNotIn("-resultBundlePath", builds[0])
         self.assertIn("-resultBundlePath", builds[1])
         self.assertEqual(log.count("Controlled build/test output"), 2)
@@ -145,12 +148,31 @@ class UIRunnerFlowTests(unittest.TestCase):
                 self.assertEqual([row["args"][-1] for row in commands if row["args"][:2] == ["simctl", "ui"]],
                                  ["light", "dark"])
                 self.assertEqual(result.stdout.count("2/2 captures"), 2)
+                self.assertIn("Building UI tests finished after", result.stdout)
+                self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", next(row["args"] for row in commands
+                              if row["tool"] == "xcodebuild"))
+                if failure:
+                    self.assertIn("Reviewing standard in light mode failed after", result.stderr)
+                    self.assertIn("Reviewing standard in dark mode failed after", result.stderr)
                 for row in commands:
                     if row["tool"] == "xcodebuild":
                         self.assertEqual([a for a in row["args"] if a.startswith("-only-testing:")],
                                          ["-only-testing:CardShowScannerUITests/ReviewSellerUITests",
                                           "-only-testing:CardShowScannerUITests/ReviewWorkflowUITests"])
                 self.assert_shutdown(commands)
+
+    def test_review_timeout_keeps_first_failure_even_if_export_also_fails(self):
+        result, commands, log = self.run_flow(target="review-standard", SCANNER_FAIL_EXPORT="1",
+                                             SCANNER_HANG_ACTION="test-without-building",
+                                             SCANNER_TEST_TIMEOUT_SECONDS="1")
+        self.assertEqual(result.returncode, 124, result.stderr)
+        for mode in ("light", "dark"):
+            self.assertIn(f"Reviewing standard in {mode} mode timed out", log)
+            self.assertIn(f"Exporting standard {mode} attachments failed", log)
+        self.assertNotIn("Completing standard simulator review timed out", result.stderr)
+        self.assertEqual(log.count("(exit 124)"), 2)
+        self.assertEqual(log.count("(exit 21)"), 2)
+        self.assert_shutdown(commands)
 
     def test_failed_build_stops_before_readiness_or_tests_and_preserves_failure(self):
         result, commands, _ = self.run_flow(SCANNER_FAIL_ACTION="build-for-testing")

@@ -167,26 +167,33 @@ SCANNER_WORK_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/scanner-tests.XXXX
 export SCANNER_DEVICE_NAME_FILE="$SCANNER_WORK_DIR/device-name"
 DEVICE_ID=""
 SCANNER_CHILD=""
+SCANNER_REVIEW_REPORTED=false
 SCANNER_PHASE="Preparing test runner"
 SCANNER_PHASE_STARTED=$SECONDS
 scanner_phase() {
+  if [ -n "$SCANNER_REVIEW_SIZE" ]; then
+    printf '%s finished after %ss.\n' "$SCANNER_PHASE" "$((SECONDS - SCANNER_PHASE_STARTED))"
+  fi
   SCANNER_PHASE=$1
   SCANNER_PHASE_STARTED=$SECONDS
   printf '%s\n' "$SCANNER_PHASE"
+}
+scanner_report_failure() {
+  local elapsed=$((SECONDS - SCANNER_PHASE_STARTED))
+  local failure="${SCANNER_PHASE} failed after ${elapsed}s (exit $1)."
+  if [ "$1" -eq 124 ]; then
+    failure="${SCANNER_PHASE} timed out after ${elapsed}s (exit 124)."
+  fi
+  # Publish the original failure even if CoreSimulator stalls during cleanup.
+  printf '::error title=Scanner test runner::%s See NativeTests.log for progress.\n' "$failure" >&2
+  printf '\n%s\n' "$failure" >> NativeTests.log || true
 }
 scanner_finish() {
   SCANNER_EXIT_CODE=$?
   trap - EXIT
   trap '' INT TERM HUP
-  if [ "$SCANNER_EXIT_CODE" -ne 0 ]; then
-    local elapsed=$((SECONDS - SCANNER_PHASE_STARTED))
-    local failure="${SCANNER_PHASE} failed after ${elapsed}s (exit ${SCANNER_EXIT_CODE})."
-    if [ "$SCANNER_EXIT_CODE" -eq 124 ]; then
-      failure="${SCANNER_PHASE} timed out after ${elapsed}s (exit 124)."
-    fi
-    # Publish the original failure even if CoreSimulator stalls during cleanup.
-    printf '::error title=Scanner test runner::%s See NativeTests.log for progress.\n' "$failure" >&2
-    printf '\n%s\n' "$failure" >> NativeTests.log || true
+  if [ "$SCANNER_EXIT_CODE" -ne 0 ] && [ "$SCANNER_REVIEW_REPORTED" = false ]; then
+    scanner_report_failure "$SCANNER_EXIT_CODE"
   fi
   if [ -n "$SCANNER_CHILD" ]; then
     kill -TERM "$SCANNER_CHILD" 2>/dev/null || true
@@ -281,39 +288,55 @@ if [ "$SCANNER_UI_RUN" = true ]; then
     ONLY_ACTIVE_ARCH=YES
     CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual
     CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_ENTITLEMENTS="$SCANNER_SIMULATOR_ENTITLEMENTS")
+  SCANNER_UI_LOG_OPTIONS=(--log NativeTests.log)
+  if [ -n "$SCANNER_REVIEW_SIZE" ]; then
+    # The review needs runnable test binaries, not an editor index.
+    SCANNER_UI_BUILD_OPTIONS+=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_EMIT_LOC_STRINGS=NO)
+    SCANNER_UI_LOG_OPTIONS+=(--progress-seconds 60)
+    echo "Review on $(uname -m), build limit ${SCANNER_BUILD_TIMEOUT_SECONDS}s, test limit ${SCANNER_TEST_TIMEOUT_SECONDS}s per appearance."
+  fi
   scanner_phase "Building UI tests"
-  scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_BUILD_TIMEOUT_SECONDS" --log NativeTests.log -- xcodebuild build-for-testing "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}"
+  scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_BUILD_TIMEOUT_SECONDS" "${SCANNER_UI_LOG_OPTIONS[@]}" -- xcodebuild build-for-testing "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}"
   scanner_phase "Waiting for UI simulator readiness"
   scanner_command python3 scripts/prepare_ui_simulator.py ready "$DEVICE_ID" >> NativeTests.log 2>&1
-  scanner_phase "Running UI tests"
   scanner_test_pass() {
-    scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" --log NativeTests.log --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath "$1"
+    scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" "${SCANNER_UI_LOG_OPTIONS[@]}" --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath "$1"
   }
   if [ -z "$SCANNER_REVIEW_SIZE" ]; then
+    scanner_phase "Running UI tests"
     scanner_test_pass TestResults.xcresult
   else
     # Build once per phone. Preserve successful screens even if a later assertion fails.
     scanner_command python3 scripts/process_budget.py --seconds 30 -- xcrun simctl status_bar "$DEVICE_ID" override \
       --time 09:41 --batteryState charged --batteryLevel 100 || echo "Status bar override unavailable"
     review_status=0
+    scanner_review_failure() {
+      scanner_report_failure "$1"
+      if [ "$review_status" -eq 0 ]; then review_status=$1; fi
+    }
     for appearance in light dark; do
-      scanner_phase "Reviewing $SCANNER_REVIEW_SIZE in $appearance mode"
-      if ! scanner_command python3 scripts/process_budget.py --seconds 30 -- xcrun simctl ui "$DEVICE_ID" appearance "$appearance"; then
-        review_status=1
+      scanner_phase "Setting $SCANNER_REVIEW_SIZE appearance to $appearance"
+      if scanner_command python3 scripts/process_budget.py --seconds 30 -- xcrun simctl ui "$DEVICE_ID" appearance "$appearance"; then
+        scanner_phase "Reviewing $SCANNER_REVIEW_SIZE in $appearance mode"
+      else
+        scanner_review_failure "$?"
         continue
       fi
       result="$SCANNER_WORK_DIR/$appearance.xcresult"
       exports="$SCANNER_WORK_DIR/$appearance"
-      scanner_test_pass "$result" || review_status=$?
+      printf '\n--- %s ---\n' "$SCANNER_PHASE" >> NativeTests.log
+      scanner_test_pass "$result" || scanner_review_failure "$?"
+      scanner_phase "Exporting $SCANNER_REVIEW_SIZE $appearance attachments"
       if scanner_command python3 scripts/process_budget.py --seconds 180 -- xcrun xcresulttool export attachments \
           --path "$result" --output-path "$exports"; then
+        scanner_phase "Checking $SCANNER_REVIEW_SIZE $appearance screenshots"
         scanner_command python3 scripts/ui_review_capture.py export "$exports" "$SCANNER_WORK_DIR/selection.json" \
-          "$appearance" "ReviewCaptures-$SCANNER_REVIEW_SIZE" || review_status=1
+          "$appearance" "ReviewCaptures-$SCANNER_REVIEW_SIZE" || scanner_review_failure "$?"
       else
-        review_status=1
+        scanner_review_failure "$?"
       fi
     done
-    scanner_phase "Completing $SCANNER_REVIEW_SIZE simulator review"
+    SCANNER_REVIEW_REPORTED=true
     exit "$review_status"
   fi
 else

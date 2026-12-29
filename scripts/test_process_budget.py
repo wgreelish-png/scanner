@@ -1,4 +1,6 @@
 """Portable real-process regressions for deadlines and cancellation ownership."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import signal
@@ -51,6 +53,30 @@ class ProcessBudgetTests(unittest.TestCase):
                 process_budget.run([sys.executable, '-c', worker.format(iterations=600)],
                                    timeout=1.25, idle_timeout=1, stdout=log, stderr=subprocess.STDOUT)
             self.assertNotIsInstance(timed_out.exception, process_budget.OutputStalled)
+
+    def test_live_progress_is_bounded_and_never_echoes_raw_log_text(self):
+        with tempfile.TemporaryFile(mode="w+") as log, contextlib.redirect_stdout(io.StringIO()) as reports:
+            log.write("PokeDen review 20-my-lists saved\n")
+            log.flush()
+            with self.assertRaises(subprocess.TimeoutExpired) as timed_out:
+                process_budget.run([sys.executable, "-c",
+                    'import time; print("SwiftCompile secret/path", flush=True); time.sleep(60)'],
+                    timeout=1.5, progress_seconds=.1, stdout=log, stderr=subprocess.STDOUT)
+            self.assertNotIsInstance(timed_out.exception, process_budget.OutputStalled)
+            self.assertIn("SwiftCompile", reports.getvalue())
+            self.assertIn("since log growth", reports.getvalue())
+            self.assertNotIn("secret/path", reports.getvalue())
+            self.assertNotIn("20-my-lists", reports.getvalue())
+            log.seek(0)
+            self.assertEqual(log.read().splitlines(), ["PokeDen review 20-my-lists saved", "SwiftCompile secret/path"])
+
+    def test_reporting_never_renews_the_xctest_idle_limit(self):
+        with tempfile.TemporaryFile(mode="w+") as log, contextlib.redirect_stdout(io.StringIO()) as reports:
+            with self.assertRaises(process_budget.OutputStalled):
+                process_budget.run([sys.executable, "-c",
+                    'import time; print("PokeDen review 14-binder-page audit", flush=True); time.sleep(60)'],
+                    timeout=6, idle_timeout=1.5, progress_seconds=.1, stdout=log, stderr=subprocess.STDOUT)
+            self.assertIn("14-binder-page audit", reports.getvalue())
 
     def test_signals_kill_only_owned_children(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -16,6 +16,14 @@ gh workflow run ios.yml --ref "$(git branch --show-current)" -f job_scope=ui_rev
 
 The review is opt-in. A regular pull request, push or full regression run skips this gallery to avoid tripling simulator work. The gallery expires after 30 days. Intermediate captures expire after three days. Anyone who can download this repository's Actions artifacts can see the samples. Keep test fixtures free of account details, keys, personal photos and real inventory.
 
+## Follow a running review
+
+Open a phone job and expand **Walk through seller workflows in light and dark mode**. Setup, compilation, each appearance and screenshot export have separate timings. The step timer includes all of them. Each build has a 30-minute limit. Each appearance has a 25-minute test limit.
+
+The runner reports elapsed time, log growth and the latest recognized Xcode phase, test or screen every minute during compilation and testing. A quiet compiler can still be working. The progress messages do not extend any deadline. If a job fails, look for the first error annotation and download its separate `review-log-compact`, `review-log-standard` or `review-log-large` artifact within three days. An export error after a test failure can mean XCTest never finished its result bundle.
+
+The review uses Apple silicon runners and skips the Xcode editor index and localization extraction for simulator builds. App archives and normal regression jobs keep their existing settings.
+
 ## Inspect the result
 
 - Compare phone sizes side by side or filter by appearance. Open a screenshot and use the arrows to follow the same device through the selected screens. **Actual size** shows full resolution.

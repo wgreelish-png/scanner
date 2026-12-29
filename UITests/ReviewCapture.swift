@@ -37,12 +37,14 @@ extension XCTestCase {
             XCTFail("App left the foreground before \(slug)")
             return
         }
+        print("PokeDen review \(slug) capture")
         let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
                                   uniformTypeIdentifier: "public.png")
         image.name = "pokeden-\(slug).png"
         image.lifetime = .keepAlways
         add(image)
 
+        print("PokeDen review \(slug) audit")
         var findings = [ReviewFinding]()
         do {
             try app.performAccessibilityAudit(for: [.textClipped, .hitRegion, .contrast]) { issue in
@@ -67,6 +69,7 @@ extension XCTestCase {
             metadata.name = "pokeden-\(slug).json"
             metadata.lifetime = .keepAlways
             add(metadata)
+            print("PokeDen review \(slug) saved")
         } catch {
             XCTFail("Couldn't save review details for \(slug)")
         }
