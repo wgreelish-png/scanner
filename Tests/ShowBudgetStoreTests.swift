@@ -2,6 +2,51 @@ import XCTest
 @testable import CardShowScanner
 
 @MainActor final class ShowBudgetStoreTests: XCTestCase {
+    func testShowReadinessCountsOnlySavedActiveListsAndDistinguishesInventoryFromCounts() {
+        let list = CardList(name: "New pickups")
+        let saved = ScanSession(listName: list.name)
+        saved.listID = list.id
+        saved.statusRaw = "active"
+        let orphan = ScanSession(listName: "Deleted")
+        orphan.listID = UUID()
+        orphan.statusRaw = "active"
+        let drafts: [ShowInventoryScanDraft.HomeResume] = [
+            .init(id: UUID(), location: .unassigned, mode: .add, modifiedAt: now, game: nil, quantity: nil),
+            .init(id: UUID(), location: .binder, mode: .replace, modifiedAt: now, game: "Pokémon", quantity: 12)
+        ]
+        let summary = ShowPendingScans(sessions: [saved, orphan], lists: [list], drafts: drafts)
+        XCTAssertEqual(summary.lists, 1)
+        XCTAssertEqual(summary.additions, 1)
+        XCTAssertEqual(summary.counts, 1)
+        XCTAssertFalse(summary.isEmpty)
+        saved.statusRaw = "completed"
+        XCTAssertTrue(ShowPendingScans(sessions: [saved, orphan], lists: [list], drafts: []).isEmpty)
+    }
+
+    func testShowReadinessTestsPublicSampleWithoutInventoryOrCredentials() async throws {
+        struct Loader: OpenAPIHTTPDataLoading {
+            let status: Int
+            let data: Data
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.absoluteString, "https://openapi.tcgtracking.com/v1/3/sets/22872/skus")
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertNil(request.httpBody)
+                XCTAssertEqual(request.allHTTPHeaderFields, ["Accept": "application/json"])
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+            }
+        }
+        let matching = Data(#"{"set_id":22872,"products":{"512035":{"123":{"cnd":"NM","var":"Holofoil","lng":"EN","mkt":"0.00"}}}}"#.utf8)
+        let other = Data(#"{"set_id":22872,"products":{"512035":{"123":{"cnd":"LP","var":"Holofoil","lng":"EN","mkt":"8.00"}}}}"#.utf8)
+        let priced = try await ShowPricingCheck.test(using: Loader(status: 200, data: matching))
+        let unpriced = try await ShowPricingCheck.test(using: Loader(status: 200, data: other))
+        let failed = try await ShowPricingCheck.test(using: Loader(status: 429, data: matching))
+        XCTAssertEqual(priced, .available)
+        XCTAssertEqual(unpriced, .noQuote)
+        XCTAssertEqual(failed, .failed)
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func location() -> URL {

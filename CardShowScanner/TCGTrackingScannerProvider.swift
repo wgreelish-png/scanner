@@ -77,6 +77,10 @@ struct TCGBridgeEnvelope: Decodable {
     var deliveredFPS: Double?
     var captureMode: String?
     var photoLens: String?
+    var quality: String?
+    var cameraAction: String?
+    var requestedFacing: String?
+    var detectedFacing: String?
 }
 
 enum ScannerCaptureMode: String, CaseIterable, Sendable {
@@ -111,6 +115,18 @@ enum ScannerCameraFacing: String, CaseIterable {
 }
 
 enum ScannerCameraAvailability { case waiting, ready, unavailable }
+
+enum ScannerPreviewQuality: String {
+    case unknown, steady, clear
+
+    var title: String {
+        switch self {
+        case .unknown: "Focus"
+        case .steady: "Hold steady"
+        case .clear: "Clear"
+        }
+    }
+}
 
 /// WebKit owns the capture session. Its media-device labels can identify the
 /// same physical camera after the website has camera permission.
@@ -646,7 +662,12 @@ enum ScannerResourceMode: String, Equatable {
     // Keep an explicit choice across camera restarts on this scanner only.
     // A fresh scanner must never inherit a previous selfie camera selection.
     @Published private(set) var cameraFacing: ScannerCameraFacing = .rear
-    @Published private(set) var cameraAvailability: ScannerCameraAvailability = .waiting
+    @Published private(set) var cameraAvailability: ScannerCameraAvailability = .waiting {
+        didSet { if cameraAvailability != .ready { clearFocusHint() } }
+    }
+    @Published private(set) var previewQuality: ScannerPreviewQuality = .unknown
+    @Published private(set) var focusNotice: String?
+    private var focusNoticeTask: Task<Void, Never>?
     private var explicitCameraSelection = false
     @Published private(set) var photoState = PhotoScanState.off
     @Published private(set) var hostedPhoto: NSPPhoto?
@@ -751,6 +772,7 @@ enum ScannerResourceMode: String, Equatable {
         webView.scrollView.isScrollEnabled = false
     }
     deinit {
+        focusNoticeTask?.cancel()
         comparisonDeadline?.cancel()
         textTask?.cancel(); textDeadline?.cancel()
         let requests = Array(referenceRequests.values)
@@ -1030,6 +1052,66 @@ enum ScannerResourceMode: String, Equatable {
               !recognitionReviewHeld, !textRecognitionBusy, !preparingHostedPhoto, hostedPhoto == nil else { return false }
         return captureMode == .live || photoState == .framing || photoState == .failed ||
             (cameraAvailability == .unavailable && photoState == .off)
+    }
+
+    var canRefocus: Bool {
+        cameraAvailability == .ready && canSelectCamera && !documentFailed &&
+            (captureMode == .live || photoState == .framing)
+    }
+
+    func refocusCamera() {
+        guard canRefocus else { return }
+        #if DEBUG
+        if usesPhotoLayoutFixture { showFocusHint("Focusing…"); return }
+        #endif
+        guard bridgeInstalled, Self.allowed(webView.url) else { return }
+        let requestNonce = nonce
+        webView.callAsyncJavaScript("return window.CardShowBridge?.refocusCamera(0.5, 0.5, expectedNonce);",
+            arguments: ["expectedNonce": requestNonce], in: nil, in: .page) { [weak self] result in
+            guard let self, self.active, self.nonce == requestNonce, self.canRefocus else { return }
+            if case .failure = result { self.showFocusHint("Try again") }
+        }
+    }
+
+    private func clearFocusHint() {
+        focusNoticeTask?.cancel()
+        focusNoticeTask = nil
+        if focusNotice != nil { focusNotice = nil }
+        if previewQuality != .unknown { previewQuality = .unknown }
+    }
+
+    private func showFocusHint(_ text: String) {
+        focusNoticeTask?.cancel()
+        focusNotice = text
+        focusNoticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
+            self?.focusNotice = nil
+        }
+    }
+
+    func receivePreviewEvent(_ message: TCGBridgeEnvelope) {
+        if message.kind == "preview" {
+            guard let raw = message.quality, let value = ScannerPreviewQuality(rawValue: raw),
+                  value == .unknown || canRefocus else { return }
+            previewQuality = value
+            return
+        }
+        guard message.kind == "cameraEvent", let action = message.cameraAction,
+              let requested = message.requestedFacing, let detected = message.detectedFacing,
+              let mode = message.captureMode,
+              let fields = DiagnosticCameraPreviewFields.validated([
+                "camera_action": action, "requested_facing": requested, "detected_facing": detected,
+                "capture_mode": mode
+              ]) else { return }
+        DiagnosticLog.shared.record(DiagnosticCameraPreviewFields.event, fields)
+        guard requested == cameraFacing.rawValue, mode == captureMode.rawValue, canRefocus else { return }
+        switch action {
+        case "refocus_requested": showFocusHint("Focusing…")
+        case "refocus_unsupported": showFocusHint("Unavailable")
+        case "refocus_failed": showFocusHint("Try again")
+        case "recovered": showFocusHint("Resumed")
+        default: break
+        }
     }
 
     /// Keep the mounted scanner and database for a working preview. Only a
@@ -1422,6 +1504,7 @@ enum ScannerResourceMode: String, Equatable {
     }
 
     private func updatePhotoState(_ state: PhotoScanState) {
+        if state != .framing { clearFocusHint() }
         if ![.ready, .noMatch, .processing].contains(state) { invalidateHostedPhoto() }
         guard photoState != state else { return }
         photoState = state
@@ -1733,7 +1816,7 @@ enum ScannerResourceMode: String, Equatable {
         var config: [String: Any] = [
             "nonce": nonce, "game": gameKey, "autoStart": true, "cacheToken": LocalScannerServer.shared.cacheToken,
             "steadyCardBorder": UserDefaults.standard.object(forKey: "steadyCardBorder") as? Bool ?? true,
-            "compareWeakMatches": true,
+            "compareWeakMatches": true, "previewAssist": true,
             "manualSearchSuspended": manualSearchSuspended, "resourceMode": resourceMode.rawValue, "foreground": resourceForeground,
             "captureMode": captureMode.rawValue, "priceTagCaptureEnabled": installedPriceTagCapture,
             "diagnosticsEnabled": installedDeliveryDiagnostics, "photoReviewState": photoReviewConfiguration
@@ -1894,6 +1977,10 @@ enum ScannerResourceMode: String, Equatable {
             guard data.count <= 1_200_000 else { throw BridgeFailure.invalidPayload }
             let envelope = try JSONDecoder().decode(TCGBridgeEnvelope.self, from: data)
             guard envelope.nonce == nonce else { return }
+            if envelope.kind == "preview" || envelope.kind == "cameraEvent" {
+                receivePreviewEvent(envelope)
+                return
+            }
             if envelope.kind == "diagnostic" { logDiagnostic(envelope); return }
             if let state = PhotoScanState.validated(envelope) {
                 synchronizePhotoState(state)

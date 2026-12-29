@@ -194,6 +194,25 @@ enum DiagnosticReviewFields {
     }
 }
 
+/// Requested direction is not proof of the actual lens. Never put a device
+/// label, ID, image, focus point or WebKit error string into camera feedback.
+enum DiagnosticCameraPreviewFields {
+    static let event = "web.camera_preview"
+    private static let actions: Set<String> = [
+        "playing", "wrong_facing", "unavailable", "recovery_started", "recovered", "recovery_failed",
+        "refocus_requested", "refocus_applied", "refocus_failed", "refocus_unsupported"
+    ]
+
+    static func validated(_ fields: [String: String]) -> [String: String]? {
+        guard let requested = fields["requested_facing"], ["environment", "user"].contains(requested),
+              let detected = fields["detected_facing"], ["environment", "user", "unknown"].contains(detected),
+              let mode = fields["capture_mode"], ["live", "photo"].contains(mode),
+              let action = fields["camera_action"], actions.contains(action) else { return nil }
+        return ["requested_facing": requested, "detected_facing": detected,
+                "capture_mode": mode, "camera_action": action]
+    }
+}
+
 /// Aggregate camera delivery facts are accepted only on their own event. Track
 /// settings remain separate from RVFC frame counters, and unsupported sampling
 /// must never grow a made-up zero or requested FPS measurement.
@@ -580,6 +599,8 @@ private struct DiagnosticShowDay {
     @ObservationIgnored private var showWindows: [DiagnosticShowRecordingWindow] = []
     @ObservationIgnored private let showStore: (@MainActor () -> ShowBudgetStore)?
     @ObservationIgnored private let wallNow: @MainActor () -> Date
+    @ObservationIgnored private let profileSession: @MainActor () -> UUID
+    @ObservationIgnored private var previewHistory: [(session: UUID, time: Date, fields: [String: String])] = []
     @ObservationIgnored private let activityNow: @MainActor () -> TimeInterval
     @ObservationIgnored private var activitySequence = 0
     @ObservationIgnored private var activityLastTime: TimeInterval?
@@ -611,6 +632,7 @@ private struct DiagnosticShowDay {
 
     init(directory: URL? = nil, maximumBytes: Int = 262144, defaults: UserDefaults = .standard,
          showStore: (@MainActor () -> ShowBudgetStore)? = nil, wallNow: @escaping @MainActor () -> Date = Date.init,
+         profileSession: @escaping @MainActor () -> UUID = { InventoryProfiles.shared.resources.generation },
          activityNow: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Diagnostics", isDirectory: true)
@@ -619,6 +641,7 @@ private struct DiagnosticShowDay {
         self.activityNow = activityNow
         self.showStore = showStore
         self.wallNow = wallNow
+        self.profileSession = profileSession
         if showStore != nil {
             if let data = defaults.data(forKey: Self.showWindowsKey),
                let saved = try? JSONDecoder().decode([DiagnosticShowRecordingWindow].self, from: data) {
@@ -629,6 +652,7 @@ private struct DiagnosticShowDay {
     }
 
     func setRecordingEnabled(_ recording: Bool) {
+        if !recording { previewHistory.removeAll() }
         updateShowRecordingWindows(recording: recording)
         defaults.set(recording, forKey: "diagnosticsEnabled")
     }
@@ -702,6 +726,27 @@ private struct DiagnosticShowDay {
         activity(.issue, screen: screen, action: .markIssue, state: activityStates[screen] ?? .init())
         return activitySequence != sequence && !storageFailed
     }
+
+    /// Camera-only attachments use an in-memory window from this profile
+    /// activation. The device-wide log can contain other sellers' activity.
+    var hasRecentCameraDetails: Bool {
+        guard enabled, let last = previewHistory.last, last.session == profileSession() else { return false }
+        return (0...600).contains(wallNow().timeIntervalSince(last.time))
+    }
+
+    func recentCameraDetails() throws -> String? {
+        guard hasRecentCameraDetails else { return nil }
+        let session = profileSession(), now = wallNow()
+        var lines: [String] = []
+        for row in previewHistory where row.session == session && (0...600).contains(now.timeIntervalSince(row.time)) {
+            let entry: [String: Any] = ["event": DiagnosticCameraPreviewFields.event, "fields": row.fields,
+                                        "time": Self.timestampFormatter.string(from: row.time)]
+            let data = try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys])
+            lines.append(String(decoding: data, as: UTF8.self))
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     func record(_ event: String, _ fields: [String: String] = [:], sampleEvery: TimeInterval = 0) {
         guard enabled else { return }
         guard event.range(of: #"^[a-z][a-z0-9_.]{0,79}$"#, options: .regularExpression) != nil else { return }
@@ -710,7 +755,14 @@ private struct DiagnosticShowDay {
         if sampleEvery > 0 { lastSamples[event] = now }
         // Unknown fields and free-form values are dropped at the storage boundary.
         var safe: [String: String]
-        if DiagnosticReviewFields.events.contains(event) {
+        if event == DiagnosticCameraPreviewFields.event {
+            guard let preview = DiagnosticCameraPreviewFields.validated(fields) else { return }
+            safe = preview
+            let session = profileSession()
+            if previewHistory.last?.session != session { previewHistory.removeAll() }
+            if previewHistory.count == 12 { previewHistory.removeFirst() }
+            previewHistory.append((session, wallNow(), preview))
+        } else if DiagnosticReviewFields.events.contains(event) {
             guard let reviewed = DiagnosticReviewFields.validated(event, fields) else { return }
             safe = reviewed
         } else {
@@ -784,6 +836,7 @@ private struct DiagnosticShowDay {
         return (first, choices.count - first)
     }
     func clear() throws {
+        previewHistory.removeAll()
         for url in [current, previous] where FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }

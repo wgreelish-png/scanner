@@ -151,6 +151,7 @@
         BF769D45548AEEABC714F740 /* ShowTransactionListService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B81BD8D65B48E5C9D72DC72; };
         50FC1EEE419A88DD8FC595BE /* ShowTransactionFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = A890E2B15B87335999932FA5; };
         F862B3B0E218E039ABDF4981 /* ShowHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C043F6008576FD39EDDBE3D8; };
+        7EF71AF59DF94853BDA7A1A3 /* ShowReadinessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5ED3D77EE340D0A9DF84FD; };
         6B7DD9C3A4124F03E8561BC01 /* ShowCombinedInventoryList.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7DD9C3A4124F03E8561BC02; };
         AC288ECBEF284630AA123A01 /* ShowWorkingInventorySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC288ECBEF284630AA123A02; };
         AC288ECBEF284630AA123A03 /* ShowInventoryDeleteReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC288ECBEF284630AA123A04; };
@@ -490,6 +491,7 @@
         9B81BD8D65B48E5C9D72DC72 /* ShowTransactionListService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowTransactionListService.swift; sourceTree = "<group>"; };
         A890E2B15B87335999932FA5 /* ShowTransactionFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowTransactionFixtures.swift; sourceTree = "<group>"; };
         C043F6008576FD39EDDBE3D8 /* ShowHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowHomeView.swift; sourceTree = "<group>"; };
+        4D5ED3D77EE340D0A9DF84FD /* ShowReadinessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowReadinessView.swift; sourceTree = "<group>"; };
         6B7DD9C3A4124F03E8561BC02 /* ShowCombinedInventoryList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowCombinedInventoryList.swift; sourceTree = "<group>"; };
         AC288ECBEF284630AA123A02 /* ShowWorkingInventorySettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowWorkingInventorySettingsView.swift; sourceTree = "<group>"; };
         AC288ECBEF284630AA123A04 /* ShowInventoryDeleteReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowInventoryDeleteReview.swift; sourceTree = "<group>"; };
@@ -920,6 +922,7 @@
                 9B81BD8D65B48E5C9D72DC72 /* ShowTransactionListService.swift */,
                 A890E2B15B87335999932FA5 /* ShowTransactionFixtures.swift */,
                 C043F6008576FD39EDDBE3D8 /* ShowHomeView.swift */,
+                4D5ED3D77EE340D0A9DF84FD /* ShowReadinessView.swift */,
                 6B7DD9C3A4124F03E8561BC02 /* ShowCombinedInventoryList.swift */,
                 AC288ECBEF284630AA123A02 /* ShowWorkingInventorySettingsView.swift */,
                 AC288ECBEF284630AA123A04 /* ShowInventoryDeleteReview.swift */,
@@ -1397,6 +1400,7 @@
                 BF769D45548AEEABC714F740 /* ShowTransactionListService.swift in Sources */,
                 50FC1EEE419A88DD8FC595BE /* ShowTransactionFixtures.swift in Sources */,
                 F862B3B0E218E039ABDF4981 /* ShowHomeView.swift in Sources */,
+                7EF71AF59DF94853BDA7A1A3 /* ShowReadinessView.swift in Sources */,
                 6B7DD9C3A4124F03E8561BC01 /* ShowCombinedInventoryList.swift in Sources */,
                 AC288ECBEF284630AA123A01 /* ShowWorkingInventorySettingsView.swift in Sources */,
                 AC288ECBEF284630AA123A03 /* ShowInventoryDeleteReview.swift in Sources */,
@@ -1569,7 +1573,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 162;
+				CURRENT_PROJECT_VERSION = 163;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1606,7 +1610,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 162;
+				CURRENT_PROJECT_VERSION = 163;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

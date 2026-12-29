@@ -12,7 +12,7 @@ function deferred() {
 function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acquireCamera, playVideo,
   cameraConstraintsSupported = false, applyCameraConstraints, cameraSettings, cameraCapabilities, cameraDevices, cameraLabel,
   scanPhoto, createPhotoBitmap, videoSize, packRefs, recommend,
-  videoFrameCallbacks = false, monotonicClock = true, canvasJPEG } = {}) {
+  videoFrameCallbacks = false, monotonicClock = true, canvasJPEG, previewPixels } = {}) {
   const messages = [], elements = [], events = new Map(), windowEvents = new Map(), trackEvents = new Map(), draws = [];
   let overlayDestroyed = 0;
   const packOptions = [], cameraTracks = [], cameraRequestOptions = [], cameraConstraintCalls = [], photoCalls = [], bitmaps = [], photoDraws = [];
@@ -22,9 +22,13 @@ function harness({ denyCamera = false, cacheState = 'ok', beforePackReady, acqui
     const e = { tag, style: {}, children: [], append(...items) { this.children.push(...items); }, setAttribute() {},
       remove() { this.removed = true; }, async play() { await playVideo?.(); },
       videoWidth: videoSize?.[0] ?? 1920, videoHeight: videoSize?.[1] ?? 1080,
-      getContext() { return { drawImage(...args) { photoDraws.push({ args, tracksLive: cameraTracks.some(track => track.readyState === 'live') }); } }; } };
+      getContext() { return {
+        drawImage(...args) { photoDraws.push({ args, tracksLive: cameraTracks.some(track => track.readyState === 'live') }); },
+        getImageData: previewPixels
+      }; } };
     if (tag === 'canvas' && canvasJPEG) e.toDataURL = canvasJPEG;
     if (tag === 'video') Object.assign(e, { readyState: 2, HAVE_CURRENT_DATA: 2, currentTime: 0 });
+    if (tag === 'video') e.addEventListener = (type, handler) => { e[type] = handler; };
     if (tag === 'video' && videoFrameCallbacks) {
       e.requestVideoFrameCallback = fn => { const id = ++scheduleID; videoFrames.set(id, fn); return id; };
       e.cancelVideoFrameCallback = id => videoFrames.delete(id);
@@ -1238,6 +1242,212 @@ test('cooling recovery preserves an unresolved manual-search prompt until its ex
 
 const cameraWorkloads = h => h.messages.filter(message => message.event === 'camera_workload');
 const finishCameraWork = () => new Promise(resolve => setImmediate(resolve));
+
+// With delivery diagnostics off, only the preview monitor needs a timer.
+async function previewTicks(h, count, playing = true) {
+  const video = h.elements.find(element => element.tag === 'video');
+  for (let i = 0; i < count; i++) {
+    h.advance(500);
+    if (playing) video.currentTime += 0.5;
+    h.flushTimers();
+    await finishCameraWork();
+  }
+}
+
+test('preview sharpness hints change only with the image and never gate the shutter', async () => {
+  for (const captureMode of ['live', 'photo']) {
+    const nonce = 'preview-quality';
+    let detailed = true;
+    const samples = [];
+    const h = harness({ previewPixels(x, y, width, height) {
+      samples.push(width * height);
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let i = 0; i < width * height; i++) {
+        const value = detailed ? (Math.floor((i % width) / 3) % 2) * 255 : 128;
+        data.set([value, value, value, 255], 4 * i);
+      }
+      return { data, width, height };
+    } });
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode, previewAssist: true, diagnosticsEnabled: false });
+    await previewTicks(h, 6);
+    detailed = false;
+    await previewTicks(h, 6);
+    const hints = h.messages.filter(m => m.kind === 'preview');
+    assert.deepEqual(hints.map(m => m.quality).filter(q => q !== 'unknown'), ['clear', 'steady']);
+    assert.ok(samples.length > 1 && samples.length <= 12);
+    assert.ok(samples.every(size => size > 0 && size <= 65536), 'Samples should stay small on mini devices');
+    assert.equal(h.cameraRequests, 1, 'A static subject with advancing frames is not a frozen camera');
+    assert.equal(h.photoCalls.length, 0);
+    if (captureMode === 'photo') {
+      assert.equal(await h.bridge.capturePhoto(nonce), true);
+      assert.equal(h.photoCalls.length, 1);
+      assert.equal(photoStates(h).at(-1), 'ready');
+    }
+    h.bridge.stop();
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test('tap to refocus uses the mounted camera, preserves its FPS limit and ignores stale taps', async () => {
+  for (const captureMode of ['live', 'photo']) {
+    const nonce = 'user-focus';
+    const h = harness({ cameraConstraintsSupported: true, cameraCapabilities: () => ({ focusMode: ['continuous'] }) });
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode, resourceMode: 'reduced', previewAssist: true });
+    await finishCameraWork();
+    const before = h.cameraConstraintCalls.length;
+    assert.equal(h.bridge.refocusCamera(0.5, 0.25, 'stale'), false);
+    assert.equal(h.cameraConstraintCalls.length, before);
+    assert.equal(h.bridge.refocusCamera(0.5, 0.25, nonce), true);
+    await finishCameraWork();
+    const requests = h.cameraConstraintCalls.slice(before);
+    assert.ok(requests.some(({ constraints }) => constraints.advanced?.some(option => option.focusMode === 'continuous')));
+    for (const { constraints, track } of requests) {
+      assert.equal(track, h.cameraTracks[0]);
+      assert.deepEqual(constraints.frameRate, { ideal: 10, max: 10 });
+    }
+    assert.ok(h.messages.some(m => m.kind === 'cameraEvent' && m.cameraAction === 'refocus_applied'));
+    assert.equal(h.cameraRequests, 1);
+    h.bridge.stop();
+    assert.equal(h.bridge.refocusCamera(0.5, 0.5, nonce), false);
+  }
+});
+
+test('taps on a cropped preview request the corresponding sensor point only when supported', async () => {
+  const h = harness({ videoSize: [1600, 1200], cameraConstraintsSupported: true,
+    cameraCapabilities: () => ({ focusMode: ['continuous'], pointsOfInterest: true }) });
+  await h.bridge.install({ nonce: 'sensor-point', game: 'tcgp:3', autoStart: true, previewAssist: true });
+  const video = h.elements.find(e => e.tag === 'video');
+  Object.assign(video, { clientWidth: 300, clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 12, top: 20, width: 300, height: 600 }) });
+  video.click({ clientX: 12, clientY: 170 });
+  await finishCameraWork();
+  assert.deepEqual(h.cameraConstraintCalls.at(-1).constraints.advanced[0].pointsOfInterest, [{ x: 0.3125, y: 0.25 }]);
+  assert.ok(!JSON.stringify(h.messages).includes('0.3125'));
+  h.bridge.stop();
+});
+
+test('unsupported tap to focus leaves the current photo usable', async () => {
+  const h = harness();
+  const nonce = 'fixed-focus';
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode: 'photo', previewAssist: true });
+  h.bridge.refocusCamera(0.5, 0.5, nonce);
+  await finishCameraWork();
+  assert.ok(h.messages.some(m => m.kind === 'cameraEvent' && m.cameraAction === 'refocus_unsupported'));
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(await h.bridge.capturePhoto(nonce), true);
+  assert.equal(h.photoCalls.length, 1);
+  h.bridge.stop();
+});
+
+test('a rejected single-shot request reports only camera direction and keeps Live running', async () => {
+  const nonce = 'focus-rejected';
+  const h = harness({
+    cameraLabel: () => 'Private camera label',
+    cameraSettings: () => ({ facingMode: 'user', deviceId: 'private-device-id' }),
+    cameraCapabilities: () => ({ focusMode: ['single-shot'] }),
+    applyCameraConstraints(constraints) {
+      if (constraints.advanced) throw new Error('Private camera error');
+    }
+  });
+  await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, cameraFacing: 'user', previewAssist: true });
+  await finishCameraWork();
+  assert.equal(h.bridge.refocusCamera(0.25, 0.75, nonce), true);
+  await finishCameraWork();
+  assert.ok(h.cameraConstraintCalls.some(({ constraints }) => constraints.advanced?.[0]?.focusMode === 'single-shot'));
+  assert.deepEqual(h.messages.find(m => m.cameraAction === 'refocus_failed'), {
+    nonce, kind: 'cameraEvent', cameraAction: 'refocus_failed', captureMode: 'live',
+    requestedFacing: 'user', detectedFacing: 'user'
+  });
+  assert.doesNotMatch(JSON.stringify(h.messages), /private/i);
+  assert.equal(h.cameraRequests, 1);
+  assert.equal(h.activeLoops, 1);
+  h.bridge.stop();
+});
+
+test('a frozen preview retries the selected side once and does not loop or reload the database', async () => {
+  for (const captureMode of ['live', 'photo']) {
+    const h = harness({ cameraSettings: track => ({ facingMode: track.requestedFacing }) });
+    await h.bridge.install({ nonce: 'frozen', game: 'tcgp:3', autoStart: true, captureMode,
+      cameraFacing: 'user', previewAssist: true, diagnosticsEnabled: false });
+    await previewTicks(h, 7, false);
+    assert.equal(h.cameraRequests, 1);
+    await previewTicks(h, 3, false);
+    assert.deepEqual(h.cameraTracks.map(t => [t.requestedFacing, t.readyState]), [['user', 'ended'], ['user', 'live']]);
+    assert.equal(h.activeLoops, captureMode === 'live' ? 1 : 0);
+    if (captureMode === 'photo') assert.equal(photoStates(h).at(-1), 'framing');
+    assert.equal(h.packOptions.length, 1);
+    await previewTicks(h, 20, false);
+    assert.equal(h.cameraRequests, 2);
+    assert.ok(h.messages.some(m => m.event === 'camera_interrupted'));
+    assert.equal(h.activeLoops, 0);
+    assert.ok(h.cameraTracks.every(t => t.readyState === 'ended'));
+    h.bridge.stop();
+  }
+});
+
+test('presented frames outrank the media clock and sustained playback rearms recovery', async () => {
+  const h = harness({ videoFrameCallbacks: true });
+  await h.bridge.install({ nonce: 'render-stall', game: 'tcgp:3', autoStart: true, previewAssist: true, diagnosticsEnabled: false });
+  async function playFrames() {
+    for (let i = 0; i < 22; i++) {
+      h.emitVideoFrame({ presentedFrames: i });
+      await previewTicks(h, 1, false);
+    }
+  }
+  await playFrames();
+  assert.equal(h.cameraRequests, 1, 'A playing camera with a stationary playhead is healthy');
+  await previewTicks(h, 8);
+  assert.equal(h.cameraRequests, 2, 'An advancing playhead alone can hide a stalled display');
+  await playFrames();
+  assert.ok(h.messages.some(m => m.cameraAction === 'recovered'));
+  await previewTicks(h, 8);
+  assert.equal(h.cameraRequests, 3, 'A later interruption gets its own retry after stable playback');
+  h.bridge.stop();
+  assert.equal(h.videoFrames.size, 0);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a timed out recovery stops late camera tracks and offers a manual retry', async () => {
+  const wait = deferred();
+  let count = 0;
+  const h = harness({ acquireCamera() { if (++count === 2) return wait.promise; } });
+  await h.bridge.install({ nonce: 'late-restart', game: 'tcgp:3', autoStart: true, previewAssist: true, diagnosticsEnabled: false });
+  await previewTicks(h, 8, false);
+  assert.equal(h.cameraRequests, 2);
+  assert.ok([...h.timers.values()].some(t => t.delay === 6000));
+  h.advance(6000); h.flushTimers();
+  await finishCameraWork();
+  assert.ok(h.messages.some(m => m.cameraAction === 'recovery_failed'));
+  assert.ok(h.messages.some(m => m.event === 'startup_failed' && m.stage === 'camera'));
+  wait.resolve();
+  await finishCameraWork();
+  assert.ok(h.cameraTracks.every(t => t.readyState === 'ended'));
+  assert.equal(h.activeLoops, 0);
+  h.bridge.stop();
+});
+
+test('a paused or retired preview cannot refocus or trigger camera recovery', async () => {
+  for (const action of ['manual', 'review', 'background', 'cooling', 'stop']) {
+    const nonce = 'paused-preview';
+    const h = harness({ cameraConstraintsSupported: true, cameraCapabilities: () => ({ focusMode: ['continuous'] }) });
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, previewAssist: true, diagnosticsEnabled: false });
+    await previewTicks(h, 2);
+    switch (action) {
+      case 'manual': h.bridge.suspendForManualSearch(nonce); break;
+      case 'review': settle(h, { ref: tuple(), accepted: true, confidence: 96 }); break;
+      case 'background': h.document.hidden = true; h.events.get('visibilitychange')(); break;
+      case 'cooling': h.bridge.setResourceMode('cooling', nonce); break;
+      case 'stop': h.bridge.stop(); break;
+    }
+    assert.equal(h.bridge.refocusCamera(0.5, 0.5, nonce), false, action);
+    await previewTicks(h, 12, false);
+    assert.equal(h.cameraRequests, 1, action);
+    assert.equal(h.messages.some(m => m.event === 'camera_interrupted'), false, action);
+    assert.equal(h.activeLoops, 0, action);
+    h.bridge.stop();
+    assert.equal(h.timers.size, 0);
+  }
+});
 
 test('the live and photo camera buttons switch in place and can retarget the current lens', async () => {
   for (const captureMode of ['live', 'photo']) {

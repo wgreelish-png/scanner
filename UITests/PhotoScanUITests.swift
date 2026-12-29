@@ -233,10 +233,11 @@ import XCTest
         let manual = app.buttons["scanner.manualSearch"]
         let rear = app.buttons["scanner.camera.rear"]
         let front = app.buttons["scanner.camera.front"]
+        let focus = app.buttons["scanner.camera.focus"]
         let totals = app.staticTexts["scanner.totals"]
         func assertCameraActions(frontSelected: Bool) {
             let window = app.windows.firstMatch.frame
-            for button in [finish, list, manual, rear, front] {
+            for button in [finish, list, manual, rear, front, focus] {
                 XCTAssertTrue(button.exists)
                 XCTAssertTrue(window.contains(button.frame), button.identifier)
                 XCTAssertGreaterThanOrEqual(button.frame.width, 44, button.identifier)
@@ -246,13 +247,16 @@ import XCTest
             XCTAssertEqual(rear.isSelected, !frontSelected)
             XCTAssertTrue(rear.isEnabled && front.isEnabled, "The selected camera must also be available to retry")
             let rearFrame = rear.frame, frontFrame = front.frame
+            XCTAssertTrue(focus.isEnabled)
+            XCTAssertTrue(focus.frame.intersection(rearFrame).isEmpty)
+            XCTAssertTrue(focus.frame.intersection(frontFrame).isEmpty)
             XCTAssertTrue(rearFrame.intersection(frontFrame).isEmpty)
             let controls = [app.buttons["scanner.close"], app.buttons["scanner.pause"],
                             app.buttons["scanner.options"], app.buttons["quickFeedback.open"],
                             app.buttons["scanner.detailsToggle"], capture, app.buttons["photoScan.captureBinderPage"]]
             for other in controls where other.exists {
                 let frame = other.frame
-                XCTAssertTrue(rearFrame.intersection(frame).isEmpty && frontFrame.intersection(frame).isEmpty,
+                XCTAssertTrue(rearFrame.intersection(frame).isEmpty && frontFrame.intersection(frame).isEmpty && focus.frame.intersection(frame).isEmpty,
                               "The camera switch overlaps \(other.identifier)")
             }
             XCTAssertEqual(finish.label, "Finish List")
@@ -271,6 +275,8 @@ import XCTest
             XCTAssertEqual(totals.label, before, "Switching cameras must keep the current batch")
         }
         assertCameraActions(frontSelected: false)
+        focus.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(capture.isEnabled)
         selectCamera(front)
         XCTAssertFalse(rear.isSelected)
 

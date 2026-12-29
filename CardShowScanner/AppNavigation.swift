@@ -32,7 +32,7 @@ struct HomeView: View {
             .tabItem { Label("Scan", systemImage: "viewfinder") }
             .tag(Section.scan)
 
-            NavigationStack { ShowHomeView() }
+            NavigationStack { ShowHomeView(onOpenScan: openScan) }
                 .tabItem { Label("Show", systemImage: "calendar") }
                 .tag(Section.show)
 

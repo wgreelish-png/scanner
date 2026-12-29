@@ -39,6 +39,15 @@ actor ScannerDownloadPreviewService {
         self.loader = loader ?? { try await Self.download($0, maximumBytes: $1) }
     }
 
+    /// Check local files even while offline. A remote manifest or a previous
+    /// successful update cannot establish what's saved on this phone today.
+    func savedPreview(game: String) async throws -> ScannerDownloadPreview? {
+        try Task.checkCancellation()
+        guard let key = TCGGameRegistry.scannerKey(for: game) else { throw ScannerDownloadPreviewFailure.invalidMetadata }
+        let sizes = try await cache.recordSizes()
+        return try await savedPlan(gameKey: key, sizes: sizes, available: nil)
+    }
+
     func preview(game: String, preferSaved: Bool = false) async throws -> ScannerDownloadPreview {
         try Task.checkCancellation()
         guard let key = TCGGameRegistry.scannerKey(for: game) else { throw ScannerDownloadPreviewFailure.invalidMetadata }

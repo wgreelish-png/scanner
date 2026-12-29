@@ -9,7 +9,15 @@ Set **Game**, **Camera**, **Condition** and **Destination** on the Scan tab. Cha
 - **Resume Scanning** appears when there is work to continue. Tap the list, inventory location or post-show count. Expand the section to see other locations. To start a new inventory scan while one is paused, select a different destination. Post-show counts still require a review and an explicit Add or Replace.
 - **Open Existing List** goes to Lists for older scans. Confirm before switching from an active session to a different saved list.
 
+## Ready for Show
+
+Open **Show → Ready for Show** before leaving Wi-Fi. Selecting a game also sets the game for new scans. If files are missing, tap **Scan** and start a scan to download them. Pull down to recheck. Open the other rows to review permissions, today's show, inventory and saved scans. The label printer and **Market pricing** are optional. Tapping the latter tests one public Pokémon sample, regardless of your game, without sending any inventory.
+
 ## Camera controls
+
+Tap the preview to request focus, or use the viewfinder button to focus in the center. Some phones let WebKit target a point, others support only autofocus or no focus control. **Clear** means the center shows detail. **Hold steady** is a hint to check distance or glare. Either way you can take a photo.
+
+After four seconds without frame progress the scanner tries the selected camera again once. A repeated stall before ten seconds of stable playback leaves retry to you. Active reviews and manual searches suspend automatic recovery. To share recent camera events, open the bug button from Scan or Research and choose **Add camera details** when diagnostic recording is enabled. Review the attachment before sending.
 
 Each new scanner opens on **Rear**. In Scan and Research, use **Rear** or **Front** just below the header to switch cameras. Tap the selected side again to retry if the preview looks wrong. Retakes, manual search and changes between Live and Photo keep your selection until you leave the scanner.
 

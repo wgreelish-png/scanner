@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 162.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 163.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -10,6 +10,7 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 
 | Goal | Current route and effect |
 | --- | --- |
+| Before a show | **Show → Ready for Show** checks saved files for the game chosen for new scans, camera permission, current show dates, working stock and resumable scans. Printer connection and a user-initiated sample price check are optional. |
 | First scan | Choose **Use Standalone**, pick a game and tap **Continue → Go to Scan**. Start on Wi-Fi to download the game. **Settings → Review Scanner Setup** reopens setup. |
 | Make a list | **Scan → Scan into List**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish List** opens that list in one tap. **Scan** inside the list appends to it. |
 | Review a page | **Photo Scan → Scan Binder Page**. Tap an outline or number, verify the edition, then add or skip that copy. **Search Manually** corrects one result. **Add Missed Card** inserts at a chosen position and returns to the current result. **Binder Pages** reopens the numbered grid from lists and finished scans. Checkmarks are private to the seller on this device. **Scan Order** follows the numbered positions. |

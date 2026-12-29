@@ -37,31 +37,60 @@ struct ScannerCameraSelector: View {
     @ObservedObject var provider: TCGTrackingScannerProvider
     let onSelect: (ScannerCameraFacing) -> Void
 
+    private var focusButton: some View {
+        let quality = provider.previewQuality
+        let title = provider.focusNotice ?? quality.title
+        let symbol = provider.focusNotice == nil && quality == .clear ? "checkmark.circle.fill" : "viewfinder"
+        let tint: Color = provider.focusNotice != nil ? .white :
+            (quality == .clear ? .green : quality == .steady ? .yellow : .white)
+        return Button { provider.refocusCamera() } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol).foregroundStyle(tint)
+                    Text(title).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                }
+                .fixedSize().padding(.horizontal, 12)
+                Image(systemName: symbol).foregroundStyle(tint)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .background(.black.opacity(0.8), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Refocus camera")
+        .accessibilityValue(title)
+        .accessibilityHint("Requests focus at the center of the preview")
+        .accessibilityIdentifier("scanner.camera.focus")
+        .disabled(!provider.canRefocus)
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 3) {
-                Image(systemName: "camera.rotate.fill")
-                    .foregroundStyle(.white).padding(.leading, 9).padding(.trailing, 4)
-                    .accessibilityHidden(true)
-                ForEach(ScannerCameraFacing.allCases, id: \.rawValue) { facing in
-                    let selected = provider.cameraFacing == facing
-                    Button { onSelect(facing) } label: {
-                        Text(facing.title).font(.subheadline.weight(.semibold))
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                            .padding(.horizontal, 10).frame(minWidth: 54, minHeight: 44)
-                            .foregroundStyle(selected ? Color.black : Color.white)
-                            .background(selected ? Color.white : Color.clear, in: Capsule())
-                            .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                if provider.cameraAvailability == .ready { focusButton }
+                Spacer(minLength: 0)
+                HStack(spacing: 3) {
+                    ForEach(ScannerCameraFacing.allCases, id: \.rawValue) { facing in
+                        let selected = provider.cameraFacing == facing
+                        Button { onSelect(facing) } label: {
+                            Text(facing.title).font(.subheadline.weight(.semibold))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                                .padding(.horizontal, 10).frame(minWidth: 54, minHeight: 44)
+                                .foregroundStyle(selected ? Color.black : Color.white)
+                                .background(selected ? Color.white : Color.clear, in: Capsule())
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(facing.title + " camera")
+                        .accessibilityHint(selected ? "Retry this camera" : "Switch cameras")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier(facing == .rear ? "scanner.camera.rear" : "scanner.camera.front")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(facing.title + " camera")
-                    .accessibilityHint(selected ? "Retry this camera" : "Switch cameras")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier(facing == .rear ? "scanner.camera.rear" : "scanner.camera.front")
                 }
+                .padding(3).background(.black.opacity(0.8), in: Capsule())
+                .disabled(!provider.canSelectCamera)
+                .layoutPriority(1)
             }
-            .padding(3).background(.black.opacity(0.8), in: Capsule())
-            .disabled(!provider.canSelectCamera)
             if provider.cameraAvailability == .unavailable {
                 Text("\(provider.cameraFacing.title) camera unavailable. Check access or choose another camera.")
                     .font(.caption).foregroundStyle(.white).multilineTextAlignment(.trailing)

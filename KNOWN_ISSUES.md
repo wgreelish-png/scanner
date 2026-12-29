@@ -1,10 +1,16 @@
-# Open findings through Build 162
+# Open findings through Build 163
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
 
+## Ready for Show on a device
+
+In Build 163, confirm that a saved game opens offline and compare it with a game missing files. The checklist checks the local manifest and file sizes. It cannot verify every byte or actual recognition. Test camera permission changes in Settings, a disconnected printer and the optional public sample price check. Confirm current profile stock and saved scan counts after switching profiles.
+
 ## Camera controls on iPhone
+
+Check the new sharpness hint with small print, foil glare and a binder page. Confirm the shutter stays available and the focus button fits alongside Rear and Front on a mini. WebKit may omit focus control or the detected direction. Confirm an interruption never resumes behind a match or manual search. Review **Add camera details** in a draft report without sending it.
 
 A tester reported that the scanner opened the front camera on an iPhone mini. Build 162 adds a camera switch and requests the selected side explicitly. Physical verification is pending. Cover one lens at a time to confirm the preview follows **Rear → Front → Rear** in Scan and Research. Repeat after a photo retake and manual search. Simulator previews can verify controls but cannot establish which lens iOS opens.
 

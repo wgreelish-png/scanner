@@ -121,6 +121,7 @@
   let setPriceTagCapture = () => false;
   let setCaptureMode = () => false;
   let selectCamera = () => false;
+  let refocusCamera = () => false;
   let capturePhoto = async () => false;
   let prepareHostedPhoto = () => false;
   let retakePhoto = async () => false;
@@ -168,20 +169,21 @@
     };
     // Some WebKit versions omit facingMode. Check a localized physical
     // camera name as well, and otherwise rely on the mandatory constraint.
-    const wrongFacing = camera => {
+    const detectedFacing = camera => {
       const track = videoTrack(camera);
       const { facingMode } = cameraSettings(track);
       const opposite = rear() ? 'user' : 'environment';
-      if (facingMode === opposite) return true;
-      if (labels[opposite].includes(track?.label) && !labels[cameraFacing].includes(track.label)) return true;
+      if (facingMode === opposite || (labels[opposite].includes(track?.label) && !labels[cameraFacing].includes(track.label))) return opposite;
       if (!facingMode) {
         try {
           const modes = track?.getCapabilities?.().facingMode;
-          return Array.isArray(modes) && modes.length === 1 && modes[0] === opposite;
+          if (Array.isArray(modes) && modes.length === 1 && ['environment', 'user'].includes(modes[0])) return modes[0];
         } catch (_) { /* Some WebKit tracks omit camera capabilities. */ }
       }
-      return false;
+      if (facingMode === cameraFacing || (labels[cameraFacing].includes(track?.label) && !labels[opposite].includes(track.label))) return cameraFacing;
+      return 'unknown';
     };
+    const wrongFacing = camera => detectedFacing(camera) === (rear() ? 'user' : 'environment');
     const rememberPhotoCamera = camera => {
       if (!rear()) return;
       const settings = cameraSettings(videoTrack(camera));
@@ -226,6 +228,10 @@
     let running = true, stopLoop = null, stream = null, backend = null, overlay = null, starting = false, held = false, awaitingRemoval = false, beginLoop = null;
     const post = message => { if (running) window.webkit?.messageHandlers?.scanResult?.postMessage({ ...message, nonce: config.nonce }); };
     const diagnostic = (event, fields = {}) => post({ kind: 'diagnostic', event, ...fields });
+    const cameraEvent = (cameraAction, camera = stream) => {
+      if (config.previewAssist === true) post({ kind: 'cameraEvent', cameraAction, captureMode,
+        requestedFacing: cameraFacing, detectedFacing: detectedFacing(camera) });
+    };
     const clock = () => globalThis.performance?.now?.() ?? Date.now();
     const cooling = () => resourceMode === 'cooling';
     const coolingMessage = 'Cooling down… Scanning resumes when your iPhone is ready.';
@@ -401,11 +407,15 @@
             if (focus) {
               // applyConstraints replaces the track's constraints. Keep the FPS
               // policy on focus changes and allow an optional focus mode to fail.
-              try { await request.track.applyConstraints({ ...constraints, advanced: [{ focusMode: 'continuous' }] }); }
+              try {
+                await request.track.applyConstraints({ ...constraints, advanced: [request.tapFocus || { focusMode: 'continuous' }] });
+                if (request.tapFocus && currentWorkload(request)) cameraEvent('refocus_applied');
+              }
               catch (_) {
                 if (cameraWorkloadOwner !== owner || stream !== request.stream || request.track.readyState === 'ended') continue;
                 skippedFocusRevision = request.focus;
                 if (!currentWorkload(request)) continue;
+                if (request.tapFocus) cameraEvent('refocus_failed');
                 await request.track.applyConstraints(constraints);
               }
             } else await request.track.applyConstraints(constraints);
@@ -441,7 +451,8 @@
       const focus = focusPreview?.revision || 0;
       const key = [resourceMode, state, fps, processing, focus].join('|');
       if (cameraWorkload?.stream === stream && cameraWorkload.key === key) return;
-      const request = { stream, track, mode: resourceMode, state, fps, processing, focus, key };
+      const request = { stream, track, mode: resourceMode, state, fps, processing, focus, key, tapFocus: focusPreview?.tapFocus };
+      if (focusPreview) focusPreview.tapFocus = null;
       cameraWorkload = request; pendingCameraWorkload = fps > 0 ? request : null;
       diagnostic('camera_workload', workloadFields(request, fps > 0 ? 'pending' : 'inactive'));
       if (fps > 0) void drainCameraWorkload();
@@ -714,8 +725,162 @@
       return true;
     };
 
+    // Preview assistance never runs the matcher or sends a frame to native.
+    // Sample the middle of the card at most twice a second. Strong, narrow
+    // edges suggest detail; this is a hint, never a gate on the shutter.
+    let monitor = null, recoveryUsed = false, cancelRecoveryWait = null;
+    // The camera API has no cancellation token. Don't leave the retry button
+    // disabled forever if WebKit stalls during automatic reacquisition.
+    const boundedRecovery = async operation => {
+      let expired = false, cancel, timer;
+      const timeout = new Promise((_, reject) => {
+        cancel = () => { expired = true; reject(new Error('Camera recovery interrupted.')); };
+        timer = setTimeout(cancel, 6000);
+      });
+      cancelRecoveryWait = cancel;
+      try {
+        return await Promise.race([operation.then(result => {
+          if (expired) result?.getTracks?.().forEach(track => track.stop());
+          return result;
+        }), timeout]);
+      } finally {
+        clearTimeout(timer);
+        if (cancelRecoveryWait === cancel) cancelRecoveryWait = null;
+      }
+    };
+    const activePreview = () => eligible() && !starting && !!stream && !held && !manualPromptPending &&
+      !textCapture && !photoOperation && (captureMode === 'live' || photoState === 'framing');
+    const measureDetail = owner => {
+      if (!owner.context || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return 'unknown';
+      const w = 112, h = 84;
+      const sample = Math.min(video.videoWidth, video.videoHeight) * 0.55;
+      try {
+        const ctx = owner.context;
+        ctx.drawImage(video, (video.videoWidth - sample) / 2, (video.videoHeight - sample * h / w) / 2,
+          sample, sample * h / w, 0, 0, w, h);
+        const pixels = ctx.getImageData(0, 0, w, h).data;
+        const luma = owner.luma;
+        for (let i = 0; i < luma.length; i++) {
+          const p = i * 4;
+          luma[i] = (pixels[p] + 2 * pixels[p + 1] + pixels[p + 2]) >> 2;
+        }
+        let edges = 0;
+        for (let y = 1; y < h - 1; y++) {
+          for (let x = 1; x < w - 1; x++) {
+            const i = y * w + x;
+            if (Math.abs(4 * luma[i] - luma[i-1] - luma[i+1] - luma[i-w] - luma[i+w]) > 45) edges++;
+          }
+        }
+        return edges >= (owner.quality === 'clear' ? 240 : 360) ? 'clear' : 'steady';
+      } catch (_) { owner.context = null; return 'unknown'; }
+    };
+    const showQuality = (owner, quality) => {
+      if (owner.quality === quality) return;
+      owner.quality = quality;
+      post({ kind: 'preview', quality });
+    };
+    const stopMonitor = () => {
+      const owner = monitor;
+      if (!owner) return;
+      monitor = null;
+      clearTimeout(owner.timer);
+      if (owner.frame != null) {
+        try { video.cancelVideoFrameCallback?.(owner.frame); } catch (_) { /* Already retired. */ }
+      }
+      showQuality(owner, 'unknown');
+      owner.context = null;
+      owner.luma.fill(0);
+      owner.canvas.width = owner.canvas.height = 1;
+    };
+    const startMonitor = (captured, recovering) => {
+      if (config.previewAssist !== true) return;
+      stopMonitor();
+      const sample = document.createElement('canvas');
+      sample.width = 112; sample.height = 84;
+      const owner = { stream: captured, canvas: sample, context: null, luma: new Uint8Array(112 * 84),
+        quality: 'unknown', frame: null, timer: null, delivered: false };
+      monitor = owner;
+      try { owner.context = sample.getContext('2d', { willReadFrequently: true }); } catch (_) { /* Timing still works. */ }
+      let lastProgress = clock(), stableSince = null, position = video.currentTime, hasFrameSignal = false;
+      let candidate = 'unknown';
+      const schedule = () => {
+        // One frame notification per sample, independent of diagnostic logging.
+        if (owner.frame == null && typeof video.requestVideoFrameCallback === 'function') {
+          try {
+            owner.frame = video.requestVideoFrameCallback(() => {
+              if (monitor === owner) { owner.frame = null; owner.delivered = true; hasFrameSignal = true; }
+            });
+          } catch (_) { hasFrameSignal = false; }
+        }
+        owner.timer = setTimeout(tick, resourceMode === 'reduced' ? 1000 : 500);
+      };
+      const tick = () => {
+        if (monitor !== owner || stream !== captured) return;
+        // A media clock can advance even when the screen stops displaying
+        // frames. Prefer actual video callbacks once WebKit has delivered one.
+        const at = clock(), advanced = hasFrameSignal ? owner.delivered :
+          Number.isFinite(video.currentTime) && video.currentTime !== position;
+        position = video.currentTime;
+        owner.delivered = false;
+        if (!activePreview()) {
+          lastProgress = at; stableSince = null; candidate = 'unknown';
+          showQuality(owner, 'unknown');
+        } else if (advanced) {
+          if (recovering) { recovering = false; cameraEvent('recovered'); }
+          lastProgress = at;
+          stableSince ??= at;
+          if (at - stableSince >= 10000) recoveryUsed = false;
+          const quality = measureDetail(owner);
+          if (quality === candidate) showQuality(owner, quality);
+          candidate = quality;
+        } else {
+          stableSince = null; candidate = 'unknown';
+          showQuality(owner, 'unknown');
+          if (at - lastProgress >= 4000) { interruptPreview(); return; }
+        }
+        schedule();
+      };
+      schedule();
+    };
+    // The preview itself receives taps. Native chrome has its own center-focus
+    // button for VoiceOver, Switch Control and devices without point selection.
+    if (config.previewAssist === true) video.addEventListener?.('click', event => {
+      const rect = video.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        refocusCamera((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height, config.nonce);
+      }
+    });
+    refocusCamera = (x, y, expectedNonce) => {
+      if (config.previewAssist !== true || expectedNonce !== config.nonce || !activePreview() ||
+          ![x, y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) return false;
+      const track = videoTrack(stream);
+      let modes, canPoint = false;
+      try {
+        const capabilities = track?.getCapabilities?.();
+        modes = capabilities?.focusMode;
+        canPoint = !!capabilities?.pointsOfInterest || navigator.mediaDevices?.getSupportedConstraints?.().pointsOfInterest === true;
+      } catch (_) { /* Optional on WebKit. */ }
+      const focusMode = ['continuous', 'single-shot'].find(mode => Array.isArray(modes) && modes.includes(mode));
+      if (!focusMode || typeof track?.applyConstraints !== 'function') {
+        cameraEvent('refocus_unsupported'); return false;
+      }
+      const tapFocus = { focusMode };
+      if (canPoint && video.clientWidth && video.clientHeight && video.videoWidth && video.videoHeight) {
+        // Convert a tap in the aspect-fill preview back to the uncropped sensor.
+        const scale = Math.max(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
+        tapFocus.pointsOfInterest = [{ x: 0.5 + (x - 0.5) * video.clientWidth / (scale * video.videoWidth),
+          y: 0.5 + (y - 0.5) * video.clientHeight / (scale * video.videoHeight) }];
+      }
+      cameraEvent('refocus_requested');
+      liveFocusRequested = true;
+      focusPreview = { track, mode: captureMode, revision: ++focusRevision, tapFocus };
+      updateCameraWorkload();
+      return true;
+    };
     const report = value => { value = cooling() ? coolingMessage : value; hint.hidden = config.autoStart === true || !!stream; hint.textContent = text(value); post({ kind: 'status', message: text(value) }); };
     const stopCamera = (preserveReview = false) => {
+      stopMonitor();
+      cancelRecoveryWait?.();
       cancelDeviceLookup?.();
       cameraGeneration++;
       cancelPreviewWait?.();
@@ -1181,10 +1346,12 @@
           };
           while (currentCamera()) {
             try {
-              const acquired = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...constraints } });
+              const opening = navigator.mediaDevices.getUserMedia({ audio: false, video: { ...constraints } });
+              const acquired = options.recovering ? await boundedRecovery(opening) : await opening;
               if (!currentCamera()) { acquired.getTracks().forEach(t => t.stop()); return null; }
               const settings = cameraSettings(videoTrack(acquired));
               if (wrongFacing(acquired)) {
+                cameraEvent('wrong_facing', acquired);
                 acquired.getTracks().forEach(t => t.stop());
                 rejected.add(settings.deviceId);
                 if (!triedGeneric) {
@@ -1252,14 +1419,19 @@
         stream = captured;
         for (const track of stream.getTracks()) track.addEventListener?.('ended', () => {
           if (stream !== captured) return;
-          diagnostic('camera_interrupted'); recover();
+          interruptPreview();
         }, { once: true });
-        video.srcObject = stream; await video.play();
+        video.srcObject = stream;
+        if (options.recovering) await boundedRecovery(video.play());
+        else await video.play();
         if (!currentCamera() || stream !== captured) {
           if (stream === captured) stopCamera(cooling());
           return;
         }
-        if (wrongFacing(captured)) throw new Error('Requested camera unavailable.');
+        if (wrongFacing(captured)) {
+          cameraEvent('wrong_facing', captured);
+          throw new Error('Requested camera unavailable.');
+        }
         const playback = { elapsedMS: clock() - began };
         if (captureMode === 'photo') {
           const settings = cameraSettings(videoTrack(captured));
@@ -1506,12 +1678,16 @@
         if (recognitionEligible()) stopLoop = beginLoop();
         updateCameraWorkload();
         thermalResumePending = false;
+        cameraEvent('playing');
+        startMonitor(captured, options.recovering === true);
         diagnostic('scanner_ready');
         if (captureMode === 'photo') emitPhotoState('framing');
         button.hidden = true; report(cacheWarning ? 'Camera ready. Database could not be saved; it may download again next time.' : captureMode === 'photo' ? 'Photo Scan ready.' : 'Live camera ready — hold a card steady.'); hint.hidden = true;
       } catch (error) {
         if (!running || (acquisitionGeneration !== undefined && acquisitionGeneration !== cameraGeneration)) return;
         startupFailed = true; resumeRequested = false;
+        if (options.recovering) cameraEvent('recovery_failed');
+        else if (stage === 'camera' || stage === 'video') cameraEvent('unavailable');
         diagnostic('startup_failed', { stage, errorKind: errorKind(error), elapsedMS: clock() - began });
         stopCamera(); backend?.dispose(); backend = null;
         if (captureMode === 'photo') emitPhotoState('failed');
@@ -1531,10 +1707,7 @@
         }
       }
     };
-    selectCamera = (facing, expectedNonce) => {
-      if (expectedNonce !== config.nonce || !['environment', 'user'].includes(facing) ||
-          !eligible() || starting || !stream || held || manualPromptPending || textCapture ||
-          photoOperation || (captureMode === 'photo' && photoState !== 'framing')) return false;
+    const restartPreview = (facing, recovering) => {
       // Retire only the preview. Keep the database and the post-save removal
       // check, and never carry a physical device hint across a side change.
       stopCamera(true);
@@ -1546,7 +1719,23 @@
       preferredPhotoDevice = lastRearDevice = null;
       checkedPhotoDevices = false;
       if (captureMode === 'photo') emitPhotoState('off');
-      void button.onclick({ warmPhoto: captureMode === 'photo' });
+      void button.onclick({ warmPhoto: captureMode === 'photo', recovering });
+    };
+    const interruptPreview = () => {
+      if (config.previewAssist === true && activePreview() && !recoveryUsed) {
+        recoveryUsed = true;
+        cameraEvent('recovery_started');
+        restartPreview(cameraFacing, true);
+        return;
+      }
+      if (recoveryUsed) cameraEvent('recovery_failed');
+      diagnostic('camera_interrupted');
+      recover();
+    };
+    selectCamera = (facing, expectedNonce) => {
+      if (expectedNonce !== config.nonce || !['environment', 'user'].includes(facing) || !activePreview()) return false;
+      recoveryUsed = false;
+      restartPreview(facing, false);
       return true;
     };
     refreshDatabase = () => {
@@ -1560,6 +1749,7 @@
   }
   globalThis.CardShowBridge = { install, stop: () => dispose(), resetRecognition: () => resetRecognition(), releaseReview: ref => releaseReview(ref), resumeAfterManualSearchPrompt: () => resumeAfterManualSearchPrompt(), comparePossibleMatches: (nonce, id) => comparePossibleMatches(nonce, id), suspendForManualSearch: nonce => suspendForManualSearch(nonce), resumeAfterManualSearch: nonce => resumeAfterManualSearch(nonce), setResourceMode: (mode, nonce, foreground) => setResourceMode(mode, nonce, foreground), setDeliveryDiagnostics: (enabled, nonce) => setDeliveryDiagnostics(enabled, nonce), setPriceTagCapture: (enabled, nonce) => setPriceTagCapture(enabled, nonce), refreshDatabase: () => refreshDatabase(), markScanIssue: reason => markScanIssue(reason), setSteadyCardBorder: enabled => setSteadyCardBorder(enabled), setCaptureMode: (mode, nonce) => setCaptureMode(mode, nonce),
     selectCamera: (facing, nonce) => selectCamera(facing, nonce),
+    refocusCamera: (x, y, nonce) => refocusCamera(x, y, nonce),
     capturePhoto: (nonce, includePreview) => capturePhoto(nonce, { includePreview: includePreview === true }),
     captureBinderPage: (nonce, allowPageWithoutTags) => capturePhoto(nonce, { binder: true, allowPageWithoutTags: allowPageWithoutTags === true }),
     prepareHostedPhoto: (nonce, binder, reuseStill) => prepareHostedPhoto(nonce, binder, reuseStill), retakePhoto: nonce => retakePhoto(nonce), holdPhotoReview: nonce => holdPhotoReview(nonce), captureTextImage: (nonce, operationID) => captureTextImage(nonce, operationID), finishTextRecognition: (nonce, operationID, matched) => finishTextRecognition(nonce, operationID, matched), normalizeView };

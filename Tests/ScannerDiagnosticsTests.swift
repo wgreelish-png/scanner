@@ -1359,6 +1359,100 @@ import SwiftUI
         XCTAssertEqual(try Data(contentsOf: current), saved, "Opting out prevents even sanitized workload records")
     }
 
+    func testCameraPreviewKeepsOnlyKnownDirectionsModesAndActions() {
+        for action in ["playing", "wrong_facing", "unavailable", "recovery_started", "recovered",
+                       "recovery_failed", "refocus_requested", "refocus_applied", "refocus_failed", "refocus_unsupported"] {
+            let fields = ["capture_mode": "live", "requested_facing": "environment",
+                          "detected_facing": "user", "camera_action": action]
+            XCTAssertEqual(DiagnosticCameraPreviewFields.validated(fields), fields)
+        }
+        XCTAssertNil(DiagnosticCameraPreviewFields.validated(["capture_mode": "photo",
+            "requested_facing": "unknown", "detected_facing": "environment", "camera_action": "playing"]))
+    }
+
+    func testCameraDetailsRejectFreeTextAndRequireExplicitFeedbackConsent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "CameraDetails." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = DiagnosticLog(directory: directory, defaults: defaults)
+        let event = "web.camera_preview"
+        let expected = ["capture_mode": "photo", "requested_facing": "environment",
+                        "detected_facing": "unknown", "camera_action": "refocus_applied"]
+        for key in expected.keys {
+            var malformed = expected
+            malformed[key] = "PRIVATE_VALUE"
+            log.record(event, malformed)
+            malformed[key] = nil
+            log.record(event, malformed)
+        }
+        XCTAssertNil(try log.recentCameraDetails())
+        log.record(event, expected.merging(["device_id": "PRIVATE_ID", "label": "PRIVATE_CAMERA",
+                                            "reason": "PRIVATE_TEXT", "game": "PRIVATE_GAME",
+                                            "image": "PRIVATE_IMAGE"]) { _, extra in extra })
+        log.record("web.camera_acquired", expected)
+        let saved = try String(contentsOf: directory.appendingPathComponent("current.jsonl"), encoding: .utf8)
+        let storedFields = try diagnosticRows(saved).compactMap { $0["fields"] as? [String: String] }
+        XCTAssertEqual(storedFields, [expected, [:]])
+        var draft = BetaFeedbackDraft(area: .scan, observed: "Preview stalled")
+        let plain = try draft.report(version: "1", build: "163", os: "17") {
+            XCTFail("Camera details require opt-in"); return ""
+        }
+        XCTAssertNil(plain.diagnostics)
+        draft.includeDiagnostics = true
+        let report = try draft.report(version: "1", build: "163", os: "17") {
+            try XCTUnwrap(log.recentCameraDetails())
+        }
+        let submission = FeedbackSubmission(kind: .bug, screen: "Scanner", report: report, screenshot: nil)
+        let details = try XCTUnwrap(submission.diagnostics)
+        let rows = try diagnosticRows(details)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?["fields"] as? [String: String], expected)
+        XCTAssertEqual(Set(try XCTUnwrap(rows.first).keys), ["event", "time", "fields"])
+        XCTAssertFalse(details.contains("PRIVATE_"))
+        XCTAssertFalse(report.summary.contains("detected_facing"))
+        XCTAssertNil(submission.screenshot)
+    }
+
+    func testCameraDetailsStayWithinThisProfileAndExpireOrClearOnOptOut() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "CameraWindow." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let clock = ShowDayClock()
+        let first = UUID(), second = UUID(), switchAt = clock.date.addingTimeInterval(1)
+        let log = DiagnosticLog(directory: directory, defaults: defaults, wallNow: { clock.date },
+                                profileSession: { clock.date < switchAt ? first : second })
+        func record(_ action: String) {
+            log.record("web.camera_preview", ["capture_mode": "live", "requested_facing": "user",
+                                             "detected_facing": "user", "camera_action": action])
+        }
+        record("recovery_failed")
+        XCTAssertTrue(log.hasRecentCameraDetails)
+        clock.date = switchAt
+        XCTAssertNil(try log.recentCameraDetails())
+        record("recovered")
+        XCTAssertFalse(try XCTUnwrap(log.recentCameraDetails()).contains("recovery_failed"))
+        for _ in 0..<15 { record("playing") }
+        let details = try XCTUnwrap(log.recentCameraDetails())
+        XCTAssertEqual(try diagnosticRows(details).count, 12)
+        XCTAssertLessThanOrEqual(details.utf8.count, 16_000)
+        XCTAssertFalse(details.contains(second.uuidString))
+        clock.date.addTimeInterval(601)
+        XCTAssertNil(try log.recentCameraDetails())
+        record("refocus_requested")
+        XCTAssertEqual(try diagnosticRows(XCTUnwrap(log.recentCameraDetails())).count, 1)
+        log.setRecordingEnabled(false)
+        record("refocus_failed")
+        log.setRecordingEnabled(true)
+        XCTAssertNil(try log.recentCameraDetails())
+        record("recovery_started")
+        try log.clear()
+        XCTAssertNil(try log.recentCameraDetails())
+    }
+
     func testPhotoLensDiagnosticsAreCategoricalAndScopedToPhotoPlayback() throws {
         let categories = ["native_preferred", "previous_rear", "different_rear", "system_selected"]
         for value in categories {

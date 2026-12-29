@@ -94,6 +94,41 @@ final class PhotoScanStateTests: XCTestCase {
 
 @MainActor final class PhotoScanProviderPreferenceTests: XCTestCase {
     #if DEBUG
+    func testPreviewHintsAreAdvisoryAndRetireWithTheCamera() throws {
+        let provider = TCGTrackingScannerProvider()
+        provider.usesPhotoLayoutFixture = true
+        defer { provider.stop() }
+        provider.setCaptureMode(.photo)
+        provider.start(game: "Pokémon")
+        func send(_ quality: String) throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "nonce": "test", "kind": "preview", "quality": quality])
+            provider.receivePreviewEvent(try JSONDecoder().decode(TCGBridgeEnvelope.self, from: data))
+        }
+        XCTAssertTrue(provider.canRefocus)
+        try send("steady")
+        XCTAssertEqual(provider.previewQuality, .steady)
+        XCTAssertTrue(provider.canCapturePhoto)
+        try send("unsupported_quality")
+        XCTAssertEqual(provider.previewQuality, .steady)
+        try send("clear")
+        XCTAssertEqual(provider.previewQuality, .clear)
+        provider.refocusCamera()
+        XCTAssertNotNil(provider.focusNotice)
+        XCTAssertTrue(provider.canCapturePhoto)
+        provider.suspendForManualSearch()
+        try send("clear")
+        XCTAssertEqual(provider.previewQuality, .unknown)
+        XCTAssertNil(provider.focusNotice)
+        XCTAssertFalse(provider.canRefocus)
+        provider.resumeAfterManualSearch()
+        XCTAssertTrue(provider.canRefocus)
+        provider.synchronizePhotoState(.processing)
+        try send("clear")
+        XCTAssertFalse(provider.canRefocus)
+        XCTAssertEqual(provider.previewQuality, .unknown)
+    }
+
     func testCameraSelectionIsLocalToOneScannerAndCannotInterruptPhotoReview() {
         let provider = TCGTrackingScannerProvider()
         provider.usesPhotoLayoutFixture = true

@@ -4,7 +4,8 @@ Selected milestones in the scanner repository, newest first. Build numbers descr
 
 | Build | Changes | Commit |
 | --- | --- | --- |
-| 162 | Defaulted to the rear camera, added Rear and Front controls to Scan and Research, and rejected streams identified as facing the wrong way. | `codex/2026-12-29` |
+| 163 | Added preview sharpness hints, tap to refocus, bounded camera recovery, optional camera details in feedback and a Ready for Show checklist. | `codex/2026-12-29` |
+| 162 | Defaulted to the rear camera, added Rear and Front controls to Scan and Research, and rejected streams identified as facing the wrong way. | `f336fa0` |
 | 161 | Simplified the camera controls, opened finished lists in one tap, displayed pending copies on the inventory button and kept post-show review separate. | `56b2048` |
 | 160 | Unified list and inventory starts with saved scan preferences, direct resume for paused additions and counts, and separate game selection in Research. | `d3d3173` |
 | 159 | Added saved binder grids, manual pocket insertion, seller checkmarks, paused-count validation, recovery export and per-copy decisions on count differences. | `4e405c8` |

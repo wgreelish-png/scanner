@@ -12,15 +12,17 @@ import UIKit
     @State private var seedError: String?
     @State private var isVisible = false
 
-    init(store: ShowBudgetStore? = nil) { _store = State(initialValue: store ?? .shared) }
+    private let onOpenScan: (() -> Void)?
+
+    init(store: ShowBudgetStore? = nil, onOpenScan: (() -> Void)? = nil) {
+        _store = State(initialValue: store ?? .shared)
+        self.onOpenScan = onOpenScan
+    }
 
     private var standalone: Bool { ShowWebsiteLocations.shared.usesStandaloneInventory }
 
     private var availableQuantity: Int {
-        let included = Set(ShowWebsiteLocations.shared.availableLocations)
-        return store.inventory.reduce(0) { total, item in
-            total + item.allocatedLocations.intersection(included).reduce(0) { $0 + item.quantity(in: $1) }
-        }
+        store.availableCopies(in: ShowWebsiteLocations.shared.availableLocations)
     }
     private var activityState: DiagnosticActivityState {
         .init(canProceed: store.isLoaded && store.eligibleActiveShow != nil,
@@ -86,6 +88,13 @@ import UIKit
             }.background(Color(uiColor: .systemGroupedBackground))
         }
         .navigationTitle("Show")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                NavigationLink("Ready for Show") {
+                    ShowReadinessView(store: store, onOpenScan: onOpenScan)
+                }.accessibilityIdentifier("show.readiness")
+            }
+        }
         .quickFeedback(.inventory, screen: "Show")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ShowRecentTransaction(store: store, transactionID: $recentTransactionID)

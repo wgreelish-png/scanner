@@ -29,6 +29,30 @@ final class ScannerDownloadPreviewTests: XCTestCase {
         if complete { try await cache.write("m:pokemon/m1", data: tagged(json(["k": 0, "refs": []]))) }
     }
 
+    func testReadyForShowChecksLocalGameWithoutNetwork() async throws {
+        let directory = try directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = ScannerDatabaseCache(directory: directory)
+        let service = ScannerDownloadPreviewService(cache: cache) { _, _ in
+            XCTFail("The readiness checklist must not query a remote game index")
+            throw ScannerDownloadPreviewFailure.unavailable
+        }
+        let missing = try await service.savedPreview(game: "Pokémon")
+        XCTAssertNil(missing)
+        try await stage(cache, complete: false)
+        let partial = try await service.savedPreview(game: "Pokémon")
+        XCTAssertEqual(partial?.missingFiles, 1)
+        try await stage(cache, complete: true)
+        let saved = try await service.savedPreview(game: "Pokémon")
+        XCTAssertEqual(saved?.missingFiles, 0)
+        XCTAssertEqual(saved?.isUsingCachedMetadata, true)
+        let otherGame = try await service.savedPreview(game: "Magic: The Gathering")
+        XCTAssertNil(otherGame)
+        try await cache.remove("h:pokemon/h1")
+        let afterRemoval = try await service.savedPreview(game: "Pokémon")
+        XCTAssertEqual(afterRemoval?.missingFiles, 1)
+    }
+
     func testColdV2PlanSeparatesCompressedTransferFromKnownInstalledMinimum() throws {
         let plan = try ScannerDownloadPreviewService.v2Plan(manifest(), path: path, gameKey: key,
             sizes: [:], available: 1_000_000, cached: false)

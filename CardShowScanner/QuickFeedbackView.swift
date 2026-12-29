@@ -52,6 +52,7 @@ private struct QuickFeedbackPresenter: ViewModifier {
     @State private var selectedImage: PhotosPickerItem?
     @State private var screenshot: Data?
     @State private var log: String?
+    @State private var cameraDetailSession: UUID?
     @State private var discarding = false
     @State private var error: String?
     @State private var submittedID: UUID?
@@ -169,6 +170,20 @@ private struct QuickFeedbackPresenter: ViewModifier {
             HStack(spacing: 16) { attachmentButtons }
             VStack(alignment: .leading) { attachmentButtons }
         }.font(.subheadline)
+        if log == nil, area == .scan || area == .prices, DiagnosticLog.shared.hasRecentCameraDetails {
+            Button("Add camera details", systemImage: "camera") {
+                editing = false
+                guard let details = try? DiagnosticLog.shared.recentCameraDetails() else {
+                    error = "Camera details are no longer available."
+                    return
+                }
+                cameraDetailSession = InventoryProfiles.shared.resources.generation
+                log = details
+            }
+            .font(.subheadline)
+            .accessibilityIdentifier("quickFeedback.cameraDetails")
+            .accessibilityHint("Include camera direction, focus requests and retries for the last 10 minutes in this profile.")
+        }
         if selectedImage != nil { ProgressView("Preparing screenshot…") }
         if let screenshot, let image = UIImage(data: screenshot) {
             Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 180)
@@ -179,7 +194,9 @@ private struct QuickFeedbackPresenter: ViewModifier {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let log {
-            Text("Recent diagnostics may include activity and counts from other profiles on this device.")
+            Text(cameraDetailSession == nil
+                ? "Recent diagnostics may include activity and counts from other profiles on this device."
+                : "Includes this profile’s camera direction, focus requests and retries from the last 10 minutes. Screenshots are separate.")
                 .font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("Review attached diagnostics") {
                 Text(verbatim: log).font(.caption.monospaced()).textSelection(.enabled)
@@ -198,7 +215,7 @@ private struct QuickFeedbackPresenter: ViewModifier {
         Button(log == nil ? "Add diagnostics" : "Remove diagnostics",
                systemImage: log == nil ? "doc.badge.plus" : "xmark.circle") {
             editing = false
-            if log != nil { log = nil; return }
+            if log != nil { log = nil; cameraDetailSession = nil; return }
             do {
                 let url = try DiagnosticLog.shared.export()
                 defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -213,6 +230,13 @@ private struct QuickFeedbackPresenter: ViewModifier {
     }
 
     private func prepare() -> FeedbackSubmission? {
+        if let session = cameraDetailSession,
+           session != InventoryProfiles.shared.resources.generation || !DiagnosticLog.shared.enabled {
+            log = nil
+            cameraDetailSession = nil
+            error = "Camera details were removed because the profile or diagnostic settings changed. Review your report before continuing."
+            return nil
+        }
         do {
             let draft = BetaFeedbackDraft(area: area, observed: note, includeDiagnostics: log != nil)
             let report = try draft.report(

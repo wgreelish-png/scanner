@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 162 • TestFlight submission text
+# PokeDen Collectibles • Build 163 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,11 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 162, use a practice profile. On an iPhone mini if possible, start a scan and confirm the rear camera opens. Tap **Front** below the header. Retake a photo, open and close **Search**, then switch to Live Scan. Check that the front camera stays active. Tap **Rear** twice, waiting for the preview each time. Check focus and the card count. Start a fresh scan after using Front and verify it opens on Rear. Try both buttons in Research too.
+For Build 163, use a practice profile. Open **Show → Ready for Show**. Check the saved game in Airplane Mode, then reconnect and tap **Market pricing**. Confirm inventory and saved scans match your profile. A printer is optional.
+
+Tap a card in the preview or tap **Focus**. Check that you can take a photo even when the hint says **Hold steady**. If the camera stalls, wait for one automatic retry. To report it, tap the bug icon in Scan and choose **Add camera details** if available. Review before sending.
+
+On an iPhone mini if possible, start a scan and confirm the rear camera opens. Tap **Front** below the header. Retake a photo, open and close **Search**, then switch to Live Scan. Check that the front camera stays active. Tap **Rear** twice, waiting for the preview each time. Check focus and the card count. Start a fresh scan after using Front and verify it opens on Rear. Try both buttons in Research too.
 
 Choose Photo Scan, Lightly Played and Binder on **Scan**. Tap **Scan into Inventory**, confirm one card and tap **Save & Close**. Resume from Scan, add another copy and check **Add 2 Cards**. Expand the drawer and edit the quantity. Verify the button updates before adding the cards to stock. Then try **Scan into List**. **Finish List** should open that list immediately. In **Post-Show Count**, tap **Review Count** and check both totals before choosing Add or Replace.
 

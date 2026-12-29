@@ -2,6 +2,22 @@ import XCTest
 import UIKit
 
 @MainActor final class ShowTransactionsUITests: XCTestCase {
+    func testReadyForShowOpensInventoryAndPreservesStock() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["-defaultGame", "Pokémon"])
+        defer { app.terminate() }
+        tap(app.buttons["show.readiness"], app: app)
+        XCTAssertTrue(app.navigationBars["Ready for Show"].waitForExistence(timeout: 5))
+        assertRevealedContains("Pokémon", identifier: "showReady.game", app: app)
+        assertRevealedContains("3 cards", identifier: "showReady.inventory", app: app)
+        assertRevealedContains("Saved scans", identifier: "showReady.scans", app: app)
+        assertRevealedContains("Label printer", identifier: "showReady.printer", app: app)
+        assertRevealedContains("Market pricing", identifier: "showReady.pricing", app: app)
+        tap(app.buttons["showReady.inventory"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+    }
+
     func testChooseShowAndReviewDatesFromInventoryPreservesGameFilter() {
         continueAfterFailure = false
         let app = launch(arguments: ["--show-recording-setup-fixture", "--inventory-games-fixture"])
