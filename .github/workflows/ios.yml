@@ -95,6 +95,11 @@ jobs:
       - run: node --experimental-vm-modules --test Tests/JavaScript/*.cjs
       - run: node --test server/research/tests/*.test.mjs
       - run: node --test server/feedback/*.test.mjs
+      - name: Check issue delivery inside Cloudflare workerd
+        working-directory: server/feedback
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-save --package-lock=false miniflare@4.20260730.0
+          node --test runtime-check.mjs
       - run: node --test postman/test_*.mjs
       - run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: python3 scripts/check_xcode_sources.py

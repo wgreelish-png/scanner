@@ -40,6 +40,8 @@ struct FeedbackRecord: Identifiable, Codable, Sendable {
     var destination: URL?
     var receipt: FeedbackReceipt?
     var needsAttention = false
+    // Optional so reports queued before delivery details were added still decode.
+    var lastFailure: FeedbackTransportError?
 
     var status: String {
         if let receipt {
@@ -48,9 +50,77 @@ struct FeedbackRecord: Identifiable, Codable, Sendable {
         if destination == nil { return "Saved on this iPhone" }
         return needsAttention ? "Couldn’t send" : "Queued"
     }
+
+    func deliveryNote(endpoint: URL?) -> String? {
+        guard let endpoint else {
+            return "This build has no feedback service configured. You can share this report manually."
+        }
+        guard let destination else { return nil }
+        guard destination == endpoint else {
+            return "This build uses a different feedback service. The report stays with its original service."
+        }
+        if let lastFailure {
+            if receipt != nil { return "Showing the last known status. " + lastFailure.message }
+            if needsAttention { return lastFailure.message }
+            return lastFailure.message + " The app will retry while open."
+        }
+        return needsAttention ? FeedbackTransportError.rejected.message : nil
+    }
 }
 
-enum FeedbackTransportError: Error { case rejected, unavailable }
+/// Store only local classifications. Never display a response body, URL,
+/// exception description, or request headers as the reason for a failure.
+enum FeedbackTransportError: String, Error, Codable, Sendable {
+    case rejected, accessDenied, wrongEndpoint, invalidReceipt, tooLarge, conflict
+    case offline, timedOut, cannotConnect, secureConnection, rateLimited, unavailable
+    case configuration, githubAuth, githubAccess, githubRepository, githubRateLimit
+    case githubIssue, githubScreenshot, githubUnavailable, receiptPending
+
+    var shouldRetry: Bool {
+        switch self {
+        case .rejected, .accessDenied, .wrongEndpoint, .invalidReceipt, .tooLarge, .conflict: false
+        default: true
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .rejected: "The feedback service rejected this request."
+        case .accessDenied: "The feedback service denied access to this report."
+        case .wrongEndpoint: "The feedback service could not find this address or report."
+        case .invalidReceipt: "The feedback service sent an unexpected reply."
+        case .tooLarge: "The report is too large. Try a smaller attachment."
+        case .conflict: "The feedback service already has a different report under this ID."
+        case .offline: "No internet connection. Check Wi-Fi or cellular data."
+        case .timedOut: "The feedback request timed out."
+        case .cannotConnect: "Couldn’t reach the feedback service. Check the connection and server name."
+        case .secureConnection: "Couldn’t establish a secure connection to the feedback service."
+        case .rateLimited: "The feedback service received too many requests. Wait a minute."
+        case .unavailable: "The feedback service is unavailable."
+        case .configuration: "The developer needs to finish configuring the feedback service."
+        case .githubAuth: "GitHub rejected the service’s credentials. The developer needs to update them."
+        case .githubAccess: "The feedback service lacks permission to access GitHub."
+        case .githubRepository: "The developer needs to check the private GitHub repository settings."
+        case .githubRateLimit: "GitHub temporarily limited requests from the feedback service."
+        case .githubIssue: "GitHub couldn’t create the issue."
+        case .githubScreenshot: "The service couldn’t attach the screenshot to GitHub."
+        case .githubUnavailable: "The feedback service couldn’t reach GitHub."
+        case .receiptPending: "The service is checking whether GitHub created the issue. Keep this report."
+        }
+    }
+
+    static func classify(_ error: Error) -> Self {
+        if let failure = error as? Self { return failure }
+        guard let network = error as? URLError else { return .unavailable }
+        switch network.code {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return .offline
+        case .timedOut: return .timedOut
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot: return .secureConnection
+        default: return .cannotConnect
+        }
+    }
+}
 
 struct FeedbackService: Sendable {
     let endpoint: URL?
@@ -65,12 +135,39 @@ struct FeedbackService: Sendable {
         guard let http = response as? HTTPURLResponse, http.url == request.url else {
             throw FeedbackTransportError.rejected
         }
-        if [408, 429].contains(http.statusCode) || http.statusCode >= 500 {
-            throw FeedbackTransportError.unavailable
+        return try FeedbackService.parse(status: http.statusCode, data: data)
+    }
+
+    static func parse(status: Int, data: Data) throws -> FeedbackReceipt {
+        switch status {
+        case 200, 201: break
+        case 401, 403: throw FeedbackTransportError.accessDenied
+        case 404: throw FeedbackTransportError.wrongEndpoint
+        case 408: throw FeedbackTransportError.timedOut
+        case 409: throw FeedbackTransportError.conflict
+        case 413: throw FeedbackTransportError.tooLarge
+        case 429: throw FeedbackTransportError.rateLimited
+        case 500...599:
+            struct Failure: Decodable { let code: String }
+            guard data.count < 4096, let failure = try? JSONDecoder().decode(Failure.self, from: data)
+            else { throw FeedbackTransportError.unavailable }
+            switch failure.code {
+            case "configuration": throw FeedbackTransportError.configuration
+            case "github_auth": throw FeedbackTransportError.githubAuth
+            case "github_access": throw FeedbackTransportError.githubAccess
+            case "github_repository": throw FeedbackTransportError.githubRepository
+            case "github_rate_limit": throw FeedbackTransportError.githubRateLimit
+            case "github_issue": throw FeedbackTransportError.githubIssue
+            case "github_screenshot": throw FeedbackTransportError.githubScreenshot
+            case "github_unavailable": throw FeedbackTransportError.githubUnavailable
+            case "receipt_pending": throw FeedbackTransportError.receiptPending
+            default: throw FeedbackTransportError.unavailable
+            }
+        default: throw FeedbackTransportError.rejected
         }
-        guard [200, 201].contains(http.statusCode), data.count < 4096,
+        guard data.count < 4096,
               let receipt = try? JSONDecoder().decode(FeedbackReceipt.self, from: data), receipt.number > 0
-        else { throw FeedbackTransportError.rejected }
+        else { throw FeedbackTransportError.invalidReceipt }
         return receipt
     }
 
@@ -119,6 +216,7 @@ struct FeedbackService: Sendable {
     private(set) var records: [FeedbackRecord] = []
     private(set) var inFlight = Set<UUID>()
     private(set) var warning: String?
+    private static let refreshWarning = "Couldn’t refresh the issue. Showing its last known status."
 
     init(directory: URL, service: FeedbackService = .configured) {
         self.directory = directory
@@ -190,12 +288,17 @@ struct FeedbackService: Sendable {
             }
             record.receipt = receipt
             record.needsAttention = false
+            record.lastFailure = nil
+            if warning == Self.refreshWarning { warning = nil }
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
+            let reason = FeedbackTransportError.classify(error)
+            record.lastFailure = reason
             if record.receipt != nil {
-                if !Task.isCancelled { warning = "Couldn’t refresh the issue. Showing its last known status." }
-                return
+                if warning == nil { warning = Self.refreshWarning }
+            } else {
+                record.needsAttention = !reason.shouldRetry
             }
-            record.needsAttention = (error as? FeedbackTransportError) == .rejected
         }
         do { try save(record) }
         catch { warning = "Couldn’t save delivery status. A retry will use the same report ID." }

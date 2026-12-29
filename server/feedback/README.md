@@ -2,6 +2,21 @@
 
 The iPhone sends a report to this Cloudflare Worker. The Worker creates an issue in one dedicated **private** GitHub repository. You read it on GitHub, and the sender can check whether that issue is open or closed. Testers do not need a GitHub login. Leave the app host empty to keep reports on the phone.
 
+## Recover reports stuck on Queued
+
+The initial Worker used a redirect mode unsupported by Cloudflare. This caused an HTTP 503 before any request reached GitHub. Update the checkout on the Mac used for setup, then redeploy the existing Worker to the same account.
+
+~~~sh
+cd server/feedback
+npx --yes wrangler@4 deploy --keep-vars
+~~~
+
+Keep the same Worker name, secrets and Durable Object namespace. Build 154 already retries queued reports. Open **Settings → My Feedback**, choose the original report, and tap **Retry Now** once. Check the receipt against the private repository’s Issues tab. The project’s auto-add workflow runs only once an issue exists.
+
+Build 155 can show the reason for a failed attempt. On an older build, run `npx --yes wrangler@4 tail --format pretty` from this directory and retry once. Look for the short code after `feedback delivery:`. Share only that code. Keep headers, identifiers, request data and credentials private. Check the Worker token for `github_auth`, repository selection and permissions for `github_access` or `github_repository`, and wait for reconciliation for `receipt_pending`.
+
+The CI runtime check uses Miniflare with a simulated GitHub service. It exercises real Worker fetch options and durable storage. To run it here, install `miniflare@4.20260730.0` locally using `npm install --no-save --package-lock=false --ignore-scripts` with that package name, then run `node --test runtime-check.mjs`.
+
 ## Guided setup on your Mac
 
 Install [GitHub CLI](https://cli.github.com/) and [Node.js 22 or later](https://nodejs.org/). In a terminal at the root of the scanner checkout, run the command below.

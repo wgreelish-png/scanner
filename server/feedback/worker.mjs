@@ -8,6 +8,24 @@ function respond(status, data = { error: 'Feedback unavailable' }) {
   return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
+// Keep 503 retryable for Build 154. Only send fixed codes, never GitHub
+// response bodies, repository identifiers, tokens or exception messages.
+function unavailable(code = 'service_unavailable') {
+  console.warn('feedback delivery:', code);
+  return respond(503, { error: 'Feedback unavailable', code });
+}
+
+function githubFailure(response, fallback = 'github_unavailable') {
+  if (response.status === 401) return unavailable('github_auth');
+  if (response.status === 429 || (response.status === 403 &&
+      (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')))) {
+    return unavailable('github_rate_limit');
+  }
+  if (response.status === 403) return unavailable('github_access');
+  if (response.status >= 500) return unavailable('github_unavailable');
+  return unavailable(fallback);
+}
+
 async function hash(text) {
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(text));
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
@@ -77,7 +95,7 @@ export default {
         body: JSON.stringify({ id, report, owner: await hash(token) })
       });
     } catch (error) {
-      return error instanceof Response ? error : respond(503);
+      return error instanceof Response ? error : unavailable();
     }
   }
 };
@@ -91,23 +109,29 @@ function literal(text) {
 }
 
 async function github(env, path, method = 'GET', data) {
-  return fetch('https://api.github.com' + path, {
-    method, redirect: 'error', signal: AbortSignal.timeout(5000),
-    headers: {
-      'User-Agent': 'PokeDen-Feedback', Accept: 'application/vnd.github+json',
-      Authorization: 'Bearer ' + env.GITHUB_TOKEN, 'Content-Type': 'application/json'
-    },
-    body: data && JSON.stringify(data)
-  });
+  // workerd only accepts "manual" or "follow". Never forward the bearer
+  // to a redirect target. Each call below requires a successful GitHub status.
+  try {
+    return await fetch('https://api.github.com' + path, {
+      method, redirect: 'manual', signal: AbortSignal.timeout(5000),
+      headers: {
+        'User-Agent': 'PokeDen-Feedback', Accept: 'application/vnd.github+json',
+        Authorization: 'Bearer ' + env.GITHUB_TOKEN.trim(), 'Content-Type': 'application/json'
+      },
+      body: data && JSON.stringify(data)
+    });
+  } catch {
+    throw unavailable(method === 'POST' ? 'receipt_pending' : 'github_unavailable');
+  }
 }
 
-async function read(response) {
-  if (!response.ok) throw respond(503);
+async function read(response, code) {
+  if (!response.ok) throw githubFailure(response, code);
   return response.json();
 }
 
 async function upload(env, repo, branch, report) {
-  if (typeof branch !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(branch)) throw respond(503);
+  if (typeof branch !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(branch)) throw unavailable('github_screenshot');
   const file = 'feedback-screenshots/' + report.id + '.jpg';
   const path = repo + '/contents/' + file;
   const response = await github(env, path, 'PUT', {
@@ -115,10 +139,10 @@ async function upload(env, repo, branch, report) {
   });
   if (response.status === 409 || response.status === 422) {
     // A lost successful PUT can be retried without overwriting a different file.
-    const previous = await read(await github(env, path + '?ref=' + branch));
-    if (previous.type !== 'file' || previous.content?.replace(/\s/g, '') !== report.screenshot) throw respond(503);
+    const previous = await read(await github(env, path + '?ref=' + branch), 'github_screenshot');
+    if (previous.type !== 'file' || previous.content?.replace(/\s/g, '') !== report.screenshot) throw unavailable('github_screenshot');
   } else if (response.status !== 201) {
-    throw respond(503);
+    throw githubFailure(response, 'github_screenshot');
   }
   return '\n[View private screenshot](https://github.com/' + env.GITHUB_REPOSITORY + '/blob/' + branch + '/' + file + ')';
 }
@@ -137,7 +161,7 @@ export class FeedbackReceipt {
       try {
         return await this.process(input);
       } catch (error) {
-        return error instanceof Response ? error : respond(503);
+        return error instanceof Response ? error : unavailable();
       }
     });
   }
@@ -149,28 +173,29 @@ export class FeedbackReceipt {
     const fingerprint = report && await hash(JSON.stringify(report));
     if (receipt && report && receipt.fingerprint !== fingerprint) return respond(409);
 
-    const name = env.GITHUB_REPOSITORY;
-    if (!env.GITHUB_TOKEN || !/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-]+$/.test(name)) return respond(503);
+    const name = env.GITHUB_REPOSITORY?.trim();
+    if (!env.GITHUB_TOKEN?.trim() || !/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-]+$/.test(name)) return unavailable('configuration');
     const repo = '/repos/' + name;
-    const details = await read(await github(env, repo));
+    const details = await read(await github(env, repo), 'github_repository');
     if (details.private !== true || details.visibility !== 'private' || !details.has_issues || details.archived ||
         details.full_name !== name || !Number.isSafeInteger(details.id) ||
-        (receipt && receipt.repository !== details.id)) return respond(503);
+        (receipt && receipt.repository !== details.id)) return unavailable('github_repository');
 
     const marker = 'PokeDenFeedback' + id.replaceAll('-', '');
     const hasMarker = item => item?.body?.split(/\r?\n/, 1)[0] === marker;
     const issues = repo + '/issues';
     let issue;
     if (receipt?.number) {
-      issue = await read(await github(env, issues + '/' + receipt.number));
+      issue = await read(await github(env, issues + '/' + receipt.number), 'github_issue');
     } else if (receipt?.creating) {
       // A timeout or crash after starting a create is ambiguous. Never POST
       // again, even while GitHub search is still indexing the new issue.
       const q = encodeURIComponent('repo:' + name + ' is:issue in:body ' + marker);
       const search = await read(await github(env, '/search/issues?per_page=5&q=' + q));
       issue = search.items.find(hasMarker);
+      if (!issue) return unavailable('receipt_pending');
     } else {
-      if (!report) return respond(503);
+      if (!report) return unavailable('receipt_pending');
       receipt = { owner, fingerprint, repository: details.id };
       await storage.put('receipt', receipt);
       const screen = report.screen.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().replace(/ +/g, ' ');
@@ -189,14 +214,14 @@ export class FeedbackReceipt {
         receipt.creating = false;
         await storage.put('receipt', receipt);
       }
-      if (response.status !== 201) return respond(503);
+      if (response.status !== 201) return githubFailure(response, 'github_issue');
       issue = await response.json();
     }
 
     if (!issue || issue.pull_request || issue.repository_url !== 'https://api.github.com' + repo ||
         !Number.isSafeInteger(issue.number) || issue.number <= 0 ||
         (receipt.number && issue.number !== receipt.number) ||
-        !hasMarker(issue) || !['open', 'closed'].includes(issue.state)) return respond(503);
+        !hasMarker(issue) || !['open', 'closed'].includes(issue.state)) return unavailable('github_issue');
     const created = !receipt.number;
     if (created) {
       receipt.number = issue.number;

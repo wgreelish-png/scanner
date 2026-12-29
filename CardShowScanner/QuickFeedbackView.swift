@@ -238,15 +238,44 @@ private struct QuickFeedbackPresenter: ViewModifier {
 
     private func receipt(for id: UUID) -> some View {
         let record = outbox.records.first { $0.id == id }
-        return VStack(spacing: 14) {
-            Image(systemName: record?.receipt != nil ? "checkmark.circle.fill" : "tray.and.arrow.down")
-                .font(.largeTitle).foregroundStyle(Color.accentColor)
-            Text(record?.status ?? "Report unavailable").font(.headline)
-            Text("Find this report in My Feedback.").foregroundStyle(.secondary)
-            if let record, record.receipt == nil {
-                Button("Share Report", systemImage: "square.and.arrow.up") { sharing = record.submission }
+        return ScrollView {
+            VStack(spacing: 14) {
+                Image(systemName: record?.receipt != nil ? "checkmark.circle.fill" : "tray.and.arrow.down")
+                    .font(.largeTitle).foregroundStyle(Color.accentColor)
+                Text(record?.status ?? "Report unavailable").font(.headline)
+                if let record, record.receipt == nil {
+                    FeedbackDeliveryState(record: record, outbox: outbox)
+                    Button("Share Report", systemImage: "square.and.arrow.up") { sharing = record.submission }
+                }
+                Text("Find this report in My Feedback.").foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity).multilineTextAlignment(.center).padding()
+        }
+    }
+}
+
+@MainActor private struct FeedbackDeliveryState: View {
+    let record: FeedbackRecord
+    let outbox: FeedbackOutbox
+
+    var body: some View {
+        let endpoint = outbox.service.endpoint
+        if let host = (record.destination ?? endpoint)?.host {
+            Text(verbatim: host).font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("quickFeedback.host")
+        }
+        if outbox.inFlight.contains(record.id) {
+            ProgressView("Contacting feedback service…")
+        } else {
+            if let note = record.deliveryNote(endpoint: endpoint) {
+                Text(note).font(.subheadline).accessibilityIdentifier("quickFeedback.deliveryNote")
             }
-        }.padding()
+            let waiting = record.lastFailure == .rateLimited || record.lastFailure == .githubRateLimit
+            if let endpoint, record.destination == endpoint, !waiting || record.receipt != nil {
+                Button(record.receipt == nil ? "Retry Now" : "Refresh Status") {
+                    Task { await outbox.update(record.id) }
+                }.accessibilityIdentifier("quickFeedback.retry")
+            }
+        }
     }
 }
 
@@ -285,6 +314,7 @@ private struct QuickFeedbackPresenter: ViewModifier {
         Form {
             if let record = outbox.records.first(where: { $0.id == id }) {
                 Section(record.status) {
+                    FeedbackDeliveryState(record: record, outbox: outbox)
                     Text(record.submission.kind.rawValue + " · " + record.submission.screen)
                     Text(verbatim: record.submission.summary).textSelection(.enabled)
                     if let jpeg = record.submission.screenshot, let image = UIImage(data: jpeg) {
@@ -295,23 +325,15 @@ private struct QuickFeedbackPresenter: ViewModifier {
                     }
                 }
                 Section {
-                    if outbox.inFlight.contains(id) {
-                        ProgressView("Contacting feedback service…")
-                    } else if let endpoint = outbox.service.endpoint {
-                        if record.destination == nil {
-                            Text("Send this report and its attachments to the developer’s private GitHub inbox. Sent screenshots remain in repository history.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                            Button("Send to developer") {
-                                Task {
-                                    do { try await outbox.submitSaved(id) }
-                                    catch { self.error = "Couldn’t queue this report." }
-                                }
+                    if record.destination == nil, outbox.service.endpoint != nil {
+                        Text("Send this report and its attachments to the developer’s private GitHub inbox. Sent screenshots remain in repository history.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Send to developer") {
+                            Task {
+                                do { try await outbox.submitSaved(id) }
+                                catch { self.error = "Couldn’t queue this report." }
                             }
-                        } else if record.destination == endpoint {
-                            Button(record.receipt == nil ? "Retry Now" : "Refresh Status") {
-                                Task { await outbox.update(id) }
-                            }
-                        } else { Text("The feedback service has changed. Share this report manually.") }
+                        }
                     }
                     Button("Share Report", systemImage: "square.and.arrow.up") { sharing = record.submission }
                     Button("Delete from iPhone", role: .destructive) { deleting = true }

@@ -1,6 +1,8 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (154) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (155) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+
+Build 155 adds delivery details and retry controls to **My Feedback**. If reports from Build 154 stay queued, [update the existing Worker](server/feedback/README.md#recover-reports-stuck-on-queued) and retry the saved report. Build 154 can deliver it without a new app installation.
 
 Build 154 adds a small **Quick Feedback** button to the five tabs, scanner, match review and frequently used inventory and printing screens. Write a note without leaving the current task. Use **Save** for a local report or **Share Report** to choose a recipient. [Connect a private feedback inbox](server/feedback/README.md) before archiving to enable **Send**, offline retries and issue status in **My Feedback**. Reports saved locally require a separate send action even after setup.
 

@@ -75,6 +75,70 @@ final class BetaFeedbackTests: XCTestCase {
         }
     }
 
+    func testFeedbackUsesOnlyKnownServiceReasonsAndLocalMessages() throws {
+        let cases: [(Int, String, FeedbackTransportError)] = [
+            (503, "github_auth", .githubAuth), (503, "github_access", .githubAccess),
+            (503, "github_repository", .githubRepository), (503, "configuration", .configuration),
+            (503, "github_rate_limit", .githubRateLimit), (503, "github_issue", .githubIssue),
+            (503, "github_screenshot", .githubScreenshot), (503, "github_unavailable", .githubUnavailable),
+            (503, "receipt_pending", .receiptPending), (503, "service_unavailable", .unavailable),
+            (503, "unknown-sensitive-code", .unavailable), (429, "github_auth", .rateLimited),
+            (403, "github_issue", .accessDenied), (400, "", .rejected), (409, "", .conflict),
+            (404, "", .wrongEndpoint), (413, "", .tooLarge), (200, "", .invalidReceipt)
+        ]
+        for (status, code, expected) in cases {
+            let data = try JSONEncoder().encode(["error": "sensitive text", "code": code])
+            XCTAssertThrowsError(try FeedbackService.parse(status: status, data: data)) { error in
+                let failure = error as? FeedbackTransportError
+                XCTAssertEqual(failure, expected)
+                XCTAssertFalse(failure?.message.contains("sensitive") == true)
+                XCTAssertEqual(failure?.shouldRetry, status == 429 || status == 503)
+            }
+        }
+        let oldResponse = Data(#"{"error":"Feedback unavailable"}"#.utf8)
+        XCTAssertThrowsError(try FeedbackService.parse(status: 503, data: oldResponse)) { error in
+            XCTAssertEqual(error as? FeedbackTransportError, .unavailable)
+        }
+        XCTAssertEqual(FeedbackTransportError.classify(URLError(.notConnectedToInternet)), .offline)
+        XCTAssertEqual(FeedbackTransportError.classify(URLError(.timedOut)), .timedOut)
+        XCTAssertEqual(FeedbackTransportError.classify(URLError(.cannotFindHost)), .cannotConnect)
+        XCTAssertEqual(FeedbackTransportError.classify(URLError(.secureConnectionFailed)), .secureConnection)
+    }
+
+    @MainActor func testLegacyQueuedReportKeepsIDAndKeyWhileDeliveryReasonsChange() async throws {
+        let delivery = FeedbackDeliveryStub()
+        defer { delivery.cleanUp() }
+        let outbox = delivery.outbox()
+        let report = BetaFeedbackReport(summary: "Test note", diagnostics: nil)
+        let submission = FeedbackSubmission(kind: .bug, screen: "Scanner", report: report, screenshot: nil)
+        try outbox.add(submission, send: false)
+        delivery.response = .failure(.githubAuth)
+        try await outbox.submitSaved(submission.id)
+        let failed = try XCTUnwrap(delivery.outbox().records.first)
+        XCTAssertEqual(failed.lastFailure, .githubAuth)
+        XCTAssertTrue(failed.deliveryNote(endpoint: outbox.service.endpoint)?.contains("GitHub") == true)
+        XCTAssertTrue(failed.deliveryNote(endpoint: nil)?.contains("no feedback service") == true)
+        let changed = delivery.outbox(host: "other.example.test")
+        XCTAssertTrue(failed.deliveryNote(endpoint: changed.service.endpoint)?.contains("different") == true)
+
+        // A Build 154 record does not carry a failure field.
+        let file = delivery.directory.appendingPathComponent(submission.id.uuidString + ".json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        json.removeValue(forKey: "lastFailure")
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        let restored = delivery.outbox()
+        XCTAssertTrue(restored.hasPendingDelivery)
+        XCTAssertNil(restored.records.first?.lastFailure)
+        delivery.response = .success(.init(number: 31, state: .open))
+        await restored.retryQueued()
+        let saved = try XCTUnwrap(restored.records.first)
+        XCTAssertEqual(saved.key, failed.key)
+        XCTAssertEqual(saved.id, failed.id)
+        XCTAssertEqual(saved.receipt?.number, 31)
+        XCTAssertNil(saved.deliveryNote(endpoint: restored.service.endpoint))
+        XCTAssertEqual(delivery.requests.first?.httpBody, delivery.requests.last?.httpBody)
+    }
+
     @MainActor func testSavedReportRequiresAnExplicitSendEvenAfterConfigurationAndRelaunch() async throws {
         let delivery = FeedbackDeliveryStub()
         defer { delivery.cleanUp() }

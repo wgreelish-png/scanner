@@ -43,6 +43,9 @@ function fixture(t) {
   t.mock.method(globalThis, 'fetch', async (href, init) => {
     const body = init.body && JSON.parse(init.body);
     calls.push({ href, ...init, body });
+    if (settings.githubError && init.method === settings.githubError.method) {
+      return Response.json({ message: 'Internal error not for the phone' }, settings.githubError);
+    }
     if (href === repo) return Response.json(settings.details);
     if (href === repo + '/issues' && init.method === 'POST') {
       settings.issue = { ...body, number: 7, state: 'open', repository_url: repo };
@@ -74,7 +77,7 @@ test('concurrent duplicates share one receipt and only its secret can read the c
   assert.deepEqual(responses.map(r => r.status).sort(), [200, 201]);
   for (const r of responses) assert.deepEqual(await r.json(), { number: 7, state: 'open' });
   assert.equal(calls.filter(c => c.method === 'POST').length, 1);
-  assert.ok(calls.every(c => c.headers.Authorization === 'Bearer fake-server-token' && c.redirect === 'error'));
+  assert.ok(calls.every(c => c.headers.Authorization === 'Bearer fake-server-token' && c.redirect === 'manual'));
   assert.doesNotMatch(JSON.stringify(objects.get(id).data.get('receipt')), new RegExp(token + '|Missing card'));
   const before = calls.length;
   assert.equal((await lookup(crypto.randomUUID())).status, 404);
@@ -85,6 +88,30 @@ test('concurrent duplicates share one receipt and only its secret can read the c
   assert.deepEqual(await (await lookup()).json(), { number: 7, state: 'closed' });
   settings.issue.body = 'Unrelated';
   assert.equal((await lookup()).status, 503);
+});
+
+test('redirects, token problems and rejected writes return only stable, retryable categories', async t => {
+  const { send, calls, settings, env } = fixture(t);
+  for (const [method, status, code, headers] of [
+    ['GET', 302, 'github_repository', { Location: 'https://elsewhere.example/' }],
+    ['GET', 401, 'github_auth'],
+    ['GET', 404, 'github_repository'],
+    ['GET', 503, 'github_unavailable'],
+    ['POST', 403, 'github_access'],
+    ['POST', 403, 'github_rate_limit', { 'X-RateLimit-Remaining': '0' }],
+    ['POST', 422, 'github_issue']
+  ]) {
+    settings.githubError = { method, status, headers };
+    const response = await send(report);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'Feedback unavailable', code });
+  }
+  assert.ok(calls.every(call => call.href.startsWith(repo) && call.redirect === 'manual'));
+  settings.githubError = undefined;
+  env.GITHUB_TOKEN += '\n';
+  env.GITHUB_REPOSITORY += '\n';
+  assert.equal((await send(report)).status, 201);
+  assert.ok(calls.every(call => call.headers.Authorization === 'Bearer fake-server-token'));
 });
 
 test('literal text and a fixed private screenshot link never publish credentials or activate mentions', async t => {
@@ -105,7 +132,7 @@ test('literal text and a fixed private screenshot link never publish credentials
 test('a lost issue response reconciles by marker, never by making another issue', async t => {
   const { send, settings, calls } = fixture(t);
   settings.loseCreate = true;
-  assert.equal((await send(report)).status, 503);
+  assert.equal((await (await send(report)).json()).code, 'receipt_pending');
   assert.equal((await send(report)).status, 503);
   settings.searchReady = true;
   assert.deepEqual(await (await send(report)).json(), { number: 7, state: 'open' });

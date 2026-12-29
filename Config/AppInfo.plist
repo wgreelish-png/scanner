@@ -8,7 +8,7 @@
 		<true/>
 	</dict>
 	<key>ScannerWorkflowRevision</key>
-	<string>quick-feedback</string>
+	<string>feedback-delivery</string>
 	<key>FeedbackServiceHost</key>
 	<string>$(POKEDEN_FEEDBACK_HOST)</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
