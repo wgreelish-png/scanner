@@ -1,8 +1,15 @@
 # Card-show scan workflow
 
-## Behavior implemented on this branch
+## Scan home
 
-Home has **Start New Scan** (game picker, new timestamped list, live camera) and **Open Existing List**. Starting a new scan immediately finishes the active session without another confirmation; its list and saved offers are preserved. Settings is in the toolbar. Existing lists can be reviewed or continued, including completed sessions and standalone single-game lists. Continuing a different saved list requires confirmation before finishing another active session, without deleting its data; the service also enforces this acknowledgment. Mock scanning requires an explicit choice under Developer Testing.
+Set **Game**, **Camera**, **Condition** and **Destination** on the Scan tab. Changes apply to upcoming cards. The destination is saved per seller. More than six locations open a searchable browser. The app uses Unassigned if a destination is unavailable. Changing games in Research leaves the scanner game alone.
+
+- **Scan into Inventory** stages cards for one location. Tap **Finish** to add them to local inventory. This also works if you skipped setup or connected TCGTracking.
+- **Scan into List** saves a list with the first confirmed card. Leaving an empty draft keeps the previous session active. **Finish → Finish & Keep List** opens the saved list. You can add those cards to inventory later.
+- **Resume Scanning** appears when there is work to continue. Tap the list, inventory location or post-show count. Expand the section to see other locations. To start a new inventory scan while one is paused, select a different destination. Post-show counts still require a review and an explicit Add or Replace.
+- **Open Existing List** goes to Lists for older scans. Confirm before switching from an active session to a different saved list.
+
+## Recognition
 
 Recognition code, its module graph, and scalar/SIMD OpenCV builds are bundled in `Resources/ScannerRuntime`. A loopback-only server exposes those assets to WebKit on a stable local origin, serving the selected game’s native App Support cache across app launches and migrating valid earlier IndexedDB entries. The camera does not load the remote quick-scanner page; the separate pricing-only context described below uses its public first-party document. `manifest.json` records exact upstream URLs, retrieval date and SHA-256 values. Source comments are retained. One recorded adaptation adds `resolveCandidates=false` to bypass CDN/image-assisted reranking, preserving local hash candidates and the captured thumbnail for manual confirmation. The existing user authorization for this integration remains established.
 
@@ -51,7 +58,7 @@ Choose an available simulator name on your Mac. The pull-request workflow choose
 
 Required real-iPhone checks before using with customers:
 
-1. Launch Start New Scan; verify no mock result and the local WebKit camera permission/startup path. Verify local-origin camera security, worker/OpenCV startup, and large pack memory usage.
+1. Tap **Scan into List** and verify no mock result and the local WebKit camera permission/startup path. Verify local-origin camera security, worker/OpenCV startup, and large pack memory usage.
 2. Download Pokémon; scan a real card. Compare captured image, candidate/reprint identities and accuracy. Test the other supported games separately.
 3. Hold a recognition while moving the camera to another card: the review must not change. Check alternative selection and each condition's online market value/SKU. Test denied permission, network failure and unavailable quotes.
 4. Confirm A, B, A as three distinct rows; remove each card between scans. Test intentional identical copies with Scan Next Card. Review physical-stack order, background/resume, completed/standalone list continuation and CSV.

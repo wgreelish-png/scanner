@@ -2386,6 +2386,82 @@ import XCTest
         }
     }
 
+    func testScannerHomeResumesOnlyAvailablePausedScansAndCountsCopies() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        let location = ShowInventoryLocation.website(601)
+        let locations = [location, .topLoaders, .binder, location]
+        let first = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger, mode: .add)
+        let context = first.container.mainContext
+        let sample = card("add")
+        try SessionService.commitDraft(first.batch, card: sample, context: context)
+        let row = try XCTUnwrap(first.batch.list.cards.first)
+        try CardListService.edit(row, card: sample, quantity: 3, cashOverride: nil,
+                                 tradeOverride: nil, maximumOverride: nil, context: context)
+        XCTAssertTrue(ShowInventoryScanDraft.homeResumes(store: ledger, locations: locations).isEmpty)
+        try first.pause()
+        let homeIndex = ledger.rescanDraftDirectory.appendingPathComponent("home.json")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)],
+                                              ofItemAtPath: homeIndex.path)
+        let game = "Magic: The Gathering"
+        let second = try ShowInventoryScanDraft.start(game: game, store: ledger, location: location)
+        try SessionService.commitDraft(second.batch, card: card("count", game: game),
+            context: second.container.mainContext, inventoryLocation: location)
+        try second.pause()
+
+        let reopened = store(disk), writes = disk.writes
+        let shortcuts = ShowInventoryScanDraft.homeResumes(store: reopened, locations: locations)
+        XCTAssertEqual(shortcuts.map(\.id), [second.id, first.id])
+        XCTAssertEqual(shortcuts.map(\.location), [location, .topLoaders])
+        XCTAssertEqual(shortcuts.map(\.mode), [.replace, .add])
+        XCTAssertEqual(shortcuts.compactMap(\.quantity), [1, 3])
+        XCTAssertEqual(shortcuts.compactMap(\.game), [game, "Pokémon"])
+        XCTAssertEqual(ShowInventoryScanDraft.homeResumes(store: reopened, locations: [.topLoaders]).map(\.id), [first.id])
+        let count = try XCTUnwrap(shortcuts.first)
+        let restored = try XCTUnwrap(ShowInventoryScanDraft.restore(store: reopened, location: count.location,
+            expectedDraftID: count.id, expectedMode: count.mode))
+        XCTAssertEqual(restored.batch.session.game, game)
+        XCTAssertEqual(ShowInventoryScanDraft.homeResumes(store: reopened, locations: locations).map(\.id), [first.id])
+        XCTAssertEqual(disk.writes, writes)
+        try restored.pause()
+    }
+
+    func testScannerHomeRejectsStaleResumeAndPreservesConflictedCountForExport() throws {
+        let disk = Disk(), ledger = store(disk)
+        defer { try? FileManager.default.removeItem(at: disk.directory) }
+        do {
+            let original = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
+            try SessionService.commitDraft(original.batch, card: card("original"), context: original.container.mainContext)
+            try original.pause()
+        }
+        let stale = try XCTUnwrap(ShowInventoryScanDraft.homeResumes(store: ledger, locations: [.topLoaders]).first)
+        try ShowInventoryScanDraft.discardSavedDraft(store: ledger)
+        XCTAssertNil(try ShowInventoryScanDraft.restore(store: ledger, expectedDraftID: stale.id, expectedMode: stale.mode))
+        XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: ledger))
+
+        let fresh = try ShowInventoryScanDraft.start(game: "Pokémon", store: ledger)
+        try SessionService.commitDraft(fresh.batch, card: card("fresh"), context: fresh.container.mainContext)
+        try fresh.pause()
+        try ledger.addOwnedInventory(listID: UUID(), listName: "Later", rows: [.init(card: card("later"))])
+        let writes = disk.writes
+        let saved = try XCTUnwrap(ShowInventoryScanDraft.homeResumes(store: ledger, locations: [.topLoaders]).first)
+        XCTAssertEqual(saved.id, fresh.id)
+        XCTAssertThrowsError(try ShowInventoryScanDraft.restore(store: ledger, expectedDraftID: stale.id, expectedMode: stale.mode)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .draftExists)
+        }
+        XCTAssertThrowsError(try ShowInventoryScanDraft.restore(store: ledger, expectedMode: .add)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .draftExists)
+        }
+        XCTAssertThrowsError(try ShowInventoryScanDraft.restore(store: ledger, expectedDraftID: saved.id, expectedMode: saved.mode)) {
+            XCTAssertEqual($0 as? ShowInventoryRescanFailure, .stockChanged)
+        }
+        let preview = try XCTUnwrap(ShowInventoryScanDraft.savedPreview(store: ledger))
+        XCTAssertEqual(preview.draftID, fresh.id)
+        XCTAssertTrue(preview.stockChanged)
+        XCTAssertEqual(preview.rows.map(\.card.identity.productID), ["fresh"])
+        XCTAssertEqual(disk.writes, writes)
+    }
+
     func testCustomLocationDraftSurvivesRelaunchAndFinishesOnlyItsOwnStock() throws {
         let disk = Disk(), ledger = store(disk)
         defer { try? FileManager.default.removeItem(at: disk.directory) }
@@ -2501,6 +2577,8 @@ import XCTest
             XCTAssertEqual(reopened.inventoryListAdditions.count, mode == .add ? 1 : 0)
             XCTAssertEqual(reopened.lastInventoryRescanID, mode == .replace ? draftID : nil)
             let writes = disk.writes
+            XCTAssertTrue(ShowInventoryScanDraft.homeResumes(store: reopened, locations: [.topLoaders]).isEmpty)
+            XCTAssertTrue(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
             XCTAssertNil(try ShowInventoryScanDraft.restore(store: reopened))
             XCTAssertFalse(ShowInventoryScanDraft.hasSavedDraft(store: reopened))
             XCTAssertEqual(disk.writes, writes)
@@ -3723,6 +3801,16 @@ import XCTest
         let manifest = ledger.rescanDraftDirectory.appendingPathComponent("draft.json")
         let savedDocument = try Data(contentsOf: manifest)
         let stock = ledger.book
+        let shortcut = try XCTUnwrap(ShowInventoryScanDraft.homeResumes(store: ledger, locations: [.topLoaders]).first)
+        XCTAssertEqual(shortcut.id, draft.id)
+        XCTAssertEqual(shortcut.quantity, 1)
+        // A missing or unreadable display cache cannot hide an older continuation.
+        let homeIndex = ledger.rescanDraftDirectory.appendingPathComponent("home.json")
+        try Data("invalid".utf8).write(to: homeIndex, options: .atomic)
+        let legacy = try XCTUnwrap(ShowInventoryScanDraft.homeResumes(store: ledger, locations: [.topLoaders]).first)
+        XCTAssertEqual(legacy.id, draft.id)
+        XCTAssertNil(legacy.quantity)
+        XCTAssertNil(legacy.game)
         let preview = try XCTUnwrap(ShowInventoryScanDraft.savedPreview(store: ledger))
         XCTAssertEqual(preview.draftID, draft.id)
         XCTAssertEqual(preview.sourceID, source.id)

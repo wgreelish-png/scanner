@@ -882,6 +882,33 @@ import SwiftData
         XCTAssertEqual(correction["selected_confidence"], "95")
     }
 
+    func testHomeAndCameraValidateConditionAndDestinationAgainstTheSameChoices() throws {
+        let suite = "ScanHome-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let website = ShowInventoryLocation.website(395)
+        let local = ShowInventoryLocation.local(UUID())
+        let available: [ShowInventoryLocation] = [.unassigned, .binder, website, local]
+        let inputs: [(String?, ShowInventoryLocation)] = [
+            (nil, .unassigned), ("retired", .unassigned), ("topLoaders", .unassigned),
+            ("website:396", .unassigned), (website.rawValue, website), (local.rawValue, local), ("binder", .binder)
+        ]
+        for (raw, expected) in inputs {
+            defaults.set(raw, forKey: ScannerViewModel.scanInventoryLocationDefaultsKey)
+            let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: StockCountPricing(),
+                                         inventoryLocationDefaults: defaults)
+            model.updateAvailableInventoryLocations(available)
+            XCTAssertEqual(ScannerViewModel.preferredLocation(raw, in: available), expected)
+            XCTAssertEqual(model.scanInventoryLocation, expected)
+            XCTAssertEqual(defaults.string(forKey: ScannerViewModel.scanInventoryLocationDefaultsKey), raw)
+        }
+        XCTAssertEqual(ScannerViewModel.preferredCondition(nil), "Near Mint")
+        XCTAssertEqual(ScannerViewModel.preferredCondition("invalid"), "Near Mint")
+        for condition in CatalogOptions.conditions {
+            XCTAssertEqual(ScannerViewModel.preferredCondition(condition), condition)
+        }
+    }
+
     func testFreshScanUsesUnassignedUntilAnExplicitProfileDestinationIsChosen() async throws {
         let suite = "FreshScanInventoryLocation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

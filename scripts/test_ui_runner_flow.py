@@ -492,6 +492,22 @@ class UIRunnerFlowTests(unittest.TestCase):
             "ui": ["CardShowScannerUITests/ShowPickListUITests"],
         })
 
+    def test_scan_home_runs_setup_preferences_draft_recovery_and_tab_navigation(self):
+        self.assert_focused_targets("scan_home", {
+            "native": ["CardShowScannerTests/" + target for target in (
+                "BetaSetupTests", "InventoryProfilesTests", "ShowWebsiteLocationsTests", "ScannerQuickActionTests",
+                "ShowInventoryReconciliationTests", "CardShowInventoryRoutingTests",
+                "CardShowScannerTests/testOpeningAndAbandoningDraftScansNeverPersistsEmptyListsOrSessions",
+                "CardShowScannerTests/testEmptyOrFailedReplacementDraftPreservesPreviousSessionOffersAndUnrelatedList",
+                "CardShowScannerTests/testBatchReopensWithSameIdentityGameRatesAndSavedCards")],
+            "ui": ["CardShowScannerUITests/" + target for target in (
+                "BetaSetupUITests",
+                "ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans",
+                "ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades",
+                "AppNavigationUITests/testSwitchingMainTabsDoesNotCreateListsOrOpenTheCamera",
+                "AppNavigationUITests/testOpenExistingListReturnsToListsRootAfterShowDetailsAndRetainedListNavigation")],
+        })
+
     def test_inventory_check_runs_counting_commit_rescan_conditions_and_existing_stock_regressions(self):
         self.assert_focused_targets("inventory_check", {
             "native": ["CardShowScannerTests/" + suite for suite in (

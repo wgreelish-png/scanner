@@ -431,6 +431,9 @@ struct StockCountPricing: MarketPricing {
                 session.game = newGame
                 do {
                     try onBackgroundSave?()
+                    if purpose == .inventoryAddition {
+                        UserDefaults.standard.set(newGame, forKey: "defaultGame")
+                    }
                     restart()
                 } catch {
                     session.game = previousGame
@@ -844,6 +847,12 @@ struct StockCountPricing: MarketPricing {
         guard canInterruptCapture, availableScanLocations.contains(destination.location), let onSwitchInventoryLocation else { return }
         do {
             try onSwitchInventoryLocation(destination.location, destination.mode)
+            // Only a deliberate change while adding stock updates the next scan.
+            // Opening a saved draft or moving between counts keeps its own scope.
+            if purpose == .inventoryAddition, destination.mode == .add {
+                InventoryProfile.current.defaults.set(destination.location.rawValue,
+                                                      forKey: ScannerViewModel.scanInventoryLocationDefaultsKey)
+            }
             model.stop()
         } catch {
             model.error = error.localizedDescription

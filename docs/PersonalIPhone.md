@@ -16,7 +16,7 @@ This app can run directly from the iPhone Home Screen after you unplug it. With 
 
 Use a small saved list and perform this as one end-to-end pass:
 
-1. **New scan and camera:** Start New Scan should open a fresh session immediately. If camera permission was previously granted, reopening the scanner should not ask again. A first-ever request still needs your consent. Scan A, B, A and confirm three separate rows in that order.
+1. **New scan and camera:** **Scan into List** should open a fresh session immediately. If camera permission was previously granted, reopening the scanner should not ask again. A first-ever request still needs your consent. Scan A, B, A and confirm three separate rows in that order.
 2. **Review taps:** Open View List. Tap My Card Price, Custom cash offer, the transaction picker, Transaction Math, percentages, Save Offer Estimate and Saved Offer Estimates. These controls must stay in review. Only the explicit Continue Scanning button should open the camera.
 3. **Payout and percentages:** On an example with $20 market, $16 trade credit and $15 calculated cash, set My Card Price to $10. The payout is $5.63. Adjust the full-list cash offer to $16: the remaining payout becomes $6.00 and the applied cash percentage is 80%. Enter $0: payout becomes $0. Clear the custom amount: payout returns to $5.63. The app uses your actual session rates, so other rates produce their corresponding amounts.
 4. **Persistence:** Save an estimate, leave and reopen the list, then open the saved estimate. Verify its inputs, percentages and payout remain unchanged after editing the live offer. Continue Scanning once, return and confirm the list identity/order and saved estimates remain intact.

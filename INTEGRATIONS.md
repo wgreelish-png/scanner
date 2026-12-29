@@ -1,6 +1,6 @@
 # Scanner and service map
 
-Build 159 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
+Build 160 · [App workflows](PROJECT_CONTEXT.md) · [Open findings](KNOWN_ISSUES.md)
 
 Standalone sellers can scan downloaded games, keep lists, manage local stock, record transactions and print without a website login. New game downloads and fresh quotes require connectivity. **Settings → Feature Access** lists the optional connections.
 

@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 159 • TestFlight submission text
+# PokeDen Collectibles • Build 160 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,9 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 159, use a practice profile. Open **Show → Post-Show Count → Binder**. Try **Add Missed Card** in the middle of a page. Cancel once, then add the card. Confirm the rest out of order. Open **Pages**, tap cards to check them and verify your marks after reopening. In **Review Differences**, mark a missing copy **Still Owned**, save and reopen. Check both totals, then confirm one action. Verify stock and cash separately.
+For Build 160, use a practice profile. Choose a game, Photo Scan, Lightly Played and Binder on **Scan**. Tap **Scan into Inventory**. Confirm one card, save and close, then reopen the app. Check all four settings. Under **Resume Scanning**, tap the Binder scan, add a second copy and finish. Verify exactly two copies in Binder. Try **Scan into List** and finish a card without adding it to stock. Pause a post-show count, resume it from **Scan** and check that both Add and Replace are offered at review.
+
+For binder pages, open **Show → Post-Show Count → Binder**. Try **Add Missed Card** in the middle of a page. Cancel once, then add the card. Confirm the rest out of order. Open **Pages**, tap cards to check them and verify your marks after reopening. In **Review Differences**, mark a missing copy **Still Owned**, save and reopen. Check both totals, then confirm one action. Verify stock and cash separately.
 
 For checkout, use a practice show. In **Show → Record Transaction**, select a Binder card, enter a sale amount and add a Toploaders card using **Edit Cart**. Verify both locations, both copies and your original amount. Record the sale once. Tap **Undo**, review the copies and money, then confirm. Check both locations and the show balance. Try a purchase and a trade with cash. Check the payment direction before recording.
 
@@ -16,7 +18,7 @@ For price tags, open **Show → Price Tags → Lists**. Choose a practice list c
 
 For binder scanning, try a practice page with two identical cards. Tap the last pocket first. Cancel a search, save a correction and skip another pocket. Verify the remaining copies and their order in the saved list, **Scan Order** and the physical label strip. Compare a stamped card to its ordinary version and check the selected product and printing. Try a missed single photo and open **Look Up PSA Slab**, then return to the camera. Cloud testing is optional. Use a non-sensitive photo and check the upload notice first.
 
-1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Finish** to add it to inventory. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that the folder beside Scan into Inventory offers it after relaunch.
+1. Choose **Use Standalone**, select your game and finish setup. Try **Scan into Inventory** on Wi-Fi. Confirm one card and tap **Finish** to add it to inventory. Reopen the app and check **Show → Inventory**. Confirm the card is in Unassigned. Add a local location in Inventory Settings and check that **Destination** on Scan offers it after relaunch.
 2. Optionally open **Settings → Review Scanner Setup → Connect TCGTracking**. Sign into your own TCGTracking account. In **Show → Inventory → Inventory Settings**, choose **Manage Website Locations**. Preview a small import using **From TCGTracking**. Check the location and quantities before confirming. Avoid clearing live stock.
 3. Start a scan and download a game database. In **Photo Scan**, check that **Take Photo** and **Finish** are legible in both light and dark mode. Confirm that **Finish** is on the left and **Search** on the right. Add a card and check that the camera returns full-screen and refocuses. Try a duplicate and a different condition. Finish the list and check the saved cards.
 4. If you have hosted access, open a Hybrid preview and close it. Confirm the original match remains. New Scan Plus stores matched images. Only approve uploads of card photos you are comfortable sharing.
@@ -30,7 +32,7 @@ For binder scanning, try a practice page with two identical cards. Tap the last 
 
 ## Beta App Review notes
 
-Choose **Use Standalone**, select a game and tap **Continue → Go to Scan**. No login is required for local inventory. In **Scan**, select a game and **Start New Scan**. Allow the game pack to download and grant camera access. Frame a trading card for that game. Select the correct match and finish the list. A supported NIIMBOT Bluetooth printer is only needed for physical label printing.
+Choose **Use Standalone**, select a game and tap **Continue → Go to Scan**. No login is required for local inventory. In **Scan**, select a game and **Scan into List**. Allow the game pack to download and grant camera access. Frame a trading card for that game. Select the correct match and finish the list. A supported NIIMBOT Bluetooth printer is only needed for physical label printing.
 
 To add local inventory, choose **Add to Inventory** on a finished list and confirm the quantities. For optional website inventory, open **Settings → TCGTracking sign-in**. Complete the website login and confirm the account when returning. Choose **Show → Inventory → Inventory Settings → Manage Website Locations**, select a sample location, then **From TCGTracking** to preview stock. The app keeps a local working copy.
 

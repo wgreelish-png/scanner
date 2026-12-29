@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (159) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (160) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
+
+Build 160 puts **Scan into Inventory**, **Scan into List** and **Resume Scanning** on the [Scan tab](docs/ScanConfirmationWorkflow.md). Set your game, camera, condition and destination before opening the camera. Resume a paused inventory scan, post-show count or active list from the same screen.
 
 Build 159 adds [saved binder pages and count decisions](docs/InventoryCheck.md). **Add Missed Card** opens catalog search for a pocket. Tap cards in **Binder Pages** to keep track of what you have checked. **Post-Show Count → Review Differences** separates quantity changes, missing, new and matching cards. Mark unscanned copies before replacing stock. The app never infers revenue from a recount.
 
@@ -36,13 +38,13 @@ Build 145 shows [Print Order](docs/LabelPrintOrder.md) after printing inventory 
 
 On a new iPhone choose **Use Standalone** for local inventory or **Connect TCGTracking** for website locations, imports and pick lists. You can reopen either path in **Settings → Review Scanner Setup**. Skipping setup remains available. Each installation stores its own inventory and transactions. Installing on another phone does not copy the first phone’s records.
 
-In standalone setup, choose a game, then **Go to Scan → Scan into Inventory** for Unassigned, or use the folder button to pick a destination. Confirm matches and tap **Finish** to add them to inventory. For a list you want to review first, use **Start New Scan → Finish & Keep List**, then **Add to Inventory** from the saved list. A list is separate from stock until you confirm. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
+Choose **Scan → Destination** to select a location. New profiles start with **Unassigned**. Tap **Scan into Inventory**, confirm matches and tap **Finish** to add them to local stock. For a list you want to review first, use **Scan into List → Finish → Finish & Keep List**. You can choose **Add to Inventory** later. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
 
 Connecting later keeps the standalone destinations available alongside selected website locations. Local stock stays separate even if a website location has the same name. Website IDs distinguish matching names. A location previously bound by ID keeps that binding. Setup never deletes stock, signs out a user or grants premium access. **Feature Access** shows connection options. **Send Feedback** previews a report before you share it.
 
 Before connecting a different account on this phone, use **Settings → Inventory Profiles → Create and Switch**. The original profile keeps existing stock, lists and settings. Anyone with access to the unlocked phone can switch profiles.
 
-The Scan tab opens after setup. **Start New Scan** starts a new list. Previous lists remain available through Lists or **Open Existing List**. The sample scanner is available only in Debug builds.
+Use **Resume Scanning** to reopen a saved scan. The location stays reserved for that scan until you finish or discard it. Choose another destination to start adding stock elsewhere. Older lists remain available through **Lists** or **Open Existing List**. The sample scanner is available only in Debug builds.
 
 Settings → **TCGTracking sign-in** offers native username/password fields or **Use the Website Instead** for account features. Market pricing uses Open API without website sign-in. **Remember sign-in on this iPhone** opts into device-only Keychain storage and a single automatic sign-in attempt on later connection visits. **Forget Saved Sign-In** removes that record. The helper follows the website's actual Login link, fills only a uniquely identified first-party POST login form and submits normally, preserving its verification and hidden fields. Unsupported forms stay on the website; failed logins never loop. When returning from a website visit, confirm the account for the active profile or leave website inventory paused. Form submission never claims successful authentication.
 

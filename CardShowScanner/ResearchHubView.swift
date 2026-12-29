@@ -3,7 +3,7 @@ import SwiftUI
 /// Top-level, read-only research entry. Search uses the downloaded catalog and
 /// never creates a list or adds inventory. Camera capture is explicitly opened.
 struct ResearchHubView: View {
-    @AppStorage("defaultGame") private var game = "Pokémon"
+    @AppStorage private var game: String
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var search: ManualCardSearchModel
     @State private var selectedCard: CardCandidate?
@@ -17,9 +17,12 @@ struct ResearchHubView: View {
     init(onOpenScan: (() -> Void)? = nil, openSettings: (() -> Void)? = nil) {
         self.onOpenScan = onOpenScan
         self.openSettings = openSettings
-        let savedGame = UserDefaults.standard.string(forKey: "defaultGame") ?? "Pokémon"
-        _search = State(initialValue: ManualCardSearchModel(
-            game: TCGGameRegistry.scannerKey(for: savedGame) != nil ? savedGame : "Pokémon"))
+        // Seed the first lookup from Scan without letting research change the next batch.
+        let defaults = UserDefaults.standard
+        let savedGame = defaults.string(forKey: "researchGame") ?? defaults.string(forKey: "defaultGame") ?? "Pokémon"
+        let initialGame = TCGGameRegistry.scannerKey(for: savedGame) != nil ? savedGame : "Pokémon"
+        _game = AppStorage(wrappedValue: initialGame, "researchGame")
+        _search = State(initialValue: ManualCardSearchModel(game: initialGame))
     }
 
     var body: some View {

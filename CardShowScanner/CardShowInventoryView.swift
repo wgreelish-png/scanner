@@ -25,6 +25,7 @@ enum ShowInventorySourceEntry {
     private let workingStore: ShowBudgetStore
     private let initialGame: String?
     private let entry: ShowInventorySourceEntry
+    private let homeResume: ShowInventoryScanDraft.HomeResume?
     private let onWebsiteImportCompleted: ((ShowInventoryLocation) -> Void)?
     @State private var inventoryLocation: ShowInventoryLocation
     @State private var choosingWebsiteSource = false
@@ -34,6 +35,7 @@ enum ShowInventorySourceEntry {
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore? = nil,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
          inventoryLocation: ShowInventoryLocation? = nil, websiteLocations: ShowWebsiteLocations? = nil,
+         homeResume: ShowInventoryScanDraft.HomeResume? = nil,
          onWebsiteImportCompleted: ((ShowInventoryLocation) -> Void)? = nil) {
         self.websiteLocations = websiteLocations ?? .shared
 #if DEBUG
@@ -44,6 +46,7 @@ enum ShowInventorySourceEntry {
         self.workingStore = workingStore ?? .shared
         self.initialGame = initialGame
         self.entry = entry
+        self.homeResume = homeResume
         self.onWebsiteImportCompleted = onWebsiteImportCompleted
         _inventoryLocation = State(initialValue: inventoryLocation ?? (entry == .postShow
             ? Self.initialCountLocation(store: workingStore ?? .shared, registry: websiteLocations ?? .shared)
@@ -68,7 +71,7 @@ enum ShowInventorySourceEntry {
     var body: some View {
         let scope = inventoryLocation
         InventoryLocationSourceView(provider: provider, workingStore: workingStore, initialGame: initialGame,
-            entry: entry, inventoryLocation: scope, websiteLocations: websiteLocations,
+            entry: entry, inventoryLocation: scope, websiteLocations: websiteLocations, homeResume: homeResume,
             onChooseWebsiteSource: entry == .website ? { choosingWebsiteSource = true } : nil,
             onChooseCountLocation: { choosingCountLocation = true },
             onWebsiteImportCompleted: { onWebsiteImportCompleted?(scope) })
@@ -182,9 +185,11 @@ enum ShowInventorySourceEntry {
     @State private var continueAfterPreview: SourceListSelection?
     @State private var confirmingDiscard = false
     @State private var handledScannerShortcut = false
+    @State private var resumeFailure: String?
     private let initialGame: String?
     private let provider: (any CardShowInventoryProviding)?
     private let entry: ShowInventorySourceEntry
+    private let homeResume: ShowInventoryScanDraft.HomeResume?
     private let inventoryLocation: ShowInventoryLocation
     private let onChooseWebsiteSource: (() -> Void)?
     private let onChooseCountLocation: () -> Void
@@ -194,11 +199,13 @@ enum ShowInventorySourceEntry {
     init(provider: (any CardShowInventoryProviding)? = nil, workingStore: ShowBudgetStore? = nil,
          initialGame: String? = nil, entry: ShowInventorySourceEntry = .sources,
          inventoryLocation: ShowInventoryLocation = .legacyDefault, websiteLocations: ShowWebsiteLocations? = nil,
+         homeResume: ShowInventoryScanDraft.HomeResume? = nil,
          onChooseWebsiteSource: (() -> Void)? = nil, onChooseCountLocation: @escaping () -> Void,
          onWebsiteImportCompleted: @escaping () -> Void) {
         self.provider = provider
         self.initialGame = initialGame
         self.entry = entry
+        self.homeResume = entry == .scanner ? homeResume : nil
         self.inventoryLocation = inventoryLocation
         self.onChooseWebsiteSource = onChooseWebsiteSource
         self.onChooseCountLocation = onChooseCountLocation
@@ -486,11 +493,34 @@ enum ShowInventorySourceEntry {
         }
     }
 
+    private var openingScanner: Bool {
+        homeResume != nil || (entry == .newScan && (!handledScannerShortcut || rescan != nil || presentedSummary != nil))
+    }
+
+    @ViewBuilder private var sourceContent: some View {
+        if openingScanner {
+            if let resumeFailure {
+                ContentUnavailableView {
+                    Label("Scan unavailable", systemImage: "viewfinder")
+                } description: {
+                    Text(resumeFailure)
+                } actions: {
+                    Button("Back to Scan") { dismiss() }
+                }
+            } else {
+                ProgressView(homeResume == nil ? "Opening scanner…" : "Opening saved scan…")
+            }
+        } else {
+            sourceList
+        }
+    }
+
     var body: some View {
-        sourceList
-        .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
+        sourceContent
+        .navigationTitle(openingScanner ? (homeResume == nil ? "Scan into Inventory" : "Resume Scanning") : entry.title)
+        .navigationBarTitleDisplayMode(.inline)
         .quickFeedback(.inventory, screen: "Inventory source and count")
-        .safeAreaInset(edge: .bottom, spacing: 0) { importActions }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !openingScanner { importActions } }
         .toolbar {
             if entry == .postShow {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -588,7 +618,9 @@ enum ShowInventorySourceEntry {
         .onAppear {
             visible = true
             if entry.showsWebsite { model.websiteLocations.restoreBindings(store: model.workingStore, mirrors: lists) }
-            refreshPendingScan()
+            // Direct scanner shortcuts restore their staging store once. Only
+            // load the full source preview if a conflict needs recovery.
+            if homeResume == nil && (entry != .newScan || !canRescan) { refreshPendingScan() }
             activateSource()
         }
         .onDisappear { visible = false; model.setActive(false) }
@@ -699,7 +731,13 @@ enum ShowInventorySourceEntry {
             handledScannerShortcut = true
             switch entry {
             case .scanner:
-                if let pendingList { openScan(mode: pendingList.mode, expectedDraftID: pendingList.draftID) }
+                if let homeResume {
+                    guard homeResume.location == inventoryLocation else {
+                        resumeFailure = "This scan’s location changed. Go back and choose a saved scan."
+                        return
+                    }
+                    openScan(mode: homeResume.mode, expectedDraftID: homeResume.id)
+                } else if let pendingList { openScan(mode: pendingList.mode, expectedDraftID: pendingList.draftID) }
                 else if actionError == nil { actionError = ShowInventoryRescanFailure.draftUnavailable.localizedDescription }
             case .newScan: openScan(mode: .add)
             case .pendingList:
@@ -759,21 +797,24 @@ enum ShowInventorySourceEntry {
 
     private func openScan(mode: ShowInventoryScanDraft.Mode, continuing source: ShowInventoryScanSource? = nil,
                           expectedDraftID: UUID? = nil, reviewFirst: Bool = false) {
-        guard canRescan else { return }
         let preferred = source?.game ?? selectedCountGame ?? startingGame
         let game = TCGGameRegistry.scannerKey(for: preferred) == nil ? "Pokémon" : preferred
         do {
+            guard model.websiteLocations.availableLocations.contains(inventoryLocation) else {
+                let message = "This inventory location is no longer available. Go back and choose another location."
+                if homeResume != nil { resumeFailure = message } else { actionError = message }
+                return
+            }
+            guard model.workingStore.isLoaded else { throw ShowBudgetStoreFailure.notLoaded }
+            guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
+            guard canRescan else { throw ShowBudgetStoreFailure.saving }
             let draft: ShowInventoryScanDraft
             if let saved = try ShowInventoryScanDraft.restore(store: model.workingStore, legacyAdditivePriceTagPreference: checkPriceTags,
-                location: inventoryLocation) {
-                // An unfinished addition can never silently become a count, or vice versa.
-                guard saved.mode == mode, expectedDraftID == nil || saved.id == expectedDraftID,
-                      source == nil || saved.batch.list.id == source?.id else {
+                location: inventoryLocation, expectedDraftID: expectedDraftID, expectedMode: mode) {
+                guard source == nil || saved.batch.list.id == source?.id else {
                     try saved.pause()
                     refreshPendingScan()
-                    actionError = saved.mode == .replace
-                        ? "This location has an unfinished post-show count. Resume it before adding cards."
-                        : "Finish adding the pending cards before starting a fresh count."
+                    actionError = "Finish the pending scan before adding to a different list."
                     return
                 }
                 draft = saved
@@ -793,14 +834,30 @@ enum ShowInventorySourceEntry {
             }
         } catch ShowInventoryRescanFailure.stockChanged {
             refreshPendingScan()
-            if let pendingList, pendingList.stockChanged {
+            if let pendingList, pendingList.stockChanged, expectedDraftID == nil || expectedDraftID == pendingList.draftID {
                 showPendingList(pendingList)
+            } else if homeResume != nil {
+                resumeFailure = ShowInventoryRescanFailure.stockChanged.localizedDescription
             } else {
                 actionError = ShowInventoryRescanFailure.stockChanged.localizedDescription
             }
         } catch {
+            if homeResume != nil {
+                switch error as? ShowInventoryRescanFailure {
+                case .draftExists, .draftUnavailable:
+                    resumeFailure = "The saved scan changed or is unavailable. Go back to refresh your scans."
+                default: resumeFailure = error.localizedDescription
+                }
+                return
+            }
             refreshPendingScan()
-            actionError = error.localizedDescription
+            if error as? ShowInventoryRescanFailure == .draftExists, let pendingList {
+                actionError = pendingList.mode == .replace
+                    ? "This location has an unfinished post-show count. Resume it before adding cards."
+                    : "Finish adding the pending cards before starting a fresh count."
+            } else {
+                actionError = error.localizedDescription
+            }
         }
     }
 
@@ -848,10 +905,9 @@ enum ShowInventorySourceEntry {
         if let rescan, rescan.draft.id != draft.id { throw ShowInventoryRescanFailure.draftUnavailable }
         guard !isPrinting else { throw ShowInventoryRescanFailure.printing }
         guard !model.isRefreshing else { throw ShowBudgetStoreFailure.saving }
-        if draft.mode == .replace {
-            guard reviewed != nil, model.websiteLocations.availableLocations.contains(draft.location) else {
-                throw ShowInventoryRescanFailure.draftUnavailable
-            }
+        guard model.websiteLocations.availableLocations.contains(draft.location),
+              draft.mode != .replace || reviewed != nil else {
+            throw ShowInventoryRescanFailure.draftUnavailable
         }
         try draft.finish(in: model.workingStore, reviewed: reviewed, action: action)
         var labelCleanupFailed = false
@@ -863,7 +919,7 @@ enum ShowInventorySourceEntry {
     }
 
     private func finishRescan() {
-        refreshPendingScan()
+        if homeResume == nil && entry != .newScan { refreshPendingScan() }
         // Present only after the scanner or source-detail sheet has fully closed.
         if let completed = finishedScanAwaitingDismissal {
             finishedScanAwaitingDismissal = nil

@@ -7,7 +7,40 @@ import Observation
 @MainActor @Observable final class ShowInventoryScanDraft: Identifiable {
     // On disk .replace identifies a post-show count with a stock baseline.
     // The user can still choose either outcome when reviewing that count.
-    enum Mode: String, Codable, Equatable, Sendable { case replace, add }
+    enum Mode: String, Codable, Hashable, Sendable { case replace, add }
+
+    struct HomeResume: Identifiable, Hashable, Sendable {
+        let id: UUID
+        let location: ShowInventoryLocation
+        let mode: Mode
+        let modifiedAt: Date
+        let game: String?
+        let quantity: Int?
+    }
+
+    /// A disposable shortcut for paused scans. Opening a scan always validates
+    /// its real manifest, staging store and stock baseline again.
+    private struct HomeIndex: Codable {
+        let id: UUID
+        let mode: Mode
+        let listID: UUID
+        let continuationOf: UUID?
+        let location: ShowInventoryLocation
+        let manifestDate: Date
+        let game: String?
+        let quantity: Int?
+
+        init(_ document: Document, manifestDate: Date, game: String? = nil, quantity: Int? = nil) {
+            id = document.id
+            mode = document.mode
+            listID = document.listID
+            continuationOf = document.continuationOf
+            location = document.effectiveLocation
+            self.manifestDate = manifestDate
+            self.game = game
+            self.quantity = quantity
+        }
+    }
 
     private struct Baseline: Codable, Equatable {
         private struct Lot: Encodable {
@@ -215,13 +248,21 @@ import Observation
 
     static func restore(store: ShowBudgetStore,
                         legacyAdditivePriceTagPreference: Bool? = nil,
-                        location: ShowInventoryLocation = .legacyDefault) throws -> ShowInventoryScanDraft? {
+                        location: ShowInventoryLocation = .legacyDefault,
+                        expectedDraftID: UUID? = nil, expectedMode: Mode? = nil) throws -> ShowInventoryScanDraft? {
         let directory = draftDirectory(store: store, location: location)
         guard FileManager.default.fileExists(atPath: directory.path) else { return nil }
         guard leases[directory]?.draft == nil else { throw ShowInventoryRescanFailure.draftInUse }
         guard !store.isSaving else { throw ShowBudgetStoreFailure.saving }
         do {
             var document = try load(in: directory, location: location)
+            // A different draft may occupy this location since Home was shown.
+            // Check before migrating preferences, retiring, or opening any rows.
+            if let expectedDraftID {
+                guard expectedDraftID == document.id, expectedMode == nil || expectedMode == document.mode else {
+                    throw ShowInventoryRescanFailure.draftExists
+                }
+            }
             // Recheck the durable book even if the preview was current. Another
             // screen can have moved stock before a shortcut or location switch.
             store.reload()
@@ -235,6 +276,9 @@ import Observation
                 try retire(at: directory)
                 return nil
             }
+            // A new additive scan can clear an already acknowledged or empty
+            // staging store, but must leave an unfinished count alone.
+            if let expectedMode, expectedMode != document.mode { throw ShowInventoryRescanFailure.draftExists }
             // No lease, condition lookup or preference migration for a stale
             // count. The original scan remains available through savedPreview.
             guard try isCurrent(document, in: store) else { throw ShowInventoryRescanFailure.stockChanged }
@@ -251,11 +295,16 @@ import Observation
                 needsSave = true
             }
             if needsSave { try save(document, in: directory) }
+            // If interrupted during this session, fall back to the manifest
+            // rather than showing the previous session's copy count.
+            try? FileManager.default.removeItem(at: homeIndexURL(in: directory))
             return ShowInventoryScanDraft(directory: directory, container: container, batch: batch, document: document, store: store)
         } catch let error as ShowBudgetStoreFailure {
             throw error
         } catch ShowInventoryRescanFailure.stockChanged {
             throw ShowInventoryRescanFailure.stockChanged
+        } catch ShowInventoryRescanFailure.draftExists {
+            throw ShowInventoryRescanFailure.draftExists
         } catch {
             throw ShowInventoryRescanFailure.draftUnavailable
         }
@@ -263,6 +312,43 @@ import Observation
 
     static func hasSavedDraft(store: ShowBudgetStore, location: ShowInventoryLocation = .legacyDefault) -> Bool {
         FileManager.default.fileExists(atPath: draftDirectory(store: store, location: location).path)
+    }
+
+    /// No leases, migrations, stock checksums or SwiftData connections on Home.
+    static func homeResumes(store: ShowBudgetStore, locations: [ShowInventoryLocation]) -> [HomeResume] {
+        guard store.isLoaded, !locations.isEmpty else { return [] }
+        let files = FileManager.default
+        let parent = store.rescanDraftDirectory.deletingLastPathComponent()
+        guard let names = try? files.contentsOfDirectory(atPath: parent.path) else { return [] }
+        let directories = Set(names)
+        return Set(locations).compactMap { location -> HomeResume? in
+            let directory = draftDirectory(store: store, location: location)
+            guard directories.contains(directory.lastPathComponent), leases[directory]?.draft == nil,
+                  files.fileExists(atPath: scanURL(in: directory).path),
+                  let manifestDate = Self.manifestDate(in: directory) else { return nil }
+            let cache = homeIndexURL(in: directory)
+            let index: HomeIndex
+            let date: Date
+            if let values = try? cache.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+               let modified = values.contentModificationDate, let size = values.fileSize, size <= 4096,
+               let cached = try? JSONDecoder().decode(HomeIndex.self, from: Data(contentsOf: cache)),
+               cached.manifestDate == manifestDate, cached.location == location {
+                index = cached
+                date = modified
+            } else {
+                // Older builds and interrupted sessions have no cached totals.
+                guard let document = try? load(in: directory, location: location) else { return nil }
+                index = HomeIndex(document, manifestDate: manifestDate)
+                date = manifestDate
+            }
+            guard !isFinished(id: index.id, mode: index.mode, listID: index.listID,
+                              continuationOf: index.continuationOf, in: store) else { return nil }
+            return HomeResume(id: index.id, location: location, mode: index.mode,
+                              modifiedAt: date, game: index.game, quantity: index.quantity)
+        }.sorted {
+            if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt > $1.modifiedAt }
+            return $0.location.rawValue < $1.location.rawValue
+        }
     }
 
     static func savedMode(store: ShowBudgetStore, location: ShowInventoryLocation = .legacyDefault) -> Mode? {
@@ -356,6 +442,10 @@ import Observation
             try verifyCurrentDraft()
             try Self.retire(at: directory)
             retired = true
+        } else if let date = Self.manifestDate(in: directory) {
+            let index = HomeIndex(document, manifestDate: date, game: batch.session.game, quantity: batch.list.quantity)
+            try? JSONEncoder().encode(index).write(to: Self.homeIndexURL(in: directory),
+                options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
         paused = true
         releaseLease()
@@ -547,14 +637,19 @@ import Observation
     }
 
     private static func isFinished(_ document: Document, in store: ShowBudgetStore) -> Bool {
+        isFinished(id: document.id, mode: document.mode, listID: document.listID,
+                   continuationOf: document.continuationOf, in: store)
+    }
+
+    private static func isFinished(id: UUID, mode: Mode, listID: UUID, continuationOf: UUID?, in store: ShowBudgetStore) -> Bool {
         // A count may have been added before a crash prevented draft cleanup.
-        if store.hasOwnedInventoryOperation(document.id) { return true }
-        switch document.mode {
-        case .replace: return store.hasInventoryRescan(document.id)
+        if store.hasOwnedInventoryOperation(id) { return true }
+        switch mode {
+        case .replace: return store.hasInventoryRescan(id)
         case .add:
             // Initial drafts from older builds used the list ID to identify
             // their first transfer. A continuation already has that receipt.
-            return document.continuationOf == nil && store.hasOwnedInventory(forListID: document.listID)
+            return continuationOf == nil && store.hasOwnedInventory(forListID: listID)
         }
     }
 
@@ -583,6 +678,10 @@ import Observation
 
     private static func scanURL(in directory: URL) -> URL { directory.appendingPathComponent("scan.store") }
     private static func documentURL(in directory: URL) -> URL { directory.appendingPathComponent("draft.json") }
+    private static func homeIndexURL(in directory: URL) -> URL { directory.appendingPathComponent("home.json") }
+    private static func manifestDate(in directory: URL) -> Date? {
+        try? documentURL(in: directory).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
 
     private static func draftDirectory(store: ShowBudgetStore, location: ShowInventoryLocation) -> URL {
         if location == .legacyDefault { return store.rescanDraftDirectory }

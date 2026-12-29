@@ -1,8 +1,12 @@
-# Open findings through Build 159
+# Open findings through Build 160
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
+## Scan home checks
+
+Use a practice profile and follow the [Scan home steps](docs/ScanConfirmationWorkflow.md#scan-home). Check a skipped setup, two seller profiles and local and linked locations with matching names. Reopen a saved addition and a post-show count after relaunch. Verify that changing the new scan settings leaves the saved location and count review intact. Older and interrupted drafts may show only their location and type until reopened.
 
 ## Post-show count and binder checks
 
@@ -32,9 +36,9 @@ These are code paths identified during workflow review. Physical reproduction re
 
 | Priority | Scenario | Current precaution |
 | --- | --- | --- |
-| Medium | [Skipping setup](CardShowScanner/InventoryProfiles.swift#L247) on a fresh profile can hide the [standalone inventory shortcut](CardShowScanner/AppNavigation.swift#L143). The final setup screen can say “Ready to scan” before downloading a game. | Reopen setup, choose Use Standalone and complete the first scan download online. |
+| Medium | The final setup screen can say “Ready to scan” before downloading a game. | Complete the first scan download online. |
 | Medium | [Settings → Send Feedback](CardShowScanner/SettingsView.swift#L110) opens the manual TestFlight or share form. | For direct delivery, use the bug icon and check Settings → My Feedback. |
-| Medium | [Research](CardShowScanner/ResearchHubView.swift#L6) shares Scan’s game preference. [PSA lookup](CardShowScanner/PSAResearchFlow.swift#L6) initializes to Pokémon. | Verify the game before the next scan and slab lookup. |
+| Medium | [PSA lookup](CardShowScanner/PSAResearchFlow.swift#L6) initializes to Pokémon. | Verify the game before a slab lookup. |
 
 ## Device checks still needed
 

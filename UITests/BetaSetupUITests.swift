@@ -108,7 +108,94 @@ import XCTest
         assertStandaloneScan(to: "unassigned")
     }
 
-    private func assertStandaloneScan(to destination: String) {
+    func testScanHomeResumesPausedBinderScanAndAddsBothCopies() {
+        assertStandaloneScan(to: "binder", pauseAfterFirst: true)
+    }
+
+    func testHomeResumesPostShowAsACountAndOffersBothOutcomes() {
+        let app = launch(arguments: ["--uitest-beta-setup", "--show-inventory-source-price-fixture",
+                                     "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
+        defer { app.terminate() }
+        choose("standalone", expecting: "Set up your scanner", in: app)
+        choose("next", expecting: "Ready to scan", in: app)
+        UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
+        UITestInteraction.tap(app.tabBars.buttons["Show"], in: app)
+        UITestInteraction.tap(app.buttons["show.postShowCount"], in: app)
+        UITestInteraction.tap(app.buttons["postShow.location"], in: app)
+        UITestInteraction.tap(app.buttons["showInventory.location.binder"], in: app)
+        UITestInteraction.tap(app.buttons["postShow.start"], in: app)
+        func confirmCard() {
+            XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
+            UITestInteraction.tap(app.buttons["scanReview.add.mock:Appended Show Card"], in: app)
+            XCTAssertTrue(app.buttons["scanner.finishRescan"].waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["scanner.addToInventory"].exists)
+        }
+        confirmCard()
+        UITestInteraction.tap(app.buttons["scanner.close"], in: app)
+        XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 8))
+        app.terminate()
+        app.launch()
+        let resume = app.buttons["home.resumeCount.binder"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["home.resumeInventory.binder"].exists)
+        XCTAssertEqual(app.buttons["home.scanInventoryLocation"].value as? String, "Unassigned")
+        selectHomeOption("Binder", menu: "home.scanInventoryLocation", in: app)
+        XCTAssertFalse(app.buttons["home.scanInventory"].isEnabled)
+        UITestInteraction.tap(resume, in: app)
+        confirmCard()
+        UITestInteraction.tap(app.buttons["scanner.finishRescan"], in: app)
+        XCTAssertTrue(app.buttons["postShow.add"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["postShow.apply"].exists)
+        UITestInteraction.tap(app.buttons["postShow.save"], in: app)
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        XCTAssertTrue(resume.label.contains("2 cards"))
+    }
+
+    private func selectHomeOption(_ title: String, menu: String, in app: XCUIApplication,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        let control = app.buttons[menu]
+        UITestInteraction.tap(control, in: app, file: file, line: line)
+        let option = app.buttons[title]
+        XCTAssertTrue(option.waitForExistence(timeout: 5), file: file, line: line)
+        option.tap()
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: control)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, file: file, line: line)
+    }
+
+    func testScanHomeRemembersGameCameraConditionAndLocationAfterRelaunch() throws {
+        let app = launch()
+        defer { app.terminate() }
+        choose("standalone", expecting: "Set up your scanner", in: app)
+        choose("next", expecting: "Ready to scan", in: app)
+        UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
+        XCTAssertTrue(app.buttons["home.game"].waitForExistence(timeout: 5))
+
+        // These three settings are device-wide. Change each from its current
+        // value without launch argument overrides, then restore it after testing.
+        let options = [("home.game", "Magic: The Gathering", "Pokémon"),
+                       ("home.camera", "Photo Scan", "Live Scan"),
+                       ("home.condition", "Lightly Played", "Near Mint")]
+        var changes: [(menu: String, original: String, selected: String)] = []
+        for (menu, preferred, alternate) in options {
+            let original = try XCTUnwrap(app.buttons[menu].value as? String)
+            let selected = original == preferred ? alternate : preferred
+            selectHomeOption(selected, menu: menu, in: app)
+            changes.append((menu, original, selected))
+        }
+        selectHomeOption("Binder", menu: "home.scanInventoryLocation", in: app)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["home.scanInventoryLocation"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["home.scanInventoryLocation"].value as? String, "Binder")
+        for change in changes {
+            XCTAssertEqual(app.buttons[change.menu].value as? String, change.selected, change.menu)
+        }
+        for change in changes {
+            selectHomeOption(change.original, menu: change.menu, in: app)
+        }
+    }
+
+    private func assertStandaloneScan(to destination: String, pauseAfterFirst: Bool = false) {
         let app = launch(arguments: ["--uitest-beta-setup", "--show-inventory-source-price-fixture",
                                      "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
         defer { app.terminate() }
@@ -116,22 +203,34 @@ import XCTest
         choose("next", expecting: "Ready to scan", in: app)
         UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
         if destination == "binder" {
-            UITestInteraction.tap(app.buttons["home.scanInventoryLocation"], in: app)
-            let binder = app.buttons["Binder"]
-            XCTAssertTrue(binder.waitForExistence(timeout: 5))
-            binder.tap()
-        } else {
-            UITestInteraction.tap(app.buttons["home.scanInventory"], in: app)
+            selectHomeOption("Binder", menu: "home.scanInventoryLocation", in: app)
         }
-        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
-        UITestInteraction.tap(app.buttons["scanReview.add.mock:Appended Show Card"], in: app)
+        UITestInteraction.tap(app.buttons["home.scanInventory"], in: app)
         let add = app.buttons["scanner.addToInventory"]
-        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: add)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed)
-        XCTAssertFalse(app.buttons["scanner.finishRescan"].exists)
+        let resume = app.buttons["home.resumeInventory." + destination]
+        func confirmCard() {
+            XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 10))
+            UITestInteraction.tap(app.buttons["scanReview.add.mock:Appended Show Card"], in: app)
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: add)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed)
+            XCTAssertFalse(app.buttons["scanner.finishRescan"].exists)
+        }
+        confirmCard()
+        if pauseAfterFirst {
+            UITestInteraction.tap(app.buttons["scanner.close"], in: app)
+            XCTAssertTrue(resume.waitForExistence(timeout: 8))
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(resume.waitForExistence(timeout: 10))
+            UITestInteraction.tap(resume, in: app)
+            confirmCard()
+            XCTAssertEqual(app.buttons["scanner.inventoryLocation"].value as? String, "Binder")
+        }
         UITestInteraction.tap(add, in: app)
         XCTAssertTrue(app.navigationBars["Finished Scan"].waitForExistence(timeout: 8))
         UITestInteraction.tap(app.buttons["priceTags.finishedScanSummary.close"], in: app)
+        XCTAssertTrue(app.buttons["home.startNewScan"].waitForExistence(timeout: 8))
+        XCTAssertFalse(resume.exists)
         app.terminate()
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Show"].waitForExistence(timeout: 10))
@@ -141,6 +240,8 @@ import XCTest
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
                                                      "showInventory.item.", "Appended Show Card")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let expected = pauseAfterFirst ? "2 cards available" : "1 card available"
+        XCTAssertTrue(app.staticTexts["showInventory.quantity"].label.contains(expected))
         UITestInteraction.selectInventoryScope("topLoaders", in: app)
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
@@ -173,6 +274,9 @@ import XCTest
         XCTAssertTrue(settings.isSelected)
         app.tabBars.buttons["Show"].tap()
         XCTAssertTrue(app.buttons["show.pickLists"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Scan"].tap()
+        XCTAssertTrue(app.buttons["home.scanInventory"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["home.scanInventory"].isEnabled)
     }
 
     func testSkipSetupRemainsAvailableWithoutSigningIn() {
@@ -181,6 +285,11 @@ import XCTest
         choose("connect", expecting: "Your account", in: app)
         UITestInteraction.tap(app.buttons["betaSetup.skip"], in: app)
         XCTAssertTrue(app.buttons["home.startNewScan"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["home.scanInventory"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["home.scanInventory"].isEnabled)
+        XCTAssertEqual(app.buttons["home.scanInventoryLocation"].value as? String, "Unassigned")
     }
 
     func testLocalListAddsOneCopyAndCannotBePostedTwiceAfterRelaunch() {

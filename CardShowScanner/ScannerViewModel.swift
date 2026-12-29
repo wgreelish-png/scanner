@@ -273,10 +273,13 @@ struct ScannerManualSearchPromptPolicy {
         preferredInventoryLocation = Self.savedInventoryLocation(from: inventoryLocationDefaults)
     }
 
-    private static func savedScanCondition(from defaults: UserDefaults) -> String {
-        guard let condition = defaults.string(forKey: scanConditionDefaultsKey),
-              CatalogOptions.conditions.contains(condition) else { return "Near Mint" }
+    static func preferredCondition(_ condition: String?) -> String {
+        guard let condition, CatalogOptions.conditions.contains(condition) else { return "Near Mint" }
         return condition
+    }
+
+    private static func savedScanCondition(from defaults: UserDefaults) -> String {
+        preferredCondition(defaults.string(forKey: scanConditionDefaultsKey))
     }
 
     func setScanCondition(_ condition: String) {
@@ -331,8 +334,14 @@ struct ScannerManualSearchPromptPolicy {
         selectAndAdd(request.card, list: list, context: context, reviewID: request.reviewID, resolvingCondition: true)
     }
 
+    static func preferredLocation(_ rawValue: String?, in locations: [ShowInventoryLocation]? = nil) -> ShowInventoryLocation {
+        guard let rawValue, let location = ShowInventoryLocation(rawValue: rawValue),
+              locations?.contains(location) ?? true else { return .unassigned }
+        return location
+    }
+
     private static func savedInventoryLocation(from defaults: UserDefaults) -> ShowInventoryLocation {
-        defaults.string(forKey: scanInventoryLocationDefaultsKey).flatMap(ShowInventoryLocation.init(rawValue:)) ?? .unassigned
+        preferredLocation(defaults.string(forKey: scanInventoryLocationDefaultsKey))
     }
 
     func updateAvailableInventoryLocations(_ locations: [ShowInventoryLocation]) {

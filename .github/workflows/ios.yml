@@ -42,6 +42,7 @@ on:
           - label_preview
           - label_queue
           - show_readiness
+          - scan_home
           - inventory_locations
           - inventory_browse
           - checkout
@@ -327,6 +328,17 @@ jobs:
               CardShowScannerTests/ShowPickListTests \
               CardShowScannerTests/ShowPickListStoreTests \
               CardShowScannerTests/ShowPickListTransferCSVTests
+          elif [ "$SCANNER_TEST_SCOPE" = scan_home ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/BetaSetupTests \
+              CardShowScannerTests/InventoryProfilesTests \
+              CardShowScannerTests/ShowWebsiteLocationsTests \
+              CardShowScannerTests/ScannerQuickActionTests \
+              CardShowScannerTests/ShowInventoryReconciliationTests \
+              CardShowScannerTests/CardShowInventoryRoutingTests \
+              CardShowScannerTests/CardShowScannerTests/testOpeningAndAbandoningDraftScansNeverPersistsEmptyListsOrSessions \
+              CardShowScannerTests/CardShowScannerTests/testEmptyOrFailedReplacementDraftPreservesPreviousSessionOffersAndUnrelatedList \
+              CardShowScannerTests/CardShowScannerTests/testBatchReopensWithSameIdentityGameRatesAndSavedCards
           elif [ "$SCANNER_TEST_SCOPE" = inventory_check ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ScannerQuickActionTests \
@@ -497,6 +509,13 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation
           elif [ "$SCANNER_TEST_SCOPE" = pick_lists ]; then
             bash scripts/run_ios_tests.sh CardShowScannerUITests/ShowPickListUITests
+          elif [ "$SCANNER_TEST_SCOPE" = scan_home ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/BetaSetupUITests \
+              CardShowScannerUITests/ScanConfirmationUITests/testFinishOpensExactListFromNewAndResumedScans \
+              CardShowScannerUITests/ScanConfirmationUITests/testPreferredScanConditionSurvivesOneCardOverrideAndSavesBothGrades \
+              CardShowScannerUITests/AppNavigationUITests/testSwitchingMainTabsDoesNotCreateListsOrOpenTheCamera \
+              CardShowScannerUITests/AppNavigationUITests/testOpenExistingListReturnsToListsRootAfterShowDetailsAndRetainedListNavigation
           elif [ "$SCANNER_TEST_SCOPE" = inventory_check ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ShowTransactionsUITests/testClearAndRescanUsesTheOnlySavedCondition \
