@@ -1,3 +1,11 @@
+# Starting a scanner session
+
+Start with [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) for the app map, seller
+workflows and data model. Check the current branch and HEAD against the
+[changelog](CHANGELOG.md). The [known issues](KNOWN_ISSUES.md) distinguish
+test failures from review findings. The [roadmap](ROADMAP.md) contains proposals.
+See [integrations](INTEGRATIONS.md) for service boundaries and setup links.
+
 # Branch workflow
 
 - Use one work branch per calendar day in `America/New_York`, named

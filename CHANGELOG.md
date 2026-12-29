@@ -1,0 +1,29 @@
+# PokeDen Collectibles build history
+
+Selected milestones in the scanner repository, newest first. Build numbers describe source history. Check App Store Connect separately for distribution status. See [open issues](KNOWN_ISSUES.md) for validation evidence and [the roadmap](ROADMAP.md) for proposals.
+
+| Build | Changes | Commit |
+| --- | --- | --- |
+| 155 | Corrected Worker request handling, added delivery explanations and retry controls, and added a Cloudflare runtime check. | `6d9cb49` |
+| 154 | Added in-place Quick Feedback, a per-profile outbox, status history and optional private GitHub issue delivery. | `9e22708` |
+| 153 | Added verified White Flare Poké Ball and Master Ball product choices and search aliases. | `d2704e7` |
+| 152 | Moved Finish to the lower left and separated condition and location controls. | `11c0ea7` |
+| 151 | Enabled Binder page photos alongside individual sticker checks. | `2502f2c` |
+| 150 | Added the final choice between adding extra cards and replacing a location after review. | `cdb64bb` |
+| 149 | Consolidated post-show stock review around a fresh, resumable count and comparison CSV. | `66d5683` |
+| 148 | Reused remaining copies’ saved conditions during post-show counts. | `e374471` |
+| 147 | Added Unassigned and local categories, simplified scan-order labels and added graded tag pricing paths. | `ec7c95a` |
+| 146 | Added manual stock checking and review of missing copies. | `731a142` |
+| 144–145 | Added a numbered sticker checklist on the two development lines, later combined in `4e6f5ee`. | `4cce6d9`, `8d3043a` |
+| 143 | Introduced standalone inventory setup and optional TCGTracking connection. | `e8b731b` |
+| 142 | Prepared TestFlight setup, isolated seller profiles and adopted the PokeDen Collectibles display name. | `3c64c22`, `dc29a9e` |
+| 141 | Added opt-in hosted New Scan Plus account checks and photo review. | `389968c` |
+| 140 | Integrated reviewed Quick Scan updates and on-device binder page review. | `5db465b` |
+| 139 | Added inventory import review and close-match comparisons. | `788d02c` |
+| 138 | Routed Finish to the exact saved list. | `e079c21` |
+| 137 | Split recognition into modular features. | `3e98640` |
+| 136 | Integrated December Graded Research data. | `0b73e7f` |
+| 133–135 | Added pick list planning, guided picking, found-copy export and inventory selection refinements. | `00e64ea`, `3265596`, `0948c70` |
+| 129–132 | Added selectable TCGTracking locations, folder search, All Inventory and multi-card actions. | `fcafb87`, `b7e4ed2`, `119e3ee`, `ccb4ba6` |
+
+For older work, use [the README](README.md) and `git log --oneline -- CardShowScanner`. See [project context](PROJECT_CONTEXT.md) for the current routes and [integrations](INTEGRATIONS.md) for service contracts.

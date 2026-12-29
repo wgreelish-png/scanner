@@ -1,0 +1,31 @@
+# PokeDen Collectibles
+
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 155 (`6d9cb49`).
+
+[Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
+
+## Seller workflows
+
+The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Scan after setup. Prefer one clear path per task, keep common actions within reach of the camera or list, and put imports and advanced controls behind Inventory Settings.
+
+| Goal | Current route and effect |
+| --- | --- |
+| First scan | Choose **Use Standalone**, pick a game and tap **Continue → Go to Scan**. Start on Wi-Fi to download the game. **Settings → Review Scanner Setup** reopens setup. |
+| Make a list | **Scan → Start New Scan**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish → Finish & Keep List** opens that list. **Scan** inside the list appends to it. |
+| Print without adding stock | On a list outside inventory, open **Cards → Print Price Tags**. For a subset, use **Clear Selection** before searching and verify the label count. |
+| Add owned cards | **Add to Inventory** honors each saved destination. **Add & Prepare Price Tags** commits stock first and prepares only newly added copies. Cancelling labels leaves stock intact. |
+| Scan straight into stock | Standalone **Scan → Scan into Inventory** starts in Unassigned. The folder selects another destination. **Finish** commits the staged additions. |
+| Sell across locations | **Show → Inventory → All Inventory → Select → Transaction**. Verify the show, quantities and agreed amount. **Transaction History** contains receipts and undo. An offer estimate alone leaves stock and cash unchanged. |
+| Count remaining stock | **Show → Post-Show Count** stages one location. Review before replacing. With 100 in stock and five scanned, **Add** gives 105 and **Replace** gives five across all games there. Neither records a sale. The manual checklist is in count options. |
+
+## Where data lives
+
+- [AppNavigation](CardShowScanner/AppNavigation.swift) owns the tab stacks. [InventoryProfiles](CardShowScanner/InventoryProfiles.swift) separates sellers on one phone. Each installation has independent stock. Profiles share hardware, scanner databases and some device preferences. Anyone with an unlocked phone can switch profiles.
+- [Domain](CardShowScanner/Domain.swift) defines card identity by game, product, optional SKU, printing, language and condition. [Persistence](CardShowScanner/Persistence.swift) stores SwiftData lists, sessions and card rows. Rows have UUIDs, timestamps and quantities. Scanning A, B, A preserves three positions, even for identical copies. Grouping by confirmed SKU for browsing must preserve the original lots, costs and destinations.
+- [SessionService](CardShowScanner/SessionService.swift) and [ScannerViewModel](CardShowScanner/ScannerViewModel.swift) handle confirmation and undo. Normal condition overrides affect one copy. During a recount, saved matching conditions depend on copies still uncounted. Ambiguity prompts the seller.
+- [ShowBudgetStore](CardShowScanner/ShowBudgetStore.swift) owns the local show book, stock, transactions and costs. [Owned list transfers](CardShowScanner/ShowTransactionListService.swift) track source rows to prevent double additions. Editing an already transferred list quantity leaves stock unchanged. Unknown cost stays unknown. [ShowInventoryScanDraft](CardShowScanner/ShowInventoryScanDraft.swift) stages scans separately and checks the count baseline before applying changes.
+- [Website locations](CardShowScanner/ShowWebsiteLocations.swift) use stable IDs and the website’s spelling. Toploaders, Binder and Unassigned are local defaults. Additional locations can be local or linked. Hiding a location preserves its stock. [LabelPrintQueue](CardShowScanner/LabelPrintQueue.swift) tracks physical output separately from [tag approvals](CardShowScanner/TagApprovalStore.swift).
+
+## Working in this repository
+
+Check `git status -sb` and `git log -1 --oneline` before relying on a build reference. The [README](README.md) and [docs](docs/) include historical behavior. Compare older guidance with the current source. Revisit the changelog and open findings when behavior changes. Use the [focused test guide](docs/TestWorkflow.md) and [TestFlight checklist](docs/TestFlight.md) to separate simulator coverage from hands-on phone and printer checks.
