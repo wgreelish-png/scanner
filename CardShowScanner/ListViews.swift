@@ -368,6 +368,7 @@ struct ListDeletionConfirmationView: View {
     @State private var transactionStore: ShowBudgetStore
     @State private var offerCheckoutRoute: OfferCheckoutRoute?
     @State private var receiptRoute: ReceiptRoute?
+    @State private var recentTransactionID: UUID?
     @State private var confirmingOwnedInventory = false
     @State private var addedLabels: [ShowInventorySelectionKey: Int] = [:]
     @State private var showingAddedLabels = false
@@ -604,9 +605,12 @@ struct ListDeletionConfirmationView: View {
                                                      context: context)
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ShowRecentTransaction(store: transactionStore, transactionID: $recentTransactionID)
+            }
             .sheet(item: $offerCheckoutRoute) { route in
                 ShowTransactionForm(store: transactionStore, initialKind: route.context.kind, initialListID: list.id,
-                    offerContext: route.context)
+                    offerContext: route.context, onRecorded: { recentTransactionID = $0 })
             }
             .sheet(item: $receiptRoute) { route in
                 NavigationStack {

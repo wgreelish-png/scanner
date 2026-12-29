@@ -1,5 +1,7 @@
 # Simple whole-dollar checkout — build 65
 
+See [Build 158 checkout](ShowInventoryTransactions.md) for the current cart, cash summary and Undo. The earlier rules below describe how to enter whole-dollar cash and keep it independent of market estimates.
+
 Actual sale and purchase cash is entered inline on the transaction screen using
 a number pad. Each tap starts a blank replacement entry. Done commits it;
 Cancel keeps the previous amount. Whole-dollar cash displays without `.00`.

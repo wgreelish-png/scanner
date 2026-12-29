@@ -86,6 +86,25 @@ for SCANNER_ALLOWED_TARGET in "$@"; do
     CardShowScannerUITests/InventoryLabelsUITests/testUnprintedInventoryQueueSurvivesDismissalAndRelaunch|CardShowScannerUITests/InventoryLabelsUITests/testQueuedPreviewAndBackRetainTheSameDraft|CardShowScannerUITests/InventoryLabelsUITests/testCustomAndBulkDraftsRequireExplicitReplacementAndKeepPreferences|CardShowScannerUITests/InventoryLabelsUITests/testPrintingFailureStaysAvailableForReviewWithoutAutomaticRetryOrNavigation) ;;
     CardShowScannerUITests/InventoryLabelsUITests/testBatchSearchCopiesPreviewAndSavedQueueSurviveRelaunch) ;;
     CardShowScannerTests|CardShowScannerUITests|CardShowScannerUITests/ResearchUITests|CardShowScannerUITests/MarketEvidenceUITests|CardShowScannerUITests/AppNavigationUITests|CardShowScannerUITests/ShowBudgetUITests|CardShowScannerUITests/ShowTransactionsUITests|CardShowScannerUITests/CardShowInventoryUITests|CardShowScannerUITests/ReviewPresentationUITests|CardShowScannerUITests/ListBulkDeletionUITests) ;;
+    CardShowScannerTests/TradeTransactionTests) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testPurchasedCostAcquisitionReceiptPersistsAcrossRelaunch) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testPurchasedCostQuickSaleProfitAndReceiptPersistAcrossRelaunch) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testPurchasedCostSaleAndPurchaseUndoRestoreBudgetInventoryAndProfit) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testLegacyCostZeroAndUnknownStayDistinctAndQuickSaleHasNoFee) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testUnknownCostQuickSaleProfitAndUndoPersistAcrossRelaunch) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testMixedLocationCheckoutPreservesCashAndImmediateUndoRestoresBothCopies) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testInventoryCheckoutCanAddAnotherLocationAndUndoInPlace) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testPurchaseMovesOnlyIncomingStockAndImmediateUndoReleasesTheList) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testTradeCashDirectionsMatchAgreedTotalsAndUndoRestoresFunds) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testMultiCardSaleAndUndoPersistInventoryAndBudgetAcrossRelaunch) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testEvenTradeRequiresExplicitConcessionAndKeepsCashAtZero) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchSubmissionDismissesKeyboardAndReturnsToPinnedCheckout) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testInlineSaleCashStartsBlankAndRejectsChangeWithoutOpeningAnotherScreen) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testRepeatedInlineSaleCashReplacesTheAmountAndKeepsItWhenCardsChange) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testEditingIncomingListReturnsToSameDealWithoutRecordingAndKeepsNegotiatedAmount) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testOfferCheckoutUsesTheSelectedListAndExplicitWholeDollarCashWithoutChangingReferences) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testLongOfferCheckoutKeepsCashEntryImmediatelyReachableAndRecordFixedWhileCardsScroll) ;;
+    CardShowScannerUITests/ShowTransactionsUITests/testLargeIncomingListKeepsInventoryCheckoutAndReceiptActionsReachable) ;;
     *) echo "Unknown test target" >&2; exit 2 ;;
   esac
   if [[ "$SCANNER_ALLOWED_TARGET" == CardShowScannerUITests* ]]; then SCANNER_UI_RUN=true; fi

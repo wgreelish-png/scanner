@@ -153,6 +153,33 @@ class CIWorkflowTests(unittest.TestCase):
                     self.assertIn("PhotoScanUITests/testCloudPreview", branch)
         self.assertIn("CODE_SIGNING_ALLOWED=NO", JOBS["release"])
 
+    def test_checkout_runs_mixed_cart_money_and_undo_cases(self):
+        self.assertIn("          - checkout\n", WORKFLOW.split("      test_scope:\n", 1)[1])
+        runner = (Path(__file__).resolve().parent / "run_ios_tests.sh").read_text()
+        for job in ("native", "ui"):
+            self.assertEqual(selected_jobs(job=job, test="checkout"), {"tooling", job})
+            scope = re.search(r"(?m)^          SCANNER_TEST_SCOPE: \$\{\{ (.+) \}\}$", JOBS[job])
+            self.assertEqual(expression(scope.group(1), context(job=job, test="checkout")), "checkout")
+            branch = JOBS[job].split("= checkout ]; then", 1)[1].split("          elif", 1)[0]
+            targets = re.findall(r"CardShowScanner(?:UI)?Tests/\w+(?:/\w+)?", branch)
+            self.assertEqual(len(targets), len(set(targets)))
+            for target in targets:
+                self.assertIn(target, runner)
+                _, suite, *method = target.split("/")
+                path = Path(__file__).resolve().parents[1] / ("Tests" if job == "native" else "UITests")
+                source = (path / (suite + ".swift")).read_text()
+                self.assertIn("class " + suite + ":", source)
+                if method:
+                    self.assertIn("func " + method[0] + "(", source)
+            if job == "native":
+                self.assertIn("ShowTransactionsTests", branch)
+                self.assertIn("TradeTransactionTests", branch)
+                self.assertIn("ShowCostLedgerTests", branch)
+            else:
+                self.assertIn("testMixedLocationCheckoutPreservesCashAndImmediateUndoRestoresBothCopies", branch)
+                self.assertIn("testTradeCashDirectionsMatchAgreedTotalsAndUndoRestoresFunds", branch)
+                self.assertIn("testPurchaseMovesOnlyIncomingStockAndImmediateUndoReleasesTheList", branch)
+
     def test_inventory_check_runs_native_and_inventory_ui_without_unrelated_suites(self):
         self.assertEqual(selected_jobs(job="all", test="inventory_check"), {"tooling", "native", "ui", "release"})
         for job in ("native", "ui"):

@@ -55,6 +55,191 @@ import XCTest
             desiredOutcomeData: try kind.map { try JSONEncoder().encode(ListOutcomeRecord(kind: $0, recordedAt: date)) })
     }
 
+    func testCartPreservesPhysicalCopiesAndRestrictsEachLocationToItsSource() throws {
+        let fixture = try fixture()
+        let ledger = fixture.store
+        let bought = try ledger.recordTransaction(purchase(quantity: 4), showID: fixture.showID)
+        let lot = try XCTUnwrap(bought.incoming.first?.inventoryID)
+        let shelf = ShowInventoryLocation.local(UUID())
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: .binder)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: shelf)
+        let enabled: Set<ShowInventoryLocation> = [.binder, .topLoaders, shelf]
+        let top = ShowInventorySelectionKey(lotID: lot, location: .topLoaders)
+        let binder = ShowInventorySelectionKey(lotID: lot, location: .binder)
+        let extra = ShowInventorySelectionKey(lotID: lot, location: shelf)
+        let otherSource = ShowInventorySelectionKey(lotID: fixture.stockID, location: .topLoaders)
+        let before = fixture.disk.data
+        var cart = ShowTransactionCart(store: ledger, quantities: [top: 1], sourceID: .transaction(bought.id))
+        let original = cart
+        cart.update([top: 2, binder: 1, extra: 1], in: ledger)
+        XCTAssertEqual(original.quantities, [top: 1], "Editing a local cart cannot mutate the original selection")
+        XCTAssertEqual(cart.count, 4)
+        XCTAssertEqual(cart.selections.map { $0.selectionKey() }, [binder, extra, top])
+        XCTAssertEqual(cart.lines.map { $0.selectionKey() }, [binder, extra, top])
+        XCTAssertEqual(cart.lines.map(\.quantity), [1, 1, 2])
+        XCTAssertEqual(ShowSaleMath.marketTotal(cart.lines), 140)
+        XCTAssertTrue(cart.staleKeys(in: ledger, locations: enabled).isEmpty)
+        XCTAssertEqual(cart.staleKeys(in: ledger, locations: [.binder, .topLoaders]), [extra])
+        cart.update([top: 1, binder: 2, otherSource: 1], in: ledger)
+        XCTAssertEqual(cart.staleKeys(in: ledger, locations: enabled), [binder, otherSource])
+        XCTAssertNil(cart.expectedStockVersions[extra])
+        cart.update([:], in: ledger)
+        XCTAssertEqual(cart.count, 0)
+        XCTAssertTrue(cart.expectedStockVersions.isEmpty)
+        XCTAssertTrue(cart.lines.isEmpty)
+        XCTAssertTrue(cart.selections.isEmpty)
+        XCTAssertEqual(fixture.disk.data, before)
+    }
+
+    func testCartSearchCountsHiddenCopiesByLotAndLocationWithoutChangingTheCart() throws {
+        let fixture = try fixture(quantity: 5)
+        let ledger = fixture.store
+        try ledger.moveInventory(itemID: fixture.stockID, quantity: 2, from: .topLoaders, to: .binder)
+        let cart = ShowTransactionCart(store: ledger, quantities: [
+            .init(lotID: fixture.stockID, location: .topLoaders): 3,
+            .init(lotID: fixture.stockID, location: .binder): 1
+        ])
+        let sort = ShowInventorySort.nameAscending
+        let both = sort.groups(ledger.inventory, search: "stock")
+        let binder = sort.groups(ledger.inventory(in: .binder), search: "stock")
+        let top = sort.groups(ledger.inventory(in: .topLoaders))
+        let none = sort.groups(ledger.inventory, search: "missing product")
+        XCTAssertEqual(ShowInventorySelection.hiddenCopies(cart.quantities, in: both), 0)
+        XCTAssertEqual(ShowInventorySelection.hiddenCopies(cart.quantities, in: binder), 3)
+        XCTAssertEqual(ShowInventorySelection.hiddenCopies(cart.quantities, in: top), 1)
+        XCTAssertEqual(ShowInventorySelection.hiddenCopies(cart.quantities, in: none), 4)
+        XCTAssertEqual(ShowInventorySelection.hiddenCopies([:], in: none), 0)
+        XCTAssertEqual(cart.count, 4)
+    }
+
+    func testCartRequiresReselectingOnlyTheChangedLocationEvenIfStockWasRestored() throws {
+        let fixture = try fixture(quantity: 5)
+        let ledger = fixture.store
+        let enabled: Set<ShowInventoryLocation> = [.binder, .topLoaders]
+        let top = ShowInventorySelectionKey(lotID: fixture.stockID, location: .topLoaders)
+        let binder = ShowInventorySelectionKey(lotID: fixture.stockID, location: .binder)
+        try ledger.moveInventory(itemID: fixture.stockID, quantity: 2, from: .topLoaders, to: .binder)
+        var cart = ShowTransactionCart(store: ledger, quantities: [top: 1, binder: 1])
+        let versions = cart.expectedStockVersions
+        let sale = try ledger.recordTransaction(.init(kind: .sale, outgoing: [
+            .init(inventoryID: fixture.stockID, quantity: 1, inventoryLocation: .binder)
+        ], saleReceivedCents: 2_000), showID: fixture.showID)
+        try ledger.undoTransaction(sale.id)
+        XCTAssertEqual(cart.staleKeys(in: ledger, locations: enabled), [binder])
+        cart.update([top: 2, binder: 2], in: ledger)
+        XCTAssertEqual(cart.expectedStockVersions, versions)
+        XCTAssertEqual(cart.staleKeys(in: ledger, locations: enabled), [binder])
+        let reopened = ShowTransactionCart(store: ledger, quantities: cart.quantities, expectedStockVersions: versions)
+        XCTAssertEqual(reopened.staleKeys(in: ledger, locations: enabled), [binder])
+        let incomplete = ShowTransactionCart(store: ledger, quantities: [top: 1], expectedStockVersions: [:])
+        XCTAssertEqual(incomplete.staleKeys(in: ledger, locations: enabled), [top])
+        cart.update([top: 2], in: ledger)
+        cart.update([top: 2, binder: 2], in: ledger)
+        XCTAssertTrue(cart.staleKeys(in: ledger, locations: enabled).isEmpty)
+        XCTAssertEqual(cart.expectedStockVersions[top], versions[top])
+        XCTAssertNotEqual(cart.expectedStockVersions[binder], versions[binder])
+    }
+
+    func testMarketReferencesUseEveryCopyWithoutSubstitutingAQuoteOrAnAgreedPrice() {
+        let priced = card("quoted", price: 12.49)
+        let zero = card("zero", price: 0)
+        var missing = card("missing")
+        missing.marketPrice = nil
+        let free = ShowIncomingCard(card: zero, costWeightCents: 2_000)
+        let known = [free, ShowIncomingCard(card: priced, quantity: 2, allocatedCostCents: 500)]
+        XCTAssertNil(ShowSaleMath.incomingMarketTotal([]))
+        XCTAssertEqual(ShowSaleMath.incomingMarketTotal([free]), 0)
+        XCTAssertEqual(ShowSaleMath.incomingMarketTotal(known), 24.98)
+        XCTAssertNil(ShowSaleMath.incomingMarketTotal(known + [.init(card: missing)]))
+        let outgoing = known.map { ShowTransactionCardLine(inventoryID: $0.id, card: $0.card, quantity: $0.quantity) }
+        XCTAssertEqual(ShowSaleMath.marketTotal(outgoing), 24.98)
+        XCTAssertNil(ShowSaleMath.marketTotal(outgoing + [.init(inventoryID: UUID(), card: missing, quantity: 1)]))
+    }
+
+    func testCartSaleAcrossLocationsFailsAtomicallyAndRestoresEveryLotAndCentOnUndo() throws {
+        let fixture = try fixture()
+        let ledger = fixture.store
+        // Two purchases of the same product. Only one is split across locations.
+        let first = try ledger.recordTransaction(purchase(quantity: 3), showID: fixture.showID)
+        let second = try ledger.recordTransaction(purchase(), showID: fixture.showID)
+        let lot = try XCTUnwrap(first.incoming.first?.inventoryID)
+        let other = try XCTUnwrap(second.incoming.first?.inventoryID)
+        try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: .binder)
+        let cart = ShowTransactionCart(store: ledger, quantities: [
+            .init(lotID: lot, location: .binder): 1, .init(lotID: lot, location: .topLoaders): 1,
+            .init(lotID: other, location: .topLoaders): 1
+        ])
+        let draft = ShowTransactionDraft(kind: .sale, outgoing: cart.selections, saleReceivedCents: 4_700,
+                                         location: .unassigned)
+        let before = ledger.book
+        let cash = try XCTUnwrap(ledger.activeShow).totals()
+        let preview = try ShowTransactionMath.preview(draft, inventory: ledger.inventory)
+        XCTAssertEqual(ShowSaleMath.marketTotal(cart.lines), 105)
+        XCTAssertEqual(preview.proceedsCents, 4_700)
+        fixture.disk.fail = true
+        XCTAssertThrowsError(try ledger.recordTransaction(draft, showID: fixture.showID))
+        XCTAssertEqual(ledger.book, before)
+        XCTAssertEqual(store(fixture.disk).book, before)
+        fixture.disk.fail = false
+        let receipt = try ledger.recordTransaction(draft, showID: fixture.showID)
+        XCTAssertEqual(receipt.outgoing, cart.lines)
+        XCTAssertEqual(receipt.accounting, preview)
+        XCTAssertEqual(receipt.draft.stockLocations, [.topLoaders, .binder])
+        XCTAssertEqual(try XCTUnwrap(ledger.activeShow).totals().availableCents, cash.availableCents + 3_055)
+        XCTAssertEqual(try XCTUnwrap(ledger.activeShow).totals().savedCents, cash.savedCents + 1_645)
+        XCTAssertEqual(ledger.availableInventoryQuantity(forLotID: lot, source: nil, location: .binder), 0)
+        XCTAssertEqual(ledger.availableInventoryQuantity(forLotID: lot, source: nil, location: .topLoaders), 1)
+        XCTAssertEqual(ledger.availableInventoryQuantity(forLotID: other, source: nil), 0)
+        let reopened = store(fixture.disk)
+        XCTAssertEqual(try reopened.recordTransaction(draft, showID: fixture.showID), receipt)
+        try reopened.undoTransaction(receipt.id)
+        let restored = store(fixture.disk)
+        XCTAssertEqual(restored.inventory, before.inventory)
+        XCTAssertEqual(try XCTUnwrap(restored.activeShow).totals(), cash)
+    }
+
+    func testCartTradesPreserveEachCashDirectionAndIncomingDestinationAfterUndo() throws {
+        let scenarios: [(kind: ShowTransactionKind, incoming: Int64, paid: Int64, received: Int64)] = [
+            (.trade, 5_000, 0, 0), (.tradePayCustomer, 5_000, 1_000, 0), (.tradeReceiveCash, 3_000, 0, 1_000)
+        ]
+        for scenario in scenarios {
+            let fixture = try fixture()
+            let ledger = fixture.store
+            let purchase = try ledger.recordTransaction(purchase(quantity: 2), showID: fixture.showID)
+            let lot = try XCTUnwrap(purchase.incoming.first?.inventoryID)
+            try ledger.moveInventory(itemID: lot, quantity: 1, from: .topLoaders, to: .binder)
+            let original = ledger.inventory
+            let cash = try XCTUnwrap(ledger.activeShow).totals()
+            let cart = ShowTransactionCart(store: ledger, quantities: [
+                .init(lotID: lot, location: .binder): 1, .init(lotID: lot, location: .topLoaders): 1
+            ])
+            let draft = ShowTransactionDraft(kind: scenario.kind, incoming: [
+                .init(card: card("A"), costWeightCents: 100, inventoryLocation: .binder),
+                .init(card: card("B"), costWeightCents: 200)
+            ], outgoing: cart.selections, incomingValueCents: scenario.incoming, outgoingValueCents: 4_000,
+                makeEven: scenario.kind == .trade, location: .unassigned)
+            let receipt = try ledger.recordTransaction(draft, showID: fixture.showID)
+            XCTAssertEqual(receipt.outgoing, cart.lines)
+            XCTAssertEqual(receipt.paidCents, scenario.paid)
+            XCTAssertEqual(receipt.receivedCents, scenario.received)
+            XCTAssertEqual(receipt.savedCents, 0)
+            let delta = scenario.received - scenario.paid
+            XCTAssertEqual(try XCTUnwrap(ledger.activeShow).totals().availableCents, cash.availableCents + delta)
+            let acquired = ledger.availableInventory(forSource: .transaction(receipt.id))
+            XCTAssertEqual(acquired.map(\.allocatedLocations), [[.binder], [.unassigned]])
+            XCTAssertEqual(receipt.acquiredLinesWithLocations.map(\.inventoryLocation), [.binder, .unassigned])
+            XCTAssertEqual(receipt.acquiredLinesWithLocations.map(\.inventoryID), receipt.incoming.map(\.inventoryID))
+            XCTAssertEqual(acquired.compactMap(\.remainingCostCents).reduce(0, +), 3_500 - delta)
+            let reopened = store(fixture.disk)
+            XCTAssertEqual(reopened.transactions.last, receipt)
+            try reopened.undoTransaction(receipt.id)
+            let restored = store(fixture.disk)
+            XCTAssertEqual(restored.inventory.filter { $0.acquiredByTransactionID != receipt.id }, original)
+            XCTAssertTrue(restored.availableInventory(forSource: .transaction(receipt.id)).isEmpty)
+            XCTAssertEqual(try XCTUnwrap(restored.activeShow).totals(), cash)
+        }
+    }
+
     func testCheckoutCashInputRequiresAnExplicitWholeDollarAmount() {
         XCTAssertEqual(ShowTransactionCashInput.parseWholeDollars("0"), 0)
         XCTAssertEqual(ShowTransactionCashInput.parseWholeDollars(" 12\n"), 1_200)

@@ -106,6 +106,11 @@ import SwiftData
                     card: Self.card("Magic Stock", price: 20, game: "Magic: The Gathering"), quantity: 1))
             }
             try! store.seedInventory(inventory, sourceLocationID: 9001)
+            if ProcessInfo.processInfo.arguments.contains("--show-split-checkout-fixture") {
+                // The same lot in two locations catches checkout code keyed by lot ID alone.
+                let lot = store.inventory.first { $0.card.name == "Stock A" }!
+                try! store.moveInventory(itemID: lot.id, quantity: 1, from: .topLoaders, to: .binder)
+            }
         }
         let context = container.mainContext
         if (try! context.fetchCount(FetchDescriptor<CardList>())) == 0 {

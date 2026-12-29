@@ -8,6 +8,7 @@ import UIKit
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: ShowBudgetStore
     @State private var showingTransaction = false
+    @State private var recentTransactionID: UUID?
     @State private var seedError: String?
     @State private var isVisible = false
 
@@ -86,7 +87,12 @@ import UIKit
         }
         .navigationTitle("Show")
         .quickFeedback(.inventory, screen: "Show")
-        .sheet(isPresented: $showingTransaction) { ShowTransactionForm(store: store, initialKind: .sale) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ShowRecentTransaction(store: store, transactionID: $recentTransactionID)
+        }
+        .sheet(isPresented: $showingTransaction) {
+            ShowTransactionForm(store: store, initialKind: .sale, onRecorded: { recentTransactionID = $0 })
+        }
         .onAppear {
             isVisible = true; seedInventory()
             DiagnosticLog.shared.activity(.screen, screen: .showHome, state: activityState)
@@ -149,6 +155,7 @@ private struct ShowHomeRouteCard: View {
     @State private var quantities: [ShowInventorySelectionKey: Int] = [:]
     @State private var stockVersions: [ShowInventorySelectionKey: Int] = [:]
     @State private var review: Review?
+    @State private var recentTransactionID: UUID?
 
     private enum Review: String, Identifiable {
         case transaction, tags, deletion
@@ -240,7 +247,9 @@ private struct ShowHomeRouteCard: View {
                     Button("Cancel") { choosingMove = false }.frame(minHeight: 44)
                 }.padding(.horizontal).background(.bar)
             } else if selecting {
-                TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in selectionActions }
+                TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in
+                    selectionActions(hidden: ShowInventorySelection.hiddenCopies(quantities, in: groups))
+                }
             }
         }
         .toolbar {
@@ -283,12 +292,20 @@ private struct ShowHomeRouteCard: View {
                     if selectedLocation != nil, selectedLocation != location { switchLocation(to: location) }
                 }, onMove: { showingSettings = false; choosingMove = true })
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !selecting && !choosingMove {
+                ShowRecentTransaction(store: store, transactionID: $recentTransactionID)
+            }
+        }
         .sheet(item: $review) { action in
             switch action {
             case .transaction:
                 ShowTransactionForm(store: store, confirmingSelection: true, inventoryLocation: selectedLocation, pickedQuantities: quantities,
                                     sourceID: selectedSourceID, expectedStockVersions: stockVersions,
-                                    onPickedSelectionChanged: { selection.wrappedValue = $0 }, onRecorded: finishSelection)
+                                    onPickedSelectionChanged: checkoutSelectionChanged, onRecorded: { id in
+                                        recentTransactionID = id
+                                        finishSelection()
+                                    })
             case .tags:
                 InventoryLabelFlowView(selectedQuantities: quantities, inventoryStore: store, sourceID: selectedSourceID,
                                        sourceName: selectedSourceName, expectedStockVersions: stockVersions,
@@ -542,7 +559,7 @@ private struct ShowHomeRouteCard: View {
         .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private var selectionActions: some View {
+    private func selectionActions(hidden: Int) -> some View {
         VStack(spacing: 4) {
             HStack {
                 Text("\(quantities.values.reduce(0, +).formatted()) selected")
@@ -561,6 +578,20 @@ private struct ShowHomeRouteCard: View {
                     clearSelectionButton
                 }
             }.padding(.horizontal)
+            if hidden > 0 && selectionIsAvailable {
+                Button("Show \(hidden.formatted()) hidden " + (hidden == 1 ? "copy" : "copies")) {
+                    endSearchEditing()
+                    search = ""
+                    // Broaden only the local game filter. The chosen source
+                    // and the user's global game preference remain untouched.
+                    let gameStock = InventoryGameFilter.filtered(available, game: selectedInventoryGame)
+                    let visible = Set(gameStock.map(\.id))
+                    if quantities.keys.contains(where: { !visible.contains($0.lotID) }) {
+                        initialGameOverride = ""
+                    }
+                }.frame(minHeight: 44)
+                    .accessibilityIdentifier("showInventory.revealSelected")
+            }
             if !quantities.isEmpty && !selectionIsAvailable {
                 Text("Stock changed. Reselect the affected copies before continuing.")
                     .font(.caption).foregroundStyle(.orange)
@@ -609,6 +640,16 @@ private struct ShowHomeRouteCard: View {
         guard store.isLoaded, !store.isSaving, selectionIsAvailable else { return }
         endSearchEditing()
         review = action
+    }
+
+    private func checkoutSelectionChanged(_ updated: [ShowInventorySelectionKey: Int]) {
+        // Cancelling checkout returns the edited cart to Inventory. Expand
+        // its scope without running the normal location-switch reset.
+        if let selectedLocation, updated.keys.contains(where: { $0.location != selectedLocation }) {
+            self.selectedLocation = nil
+            expandedGroups.removeAll()
+        }
+        selection.wrappedValue = updated
     }
 
     private func finishSelection() {
@@ -945,13 +986,18 @@ private struct ShowHomeRouteCard: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var visible = false
     @State private var showingTransaction = false
+    @State private var recentTransactionID: UUID?
     private var quantity: Int { store.availableInventoryQuantity(forLotID: itemID, source: nil, location: inventoryLocation) }
     private var locationIsIncluded: Bool { ShowWebsiteLocations.shared.availableLocations.contains(inventoryLocation) }
 
     var body: some View {
-        TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in action }
+        VStack(spacing: 0) {
+            ShowRecentTransaction(store: store, transactionID: $recentTransactionID)
+            TimelineView(ForegroundMinuteSchedule(enabled: visible && scenePhase == .active)) { _ in action }
+        }
             .sheet(isPresented: $showingTransaction) {
-                ShowTransactionForm(store: store, initialKind: .sale, initialInventoryID: itemID, inventoryLocation: inventoryLocation)
+                ShowTransactionForm(store: store, initialKind: .sale, initialInventoryID: itemID,
+                    inventoryLocation: inventoryLocation, onRecorded: { recentTransactionID = $0 })
             }
             .onAppear { visible = true }
             .onDisappear { visible = false }

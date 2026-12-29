@@ -23,6 +23,22 @@ enum ShowInventorySelection {
         }
     }
 
+    /// The same lot can have copies in multiple locations. Count only the
+    /// displayed allocations, even when the same SKU matches the search.
+    static func hiddenCopies(_ quantities: [ShowInventorySelectionKey: Int], in groups: [ShowInventoryGroup]) -> Int {
+        guard !quantities.isEmpty else { return 0 }
+        var hidden = quantities
+        for group in groups {
+            for item in group.lots {
+                for location in item.allocatedLocations {
+                    hidden.removeValue(forKey: .init(lotID: item.id, location: location))
+                }
+                if hidden.isEmpty { return 0 }
+            }
+        }
+        return hidden.values.reduce(0, +)
+    }
+
     @MainActor static func isAvailable(_ quantities: [ShowInventorySelectionKey: Int], in store: ShowBudgetStore,
                                        source: ShowInventorySource.ID? = nil, locations: Set<ShowInventoryLocation>) -> Bool {
         store.isLoaded && quantities.allSatisfy { key, quantity in
@@ -119,7 +135,7 @@ enum ShowInventorySelection {
         let components = [showsLocations ? key.location.title : nil, source].compactMap { $0 }
         let origin = components.isEmpty ? nil : components.joined(separator: " · ")
         let content = VStack(alignment: .leading, spacing: 6) {
-            Button {
+            let toggle = Button {
                 if selected > 0 { quantities.removeValue(forKey: key) }
                 else { quantities[key] = 1 }
                 record(.selectCard)
@@ -134,8 +150,17 @@ enum ShowInventorySelection {
                         .transaction { $0.animation = nil; $0.disablesAnimations = true }
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityIdentifier("showInventory.item." + suffix)
                 .accessibilityAddTraits(selected > 0 ? .isSelected : [])
+            if usesInventoryRowStyle {
+                toggle.accessibilityIdentifier("showInventory.item." + suffix)
+            } else {
+                let components: [String?] = [item.card.name, "\(item.quantity) available", key.location.title,
+                    showCardSetLabel(item.card), item.card.identity.printing, item.card.identity.condition,
+                    item.card.identity.language, item.card.marketPrice?.money, source, skuLabel]
+                let identity = components.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+                toggle.accessibilityLabel(Text(identity))
+                    .accessibilityIdentifier("showTransaction.stock." + suffix)
+            }
             if selected > item.quantity || staleKeys.contains(key) {
                 Text("Stock changed. Reselect this row.").font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
@@ -159,7 +184,7 @@ enum ShowInventorySelection {
                     .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
                 } else {
                     Stepper("Quantity: \(selected)", value: quantity, in: 1...item.quantity)
-                        .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
+                        .accessibilityIdentifier("showTransaction.quantity." + suffix)
                 }
             }
         }
@@ -182,84 +207,69 @@ enum ShowInventorySelection {
     }
 }
 
-/// Selection has its own searchable list; checkout renders only the cart.
-@MainActor struct ShowInventorySelectionView: View {
+/// The filter changes which stock is shown, never which copies are in the
+/// transaction. Source-scoped checkouts keep that constraint in every location.
+@MainActor struct ShowPickedInventorySelectionView: View {
     let store: ShowBudgetStore
-    let location: ShowInventoryLocation
     let sourceID: ShowInventorySource.ID?
-    @Binding var quantities: [UUID: Int]
+    let staleKeys: Set<ShowInventorySelectionKey>
+    @Binding var quantities: [ShowInventorySelectionKey: Int]
     @Environment(\.dismiss) private var dismiss
+    @State private var location: ShowInventoryLocation?
     @State private var search = ""
+    @State private var confirmingClear = false
 
-    init(store: ShowBudgetStore, location: ShowInventoryLocation = .legacyDefault, quantities: Binding<[UUID: Int]>,
-         sourceID: ShowInventorySource.ID? = nil) {
+    init(store: ShowBudgetStore, sourceID: ShowInventorySource.ID?, initialLocation: ShowInventoryLocation? = nil,
+         staleKeys: Set<ShowInventorySelectionKey> = [], quantities: Binding<[ShowInventorySelectionKey: Int]>) {
         self.store = store
-        self.location = location
         self.sourceID = sourceID
+        self.staleKeys = staleKeys
+        _location = State(initialValue: initialLocation)
         _quantities = quantities
     }
 
-    private var available: [ShowInventoryItem] {
-        if let sourceID { return store.availableInventory(forSource: sourceID, location: location) }
-        return store.inventory(in: location)
-    }
-    private var activityState: DiagnosticActivityState {
-        .init(selectedCount: quantities.values.reduce(0, +), cardCount: available.reduce(0) { $0 + $1.quantity })
-    }
+    private var selectedCount: Int { quantities.values.reduce(0, +) }
+    private var activityState: DiagnosticActivityState { .init(selectedCount: selectedCount) }
+
     var body: some View {
-        List {
-            let stock = available
-            let groups = ShowInventorySort.nameAscending.groups(stock, search: search)
-            if stock.isEmpty {
-                ContentUnavailableView("No available stock", systemImage: "shippingbox",
-                    description: Text("Add cards to \(location.title) before choosing cards for this transaction."))
-            } else if groups.isEmpty { ContentUnavailableView.search(text: search) }
-            ForEach(groups) { group in
-                if group.lots.count > 1 {
-                    DisclosureGroup {
-                        ForEach(group.lots) { item in selectionRow(item, showSource: true) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ShowTransactionCardRow(card: group.representative.card, quantity: group.quantity, quantityTitle: "Available")
-                            if let label = group.skuLabel { Text(label).font(.caption).foregroundStyle(.secondary) }
-                            let selected = group.lots.reduce(0) { $0 + (quantities[$1.id] ?? 0) }
-                            Text(selected > 0 ? "\(selected) selected" : "Choose copies by source")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+        let locations = ShowWebsiteLocations.shared.availableLocations
+        let scope: [ShowInventoryLocation] = location.map { locations.contains($0) ? [$0] : [] } ?? locations
+        let stock = store.availableInventory(forSource: sourceID, in: scope)
+        let groups = ShowInventorySort.nameAscending.groups(stock, search: search)
+        let hidden = ShowInventorySelection.hiddenCopies(quantities, in: groups)
+        return List {
+            Section {
+                locationPicker(locations)
+                if let sourceID {
+                    Label(store.inventorySource(id: sourceID)?.name ?? "Selected source", systemImage: "tray")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("showInventorySelection.source")
+                }
+            }
+            if !store.isLoaded {
+                Section {
+                    Text(store.error ?? "Saved inventory could not be opened.").foregroundStyle(.orange)
+                    Button("Retry Loading") { store.reload() }
+                }
+            } else {
+                if !staleKeys.isEmpty { staleSelection }
+                if stock.isEmpty {
+                    ContentUnavailableView("No available stock", systemImage: "shippingbox",
+                        description: Text(location == nil ? "No cards are available in this inventory."
+                            : "Choose another location to find available cards."))
                 } else {
-                    selectionRow(group.representative, showSource: false)
+                    ShowInventorySelectionRows(store: store, groups: groups, locations: scope, search: search,
+                        showsLocations: location == nil, staleKeys: staleKeys, quantities: $quantities)
                 }
             }
         }
         .navigationTitle("Select Inventory Cards").navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, set, number, or condition")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: "Name, set, number, condition or SKU")
         .scrollDismissesKeyboard(.interactively)
         .onSubmit(of: .search) { endEditing() }
-        .safeAreaInset(edge: .top) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(quantities.values.reduce(0, +)) selected").font(.headline)
-                    Text(location.title).font(.subheadline).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("showInventorySelection.location")
-                }
-                Spacer()
-                if !quantities.isEmpty {
-                    Button("Clear") {
-                        quantities.removeAll()
-                        DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .clearSelection, state: activityState)
-                    }
-                }
-            }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
-        }
+        .safeAreaInset(edge: .bottom) { cartBar(hidden: hidden) }
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") {
-                    DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .saveChanges, state: activityState)
-                    endEditing(); dismiss()
-                }.fontWeight(.semibold)
-                    .accessibilityIdentifier("showInventorySelection.done")
-            }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("Done") { endEditing() }.fixedSize().frame(minWidth: 64, minHeight: 44)
@@ -270,77 +280,88 @@ enum ShowInventorySelection {
         .onDisappear { endEditing(); DiagnosticLog.shared.activity(.exit, screen: .inventorySelection) }
     }
 
-    private func selectionRow(_ item: ShowInventoryItem, showSource: Bool) -> some View {
-        let selected = quantities[item.id] ?? 0
-        return VStack(alignment: .leading, spacing: 8) {
-            Button {
-                if selected > 0 { quantities.removeValue(forKey: item.id) }
-                else { quantities[item.id] = 1 }
-                DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .selectCard, state: activityState)
-            } label: {
-                HStack(spacing: 12) {
-                    if showSource {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(store.inventorySource(forLotID: item.id)?.name ?? item.originTitle).font(.headline)
-                            Text(item.acquiredAt.formatted(date: .abbreviated, time: .omitted))
-                            Text("\(item.quantity) available · " +
-                                (item.remainingCostCents.map { ShowBudgetMoney.decimal($0).money + " lot cost" } ?? "Cost unknown"))
-                        }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        ShowTransactionCardRow(card: item.card, quantity: item.quantity, quantityTitle: "Available")
-                    }
-                    Image(systemName: selected > 0 ? "checkmark.circle.fill" : "circle")
-                        .font(.title2).foregroundStyle(selected > 0 ? Color.indigo : Color.secondary)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .accessibilityLabel(Text("\(item.card.name), \(item.quantity) available" +
-                    (showSource ? ", " + (store.inventorySource(forLotID: item.id)?.name ?? item.originTitle) : "")))
-                .accessibilityAddTraits(selected > 0 ? .isSelected : [])
-                .accessibilityIdentifier("showTransaction.stock." + item.id.uuidString)
-            if selected > 0 {
-                Stepper("Quantity: \(selected)", value: Binding(get: { quantities[item.id] ?? 1 }, set: {
-                    quantities[item.id] = $0
-                    DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .changeQuantity, state: activityState)
-                }), in: 1...item.quantity)
-                    .accessibilityIdentifier("showTransaction.quantity." + item.id.uuidString)
+    private func locationPicker(_ locations: [ShowInventoryLocation]) -> some View {
+        Picker("Inventory", selection: $location) {
+            Text("All Inventory").tag(nil as ShowInventoryLocation?)
+            ForEach(locations) { option in Text(option.title).tag(Optional(option)) }
+            if let location, !locations.contains(location) {
+                Text(location.title + " (unavailable)").tag(Optional(location)).disabled(true)
             }
-        }.padding(.vertical, 6)
+        }
+        .pickerStyle(.menu)
+        .accessibilityValue(location?.title ?? "All Inventory")
+        .accessibilityIdentifier("showInventorySelection.location")
+    }
+
+    private var staleSelection: some View {
+        Section {
+            Label("Stock changed. Remove the affected picks and choose the available copies again.",
+                  systemImage: "exclamationmark.triangle")
+                .font(.subheadline).foregroundStyle(.orange)
+            Button("Remove Changed Cards") {
+                quantities = quantities.filter { !staleKeys.contains($0.key) }
+                DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .changeQuantity, state: activityState)
+            }.accessibilityIdentifier("showInventorySelection.removeStale")
+        }
+    }
+
+    private func cartBar(hidden: Int) -> some View {
+        let counts = VStack(alignment: .leading, spacing: 2) {
+            Text("\(selectedCount.formatted()) selected").font(.headline).monospacedDigit()
+                .accessibilityIdentifier("showInventorySelection.selectedCount")
+            if hidden > 0 {
+                Text("\(hidden.formatted()) hidden").font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityHint("Filters hide selected copies. Review Cart includes all selected cards.")
+                    .accessibilityIdentifier("showInventorySelection.hiddenCount")
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                counts.fixedSize()
+                Spacer()
+                clearButton.fixedSize()
+                reviewButton.fixedSize()
+            }
+            VStack(spacing: 8) {
+                HStack { counts; Spacer(); clearButton }
+                reviewButton
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
+        .confirmationDialog("Clear this cart?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear All", role: .destructive) {
+                quantities.removeAll()
+                DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .clearSelection, state: activityState)
+            }.accessibilityIdentifier("showInventorySelection.confirmClear")
+            Button("Keep Cards", role: .cancel) {}
+                .accessibilityIdentifier("showInventorySelection.cancelClear")
+        } message: {
+            Text(selectedCount == 1 ? "Remove the selected card from this cart? Inventory stays unchanged." :
+                "Remove all \(selectedCount.formatted()) selected copies, including hidden cards? Inventory stays unchanged.")
+        }
+    }
+
+    @ViewBuilder private var clearButton: some View {
+        if selectedCount > 0 {
+            Button("Clear All") { endEditing(); confirmingClear = true }
+                .font(.subheadline).frame(minHeight: 44)
+                .accessibilityIdentifier("showInventorySelection.clear")
+        }
+    }
+
+    private var reviewButton: some View {
+        Button {
+            DiagnosticLog.shared.activity(.action, screen: .inventorySelection, action: .saveChanges, state: activityState)
+            endEditing()
+            dismiss()
+        } label: {
+            Text(selectedCount > 0 ? "Review Cart" : "Done").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("showInventorySelection.done")
     }
 
     private func endEditing() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-}
-
-/// Edits a picked cart across enabled physical inventories without leaving the transaction.
-@MainActor struct ShowPickedInventorySelectionView: View {
-    let store: ShowBudgetStore
-    let sourceID: ShowInventorySource.ID?
-    @Binding var quantities: [ShowInventorySelectionKey: Int]
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-
-    var body: some View {
-        let locations = ShowWebsiteLocations.shared.availableLocations
-        let stock = store.availableInventory(forSource: sourceID, in: locations)
-        List {
-            ShowInventorySelectionRows(store: store, groups: ShowInventorySort.nameAscending.groups(stock, search: search), locations: locations,
-                search: search, showsLocations: true, quantities: $quantities)
-        }
-        .navigationTitle("Select Inventory Cards").navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name, set, number, or condition")
-        .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top) {
-            HStack {
-                Text("\(quantities.values.reduce(0, +)) selected").font(.headline)
-                Spacer()
-                if !quantities.isEmpty { Button("Clear") { quantities.removeAll() } }
-            }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
-        }
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }.fontWeight(.semibold).accessibilityIdentifier("showInventorySelection.done")
-            }
-        }
     }
 }

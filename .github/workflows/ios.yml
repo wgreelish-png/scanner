@@ -44,6 +44,7 @@ on:
           - show_readiness
           - inventory_locations
           - inventory_browse
+          - checkout
           - inventory_check
           - pick_lists
           - graded_research
@@ -340,6 +341,16 @@ jobs:
               CardShowScannerTests/ShowTransactionsTests \
               CardShowScannerTests/ShowCostLedgerTests \
               CardShowScannerTests/ShowInventoryReconciliationTests
+          elif [ "$SCANNER_TEST_SCOPE" = checkout ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/ShowTransactionsTests \
+              CardShowScannerTests/TradeTransactionTests \
+              CardShowScannerTests/ShowTransactionListServiceTests \
+              CardShowScannerTests/ShowBudgetStoreTests \
+              CardShowScannerTests/ShowBudgetTests \
+              CardShowScannerTests/ShowCostLedgerTests \
+              CardShowScannerTests/TagPricingContextTests \
+              CardShowScannerTests/ShowInventorySortTests
           elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerTests/ShowInventorySortTests \
@@ -499,6 +510,29 @@ jobs:
               CardShowScannerUITests/LeftoverStockFlowTests/testCompletedCountExportsOnlyPositiveAbsoluteStockWithoutChangingInventory \
               CardShowScannerUITests/InventoryCheckUITests \
               CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion
+          elif [ "$SCANNER_TEST_SCOPE" = checkout ]; then
+            bash scripts/run_ios_tests.sh \
+              CardShowScannerUITests/ShowTransactionsUITests/testGroupedSKUExpandsItsLotsAndKeepsSourceAndLocationQuantitiesSeparate \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedInventorySelectionReviewsExactCopiesForTransactionsTagsAndDeletion \
+              CardShowScannerUITests/ShowTransactionsUITests/testPurchasedCostAcquisitionReceiptPersistsAcrossRelaunch \
+              CardShowScannerUITests/ShowTransactionsUITests/testPurchasedCostQuickSaleProfitAndReceiptPersistAcrossRelaunch \
+              CardShowScannerUITests/ShowTransactionsUITests/testPurchasedCostSaleAndPurchaseUndoRestoreBudgetInventoryAndProfit \
+              CardShowScannerUITests/ShowTransactionsUITests/testLegacyCostZeroAndUnknownStayDistinctAndQuickSaleHasNoFee \
+              CardShowScannerUITests/ShowTransactionsUITests/testUnknownCostQuickSaleProfitAndUndoPersistAcrossRelaunch \
+              CardShowScannerUITests/ShowTransactionsUITests/testMixedLocationCheckoutPreservesCashAndImmediateUndoRestoresBothCopies \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventoryCheckoutCanAddAnotherLocationAndUndoInPlace \
+              CardShowScannerUITests/ShowTransactionsUITests/testPurchaseMovesOnlyIncomingStockAndImmediateUndoReleasesTheList \
+              CardShowScannerUITests/ShowTransactionsUITests/testTradeCashDirectionsMatchAgreedTotalsAndUndoRestoresFunds \
+              CardShowScannerUITests/ShowTransactionsUITests/testMultiCardSaleAndUndoPersistInventoryAndBudgetAcrossRelaunch \
+              CardShowScannerUITests/ShowTransactionsUITests/testEvenTradeRequiresExplicitConcessionAndKeepsCashAtZero \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchSubmissionDismissesKeyboardAndReturnsToPinnedCheckout \
+              CardShowScannerUITests/ShowTransactionsUITests/testInlineSaleCashStartsBlankAndRejectsChangeWithoutOpeningAnotherScreen \
+              CardShowScannerUITests/ShowTransactionsUITests/testRepeatedInlineSaleCashReplacesTheAmountAndKeepsItWhenCardsChange \
+              CardShowScannerUITests/ShowTransactionsUITests/testEditingIncomingListReturnsToSameDealWithoutRecordingAndKeepsNegotiatedAmount \
+              CardShowScannerUITests/ShowTransactionsUITests/testInventorySelectionAndConfirmationCartKeepStockUntilTheSaleIsRecorded \
+              CardShowScannerUITests/ShowTransactionsUITests/testOfferCheckoutUsesTheSelectedListAndExplicitWholeDollarCashWithoutChangingReferences \
+              CardShowScannerUITests/ShowTransactionsUITests/testLongOfferCheckoutKeepsCashEntryImmediatelyReachableAndRecordFixedWhileCardsScroll \
+              CardShowScannerUITests/ShowTransactionsUITests/testLargeIncomingListKeepsInventoryCheckoutAndReceiptActionsReachable
           elif [ "$SCANNER_TEST_SCOPE" = inventory_browse ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/ShowTransactionsUITests/testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections \

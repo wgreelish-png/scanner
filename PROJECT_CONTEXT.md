@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 157.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 158.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -17,7 +17,9 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 | Print stock or count labels | Choose a location, source and game or start with a specific list or finished count. Review **Missing Tags** or **Changed Prices Only**, adjust copies and check the preview. **Save Batch** keeps a resumable queue. **Print** opens [Print Order](docs/LabelPrintOrder.md) after confirmation. |
 | Add owned cards | **Add to Inventory** honors each saved destination. **Add & Prepare Price Tags** commits stock first and prepares only newly added copies. Cancelling labels leaves stock intact. |
 | Scan straight into stock | Standalone **Scan → Scan into Inventory** starts in Unassigned. The folder selects another destination. **Finish** commits the staged additions. |
-| Sell across locations | **Show → Inventory → All Inventory → Select → Transaction**. Verify the show, quantities and agreed amount. **Transaction History** contains receipts and undo. An offer estimate alone leaves stock and cash unchanged. |
+| Sell across locations | **Show → Record Transaction → Sale → Select Inventory Cards**, or **Inventory → Select → Transaction**. Filter by location, then **Review Cart**. Verify quantities and cash before **Record Sale**. |
+| Trade or buy | Choose **Trade** or **Purchase**, select the incoming scanned list and check destinations. Saved scan destinations take priority over the fallback location. **Review & Offer** can start a deal from the list. Only recording changes local stock and funds. |
+| Review or reverse a deal | The [checkout](docs/ShowInventoryTransactions.md) returns to its starting screen with the saved receipt and **Undo**. For older deals use **Show → Transaction History**. Confirm the stock and cash reversal. The original receipt stays in history. |
 | Count remaining stock | **Show → Post-Show Count** stages one location. Review before replacing. With 100 in stock and five scanned, **Add** gives 105 and **Replace** gives five across all games there. Neither records a sale. The manual checklist is in count options. |
 
 ## Where data lives

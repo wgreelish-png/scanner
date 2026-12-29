@@ -1,5 +1,32 @@
 # Local show inventory and transactions
 
+## Checkout in Build 158
+
+Start with **Show → Record Transaction**. You can also select copies in **Inventory**, open **Sell This Card** from a card, or use **Record Transaction** from an offer. An offer keeps the selected incoming list and deal type. Stock selection offers sale and trade.
+
+| Deal | Steps |
+| --- | --- |
+| Sale | Select your cards, then enter actual whole-dollar cash or explicitly use the approved sticker total when offered. Check the total and tap **Record Sale**. |
+| Purchase | Choose the customer's scanned list, verify where the copies go, and enter cash paid or choose the calculated offer. Tap **Record Purchase**. A sale cart set aside while choosing Purchase contributes no cards or cash. |
+| Trade | Choose outgoing stock and an incoming list. Check the agreed values and who pays. Choose the calculated cash difference or explicitly make an uneven trade even. Tap **Record Trade**. |
+
+**Select Inventory Cards** opens one cart. Filter by location or search by name, set, number, condition or SKU. Identical cards can be expanded to choose physical copies by location and lot. A selected import or list source stays in effect. The count includes copies hidden by search and location filters. **Review Cart** returns to checkout with every pick. **Clear All** requires confirmation.
+
+Use **Edit Cart**, adjust copies in the expanded cart or swipe a row to remove it. Check the retained cash amount after changing the cards. The market figure includes every selected copy and reads **Incomplete** when a quote is missing. Entered money controls the sale or purchase. In a trade the agreed values determine the cash difference. The buying funds line accounts for the show's savings split.
+
+Incoming rows keep their scan destinations. The destination picker only applies to rows without one. A saved personal list can be used once while the deal is active. A list already transferred as owned inventory cannot be purchased again. Cancelling checkout makes no stock or cash entry. When opened from an inventory selection, the edited selection remains available there.
+
+If selected stock changes, open the cart and remove the affected picks before reselecting them. A successful record updates local inventory and show funds together. There is no website stock write. Check the receipt shortcut or tap **Undo** to review and confirm the exact reversal. Use **Show → Transaction History** after closing the shortcut or restarting. A dependent sale may have to be undone before its purchase can be reversed.
+
+## Check on an iPhone
+
+1. In a practice show, split one lot between Binder and Toploaders. Add one Binder copy, enter $60 and use **Edit Cart** to add a Toploaders copy. Search for something else. Verify the two hidden copies, cancel Clear All and tap **Review Cart**. Check both locations and $60.
+2. Record once, check the receipt and cancel Undo. Confirm Undo on a second attempt. Check exact copies, buying funds and savings after relaunch.
+3. Buy a practice list with two different scan destinations. Verify stock, then undo it. Repeat with a trade that pays the customer and one that receives cash. Confirm an unequal even trade moves no cash.
+4. Try a sale from Inventory with a source filter. Add a second location and cancel checkout. Verify the source and picks are retained. Check the scrolled cart and number pad with large text enabled.
+
+## Earlier versions
+
 Build 65 adds [simple whole-dollar checkout](SimpleWholeDollarCheckout.md): blank
 inline actual cash, an explicit rounded offer button, direct list confirmation,
 and signed changes to buying funds. Detailed accounting remains in history.

@@ -94,6 +94,34 @@ import UIKit
         assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
         selectInventoryScope("topLoaders", in: app)
         assertContains("Qty 1", element: app.buttons[twoID])
+
+        // The other source owns three identical copies. A location change
+        // inside checkout must keep those copies out of this transaction.
+        tap(app.buttons["showInventory.select"], app: app)
+        tap(app.buttons[twoID], app: app)
+        let checkout = app.buttons["showInventory.recordTransaction"]
+        tap(checkout, app: app)
+        tap(app.buttons["showTransaction.selectInventory"], app: app)
+        assertRevealedContains("Label List A", identifier: "showInventorySelection.source", app: app)
+        let shared = stock("Shared SKU", app: app)
+        assertContains("1 available", element: shared)
+        XCTAssertTrue(shared.isSelected)
+        XCTAssertFalse(stock("Only in List B", app: app).exists)
+        chooseCheckoutLocation("Binder", app: app)
+        assertRevealedContains("1 hidden", identifier: "showInventorySelection.hiddenCount", app: app)
+        XCTAssertFalse(shared.isSelected)
+        tap(shared, app: app)
+        tap(app.buttons["showInventorySelection.done"], app: app)
+        assertRevealedContains("$16.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+        tap(app.buttons["showTransaction.cancel"], app: app)
+        XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+        assertContains("All Inventory", element: app.buttons["showInventory.chooseLocation"])
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 selected", element: app.staticTexts["showInventory.selectedQuantity"])
+        XCTAssertTrue(checkout.isEnabled, "Both picks must still be actionable after cancellation")
+        tap(app.buttons["showInventory.cancelSelection"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+
         UITestInteraction.openInventorySettings(in: app)
         tap(source, app: app)
         tap(app.buttons["All Sources"], app: app)
@@ -1328,7 +1356,7 @@ import UIKit
         tap(acquired, app: app)
         assertMarketResearch(app: app)
         tap(app.buttons["quickSell.sell"], app: app)
-        assertRevealedContains("1", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(1, app: app)
         reveal(app.buttons["showTransaction.editSaleAmount"], app: app)
         assertSaleAmount("Not entered", app: app)
         XCTAssertFalse(app.buttons["showTransaction.editSaleFee"].exists)
@@ -1410,7 +1438,7 @@ import UIKit
         tap(row, app: app)
         assertMarketResearch(app: app)
         tap(app.buttons["quickSell.sell"], app: app)
-        assertRevealedContains("1", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(1, app: app)
         XCTAssertFalse(app.buttons["showTransaction.editSaleFee"].exists)
         _ = UITestInteraction.tapToolbar(app.buttons["showTransaction.cancel"], in: app)
         assertMarketResearch(app: app)
@@ -1455,7 +1483,7 @@ import UIKit
         assertRevealedContains("Cost unknown", identifier: "inventory.cost", app: app)
         returnToResearch(app: app)
         tap(app.buttons["quickSell.sell"], app: app)
-        assertRevealedContains("1", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(1, app: app)
         reveal(app.buttons["showTransaction.editSaleAmount"], app: app)
         assertSaleAmount("Not entered", app: app)
         XCTAssertFalse(app.buttons["showTransaction.editSaleFee"].exists)
@@ -1491,6 +1519,182 @@ import UIKit
         tap(app.buttons["showInventory.item." + inventoryID], app: app)
         openInventoryDetails(app: app)
         assertRevealedContains("Cost unknown", identifier: "inventory.cost", app: app)
+    }
+
+    func testMixedLocationCheckoutPreservesCashAndImmediateUndoRestoresBothCopies() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-split-checkout-fixture"])
+        defer { app.terminate() }
+
+        tap(app.buttons["show.recordTransaction"], app: app)
+        tap(app.buttons["showTransaction.selectInventory"], app: app)
+        assertContains("All Inventory", element: app.buttons["showInventorySelection.location"])
+        chooseCheckoutLocation("Binder", app: app)
+        let first = stock("Stock A", app: app)
+        reveal(first, app: app)
+        let id = String(first.identifier.dropFirst("showTransaction.stock.".count))
+        XCTAssertNotNil(UUID(uuidString: id))
+        tap(first, app: app)
+        tap(app.buttons["showInventorySelection.done"], app: app)
+        assertRevealedContains("$35.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+        tap(app.buttons["showTransaction.editSaleAmount"], app: app)
+        enterSaleAmount("60", app: app)
+        closeCashEditor(.done, app: app)
+
+        // Editing the cart or changing the filter must preserve the agreed cash
+        // and each physical copy, even though both have the same lot UUID.
+        tap(app.buttons["showTransaction.selectInventory"], app: app)
+        chooseCheckoutLocation("Toploaders", app: app)
+        let other = app.buttons["showTransaction.stock." + id]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        XCTAssertFalse(other.isSelected)
+        assertRevealedContains("1 hidden", identifier: "showInventorySelection.hiddenCount", app: app)
+        tap(other, app: app)
+        assertRevealedContains("2 selected", identifier: "showInventorySelection.selectedCount", app: app)
+        tap(app.buttons["showInventorySelection.clear"], app: app)
+        tap(app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                             "showInventorySelection.cancelClear", "Keep Cards")).firstMatch, app: app)
+        assertRevealedContains("2 selected", identifier: "showInventorySelection.selectedCount", app: app)
+        tap(app.buttons["showInventorySelection.done"], app: app)
+        assertSaleAmount("60", app: app)
+        assertRevealedContains("Cart changed", identifier: "showTransaction.cartChanged", app: app)
+        assertRevealedContains("$70.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+        assertRevealedContains("You receive", identifier: "showTransaction.preview.cash", app: app)
+        assertRevealedContains("$60", identifier: "showTransaction.preview.cash", app: app)
+        assertRevealedContains("+$39", identifier: "showTransaction.preview.buyingFundsChange", app: app)
+        for location in ["topLoaders", "binder"] {
+            assertRevealedContains("1", identifier: "showTransaction.from." + location, app: app)
+        }
+        tap(app.buttons["showTransaction.record"], app: app)
+        XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
+        tap(app.buttons["showTransaction.recentReceipt"], app: app)
+        assertRevealedContains("$60.00", identifier: "showTransaction.receipt.received", app: app)
+        tap(app.navigationBars.buttons["Done"], app: app)
+        tap(app.buttons["showTransaction.recentUndo"], app: app)
+        tap(app.navigationBars["Undo Transaction?"].buttons["Cancel"], app: app)
+        assertBalances(available: "$339.00", saved: "$21.00", app: app)
+        assertStock("1", app: app)
+        undoRecentTransaction(returningTo: "Show", app: app)
+        assertBalances(available: "$300.00", saved: "$0.00", app: app)
+
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
+        tap(app.buttons["show.inventory"], app: app)
+        for (location, total) in [("binder", "1 card available"), ("topLoaders", "2 cards available")] {
+            selectInventoryScope(location, in: app)
+            assertContains(total, element: app.staticTexts["showInventory.quantity"])
+            assertContains("Qty 1", element: app.buttons["showInventory.item." + id])
+        }
+    }
+
+    func testInventoryCheckoutCanAddAnotherLocationAndUndoInPlace() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--show-split-checkout-fixture"])
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+        tap(app.buttons["showInventory.select"], app: app)
+        tap(inventory("Stock B", app: app), app: app)
+        tap(app.buttons["showInventory.recordTransaction"], app: app)
+        tap(app.buttons["showTransaction.selectInventory"], app: app)
+        assertContains("Toploaders", element: app.buttons["showInventorySelection.location"])
+        chooseCheckoutLocation("Binder", app: app)
+        tap(stock("Stock A", app: app), app: app)
+        tap(app.buttons["showInventorySelection.done"], app: app)
+        assertRevealedContains("$40.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+        tap(app.buttons["showTransaction.editSaleAmount"], app: app)
+        enterSaleAmount("40", app: app)
+        closeCashEditor(.done, app: app)
+        tap(app.buttons["showTransaction.record"], app: app)
+        XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["showInventory.recordTransaction"].exists)
+        XCTAssertFalse(inventory("Stock B", app: app).exists)
+        undoRecentTransaction(returningTo: "Show Inventory", app: app)
+        selectInventoryScope("topLoaders", in: app)
+        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertTrue(inventory("Stock B", app: app).waitForExistence(timeout: 5))
+        selectInventoryScope("binder", in: app)
+        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertTrue(inventory("Stock A", app: app).waitForExistence(timeout: 5))
+        returnToShow(app: app)
+        assertBalances(available: "$300.00", saved: "$0.00", app: app)
+    }
+
+    func testPurchaseMovesOnlyIncomingStockAndImmediateUndoReleasesTheList() {
+        continueAfterFailure = false
+        let app = launch()
+        defer { app.terminate() }
+        tap(app.buttons["show.recordTransaction"], app: app)
+        // Switching from a sale must never spend the outgoing cart or
+        // silently use the sale agreement for a different transaction.
+        tap(app.buttons["showTransaction.selectInventory"], app: app)
+        tap(stock("Stock B", app: app), app: app)
+        tap(app.buttons["showInventorySelection.done"], app: app)
+        tap(app.buttons["showTransaction.editSaleAmount"], app: app)
+        enterSaleAmount("5", app: app)
+        closeCashEditor(.done, app: app)
+        XCTAssertTrue(app.buttons["showTransaction.record"].isEnabled)
+        tap(app.buttons["showTransaction.kind.purchase"], app: app)
+        chooseIncomingList("Buy 14", app: app)
+        tap(app.buttons["showTransaction.inventoryLocation"], app: app)
+        tap(app.buttons["Binder"], app: app)
+        XCTAssertFalse(app.buttons["showTransaction.selectInventory"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["showTransaction.preview.outgoingMarket"].exists)
+        XCTAssertFalse(app.buttons["showTransaction.record"].isEnabled)
+        tap(app.buttons["showTransaction.useCalculatedOffer"], app: app)
+        assertRevealedContains("$20.00", identifier: "showTransaction.preview.incomingMarket", app: app)
+        assertRevealedContains("You pay", identifier: "showTransaction.preview.cash", app: app)
+        assertRevealedContains("$14", identifier: "showTransaction.preview.cash", app: app)
+        tap(app.buttons["showTransaction.record"], app: app)
+        XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
+        assertBalances(available: "$286.00", saved: "$0.00", app: app)
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("binder", in: app)
+        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertTrue(inventory("Buy 14", app: app).waitForExistence(timeout: 5))
+        selectInventoryScope("topLoaders", in: app)
+        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        returnToShow(app: app)
+        undoRecentTransaction(returningTo: "Show", app: app)
+        assertBalances(available: "$300.00", saved: "$0.00", app: app)
+        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        tap(app.buttons["show.recordTransaction"], app: app)
+        tap(app.buttons["showTransaction.kind.purchase"], app: app)
+        chooseIncomingList("Buy 14", app: app)
+        tap(app.buttons["showTransaction.useCalculatedOffer"], app: app)
+        XCTAssertTrue(app.buttons["showTransaction.record"].isEnabled, "An undone purchase releases its list")
+        tap(app.buttons["showTransaction.cancel"], app: app)
+        assertBalances(available: "$300.00", saved: "$0.00", app: app)
+    }
+
+    func testTradeCashDirectionsMatchAgreedTotalsAndUndoRestoresFunds() {
+        continueAfterFailure = false
+        let app = launch()
+        defer { app.terminate() }
+        // Trade 32 has a $40 market reference and an agreed trade value of $32.
+        // Trade receipts put all received cash in buying funds.
+        for receive in [true, false] {
+            tap(app.buttons["show.recordTransaction"], app: app)
+            tap(app.buttons["showTransaction.kind.trade"], app: app)
+            tap(app.buttons[receive ? "showTransaction.kind.tradeReceiveCash" : "showTransaction.kind.tradePayCustomer"], app: app)
+            chooseIncomingList("Trade 32", app: app)
+            tap(app.buttons["showTransaction.selectInventory"], app: app)
+            tap(stock(receive ? "Stock A" : "Stock B", app: app), app: app)
+            tap(app.buttons["showInventorySelection.done"], app: app)
+            assertRevealedContains("$40.00", identifier: "showTransaction.preview.incomingMarket", app: app)
+            assertRevealedContains(receive ? "$35.00" : "$5.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+            assertRevealedContains("$32 in", identifier: "showTransaction.preview.agreed", app: app)
+            assertRevealedContains(receive ? "$35 out" : "$5 out", identifier: "showTransaction.preview.agreed", app: app)
+            assertRevealedContains(receive ? "You receive" : "You pay", identifier: "showTransaction.preview.cash", app: app)
+            assertRevealedContains(receive ? "$3" : "$27", identifier: "showTransaction.preview.cash", app: app)
+            tap(app.buttons["showTransaction.record"], app: app)
+            XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
+            assertBalances(available: receive ? "$303.00" : "$273.00", saved: "$0.00", app: app)
+            assertStock("3", app: app)
+            undoRecentTransaction(returningTo: "Show", app: app)
+            assertBalances(available: "$300.00", saved: "$0.00", app: app)
+            assertStock("3", app: app)
+        }
     }
 
     func testMultiCardSaleAndUndoPersistInventoryAndBudgetAcrossRelaunch() throws {
@@ -1541,7 +1745,7 @@ import UIKit
         tap(stockA, app: app)
         tap(app.buttons["showInventorySelection.done"], app: app)
         let makeEven = app.buttons["showTransaction.makeEven"]
-        guard UITestInteraction.reveal(makeEven, in: app, towardTopWhenMissing: true) else { return }
+        guard UITestInteraction.reveal(makeEven, in: app) else { return }
         tap(makeEven, app: app)
         XCTAssertTrue(app.buttons["showTransaction.record"].isEnabled)
         XCTAssertFalse(app.descendants(matching: .any)["showTransaction.preview.paid"].exists)
@@ -1575,9 +1779,8 @@ import UIKit
         let stockA = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "showTransaction.stock.", "Stock A")).firstMatch
         tap(stockA, app: app)
         XCTAssertTrue(stockA.isSelected)
-        // Submitting dismisses the keyboard while native search remains active.
-        // End that search before using its navigation bar's Done action.
-        _ = UITestInteraction.tapToolbar(app.navigationBars["Select Inventory Cards"].buttons["Cancel"], in: app)
+        // Review Cart stays reachable while the search filter is active.
+        XCTAssertTrue(app.buttons["showInventorySelection.done"].isHittable)
         tap(app.buttons["showInventorySelection.done"], app: app)
         let record = app.buttons["showTransaction.record"]
         XCTAssertTrue(record.waitForExistence(timeout: 5)); XCTAssertTrue(record.isHittable); XCTAssertFalse(record.isEnabled)
@@ -1688,7 +1891,9 @@ import UIKit
         enter("Edited purchase", field: rename.textFields.firstMatch, app: app)
         tap(rename.buttons["Save"], app: app)
         tap(app.buttons["showTransaction.returnFromEdit"], app: app)
-        assertContains("Your agreed total was kept", element: app.staticTexts["showTransaction.incomingEditStatus"])
+        assertRevealedContains("Your agreed total was kept", identifier: "showTransaction.incomingEditStatus", app: app)
+        guard UITestInteraction.reveal(app.buttons["showTransaction.editIncomingAmount"], in: app,
+                                       towardTopWhenMissing: true) else { return }
         XCTAssertEqual(app.buttons["showTransaction.editIncomingAmount"].value as? String, "12")
         XCTAssertTrue(app.buttons["showTransaction.record"].isHittable)
         _ = UITestInteraction.tapToolbar(app.buttons["showTransaction.cancel"], in: app)
@@ -1727,9 +1932,9 @@ import UIKit
             XCTAssertTrue(app.buttons["showTransaction.kind." + kind].isHittable)
         }
         XCTAssertFalse(app.buttons["showTransaction.kind.purchase"].exists)
-        assertRevealedContains("3", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(3, app: app)
         removeSelectedCard(firstID, app: app)
-        assertRevealedContains("1", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(1, app: app)
         _ = UITestInteraction.tapToolbar(app.buttons["showTransaction.cancel"], in: app)
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
         assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
@@ -1743,9 +1948,14 @@ import UIKit
         tap(increment, app: app)
         assertContains("3 selected", element: app.staticTexts["showInventory.selectedQuantity"])
         tap(action, app: app)
-        assertRevealedContains("3", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(3, app: app)
         tap(app.buttons["showTransaction.editSaleAmount"], app: app)
         enterSaleAmount("100", app: app); closeCashEditor(.done, app: app)
+        let copiesID = "showTransaction.copies." + firstID
+        tap(app.steppers[copiesID].buttons[copiesID + "-Decrement"], app: app)
+        assertCheckoutQuantity(2, app: app)
+        assertRevealedContains("$40.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+        assertRevealedContains("$100", identifier: "showTransaction.preview.cash", app: app)
         removeSelectedCard(firstID, app: app)
         reveal(app.buttons["showTransaction.editSaleAmount"], app: app)
         assertSaleAmount("100", app: app)
@@ -1755,7 +1965,7 @@ import UIKit
         XCTAssertTrue(app.buttons["showTransaction.stock." + secondID].isSelected)
         tap(availableFirst, app: app)
         tap(app.buttons["showInventorySelection.done"], app: app)
-        assertRevealedContains("2", identifier: "showTransaction.selectedQuantity", app: app)
+        assertCheckoutQuantity(2, app: app)
         reveal(app.buttons["showTransaction.editSaleAmount"], app: app)
         assertSaleAmount("100", app: app)
         for inventoryID in [firstID, secondID] {
@@ -1903,9 +2113,9 @@ import UIKit
         tap(app.buttons["showTransaction.kind.purchase"], app: app)
         tap(app.buttons["showTransaction.incomingList"], app: app)
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Buy 14")).firstMatch, app: app)
-        assertContains("80 cards · 80 rows", element: app.descendants(matching: .any)["showTransaction.incomingSummary"])
         tap(app.buttons["showTransaction.useCalculatedOffer"], app: app)
         XCTAssertEqual(app.buttons["showTransaction.editIncomingAmount"].value as? String, "14")
+        assertRevealedContains("80 cards · 80 rows", identifier: "showTransaction.incomingSummary", app: app)
 
         let incoming = app.descendants(matching: .any)["showTransaction.incomingCards"]
         reveal(incoming, app: app)
@@ -1969,6 +2179,34 @@ import UIKit
         assertStock("3", app: app)
     }
 
+    private func assertCheckoutQuantity(_ count: Int, app: XCUIApplication,
+                                        file: StaticString = #filePath, line: UInt = #line) {
+        let edit = app.buttons["showTransaction.selectInventory"]
+        guard UITestInteraction.reveal(edit, in: app, towardTopWhenMissing: true, file: file, line: line) else { return }
+        XCTAssertEqual(edit.value as? String, String(count) + " selected", file: file, line: line)
+    }
+    private func chooseCheckoutLocation(_ title: String, app: XCUIApplication,
+                                        file: StaticString = #filePath, line: UInt = #line) {
+        let picker = app.buttons["showInventorySelection.location"]
+        tap(picker, app: app, file: file, line: line)
+        tap(app.buttons[title], app: app, file: file, line: line)
+        assertContains(title, element: picker, file: file, line: line)
+    }
+    private func chooseIncomingList(_ name: String, app: XCUIApplication,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        tap(app.buttons["showTransaction.incomingList"], app: app, file: file, line: line)
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch,
+            app: app, file: file, line: line)
+    }
+    private func undoRecentTransaction(returningTo title: String, app: XCUIApplication,
+                                       file: StaticString = #filePath, line: UInt = #line) {
+        let undo = app.buttons["showTransaction.recentUndo"]
+        tap(undo, app: app, file: file, line: line)
+        tap(app.buttons["showTransaction.confirmUndo"], app: app, file: file, line: line)
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), file: file, line: line)
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: undo)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed, file: file, line: line)
+    }
     private func removeSelectedCard(_ inventoryID: String, app: XCUIApplication,
                                     file: StaticString = #filePath, line: UInt = #line) {
         let row = app.descendants(matching: .any).matching(identifier: "showTransaction.selectedCard." + inventoryID).firstMatch

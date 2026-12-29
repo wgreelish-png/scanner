@@ -33,11 +33,23 @@ enum ShowSaleMath {
     }
 
     static func marketTotal(_ lines: [ShowTransactionCardLine]) -> Decimal? {
-        guard !lines.isEmpty else { return nil }
+        marketTotal(lines, card: \.card, quantity: \.quantity)
+    }
+
+    static func incomingMarketTotal(_ cards: [ShowIncomingCard]) -> Decimal? {
+        marketTotal(cards, card: \.card, quantity: \.quantity)
+    }
+
+    /// A missing quote must never turn a partial market reference into the
+    /// apparent price of all the cards being exchanged. A known zero is valid.
+    private static func marketTotal<Row>(_ rows: [Row], card: KeyPath<Row, CardCandidate>,
+                                         quantity: KeyPath<Row, Int>) -> Decimal? {
+        guard !rows.isEmpty else { return nil }
         var total = Decimal.zero
-        for line in lines {
-            guard line.quantity > 0, let price = line.card.marketPrice, !price.isNaN, price >= 0 else { return nil }
-            total += price * Decimal(line.quantity)
+        for row in rows {
+            let copies = row[keyPath: quantity]
+            guard copies > 0, let price = row[keyPath: card].marketPrice, !price.isNaN, price >= 0 else { return nil }
+            total += price * Decimal(copies)
             guard !total.isNaN else { return nil }
         }
         return total
@@ -805,6 +817,72 @@ struct ShowTransactionSelection: Codable, Equatable, Sendable {
     }
 }
 
+/// Checkout always identifies a physical lot and a location, independent of
+/// the current search, picker filter or destination for incoming cards.
+/// This is an in-memory draft. Only recording a transaction moves stock.
+struct ShowTransactionCart: Equatable {
+    typealias Key = ShowInventorySelectionKey
+    let sourceID: ShowInventorySource.ID?
+    private(set) var quantities: [Key: Int] = [:]
+    private(set) var expectedStockVersions: [Key: Int] = [:]
+    private(set) var selections: [ShowTransactionSelection] = []
+    private(set) var lines: [ShowTransactionCardLine] = []
+    var count: Int { quantities.values.reduce(0, +) }
+
+    @MainActor init(store: ShowBudgetStore, quantities: [Key: Int] = [:],
+                    expectedStockVersions: [Key: Int]? = nil, sourceID: ShowInventorySource.ID? = nil) {
+        self.sourceID = sourceID
+        update(quantities, in: store)
+        if let expectedStockVersions {
+            // A selection made earlier in Inventory must still represent those
+            // copies. Never bless missing versions by resampling on presentation.
+            self.expectedStockVersions = expectedStockVersions.filter { quantities[$0.key] != nil }
+        }
+    }
+
+    @MainActor mutating func update(_ quantities: [Key: Int], in store: ShowBudgetStore) {
+        guard self.quantities != quantities else { return }
+        let added = Set(quantities.keys).subtracting(self.quantities.keys)
+        var cards = Dictionary(uniqueKeysWithValues: lines.map { ($0.selectionKey(), $0.card) })
+        expectedStockVersions = expectedStockVersions.filter { quantities[$0.key] != nil }
+        if !added.isEmpty {
+            let lotIDs = Set(added.map(\.lotID))
+            let stock = Dictionary(uniqueKeysWithValues: store.inventory.lazy
+                .filter { lotIDs.contains($0.id) }.map { ($0.id, $0.card) })
+            for key in added {
+                cards[key] = stock[key.lotID]
+                expectedStockVersions[key] = store.labelStockVersion(for: key.lotID, location: key.location).index
+            }
+        }
+        self.quantities = quantities
+        // Keep the existing order for deterministic cost and proceeds rounding.
+        selections = quantities.sorted { $0.key.transactionOrderKey < $1.key.transactionOrderKey }.map { key, quantity in
+            ShowTransactionSelection(inventoryID: key.lotID, quantity: quantity, inventoryLocation: key.location)
+        }
+        lines = selections.compactMap { selection in
+            guard let card = cards[selection.selectionKey()] else { return nil }
+            return ShowTransactionCardLine(inventoryID: selection.inventoryID, card: card,
+                quantity: selection.quantity, inventoryLocation: selection.inventoryLocation)
+        }
+    }
+
+    /// Quantity edits preserve the original stock version. A changed lot must
+    /// be deliberately removed and reselected, even after an exact-count undo.
+    @MainActor func staleKeys(in store: ShowBudgetStore,
+                              locations: Set<ShowInventoryLocation>? = nil) -> Set<Key> {
+        guard !quantities.isEmpty else { return [] }
+        guard store.isLoaded else { return Set(quantities.keys) }
+        let enabled = locations ?? Set(ShowWebsiteLocations.shared.availableLocations)
+        let known = Set(lines.map { $0.selectionKey() })
+        return Set(quantities.keys.filter { key in
+            let copies = quantities[key, default: 0]
+            return !known.contains(key) || !enabled.contains(key.location) || copies <= 0 ||
+                store.labelStockVersion(for: key.lotID, location: key.location).index != expectedStockVersions[key] ||
+                store.availableInventoryQuantity(forLotID: key.lotID, source: sourceID, location: key.location) < copies
+        })
+    }
+}
+
 struct ShowTransactionDraft: Codable, Equatable, Sendable {
     var id: UUID
     var kind: ShowTransactionKind
@@ -985,6 +1063,19 @@ struct ShowTransactionReceipt: Codable, Equatable, Identifiable, Sendable {
     var totalCostCents: Int64? { accounting?.totalCostCents }
     var feeCents: Int64 { accounting?.feeCents ?? draft.feeCents }
     var profitCents: Int64? { accounting?.profitCents }
+
+    /// The receipt keeps each new lot ID in incoming, while the original
+    /// destination is on the corresponding draft row. Keep this projection
+    /// separate from the stored receipt for backwards compatibility.
+    var acquiredLinesWithLocations: [ShowTransactionCardLine] {
+        incoming.enumerated().map { index, line in
+            var located = line
+            if draft.incoming.indices.contains(index) {
+                located.inventoryLocation = draft.incoming[index].inventoryLocation ?? draft.location
+            }
+            return located
+        }
+    }
 
     func validate(saleReinvestmentPercent: Int) throws {
         let amounts = try ShowTransactionMath.calculate(draft, saleReinvestmentPercent: saleReinvestmentPercent)

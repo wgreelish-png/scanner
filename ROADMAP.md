@@ -1,12 +1,11 @@
 # Proposed workflow improvements
 
-These are outstanding recommendations from the Build 155 review. Build 157 implements [price-tag search protection and batch recovery](docs/LabelPrintOrder.md). They describe intended outcomes, with no committed release date. See [open findings](KNOWN_ISSUES.md) for reproduction details and [project context](PROJECT_CONTEXT.md) for current behavior.
+Outstanding items from the Build 155 review have no committed release date. Build 157 added [price-tag search protection and batch recovery](docs/LabelPrintOrder.md). Build 158 added [mixed-location checkout](docs/ShowInventoryTransactions.md). See [open findings](KNOWN_ISSUES.md) for reproduction details and [project context](PROJECT_CONTEXT.md) for current behavior.
 
 ## Protect stock, cash and labels first
 
 | Change | Acceptance example |
 | --- | --- |
-| Reuse mixed-location checkout or confirm before removing cart items. | Start with a Binder card, enter cash and add a Toploaders card. The final review clearly accounts for both cards and the agreed cash. Undo restores the correct copies and amounts. |
 | Validate paused counts before reopening the camera. Keep the final stock check and offer a way to inspect or export the saved rows. | Pause a Binder recount, move a Binder card and resume. Explain the conflict before scanning more. An unrelated change in another location leaves the count usable. |
 
 ## Simplify everyday actions

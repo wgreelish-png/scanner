@@ -1,8 +1,12 @@
-# Open findings through Build 157
+# Open findings through Build 158
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
+## Checkout changes awaiting verification
+
+Build 158 removes the separate per-location checkout that cleared the cart on an inventory change. Use the [checkout test](docs/ShowInventoryTransactions.md#check-on-an-iphone) to verify filtering, manual amounts, Undo and restored quantities on a practice profile.
 
 ## Price-tag changes awaiting device verification
 
@@ -22,7 +26,6 @@ These are code paths identified during workflow review. Physical reproduction re
 
 | Priority | Scenario | Current precaution |
 | --- | --- | --- |
-| High | In [Record Transaction](CardShowScanner/ShowTransactionViews.swift#L266), changing **Sell from** can clear cards while retaining negotiated cash. | Start a mixed sale from All Inventory. Verify the selected locations and cash together. |
 | High | A [paused count](CardShowScanner/ShowInventoryScanDraft.swift#L202) can reopen after changes to the same location. The [stale-stock check](CardShowScanner/ShowInventoryScanDraft.swift#L346) can then block review or completion. | Finish the count before moving, selling or adding other stock there. |
 | Medium | [Skipping setup](CardShowScanner/InventoryProfiles.swift#L247) on a fresh profile can hide the [standalone inventory shortcut](CardShowScanner/AppNavigation.swift#L143). The final setup screen can say “Ready to scan” before downloading a game. | Reopen setup, choose Use Standalone and complete the first scan download online. |
 | Medium | [Settings → Send Feedback](CardShowScanner/SettingsView.swift#L110) opens the manual TestFlight or share form. | For direct delivery, use the bug icon and check Settings → My Feedback. |

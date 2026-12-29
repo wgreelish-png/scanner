@@ -1,8 +1,10 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (157) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (158) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
+
+Build 158 uses [one checkout](docs/ShowInventoryTransactions.md) for sales, trades and purchases. Open **Show → Record Transaction** or select cards in **Inventory**. Filter between locations without losing cards, check market and cash totals together, and record once. Tap **Receipt** or **Undo** on the screen you return to.
 
 Build 157 brings inventory, finished counts and saved lists into [one price-tag workflow](docs/LabelPrintOrder.md). Open **Show → Price Tags → Lists**, choose a list and filter to **Missing Tags** or **Changed Prices Only**. Search and tap **Select Only Results** to narrow the batch. Preview, print and match the strip using **Print Order**. **Save Batch** lets you resume later.
 
