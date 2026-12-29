@@ -178,6 +178,38 @@ import SwiftData
         XCTAssertEqual(model.price, ""); XCTAssertFalse(model.priceLoading)
     }
 
+    func testListEditorUsesResearchQuoteWithoutReplacingSavedOrManualPrice() async throws {
+        let provider = ControlledEditorPricing()
+        let prices = ListMarketPrices()
+        var saved = card()
+        saved.marketPrice = Decimal(53) / 100
+        saved.marketPriceMetadata = nil
+        let editor = CardEditorPricingModel(card: saved, pricing: provider, listMarket: prices)
+        editor.loadPrintingOptions()
+        try await waitForRequests(1, pricing: provider)
+        let metadata = MarketPriceMetadata(source: .openAPI, fetchedAt: Date())
+        await provider.resolve(0, with: MarketQuote(marketPrice: Decimal(66) / 100, skuID: "100"),
+                               printings: ["Holofoil"], metadata: metadata)
+        for _ in 0..<100 {
+            if editor.displayedMarket.price == Decimal(66) / 100 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(editor.displayedMarket.price, Decimal(66) / 100)
+        XCTAssertEqual(editor.price, "0.53")
+        editor.setPrice("0.75")
+        XCTAssertEqual(editor.card.marketPrice, Decimal(75) / 100)
+        XCTAssertEqual(editor.displayedMarket.price, Decimal(66) / 100)
+        editor.loadPrintingOptions(forceRefresh: true)
+        try await waitForRequests(2, pricing: provider)
+        await provider.reject(1, with: URLError(.notConnectedToInternet))
+        for _ in 0..<500 where editor.refreshingMarket { await Task.yield() }
+        XCTAssertFalse(editor.refreshingMarket)
+        XCTAssertEqual(editor.price, "0.75")
+        XCTAssertEqual(editor.displayedMarket.price, Decimal(66) / 100)
+        let flags = await provider.forceRefreshes
+        XCTAssertEqual(flags, [false, true])
+    }
+
     func testOpeningCatalogRefreshAddsPrintingsWithoutReplacingSavedQuote() async throws {
         let pricing = ControlledEditorPricing()
         let model = CardEditorPricingModel(card: card(), pricing: pricing)
@@ -508,9 +540,9 @@ private actor ControlledEditorPricing: MarketPricing {
         forceRefreshes.append(forceRefresh)
         return try await withCheckedThrowingContinuation { pending.append($0) }
     }
-    func resolve(_ index: Int, with quote: MarketQuote?, printings: [String] = [], languages: [String] = []) {
+    func resolve(_ index: Int, with quote: MarketQuote?, printings: [String] = [], languages: [String] = [], metadata: MarketPriceMetadata? = nil) {
         let continuation = pending[index]; pending[index] = nil
-        continuation?.resume(returning: MarketDetails(quote: quote, printings: printings, pricedLanguages: languages))
+        continuation?.resume(returning: MarketDetails(quote: quote, printings: printings, metadata: metadata, pricedLanguages: languages))
     }
     func reject(_ index: Int, with error: Error) {
         let continuation = pending[index]; pending[index] = nil; continuation?.resume(throwing: error)

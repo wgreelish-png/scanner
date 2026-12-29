@@ -81,13 +81,84 @@ struct OpenAPIMarketPricing: MarketPricing {
         try await details(for: card, candidates: candidates, forceRefresh: false).quote
     }
     func details(for card: CardCandidate, candidates: [CardCandidate], forceRefresh: Bool) async throws -> MarketDetails {
+        let key = try await setKey(for: card)
+        let prices = try await loadSet(key, forceRefresh: forceRefresh)
+        return Self.parseDetails(prices, for: card, candidates: candidates)
+    }
+
+    /// Resolve each product once across variants. Fetch sets serially in the
+    /// order first seen, so interleaved lists never cycle the four-set cache.
+    /// An unavailable set is omitted. A resolved set with no matching SKU
+    /// returns the same empty quote that Card Research would show.
+    func listQuotes(for cards: [CardCandidate], forceRefresh: Bool,
+                    receive: @Sendable ([CardIdentity: MarketDetails]) async -> Void) async throws {
+        try Task.checkCancellation()
+        var products = Dictionary(grouping: cards, by: ProductKey.init)
+        var order: [SetKey] = []
+        var groups: [SetKey: [CardCandidate]] = [:]
+        for card in cards {
+            try Task.checkCancellation()
+            guard let variants = products.removeValue(forKey: ProductKey(card)) else { continue }
+            do {
+                let key = try await setKey(for: card)
+                if groups[key] == nil { order.append(key) }
+                groups[key, default: []].append(contentsOf: variants)
+            } catch {
+                if try Self.shouldStopListLookup(error) { return }
+            }
+        }
+
+        for key in order {
+            try Task.checkCancellation()
+            do {
+                let prices = try await loadSet(key, forceRefresh: forceRefresh)
+                var results: [CardIdentity: MarketDetails] = [:]
+                for card in groups[key] ?? [] {
+                    try Task.checkCancellation()
+                    if results[card.identity] == nil {
+                        results[card.identity] = Self.parseDetails(prices, for: card, candidates: [])
+                    }
+                }
+                try Task.checkCancellation()
+                await receive(results)
+                try Task.checkCancellation()
+                if prices.metadata.isOffline == true { return }
+            } catch {
+                if try Self.shouldStopListLookup(error) { return }
+            }
+        }
+    }
+
+    private static func shouldStopListLookup(_ error: Error) throws -> Bool {
+        try Task.checkCancellation()
+        if error is CancellationError { throw error }
+        return (error as? OpenAPIPricingFailure) == .httpStatus(429) || OpenAPIConnectivityFailure.allowsOfflineFallback(error)
+    }
+
+    private struct ProductKey: Hashable {
+        let game: String
+        let productID: String
+        init(_ card: CardCandidate) { game = card.identity.game; productID = card.identity.productID }
+    }
+
+    private struct SetKey: Hashable {
+        let category: Int
+        let set: Int
+    }
+
+    private func setKey(for card: CardCandidate) async throws -> SetKey {
         try Task.checkCancellation()
         guard Self.productID(card.identity.productID) != nil, let category = Self.categoryID(card.identity.game) else { throw OpenAPIPricingFailure.unsupportedCard }
         guard let set = try await resolver.setID(for: card), set > 0 else { throw OpenAPIPricingFailure.catalogUnavailable }
-        let url = URL(string: "https://openapi.tcgtracking.com/v1/\(category)/sets/\(set)/skus")!
-        let entry = try await cache.entry(for: url, forceRefresh: forceRefresh, loader: loader, now: now, expectedSetID: set)
+        return SetKey(category: category, set: set)
+    }
+
+    private func loadSet(_ key: SetKey, forceRefresh: Bool) async throws -> ParsedSet {
+        let url = URL(string: "https://openapi.tcgtracking.com/v1/\(key.category)/sets/\(key.set)/skus")!
+        let entry = try await cache.entry(for: url, forceRefresh: forceRefresh, loader: loader, now: now, expectedSetID: key.set)
         try Task.checkCancellation()
-        return try Self.parseDetails(entry.data, for: card, candidates: candidates, fetchedAt: entry.fetchedAt, expectedSetID: set, isOffline: entry.isOffline, isCached: entry.isCached)
+        return try ParsedSet(entry.data, expectedSetID: key.set, fetchedAt: entry.fetchedAt,
+                             isOffline: entry.isOffline, isCached: entry.isCached)
     }
     static func categoryID(_ game: String) -> Int? {
         TCGGameRegistry.categoryID(for: game)
@@ -106,10 +177,24 @@ struct OpenAPIMarketPricing: MarketPricing {
     }
     static func parseDetails(_ data: Data, for card: CardCandidate, candidates: [CardCandidate] = [],
                              fetchedAt: Date = Date(), expectedSetID: Int? = nil, isOffline: Bool = false, isCached: Bool = false) throws -> MarketDetails {
-        let body: SKUSet
-        do { body = try JSONDecoder().decode(SKUSet.self, from: data) }
-        catch { throw OpenAPIPricingFailure.invalidResponse }
-        guard expectedSetID == nil || body.set_id == expectedSetID else { throw OpenAPIPricingFailure.invalidResponse }
+        let prices = try ParsedSet(data, expectedSetID: expectedSetID, fetchedAt: fetchedAt, isOffline: isOffline, isCached: isCached)
+        return parseDetails(prices, for: card, candidates: candidates)
+    }
+
+    private struct ParsedSet {
+        let products: [String: [String: Row]]
+        let metadata: MarketPriceMetadata
+
+        init(_ data: Data, expectedSetID: Int?, fetchedAt: Date, isOffline: Bool, isCached: Bool) throws {
+            guard let body = try? JSONDecoder().decode(SKUSet.self, from: data),
+                  expectedSetID == nil || body.set_id == expectedSetID else { throw OpenAPIPricingFailure.invalidResponse }
+            products = body.products
+            metadata = MarketPriceMetadata(source: .openAPI, updatedAt: OpenAPIMarketPricing.timestamp(body.updated), fetchedAt: fetchedAt,
+                isOffline: isOffline ? true : nil, isCached: isCached || isOffline ? true : nil)
+        }
+    }
+
+    private static func parseDetails(_ body: ParsedSet, for card: CardCandidate, candidates: [CardCandidate]) -> MarketDetails {
         guard let product = productID(card.identity.productID), categoryID(card.identity.game) != nil else { return MarketDetails(quote: nil) }
         var choices: [String: [String]] = [:]
         for candidate in [card] + candidates where candidate.identity.game == card.identity.game {
@@ -118,9 +203,7 @@ struct OpenAPIMarketPricing: MarketPricing {
         }
         let printings = choices[card.identity.productID] ?? []
         guard let rows = body.products[product] else { return MarketDetails(quote: nil, printingsByProduct: choices) }
-        let metadata = MarketPriceMetadata(source: .openAPI, updatedAt: timestamp(body.updated), fetchedAt: fetchedAt,
-            isOffline: isOffline ? true : nil, isCached: isCached || isOffline ? true : nil)
-        var result = MarketDetails(quote: nil, printings: printings, printingsByProduct: choices, metadata: metadata)
+        var result = MarketDetails(quote: nil, printings: printings, printingsByProduct: choices, metadata: body.metadata)
         let languages = ["english": "EN", "japanese": "JP", "french": "FR", "german": "DE", "italian": "IT", "spanish": "ES",
                          "portuguese": "PT", "russian": "RU", "korean": "KO", "simplified chinese": "CS", "traditional chinese": "CT"]
         let conditions = ["near mint": "NM", "lightly played": "LP", "moderately played": "MP", "heavily played": "HP", "damaged": "DMG"]

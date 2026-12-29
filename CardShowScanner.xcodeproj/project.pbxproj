@@ -274,6 +274,7 @@
         A10900000000000000000501 /* LeftoverStockFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10900000000000000000502; };
         D1AB9CA2F03E4EA6B9C10003 /* ManualCardSearchModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1AB9CA2F03E4EA6B9C10004; };
         A10800000000000000000001 /* MissingListPricesModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10800000000000000000002; };
+        A16400000000000000000001 /* ListMarketPrices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A16400000000000000000002; };
         A10800000000000000000003 /* MissingListPricesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10800000000000000000004; };
         D1AB9CA2F03E4EA6B9C10001 /* CachedCardCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1AB9CA2F03E4EA6B9C10002; };
         EDA153FDA3C73DAA04000001 /* PokemonPatternCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDA153FDA3C73DAA04000002; };
@@ -614,6 +615,7 @@
         A10900000000000000000502 /* LeftoverStockFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeftoverStockFixture.swift; sourceTree = "<group>"; };
         D1AB9CA2F03E4EA6B9C10004 /* ManualCardSearchModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualCardSearchModel.swift; sourceTree = "<group>"; };
         A10800000000000000000002 /* MissingListPricesModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MissingListPricesModel.swift; sourceTree = "<group>"; };
+        A16400000000000000000002 /* ListMarketPrices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListMarketPrices.swift; sourceTree = "<group>"; };
         A10800000000000000000004 /* MissingListPricesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MissingListPricesTests.swift; sourceTree = "<group>"; };
         D1AB9CA2F03E4EA6B9C10002 /* CachedCardCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachedCardCatalog.swift; sourceTree = "<group>"; };
         EDA153FDA3C73DAA04000002 /* PokemonPatternCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PokemonPatternCatalog.swift; sourceTree = "<group>"; };
@@ -1027,6 +1029,7 @@
                 A10900000000000000000502 /* LeftoverStockFixture.swift */,
                 D1AB9CA2F03E4EA6B9C10004 /* ManualCardSearchModel.swift */,
                 A10800000000000000000002 /* MissingListPricesModel.swift */,
+                A16400000000000000000002 /* ListMarketPrices.swift */,
                 D1AB9CA2F03E4EA6B9C10002 /* CachedCardCatalog.swift */,
                 EDA153FDA3C73DAA04000002 /* PokemonPatternCatalog.swift */,
                 B6C8ECF19A6244D1BD290002 /* CardEditorPricingModel.swift */,
@@ -1495,6 +1498,7 @@
                 A10900000000000000000501 /* LeftoverStockFixture.swift in Sources */,
                 D1AB9CA2F03E4EA6B9C10003 /* ManualCardSearchModel.swift in Sources */,
                 A10800000000000000000001 /* MissingListPricesModel.swift in Sources */,
+                A16400000000000000000001 /* ListMarketPrices.swift in Sources */,
                 D1AB9CA2F03E4EA6B9C10001 /* CachedCardCatalog.swift in Sources */,
                 EDA153FDA3C73DAA04000001 /* PokemonPatternCatalog.swift in Sources */,
                 B6C8ECF19A6244D1BD290001 /* CardEditorPricingModel.swift in Sources */,
@@ -1573,7 +1577,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 163;
+				CURRENT_PROJECT_VERSION = 164;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1610,7 +1614,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 163;
+				CURRENT_PROJECT_VERSION = 164;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

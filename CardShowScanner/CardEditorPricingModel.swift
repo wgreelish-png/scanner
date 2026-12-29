@@ -11,11 +11,19 @@ import Observation
     private(set) var languages: [String] = []
     private let pricing: any MarketPricing
     private let manualPriceAllowed: Bool
+    private let listMarket: ListMarketPrices?
+    private(set) var refreshingMarket = false
+
+    var displayedMarket: ListMarketValue {
+        listMarket?.value(for: card) ?? ListMarketValue(price: card.marketPrice, metadata: card.marketPriceMetadata, isFallback: false)
+    }
     private var lookup: Task<Void, Never>?
     private var requestID = UUID()
     private var resumeQuoteAfterNavigation = false
 
-    init(card: CardCandidate, pricing: any MarketPricing = StandardMarketPricing(), manualPriceAllowed: Bool = true) {
+    init(card: CardCandidate, pricing: any MarketPricing = StandardMarketPricing(), manualPriceAllowed: Bool = true,
+         listMarket: ListMarketPrices? = nil) {
+        self.listMarket = listMarket
         self.card = card
         self.price = CSVExportService.number(card.marketPrice)
         self.pricing = pricing
@@ -91,6 +99,7 @@ import Observation
                 self.priceLoading = false
                 self.priceMessage = quote?.marketPrice == nil ? "Market value unavailable for this printing and condition." : nil
                 DiagnosticLog.shared.record("inventory.pricing_finished", ["phase": "editor", "priced": String(quote?.marketPrice != nil)])
+                await self.listMarket?.received(details, for: self.card)
             } catch {
                 guard let self, !Task.isCancelled, self.requestID == request,
                       Self.priceIdentity(self.card.identity) == Self.priceIdentity(requestedCard.identity) else { return }
@@ -110,25 +119,31 @@ import Observation
     }
 
     /// Opening an editor refreshes catalog choices without replacing a saved quote.
-    func loadPrintingOptions() {
+    func loadPrintingOptions(forceRefresh: Bool = false) {
         guard !priceLoading else { return }
         cancelLookup()
+        refreshingMarket = forceRefresh
+        if forceRefresh { priceMessage = nil }
         languages = []
         let request = requestID
         let requestedCard = card
         lookup = Task { [weak self, pricing] in
             do {
-                let details = try await pricing.details(for: requestedCard, candidates: [requestedCard], forceRefresh: false)
+                let details = try await pricing.details(for: requestedCard, candidates: [requestedCard], forceRefresh: forceRefresh)
                 guard let self, !Task.isCancelled, self.requestID == request,
                       Self.priceIdentity(self.card.identity) == Self.priceIdentity(requestedCard.identity) else { return }
                 self.languages = details.availableLanguages(for: requestedCard.identity.language)
                 if !details.printings.isEmpty { self.card.printings = details.printings }
-                if self.priceConnectionRequired {
+                self.refreshingMarket = false
+                if self.priceConnectionRequired || self.listMarket != nil {
                     self.priceConnectionRequired = false; self.priceMessage = nil
                 }
+                await self.listMarket?.received(details, for: requestedCard)
             } catch {
                 // The existing draft and printing choices remain usable offline.
                 guard let self, !Task.isCancelled, self.requestID == request else { return }
+                self.refreshingMarket = false
+                if forceRefresh { self.priceMessage = "Couldn’t refresh the market price. Your saved value is unchanged." }
                 if let failure = error as? MarketPricingFailure, case .accessRejected = failure {
                     self.priceConnectionRequired = true; self.priceMessage = failure.errorDescription
                 }
@@ -158,7 +173,7 @@ import Observation
     }
 
     func cancelLookup() {
-        lookup?.cancel(); lookup = nil; requestID = UUID(); priceLoading = false
+        lookup?.cancel(); lookup = nil; requestID = UUID(); priceLoading = false; refreshingMarket = false
         resumeQuoteAfterNavigation = false
     }
 

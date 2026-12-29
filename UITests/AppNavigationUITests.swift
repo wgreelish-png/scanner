@@ -446,7 +446,7 @@ import XCTest
     }
 
     private func priceAdjustment(in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label == %@", "Adjust market price")).firstMatch
+        app.buttons.matching(NSPredicate(format: "label == %@", "Edit saved price")).firstMatch
     }
 
     private func setFixtureDraft(price: String, in app: XCUIApplication) {

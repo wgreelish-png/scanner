@@ -10,6 +10,14 @@ Existing Open API transport, exact product/set resolution, condition/printing/la
 
 The old `tcgtracking` Codable source case is retained for historical saved price provenance. Its label/date are not changed to Open API. Legacy response parsers/transport fixtures remain compatible, but no production pricing entry point constructs, prepares or requests their website browser. An existing saved card keeps its price on opening; refreshing or changing its exact identity obtains a new public quote in the draft, and Save explicitly commits it.
 
+## Market prices in saved lists
+
+Build 164 checks public market prices when you open My Lists, All Sessions or a personal list and when the app returns to the foreground. Pull down to revalidate prices earlier. The app resolves each product once per pass, checks one set at a time, and reuses a quote for identical copies. A rate limit or loss of connectivity stops the pass. Returning from Research or Card Details brings the checked quote back to matching list rows. Beta Market Activity access is independent of these public prices.
+
+The list index stores up to 10,000 public quotes on disk in the iOS caches directory. A quote is fresh for 24 hours from the provider request. If a check fails, the list identifies older or saved values. An exact selection with no published market price is unavailable and excluded from the total. A published zero counts as a known price. The editor keeps the saved amount separate. Checking market prices never saves a card edit.
+
+Market totals include quantities. Sorting by value, current cash and trade estimates, personal list CSVs and new standalone label suggestions use the displayed prices. Per-card offer overrides still apply. Opening checkout freezes the prices for that deal. The original scan rows, manual amounts, recorded transactions, saved offers, label history and TCGTracking inventory mirrors stay intact. No SwiftData migration is needed.
+
 ## Validation
 
 Implementation, UI removals, compatibility handling, documentation and version updates finish before checks begin. Native cases cover ignored legacy/invalid preferences, original metadata decoding, preparation/identity/candidate forwarding, missing/zero values, provider failures without retries/fallback, cached timestamps, a legacy preference change during an in-flight public request, cancellation and explicit refresh. Existing scanner/editor integration and cache cases continue to cover frozen selections, late replies, separate rows and saved-data isolation. The Settings UI case checks a read-only Open API label across relaunch with a legacy launch preference.

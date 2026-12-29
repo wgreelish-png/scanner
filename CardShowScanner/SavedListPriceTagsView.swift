@@ -551,9 +551,13 @@ struct SavedListLabelSelection {
         let selectAll = cards.allSatisfy { $0.quantity <= InventoryLabelDraft.maximumCopies } &&
             list.quantity <= LabelPrintQueue.maximumLabels
         let preferences = TagApprovalStore.shared.preferences
+        let market = ListMarketPrices.shared.snapshot(for: list)
         selection.rows = cards.map { row in
             let card = row.snapshot
-            var draft = InventoryLabelDraft(savedRowID: row.id, card: card, preferences: preferences)
+            // Freeze only the suggested label. The source validation below
+            // must still compare the original saved card, even after a refresh.
+            let priced = market.applying(to: row.id, card: card)
+            var draft = InventoryLabelDraft(savedRowID: row.id, card: priced, preferences: preferences)
             draft.copies = min(row.quantity, InventoryLabelDraft.maximumCopies)
             return SavedListLabelSelection.Row(card: card, quantity: row.quantity, location: row.inventoryLocation,
                                                selected: selectAll, draft: draft)

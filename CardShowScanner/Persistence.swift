@@ -46,8 +46,9 @@ import SwiftData
         get { inventoryLocationRaw.flatMap(ShowInventoryLocation.init(rawValue:)) }
         set { inventoryLocationRaw = newValue?.rawValue }
     }
-    var offerLine: OfferLine {
-        OfferLine(price: snapshot.marketPrice, quantity: quantity,
+    var offerLine: OfferLine { offerLine(at: snapshot.marketPrice) }
+    func offerLine(at price: Decimal?) -> OfferLine {
+        OfferLine(price: price, quantity: quantity,
             cashOverride: cashOverrideText.flatMap { Decimal(string: $0) },
             tradeOverride: tradeOverrideText.flatMap { Decimal(string: $0) },
             maximumOverride: maximumOverrideText.flatMap { Decimal(string: $0) })

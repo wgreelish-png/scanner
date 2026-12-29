@@ -383,10 +383,11 @@ import SwiftData
     }
 
     private func assertRejected(_ draft: ShowTransactionDraft, as expected: ShowTransactionListFailure,
-                                in fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) {
+                                in fixture: Fixture, reviewed: ShowTransactionListService.IncomingSnapshot? = nil,
+                                file: StaticString = #filePath, line: UInt = #line) {
         let before = fixture.store.book, data = fixture.disk.data, writes = fixture.disk.writes
         XCTAssertThrowsError(try ShowTransactionListService.record(draft, showID: fixture.showID,
-            context: fixture.context, store: fixture.store), file: file, line: line) {
+            context: fixture.context, store: fixture.store, reviewed: reviewed), file: file, line: line) {
                 XCTAssertEqual($0 as? ShowTransactionListFailure, expected, file: file, line: line)
             }
         XCTAssertEqual(fixture.store.book, before, file: file, line: line)
@@ -601,6 +602,89 @@ import SwiftData
         XCTAssertEqual(fixture.store.inventorySourceLocationID, 9)
         XCTAssertEqual(budgetStore(fixture.disk).book, committed)
     }
+
+    func testListCheckoutUsesFrozenMarketForWeightsAndNewReceiptWithoutEditingSource() throws {
+        let fixture = try fixture()
+        let first = try XCTUnwrap(fixture.list.cards.first)
+        let other = try InventoryCard(card: card("other", price: 20), quantity: 3)
+        other.cashOverrideText = "5"; other.tradeOverrideText = "7"
+        fixture.context.insert(other); fixture.list.cards.append(other)
+        let session = ScanSession(listName: fixture.list.name)
+        session.listID = fixture.list.id; session.setRates(.init(cash: 50, trade: 80, maximum: 75))
+        fixture.context.insert(session); try fixture.context.save()
+        let saved = fixture.list.orderedCards.map(\.data)
+        let market = ListMarketSnapshot(rows: [
+            first.id: .init(original: first.snapshot, price: 12, metadata: nil),
+            other.id: .init(original: other.snapshot, price: 10, metadata: nil)
+        ])
+        let review = try ShowTransactionListService.incomingSnapshot(for: fixture.list, kind: .purchase,
+            context: fixture.context, listMarket: market)
+        XCTAssertEqual(ShowSaleMath.incomingMarketTotal(review.cards), 54)
+        XCTAssertEqual(review.defaultValueCents, 2_700)
+        XCTAssertEqual(review.cards.compactMap(\.costWeightCents).sorted(), [1_200, 1_500])
+        let trade = try ShowTransactionListService.incomingSnapshot(for: fixture.list, kind: .trade,
+            context: fixture.context, listMarket: market)
+        XCTAssertEqual(trade.defaultValueCents, 4_020)
+        XCTAssertEqual(trade.cards.compactMap(\.costWeightCents).sorted(), [1_920, 2_100])
+
+        let draft = ShowTransactionDraft(kind: .purchase, incomingListID: fixture.list.id,
+            incomingListName: fixture.list.name, incoming: review.cards, incomingValueCents: 1_800)
+        let receipt = try ShowTransactionListService.record(draft, showID: fixture.showID,
+            context: fixture.context, store: fixture.store, reviewed: review)
+        XCTAssertEqual(receipt.paidCents, 1_800)
+        XCTAssertEqual(receipt.accounting?.incoming.compactMap(\.totalCostCents).sorted(), [800, 1_000])
+        XCTAssertEqual(receipt.incoming.map(\.card), review.cards.map(\.card))
+        XCTAssertEqual(fixture.list.orderedCards.map(\.data), saved)
+        XCTAssertEqual(fixture.list.knownValue, 260)
+        XCTAssertFalse(fixture.context.hasChanges)
+        XCTAssertEqual(try ShowTransactionListService.record(draft, showID: fixture.showID,
+            context: fixture.context, store: fixture.store), receipt)
+        XCTAssertEqual(fixture.store.transactions.count, 1)
+    }
+
+    func testMarketCheckoutRejectsAlteredDraftAndChangesToTheOriginalSource() throws {
+        let fixture = try fixture()
+        let row = try XCTUnwrap(fixture.list.cards.first)
+        let market = ListMarketSnapshot(rows: [row.id: .init(original: row.snapshot, price: 12, metadata: nil)])
+        let review = try ShowTransactionListService.incomingSnapshot(for: fixture.list, kind: .purchase,
+            context: fixture.context, listMarket: market)
+        let draft = ShowTransactionDraft(kind: .purchase, incomingListID: fixture.list.id,
+            incomingListName: fixture.list.name, incoming: review.cards, incomingValueCents: 1_400)
+        assertRejected(draft, as: .sourceChanged, in: fixture)
+        var altered = draft
+        altered.incoming[0].card.marketPrice = 555
+        assertRejected(altered, as: .sourceChanged, in: fixture, reviewed: review)
+        altered = draft
+        altered.incoming[0].card.identity.condition = "Damaged"
+        assertRejected(altered, as: .sourceChanged, in: fixture, reviewed: review)
+        altered = draft
+        altered.incoming[0].costWeightCents = 5
+        assertRejected(altered, as: .sourceChanged, in: fixture, reviewed: review)
+
+        // Even an edit that makes the saved card equal to the projected
+        // card invalidates the exact source that the seller reviewed.
+        try row.update(review.cards[0].card); try fixture.context.save()
+        assertRejected(draft, as: .sourceChanged, in: fixture, reviewed: review)
+    }
+
+    func testListMarketMissingPriceNeverSuggestsACompleteOfferOrRepricesAnotherCondition() throws {
+        let fixture = try fixture()
+        let row = try XCTUnwrap(fixture.list.cards.first)
+        let market = ListMarketSnapshot(rows: [row.id: .init(original: row.snapshot, price: nil, metadata: nil)])
+        let review = try ShowTransactionListService.incomingSnapshot(for: fixture.list, kind: .purchase,
+            context: fixture.context, listMarket: market)
+        XCTAssertNil(review.defaultValueCents)
+        XCTAssertNil(review.cards.first?.costWeightCents)
+        XCTAssertNil(ShowSaleMath.incomingMarketTotal(review.cards))
+        var changed = row.snapshot
+        changed.identity.condition = "Lightly Played"; changed.marketPrice = 8
+        try row.update(changed); try fixture.context.save()
+        let next = try ShowTransactionListService.incomingSnapshot(for: fixture.list, kind: .purchase,
+            context: fixture.context, listMarket: market)
+        XCTAssertEqual(next.cards.first?.card, changed)
+        XCTAssertEqual(ShowSaleMath.incomingMarketTotal(next.cards), 16)
+    }
+
     func testIncomingCostWeightsRespectOfferOverridesAndNegotiatedPaymentWithoutEditingSource() throws {
         let fixture = try fixture()
         let first = try XCTUnwrap(fixture.list.cards.first)

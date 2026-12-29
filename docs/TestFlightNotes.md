@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 163 • TestFlight submission text
+# PokeDen Collectibles • Build 164 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,9 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 163, use a practice profile. Open **Show → Ready for Show**. Check the saved game in Airplane Mode, then reconnect and tap **Market pricing**. Confirm inventory and saved scans match your profile. A printer is optional.
+For Build 164, use a practice profile. Open an older list and pull down to refresh. Check the per-card market price against **Market** and **Edit Card** for the same printing, condition and language. Increase the quantity to two and compare the total and offer. Open checkout and cancel. Reopen the list offline and check the saved or cached prices.
+
+Open **Show → Ready for Show**. Check the saved game in Airplane Mode, then reconnect and tap **Market pricing**. Confirm inventory and saved scans match your profile. A printer is optional.
 
 Tap a card in the preview or tap **Focus**. Check that you can take a photo even when the hint says **Hold steady**. If the camera stalls, wait for one automatic retry. To report it, tap the bug icon in Scan and choose **Add camera details** if available. Review before sending.
 

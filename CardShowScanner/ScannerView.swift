@@ -784,7 +784,7 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityIdentifier("scanner.leftoverStockLocation")
             }
             if !detailsCollapsed {
-                ScannerRecentCards(list: list, onSelect: openRecentCard, onDelete: deleteRecentCard,
+                ScannerRecentCards(list: list, usesListMarket: purpose == .standard, onSelect: openRecentCard, onDelete: deleteRecentCard,
                     rescanTagCheck: rescanTagCheck, previousRows: previousSourceRows, previousPrices: previousSourcePrices)
                     .disabled(model.selectionInProgress || model.saving || model.selected != nil || !session.isActive)
                     .layoutPriority(-1)
@@ -810,7 +810,7 @@ struct StockCountPricing: MarketPricing {
     }
 
     private func scannerSummary(last: InventoryCard?) -> some View {
-        let totals = purpose == .standard ? OfferCalculator.calculate(list.cards.map(\.offerLine), rates: session.rates) : nil
+        let totals = purpose == .standard ? ListMarketPrices.shared.offers(for: list, rates: session.rates) : nil
         let layout = dynamicTypeSize.isAccessibilitySize && last != nil
             ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
         return layout {
@@ -1007,7 +1007,9 @@ struct StockCountPricing: MarketPricing {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint).accessibilityHidden(true)
                     Text(card.name).lineLimit(1).truncationMode(.tail)
                     Text(grade).layoutPriority(1)
-                    if purpose == .standard, let price = card.marketPrice { Text(price.money).layoutPriority(1) }
+                    if purpose == .standard, let price = ListMarketPrices.shared.value(for: card).price {
+                        Text(price.money).layoutPriority(1)
+                    }
                 }
                 .font(.caption.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1765,6 +1767,7 @@ private struct ScannerCompactCameraStatus: View {
 /// Reversing scan-order metadata affects display only; saved row order is kept.
 private struct ScannerRecentCards: View {
     let list: CardList
+    let usesListMarket: Bool
     let onSelect: (InventoryCard) -> Void
     let onDelete: (InventoryCard) -> Void
     let rescanTagCheck: ShowInventoryScanDraft?
@@ -1823,7 +1826,8 @@ private struct ScannerRecentCards: View {
     private func pendingRows(_ cards: [InventoryCard]) -> some View {
         ForEach(cards) { item in
             Button { onSelect(item) } label: {
-                ScannerRecentCardRow(item: item, newest: item.id == cards.first?.id, rescanTagCheck: rescanTagCheck)
+                ScannerRecentCardRow(item: item, usesListMarket: usesListMarket, newest: item.id == cards.first?.id,
+                                     rescanTagCheck: rescanTagCheck)
             }.buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
                 .accessibilityHint("Review or edit this scanned card.")
@@ -1859,6 +1863,7 @@ private struct ScannerRecentCards: View {
 
 private struct ScannerRecentCardRow: View {
     let item: InventoryCard
+    let usesListMarket: Bool
     let newest: Bool
     let rescanTagCheck: ShowInventoryScanDraft?
 
@@ -1884,7 +1889,8 @@ private struct ScannerRecentCardRow: View {
                 if rescanTagCheck != nil {
                     Text("Market").font(.caption2).foregroundStyle(.white.opacity(0.75))
                 }
-                Text(card.marketPrice?.money ?? "Unpriced").font(.subheadline.weight(.semibold)).monospacedDigit()
+                let price = usesListMarket ? ListMarketPrices.shared.value(for: card).price : card.marketPrice
+                Text(price?.money ?? "Unpriced").font(.subheadline.weight(.semibold)).monospacedDigit()
             }
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.white.opacity(0.65))
         }.frame(minHeight: 68).contentShape(Rectangle())

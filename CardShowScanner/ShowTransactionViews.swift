@@ -17,8 +17,7 @@ import UIKit
     @State private var location: ShowInventoryLocation
     @State private var draftID = UUID()
     @State private var incoming: [ShowIncomingCard] = []
-    @State private var capturedListID: UUID?
-    @State private var capturedListName: String?
+    @State private var capturedList: ShowTransactionListService.IncomingSnapshot?
     @State private var cart: ShowTransactionCart
     @State private var saleAgreement: [ShowInventorySelectionKey: Int]?
     @State private var tradeAgreement: [ShowInventorySelectionKey: Int]?
@@ -27,7 +26,6 @@ import UIKit
     @State private var outgoingValue = ""
     @State private var saleReceived = ""
     @State private var offerCash = ""
-    @State private var incomingDefault: Int64?
     @State private var incomingValueEdited = false
     @State private var outgoingValueEdited = false
     @State private var makeEven = false
@@ -533,7 +531,7 @@ import UIKit
         Section {
             if let list = incomingLists.first(where: { $0.id == incomingListID }) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(capturedListName ?? list.name).font(.subheadline.weight(.semibold))
+                    Text(capturedList?.name ?? list.name).font(.subheadline.weight(.semibold))
                     Text("\(incoming.reduce(0) { $0 + $1.quantity }) cards · \(incoming.count) rows")
                         .font(.caption).foregroundStyle(.secondary)
                 }.accessibilityElement(children: .combine)
@@ -788,7 +786,7 @@ import UIKit
                         incomingValue = $0; incomingValueEdited = true; makeEven = false
                     }), field: .incoming)
                 }
-                if let incomingDefault,
+                if let incomingDefault = capturedList?.defaultValueCents,
                    let amount = kind == .purchase ? (offerContext?.cashSuggestionCents ?? ShowTransactionCashInput.nearestWholeDollarCents(incomingDefault)) : incomingDefault {
                     calculatedOfferButton(amount: amount, cash: kind == .purchase) {
                         if kind == .purchase { purchaseCash = ShowTransactionCashInput.input(amount) }
@@ -896,7 +894,7 @@ import UIKit
     private func loadIncoming() {
         incomingDetailsExpanded = false
         incomingCostsExpanded = false
-        incoming = []; capturedListID = nil; capturedListName = nil
+        incoming = []; capturedList = nil
         // The first list may be selected after typing the price. Never carry
         // another list's payment or trade agreement to a replacement list.
         if lastIncomingID != nil && lastIncomingID != incomingListID {
@@ -905,17 +903,17 @@ import UIKit
             incomingValue = ""
         }
         lastIncomingID = incomingListID
-        incomingDefault = nil; makeEven = false; incomingEditMessage = nil
+        makeEven = false; incomingEditMessage = nil
         guard let incomingListID else { return }
         guard let list = incomingLists.first(where: { $0.id == incomingListID }) else {
             error = "This scanned list is no longer available. Choose another list."
             return
         }
         do {
-            let snapshot = try ShowTransactionListService.incomingSnapshot(for: list, kind: kind, context: context)
+            let snapshot = try ShowTransactionListService.incomingSnapshot(for: list, kind: kind, context: context,
+                listMarket: offerContext?.listMarket ?? ListMarketPrices.shared.snapshot(for: list))
             incoming = snapshot.cards
-            capturedListID = snapshot.listID; capturedListName = snapshot.name
-            incomingDefault = snapshot.defaultValueCents
+            capturedList = snapshot
             error = nil
             if !incomingValueEdited && kind != .purchase { incomingValue = snapshot.defaultValueCents.map(showTransactionInput) ?? "" }
         } catch { self.error = error.localizedDescription }
@@ -923,17 +921,18 @@ import UIKit
 
     private func refreshIncomingAfterEdit(reportChanges: Bool = true) {
         guard let list = incomingLists.first(where: { $0.id == incomingListID }) else {
-            incoming = []; capturedListID = nil; capturedListName = nil; incomingDefault = nil
+            incoming = []; capturedList = nil
             error = "The incoming list is no longer available. Choose another list."
             return
         }
         do {
             guard !context.hasChanges else { throw ShowTransactionListFailure.unsavedChanges }
-            let updated = try ShowTransactionListService.incomingSnapshot(for: list, kind: kind, context: context)
+            let updated = try ShowTransactionListService.incomingSnapshot(for: list, kind: kind, context: context,
+                listMarket: offerContext?.listMarket ?? ListMarketPrices.shared.snapshot(for: list))
             let refreshed = preservingIncomingCosts(updated.cards)
-            let changed = incoming != refreshed || incomingDefault != updated.defaultValueCents || capturedListName != updated.name
-            incoming = refreshed; capturedListID = updated.listID; capturedListName = updated.name
-            incomingDefault = updated.defaultValueCents
+            let changed = incoming != refreshed || capturedList?.defaultValueCents != updated.defaultValueCents ||
+                capturedList?.name != updated.name
+            incoming = refreshed; capturedList = updated
             if !reportChanges { incomingEditMessage = nil }
             if !incomingValueEdited && kind != .purchase { incomingValue = updated.defaultValueCents.map(showTransactionInput) ?? "" }
             if changed && reportChanges {
@@ -944,7 +943,7 @@ import UIKit
             }
             error = nil
         } catch {
-            incoming = []; capturedListID = nil; capturedListName = nil; incomingDefault = nil
+            incoming = []; capturedList = nil
             self.error = error.localizedDescription
         }
     }
@@ -967,7 +966,7 @@ import UIKit
     private func preparedDraft() throws -> ShowTransactionDraft {
         var draft = ShowTransactionDraft(id: draftID, kind: kind, note: note, location: location)
         if kind != .sale {
-            guard let incomingListID, capturedListID == incomingListID, !incoming.isEmpty else {
+            guard let incomingListID, let capturedList, capturedList.listID == incomingListID, !incoming.isEmpty else {
                 throw ShowTransactionInputFailure.chooseIncoming
             }
             guard !store.hasOwnedInventory(forListID: incomingListID) else { throw ShowTransactionListFailure.alreadyInInventory }
@@ -1014,7 +1013,7 @@ import UIKit
                 }
                 amount = entered
             }
-            draft.incomingListID = capturedListID; draft.incomingListName = capturedListName
+            draft.incomingListID = capturedList.listID; draft.incomingListName = capturedList.name
             draft.incoming = incoming; draft.incomingValueCents = amount
         }
         if kind != .purchase {
@@ -1069,7 +1068,8 @@ import UIKit
         isRecording = true
         defer { isRecording = false }
         do {
-            let receipt = try ShowTransactionListService.record(draft, showID: showID, context: context, store: store)
+            let receipt = try ShowTransactionListService.record(draft, showID: showID, context: context, store: store,
+                                                                reviewed: capturedList)
             DiagnosticLog.shared.activity(.outcome, screen: .transaction, action: .saved, state: activity)
             onRecorded(receipt.id)
             dismiss()

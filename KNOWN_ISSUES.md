@@ -1,8 +1,12 @@
-# Open findings through Build 163
+# Open findings through Build 164
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
 The following findings came from Build 155. Build 156 passes the game from a missed single photo to PSA research. Verify other entry points separately. For the Build 156 scanner checklist, see [TestFlight notes](docs/TestFlightNotes.md) and [hosted validation](docs/HostedNSP.md#validation).
+
+## List market prices on a device
+
+Verify Build 164 against a large personal library. Compare the same printing, condition and language across a row, Research and Card Details. Check foreground refresh, airplane mode and relaunch after several different sets have loaded. Confirm quantities and sort order, then check that later quotes leave a recorded purchase and prepared labels unchanged.
 
 ## Ready for Show on a device
 

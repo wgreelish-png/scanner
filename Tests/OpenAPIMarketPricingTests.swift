@@ -16,6 +16,103 @@ import XCTest
     "4642":{"cnd":"NM","var":"Normal","lng":"JP","mkt":2.15}
     """#
 
+    func testListLookupBatchesInterleavedVariantsByGameAndSetUsingResearchQuotes() async throws {
+        let data = body(exactRows, extra: #", "2":{"8":{"cnd":"NM","var":"Normal","lng":"EN","mkt":0}}"#)
+        let loader = PricingHTTPLoader([.init(status: 200, data: data), .init(status: 200, data: body(exactRows))])
+        let resolver = PricingSetResolver(set: 1)
+        let pricing = OpenAPIMarketPricing(resolver: resolver, loader: loader, cacheDirectory: nil)
+        let selected = card(), otherGame = card(game: "Magic"), played = card(condition: "Lightly Played")
+        let missing = card(printing: "Holofoil"), zero = card("p:2"), japanese = card(language: "Japanese")
+        let batches = ListPriceBatches()
+        try await pricing.listQuotes(for: [selected, otherGame, played, selected, missing, zero, japanese, card("t:3")],
+                                     forceRefresh: true) { await batches.add($0) }
+        let responses = await batches.responses
+        let requests = await loader.requests, resolutions = await resolver.calls
+        XCTAssertEqual(resolutions, 3, "Only resolve each game and product once")
+        XCTAssertEqual(requests.compactMap { $0.url?.path }, ["/v1/3/sets/1/skus", "/v1/1/sets/1/skus"])
+        XCTAssertEqual(responses.map(\.count), [5, 1])
+        let pokemon = try XCTUnwrap(responses.first)
+        XCTAssertEqual(pokemon[selected.identity]?.quote?.skuID, "4639")
+        XCTAssertEqual(pokemon[played.identity]?.quote?.skuID, "4640")
+        XCTAssertEqual(pokemon[japanese.identity]?.quote?.skuID, "4642")
+        XCTAssertEqual(pokemon[zero.identity]?.quote?.marketPrice, 0)
+        XCTAssertNotNil(pokemon[missing.identity])
+        XCTAssertNil(pokemon[missing.identity]?.quote)
+        XCTAssertNil(pokemon[otherGame.identity])
+        XCTAssertEqual(responses.last?[otherGame.identity]?.quote?.skuID, "4639")
+        let research = try await pricing.details(for: played, candidates: [played], forceRefresh: false)
+        XCTAssertEqual(research.quote, pokemon[played.identity]?.quote)
+        XCTAssertEqual(research.metadata?.fetchedAt, pokemon[played.identity]?.metadata?.fetchedAt)
+        XCTAssertEqual(research.metadata?.isCached, true)
+        let count = await loader.requests.count
+        XCTAssertEqual(count, 2)
+    }
+
+    func testListLookupReusesResearchCacheAndRevalidatesOncePerSet() async throws {
+        let loader = PricingHTTPLoader([.init(status: 200, data: body(exactRows), etag: "daily"), .init(status: 304)])
+        let pricing = OpenAPIMarketPricing(resolver: PricingSetResolver(set: 1), loader: loader, cacheDirectory: nil)
+        let selected = card(), foil = card(printing: "Foil")
+        let research = try await pricing.details(for: selected, candidates: [], forceRefresh: false)
+        let batches = ListPriceBatches()
+        for force in [false, true] {
+            try await pricing.listQuotes(for: [selected, foil], forceRefresh: force) { await batches.add($0) }
+        }
+        let responses = await batches.responses, requests = await loader.requests
+        XCTAssertEqual(responses.count, 2)
+        XCTAssertEqual(responses.first?[selected.identity]?.metadata?.isCached, true)
+        XCTAssertEqual(responses.last?[selected.identity]?.quote, research.quote)
+        XCTAssertEqual(responses.last?[foil.identity]?.quote?.skuID, "4641")
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "If-None-Match"), "daily")
+    }
+
+    func testListLookupSkipsUnresolvedAndFailedSetsAndStopsAtRateLimit() async throws {
+        let loader = PricingHTTPLoader([.init(status: 404), .init(status: 200, data: body(exactRows)), .init(status: 429)])
+        let pricing = OpenAPIMarketPricing(resolver: CardSetPricingResolver(), loader: loader, cacheDirectory: nil)
+        var failed = card("p:2"), good = card(), limited = card("p:3"), skipped = card("p:4")
+        failed.set = "2"; good.set = "1"; limited.set = "3"; skipped.set = "4"
+        let batches = ListPriceBatches()
+        try await pricing.listQuotes(for: [card("p:5"), failed, good, limited, skipped], forceRefresh: false) {
+            await batches.add($0)
+        }
+        let responses = await batches.responses, requests = await loader.requests
+        XCTAssertEqual(responses.count, 1)
+        XCTAssertEqual(responses.first?[good.identity]?.quote?.skuID, "4639")
+        XCTAssertEqual(requests.count, 3)
+    }
+
+    func testOfflineListLookupReportsOriginalCachedDateAndStopsBeforeOtherSets() async throws {
+        let loader = PricingHTTPLoader([.init(status: 200, data: body(exactRows)), .init(status: 0, failure: .notConnectedToInternet)])
+        let clock = PricingClock(Date(timeIntervalSince1970: 1_800_000_000))
+        let pricing = OpenAPIMarketPricing(resolver: PricingSetResolver(set: 1), loader: loader,
+                                           now: { clock.read() }, cacheDirectory: nil)
+        let selected = card(), skipped = card(game: "Magic"), batches = ListPriceBatches()
+        let original = try await pricing.details(for: selected, candidates: [], forceRefresh: false)
+        clock.advance(86_401)
+        try await pricing.listQuotes(for: [selected, skipped], forceRefresh: false) { await batches.add($0) }
+        let responses = await batches.responses, count = await loader.requests.count
+        XCTAssertEqual(count, 2)
+        XCTAssertEqual(responses.count, 1)
+        XCTAssertEqual(responses.first?[selected.identity]?.metadata?.fetchedAt, original.metadata?.fetchedAt)
+        XCTAssertEqual(responses.first?[selected.identity]?.metadata?.isOffline, true)
+    }
+
+    func testCancelledListLookupDropsLateResults() async throws {
+        let loader = ControlledPricingLoader()
+        let pricing = OpenAPIMarketPricing(resolver: PricingSetResolver(set: 1), loader: loader, cacheDirectory: nil)
+        let selected = card(), batches = ListPriceBatches()
+        let lookup = Task {
+            try await pricing.listQuotes(for: [selected], forceRefresh: false) { await batches.add($0) }
+        }
+        try await loader.waitForCalls(1)
+        lookup.cancel()
+        await loader.complete(0, data: body(exactRows))
+        do { try await lookup.value; XCTFail("Cancelled list lookup must throw") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let responses = await batches.responses
+        XCTAssertTrue(responses.isEmpty)
+    }
+
     func testPricedLanguagesUseOnlyTheExactProductPrintingAndCondition() throws {
         let rows = #"""
         "1":{"cnd":"NM","var":"Normal","lng":"EN","mkt":0},
@@ -357,6 +454,11 @@ import XCTest
     }
 }
 
+private actor ListPriceBatches {
+    private(set) var responses: [[CardIdentity: MarketDetails]] = []
+    func add(_ response: [CardIdentity: MarketDetails]) { responses.append(response) }
+}
+
 private actor PricingSetResolver: OpenAPISetResolving {
     let set: Int?
     private(set) var calls = 0
@@ -366,6 +468,7 @@ private actor PricingSetResolver: OpenAPISetResolving {
 private actor PricingHTTPLoader: OpenAPIHTTPDataLoading {
     struct Reply: Sendable {
         var status: Int; var data = Data(); var etag: String? = nil; var url: URL? = nil
+        var failure: URLError.Code? = nil
     }
     private var replies: [Reply]
     private(set) var requests: [URLRequest] = []
@@ -374,6 +477,7 @@ private actor PricingHTTPLoader: OpenAPIHTTPDataLoading {
         requests.append(request)
         guard !replies.isEmpty else { throw URLError(.resourceUnavailable) }
         let reply = replies.removeFirst()
+        if let failure = reply.failure { throw URLError(failure) }
         return (reply.data, HTTPURLResponse(url: reply.url ?? request.url!, statusCode: reply.status, httpVersion: nil,
                                             headerFields: reply.etag.map { ["ETag": $0] })!)
     }

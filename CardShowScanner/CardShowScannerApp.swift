@@ -186,8 +186,9 @@ struct ActiveSessionCard: View {
             Text(session.startedAt, format: .dateTime).foregroundStyle(.secondary)
             Text(list.name).font(.caption)
             LabeledContent("Cards in batch", value: String(list.quantity))
-            LabeledContent("Known market subtotal", value: list.knownValue.money)
-            if list.unpricedQuantity > 0 { Text("\(list.unpricedQuantity) unpriced copies need review").foregroundStyle(.orange) }
+            let market = ListMarketPrices.shared.total(for: list.cards)
+            LabeledContent("Market value", value: market.amount)
+            if let note = market.note { Text(note).foregroundStyle(.secondary) }
             NavigationLink { ScannerView(session: session, list: list) } label: { Label("Continue Scanning", systemImage: "viewfinder") }
             NavigationLink { SessionReviewView(session: session, list: list) } label: { Label("View List & Offers", systemImage: "dollarsign.circle") }
             }
@@ -227,7 +228,7 @@ struct SessionHistoryView: View {
                         VStack(alignment: .leading) {
                             Text(list.name).font(.headline)
                             Text("\(session.isActive ? "Active" : "Completed") • \(session.game ?? "")")
-                            Text("\(list.quantity) cards • \(list.knownValue.money) known subtotal").font(.caption)
+                            Text("\(list.quantity) cards • \(ListMarketPrices.shared.total(for: list.cards).listLabel)").font(.caption)
                         }
                     }
                 } else {
@@ -240,6 +241,8 @@ struct SessionHistoryView: View {
                     }
                 }
             }
-        }.navigationTitle("All Sessions")
+        }
+        .modifier(ListMarketRefresh(rows: lists.filter { !$0.isCardShowInventory }.flatMap(\.cards)))
+        .navigationTitle("All Sessions")
     }
 }

@@ -51,6 +51,9 @@ import Observation
                 guard let self, !Task.isCancelled, self.publicRequestID == requestID else { return }
                 self.publicDetails = details
                 self.publicLoading = false; self.publicLookup = nil
+                if publicPricing is StandardMarketPricing {
+                    await ListMarketPrices.shared.received(details, for: requestedCard)
+                }
                 DiagnosticLog.shared.record("market_details.public_finished", ["phase": "openapi",
                     "priced": String(details.quote?.marketPrice != nil), "cache": details.metadata?.isOffline == true ? "offline" : (details.metadata?.isCached == true ? "cached" : "online")])
             } catch {

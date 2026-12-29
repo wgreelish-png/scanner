@@ -248,3 +248,118 @@ private actor MissingPricesGate: MarketPricing {
 }
 
 @MainActor private final class MissingPricesThermalGate { var allowsWork = true }
+
+private actor ListQuoteFixture: ListMarketPricing {
+    var results: [CardIdentity: MarketDetails]
+    private(set) var calls: [[CardIdentity]] = []
+    private(set) var refreshes: [Bool] = []
+    init(_ results: [CardIdentity: MarketDetails] = [:]) { self.results = results }
+
+    func listQuotes(for cards: [CardCandidate], forceRefresh: Bool,
+                    receive: @Sendable ([CardIdentity: MarketDetails]) async -> Void) async throws {
+        let ids = cards.map(\.identity)
+        calls.append(ids)
+        refreshes.append(forceRefresh)
+        await receive(results.filter { ids.contains($0.key) })
+    }
+}
+
+extension MissingListPricesTests {
+    func testListUsesResearchPriceForEachCopyWithoutEditingStoredRowsOrOverrides() async throws {
+        let saved = Decimal(53) / 100, current = Decimal(66) / 100
+        let f = try fixture([saved, saved])
+        let card = f.rows[0].snapshot
+        try f.rows[1].update(card)
+        f.rows[1].cashOverrideText = nil
+        try f.context.save()
+        let original = f.rows.map(\.data)
+        let provider = ListQuoteFixture([card.identity: details(current, sku: "old-sku")])
+        let prices = ListMarketPrices(pricing: provider, now: { Date(timeIntervalSince1970: 1_800_000_003) })
+        await prices.refresh(f.rows.map(\.snapshot))
+        let calls = await provider.calls
+        XCTAssertEqual(calls, [[card.identity]])
+        XCTAssertEqual(prices.value(for: card).price, current)
+        XCTAssertEqual(prices.value(for: card).subtotal(2), current * 2)
+        XCTAssertTrue(prices.value(for: card).label(quantity: 2).contains("each"))
+        let total = prices.total(for: f.list.cards)
+        XCTAssertEqual(total.quantity, 3)
+        XCTAssertEqual(total.value, current * 3)
+        XCTAssertEqual(total.fallback, 0)
+        let offers = prices.offers(for: f.list, rates: OfferRates())
+        XCTAssertEqual(offers.market, total.value)
+        XCTAssertEqual(offers.cash, Decimal(296) / 100, "Two $1.25 overrides plus a 70% cash estimate for the other copy")
+        XCTAssertEqual(offers.trade, 6)
+        XCTAssertEqual(f.rows.map(\.data), original)
+        XCTAssertEqual(f.list.knownValue, saved * 3)
+        XCTAssertFalse(f.context.hasChanges)
+        let frozen = prices.snapshot(for: f.list)
+        let labeled = frozen.applying(to: f.rows[0].id, card: card)
+        XCTAssertEqual(InventoryLabelDraft(savedRowID: f.rows[0].id, card: labeled).marketValue, current)
+        await prices.received(details(3, sku: "old-sku"), for: card)
+        XCTAssertEqual(prices.value(for: card).price, 3)
+        XCTAssertEqual(frozen.applying(to: f.rows[0].id, card: card).marketPrice, current)
+    }
+
+    func testListMarketSeparatesVariantsRejectsConflictingSKUAndIgnoresOlderReply() async throws {
+        let saved = card(1, price: 5)
+        let prices = ListMarketPrices(pricing: ListQuoteFixture(), now: { Date(timeIntervalSince1970: 1_800_000_003) })
+        await prices.received(details(12), for: saved)
+        XCTAssertEqual(prices.value(for: saved).price, 5)
+        XCTAssertTrue(prices.value(for: saved).isFallback)
+        await prices.received(details(6, sku: "old-sku"), for: saved)
+        var product = saved
+        product.identity.skuID = nil
+        XCTAssertEqual(prices.value(for: product).price, 6)
+        var stale = details(99, sku: "old-sku")
+        stale.metadata?.fetchedAt = Date(timeIntervalSince1970: 1_799_999_999)
+        await prices.received(stale, for: saved)
+        XCTAssertEqual(prices.value(for: saved).price, 6)
+        var played = saved, foil = saved, japanese = saved, unresolved = saved, otherGame = saved
+        played.identity.condition = "Lightly Played"
+        foil.identity.printing = "Reverse Holofoil"
+        japanese.identity.language = "Japanese"
+        unresolved.requiresPrintingSelection = true
+        otherGame.identity.game = "Magic"
+        for other in [played, foil, japanese, unresolved, otherGame] {
+            XCTAssertEqual(prices.value(for: other).price, 5)
+        }
+    }
+
+    func testListMarketDistinguishesZeroFromVerifiedMissingAndSavedFallback() async throws {
+        let f = try fixture([12, 7, 5])
+        let prices = ListMarketPrices(pricing: ListQuoteFixture(), now: { Date(timeIntervalSince1970: 1_800_000_003) })
+        await prices.received(details(0, sku: "old-sku"), for: f.rows[0].snapshot)
+        await prices.received(details(nil), for: f.rows[1].snapshot)
+        XCTAssertEqual(prices.value(for: f.rows[0].snapshot).price, 0)
+        XCTAssertNil(prices.value(for: f.rows[1].snapshot).price)
+        XCTAssertEqual(prices.total(for: [f.rows[1]]).label, "Market unavailable")
+        let total = prices.total(for: f.list.cards)
+        XCTAssertEqual(total.unpriced, 1)
+        XCTAssertEqual(total.fallback, 1)
+        XCTAssertEqual(total.value, 5)
+        XCTAssertEqual(prices.offers(for: f.list, rates: OfferRates()).unpricedQuantity, 1)
+    }
+
+    func testListRefreshRespectsDailyQuoteCacheAndKeepsOfflineDateAcrossRelaunch() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let saved = card(1, price: 2)
+        let provider = ListQuoteFixture([saved.identity: details(6, sku: "old-sku")])
+        let first = ListMarketPrices(pricing: provider, cacheURL: url, now: { Date(timeIntervalSince1970: 1_800_000_003) })
+        await first.refresh([saved])
+        await first.refresh([saved])
+        await first.refresh([saved], force: true)
+        let flags = await provider.refreshes
+        XCTAssertEqual(flags, [false, true])
+        await first.finishCaching()
+        let offline = ListQuoteFixture()
+        let later = ListMarketPrices(pricing: offline, cacheURL: url, now: { Date(timeIntervalSince1970: 1_800_090_000) })
+        await later.refresh([saved])
+        let calls = await offline.calls
+        XCTAssertEqual(calls.count, 1)
+        let price = later.value(for: saved)
+        XCTAssertEqual(price.price, 6)
+        XCTAssertTrue(price.isFallback)
+        XCTAssertEqual(price.metadata?.fetchedAt, Date(timeIntervalSince1970: 1_800_000_001))
+    }
+}

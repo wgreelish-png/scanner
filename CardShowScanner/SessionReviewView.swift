@@ -185,6 +185,7 @@ private struct TradeTransactionSummary: View {
 struct SessionReviewHeader: View {
     let session: ScanSession
     let list: CardList
+    let totals: OfferTotals
     let onContinue: () -> Void
     let onFinish: () -> Void
     @Binding var myCardPriceText: String
@@ -202,7 +203,6 @@ struct SessionReviewHeader: View {
     private var hasMyCardInput: Bool { !myCardPriceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var myCardPrice: Decimal? { CustomOfferAmount.parse(myCardPriceText) }
     private var invalidMyCardPrice: Bool { hasMyCardInput && myCardPrice == nil }
-    private var totals: OfferTotals { OfferCalculator.calculate(list.cards.map(\.offerLine), rates: session.rates) }
     private var transactionInput: TradeTransactionInput {
         TradeTransactionInput(mode: transactionMode, myCardPrice: transactionMode == .cashOnly ? nil : myCardPrice)
     }

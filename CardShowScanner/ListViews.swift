@@ -29,6 +29,32 @@ struct SavedListRoute: Hashable {
     let id: UUID
 }
 
+/// The task belongs to the visible list. Editing a printing, adding a card,
+/// switching profiles or leaving the foreground retires the previous request.
+@MainActor struct ListMarketRefresh: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let rows: [InventoryCard]
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: scenePhase == .active ? rows.map(\.data) : []) {
+                await refresh(force: false)
+            }
+            .refreshable { await refresh(force: true) }
+    }
+
+    private func refresh(force: Bool) async {
+        guard scenePhase == .active, !Task.isCancelled,
+              ProcessInfo.processInfo.thermalState != .serious,
+              ProcessInfo.processInfo.thermalState != .critical else { return }
+#if DEBUG
+        // Synthetic UI fixtures are offline and supply their own test prices.
+        if ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--uitest-") }) { return }
+#endif
+        await ListMarketPrices.shared.refresh(rows.map(\.snapshot), force: force)
+    }
+}
+
 @MainActor struct SavedListsView: View {
     var onOpenScan: (() -> Void)? = nil
     @Environment(\.modelContext) private var context
@@ -57,6 +83,9 @@ struct SavedListRoute: Hashable {
     }
 
     var body: some View {
+        let personal = lists.filter { !$0.isCardShowInventory }
+        let rows = personal.flatMap(\.cards)
+        let market = ListMarketPrices.shared.total(for: rows)
         List {
             Section {
                 let layout = dynamicTypeSize.isAccessibilitySize
@@ -65,18 +94,20 @@ struct SavedListRoute: Hashable {
                 layout {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Lists").font(.caption).foregroundStyle(.secondary)
-                        Text(lists.filter { !$0.isCardShowInventory }.count.formatted()).font(.title2.bold()).accessibilityIdentifier("savedLists.count")
+                        Text(personal.count.formatted()).font(.title2.bold()).accessibilityIdentifier("savedLists.count")
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Cards").font(.caption).foregroundStyle(.secondary)
-                        Text(lists.filter { !$0.isCardShowInventory }.reduce(0) { $0 + $1.quantity }.formatted()).font(.title2.bold())
+                        Text(market.quantity.formatted()).font(.title2.bold())
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Known value").font(.caption).foregroundStyle(.secondary)
-                        Text(lists.filter { !$0.isCardShowInventory }.reduce(Decimal.zero) { $0 + $1.knownValue }.money)
+                        Text("Market").font(.caption).foregroundStyle(.secondary)
+                        Text(market.amount)
+                            .accessibilityIdentifier("savedLists.market")
                             .font(.headline).monospacedDigit()
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(.vertical, 8)
+                marketStatus(market)
             }
             Section("Your lists") {
                 if lists.allSatisfy({ $0.isCardShowInventory }) {
@@ -122,6 +153,7 @@ struct SavedListRoute: Hashable {
             }
         }
         .listStyle(.insetGrouped)
+        .modifier(ListMarketRefresh(rows: rows))
         .navigationTitle("My Lists")
         .quickFeedback(.lists, screen: "My Lists")
         .navigationDestination(for: SavedListRoute.self) { route in
@@ -197,25 +229,26 @@ struct SavedListRoute: Hashable {
             }
     }
     private func savedListLabel(_ list: CardList) -> some View {
-                        HStack(alignment: .top, spacing: 14) {
-                            Image(systemName: "rectangle.stack.fill")
-                                .font(.title2).foregroundStyle(.indigo)
-                                .frame(width: 44, height: 52)
-                                .background(Color.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 7) {
-                                Text(list.name).font(.headline)
-                                Text("\(list.quantity) cards • \(list.knownValue.money) known subtotal")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                HStack(spacing: 8) {
-                                    Text(ShowTransactionListService.outcomeTitle(for: list, store: transactionStore)).font(.caption.weight(.medium))
-                                        .accessibilityIdentifier("savedList.outcome." + list.id.uuidString)
-                                    Text("·")
-                                    Text(list.createdAt.formatted(date: .abbreviated, time: .omitted))
-                                        .font(.caption)
-                                }.foregroundStyle(.secondary)
-                            }.padding(.vertical, 3)
-                        }
+        let market = ListMarketPrices.shared.total(for: list.cards)
+        return HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "rectangle.stack.fill")
+                .font(.title2).foregroundStyle(.indigo)
+                .frame(width: 44, height: 52)
+                .background(Color.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(list.name).font(.headline)
+                Text("\(market.quantity) cards • \(market.listLabel)")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text(ShowTransactionListService.outcomeTitle(for: list, store: transactionStore)).font(.caption.weight(.medium))
+                        .accessibilityIdentifier("savedList.outcome." + list.id.uuidString)
+                    Text("·")
+                    Text(list.createdAt.formatted(date: .abbreviated, time: .omitted))
+                        .font(.caption)
+                }.foregroundStyle(.secondary)
+            }.padding(.vertical, 3)
+        }
     }
 
     private var newListSheet: some View {
@@ -306,6 +339,15 @@ struct ListDeletionConfirmationView: View {
             .interactiveDismissDisabled(model.isDeleting)
             .onAppear { model.presented() }
             .onDisappear { model.dismissed() }
+    }
+}
+
+@MainActor @ViewBuilder private func marketStatus(_ total: ListMarketTotal) -> some View {
+    if ListMarketPrices.shared.isRefreshing {
+        Text("Updating market prices…").font(.caption).foregroundStyle(.secondary)
+    } else if let note = total.note {
+        Text(note).font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("list.marketStatus")
     }
 }
 
@@ -418,12 +460,23 @@ struct ListDeletionConfirmationView: View {
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).background(.bar)
     }
+    private var marketPrices: ListMarketPrices { .shared }
+    private var marketRows: [InventoryCard] { list.isCardShowInventory ? [] : list.cards }
+    private func marketValue(_ card: CardCandidate) -> ListMarketValue {
+        if list.isCardShowInventory {
+            return ListMarketValue(price: card.marketPrice, metadata: nil, isFallback: true)
+        }
+        return marketPrices.value(for: card)
+    }
     var filtered: [InventoryCard] {
         list.orderedCards.filter { search.isEmpty || [$0.snapshot.name, $0.snapshot.set, $0.snapshot.number, $0.snapshot.identity.productID].contains { $0.localizedCaseInsensitiveContains(search) } }
             .sorted {
                 switch sort {
                 case "Scan Order": return $0.addedAt == $1.addedAt ? $0.id.uuidString < $1.id.uuidString : $0.addedAt < $1.addedAt
-                case "Value": return ($0.snapshot.marketPrice ?? -1) * Decimal($0.quantity) > ($1.snapshot.marketPrice ?? -1) * Decimal($1.quantity)
+                case "Value":
+                    let left = marketValue($0.snapshot).subtotal($0.quantity) ?? -1
+                    let right = marketValue($1.snapshot).subtotal($1.quantity) ?? -1
+                    return left > right
                 default: return $0.snapshot.name.localizedStandardCompare($1.snapshot.name) == .orderedAscending
                 }
             }
@@ -432,7 +485,9 @@ struct ListDeletionConfirmationView: View {
         List {
             if reviewSection == .cards { cardRows }
             else { offerSection }
-        }.navigationTitle(reviewSession == nil ? list.name : "Review & Offer")
+        }
+            .modifier(ListMarketRefresh(rows: marketRows))
+            .navigationTitle(reviewSession == nil ? list.name : "Review & Offer")
             .quickFeedback(.lists, screen: "List review")
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .top) {
@@ -725,7 +780,8 @@ struct ListDeletionConfirmationView: View {
     private func cardRow(_ item: InventoryCard) -> some View {
         let card = item.snapshot
         let canEdit = SessionService.canEditQuantity(of: item, in: list)
-        let subtotal = card.marketPrice.map { ($0 * Decimal(item.quantity)).money + " total" } ?? "Price unavailable"
+        let quote = marketValue(card)
+        let subtotal = quote.label(quantity: item.quantity)
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
@@ -756,7 +812,7 @@ struct ListDeletionConfirmationView: View {
                         }
                         Text(canEdit ? subtotal : "Qty \(item.quantity.formatted()) • " + subtotal)
                         if item.cashOverrideText != nil || item.tradeOverrideText != nil || item.maximumOverrideText != nil {
-                            Text(OfferOverrideFeedback.badge(hasOverrides: true, marketPrice: card.marketPrice) == "Applied"
+                            Text(OfferOverrideFeedback.badge(hasOverrides: true, marketPrice: quote.price) == "Applied"
                                  ? "Per-copy offer overrides applied" : "Offer overrides saved · excluded while unpriced")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -786,7 +842,7 @@ struct ListDeletionConfirmationView: View {
     private var offerSection: some View {
         Section {
             if let session = reviewSession {
-                SessionReviewHeader(session: session, list: list,
+                SessionReviewHeader(session: session, list: list, totals: currentOfferTotals,
                     onContinue: { continueScanning(session) },
                     onFinish: onFinishScanning ?? showFinishedCards,
                     myCardPriceText: $offerCardPrice, transactionMode: $offerTransactionMode,
@@ -795,12 +851,13 @@ struct ListDeletionConfirmationView: View {
                     showsContinueAction: false)
                     .buttonStyle(.borderless)
             } else {
-                LabeledContent("Known market subtotal", value: OfferValuePresentation.text(list.knownValue, totals: currentOfferTotals))
-                if list.unpricedQuantity > 0 {
-                    Text("Partial valuation: \(list.unpricedQuantity) copies have no price.").foregroundStyle(.orange)
+                let totals = currentOfferTotals
+                LabeledContent("Known market subtotal", value: OfferValuePresentation.text(totals.market, totals: totals))
+                if totals.unpricedQuantity > 0 {
+                    Text("Partial valuation: \(totals.unpricedQuantity) copies have no price.").foregroundStyle(.orange)
                 }
-                LabeledContent("Calculated cash offer", value: OfferValuePresentation.text(currentOfferTotals.cash, totals: currentOfferTotals))
-                if !transactionEditing { listOutcomeActions(totals: currentOfferTotals, transaction: nil) }
+                LabeledContent("Calculated cash offer", value: OfferValuePresentation.text(totals.cash, totals: totals))
+                if !transactionEditing { listOutcomeActions(totals: totals, transaction: nil) }
                 if !list.isCardShowInventory {
                     Picker("Game for continued scanning", selection: $continueGame) {
                         ForEach(CatalogOptions.games(including: continueGame), id: \.self) { Text($0) }
@@ -810,17 +867,22 @@ struct ListDeletionConfirmationView: View {
         }
     }
 
+    private var importedValue: String {
+        if list.quantity > 0 && list.unpricedQuantity == list.quantity { return "Market unavailable" }
+        return list.knownValue.money + (list.unpricedQuantity > 0 ? " known" : " imported")
+    }
+
     private var reviewSummary: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let market = marketPrices.total(for: marketRows)
+        return VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("\(list.quantity.formatted()) cards").font(.subheadline.weight(.semibold))
                     .accessibilityIdentifier("list.quantity")
                 Spacer()
-                Text(list.quantity > 0 && list.unpricedQuantity == list.quantity
-                     ? "Market unavailable"
-                     : list.knownValue.money + (list.unpricedQuantity > 0 ? " known" : " market"))
+                Text(list.isCardShowInventory ? importedValue : market.label)
                     .font(.subheadline).monospacedDigit()
             }
+            if !list.isCardShowInventory { marketStatus(market) }
             if !transactionEditing && !list.isCardShowInventory {
                 HStack {
                     Text(ShowTransactionListService.outcomeTitle(for: list, store: transactionStore))
@@ -1087,7 +1149,8 @@ struct ListDeletionConfirmationView: View {
             }
             let input = TradeTransactionInput(mode: offerTransactionMode,
                 myCardPrice: offerTransactionMode == .cashOnly ? nil : price)
-            let checkout = try ShowTransactionOfferContext.make(totals: currentOfferTotals, input: input)
+            var checkout = try ShowTransactionOfferContext.make(totals: currentOfferTotals, input: input)
+            if !list.isCardShowInventory { checkout.listMarket = marketPrices.snapshot(for: list) }
             // Present the exact offer snapshot with its route. Independent
             // state could leave the first sheet with a stale nil context.
             offerCheckoutRoute = OfferCheckoutRoute(context: checkout)
@@ -1125,7 +1188,9 @@ struct ListDeletionConfirmationView: View {
         return kind
     }
     private var currentOfferTotals: OfferTotals {
-        OfferCalculator.calculate(list.cards.map(\.offerLine), rates: reviewSession?.rates ?? SessionService.defaults())
+        let rates = reviewSession?.rates ?? SessionService.defaults()
+        if list.isCardShowInventory { return OfferCalculator.calculate(list.cards.map(\.offerLine), rates: rates) }
+        return marketPrices.offers(for: list, rates: rates)
     }
     private func listOutcomeActions(totals: OfferTotals, transaction: TradeTransactionResult?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1208,7 +1273,13 @@ struct ListDeletionConfirmationView: View {
         if let session, session.id == id { return session }
         return sessions.first { $0.id == id }
     }
-    private var csv: String { CSVExportService.render(list.orderedCards.map { ExportRow(card: $0.snapshot, quantity: $0.quantity) }) }
+    private var csv: String {
+        let prices = list.isCardShowInventory ? nil : marketPrices.snapshot(for: list)
+        return CSVExportService.render(list.orderedCards.map { row in
+            let saved = row.snapshot
+            return ExportRow(card: prices?.applying(to: row.id, card: saved) ?? saved, quantity: row.quantity)
+        })
+    }
     private func exportCSV() {
         guard !list.cards.isEmpty, !exporting, shareURL == nil else { return }
         exportText = csv; exporting = true
@@ -1335,7 +1406,7 @@ struct CardEditorView: View {
 
     init(item: InventoryCard) {
         self.item = item
-        _pricing = State(initialValue: CardEditorPricingModel(card: item.snapshot))
+        _pricing = State(initialValue: CardEditorPricingModel(card: item.snapshot, listMarket: .shared))
         _quantity = State(initialValue: item.quantity)
         _openingQuantity = State(initialValue: item.quantity)
         _cashOverride = State(initialValue: item.cashOverrideText ?? "")
@@ -1397,7 +1468,7 @@ struct CardEditorView: View {
                 } else {
                     LabeledContent("Quantity", value: quantity.formatted())
                 }
-                if quantity > 1, let price = pricing.card.marketPrice {
+                if quantity > 1, let price = pricing.displayedMarket.price {
                     LabeledContent("Total market value", value: (price * Decimal(quantity)).money)
                         .foregroundStyle(.secondary).accessibilityIdentifier("cardEditor.totalValue")
                 }
@@ -1488,37 +1559,41 @@ struct CardEditorView: View {
     }
 
     private var marketSection: some View {
-        Section {
+        let market = pricing.displayedMarket
+        let fallbackTitle = market.metadata == nil ? "Saved price" : "Last known price"
+        return Section {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Market price").font(.subheadline).foregroundStyle(.secondary)
-                    if pricing.priceLoading {
+                    Text(market.isFallback && market.price != nil ? fallbackTitle : "Market price")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if pricing.priceLoading || pricing.refreshingMarket {
                         HStack(spacing: 8) { ProgressView(); Text("Checking…").font(.headline) }
                     } else {
-                        Text(pricing.card.marketPrice?.money ?? "Price unavailable")
-                            .font(pricing.card.marketPrice == nil ? .headline : .largeTitle.bold()).monospacedDigit()
+                        Text(market.price?.money ?? "Market unavailable")
+                            .font(market.price == nil ? .headline : .largeTitle.bold()).monospacedDigit()
                             .accessibilityIdentifier("cardEditor.marketPrice")
                     }
                     Text("per card").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button { focusedField = nil; pricing.refreshPrice() } label: {
+                Button { focusedField = nil; pricing.loadPrintingOptions(forceRefresh: true) } label: {
                     Image(systemName: "arrow.clockwise").font(.title3).frame(width: 44, height: 44)
-                }.buttonStyle(.borderless).disabled(pricing.priceLoading)
+                }.buttonStyle(.borderless).disabled(pricing.priceLoading || pricing.refreshingMarket)
                     .accessibilityLabel("Refresh market price and printings").accessibilityIdentifier("cardEditor.refreshPrice")
             }.padding(.vertical, 4)
 
             CardConditionPicker(selection: identityBinding(\.condition))
-            if let metadata = pricing.card.marketPriceMetadata {
+            if let metadata = market.metadata {
                 Text(compactPriceStatus(metadata)).font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("cardEditor.priceStatus")
             }
             if let message = pricing.priceMessage { Text(message).font(.footnote).foregroundStyle(.secondary) }
-            DisclosureGroup("Adjust market price", isExpanded: $adjustingPrice) {
-                TextField("Market price", text: Binding(get: { pricing.price }, set: { pricing.setPrice($0) }))
+            DisclosureGroup("Edit saved price", isExpanded: $adjustingPrice) {
+                TextField("Saved price", text: Binding(get: { pricing.price }, set: { pricing.setPrice($0) }))
                     .keyboardType(.decimalPad).focused($focusedField, equals: .market)
                     .accessibilityIdentifier("cardEditor.manualPrice")
-                Text("USD per card. Leave blank when unknown.").font(.caption).foregroundStyle(.secondary)
+                Text("Saved price in USD per card. Lists use the market quote when available.")
+                    .font(.caption).foregroundStyle(.secondary)
             }.font(.subheadline)
         }
     }
@@ -1533,7 +1608,7 @@ struct CardEditorView: View {
                 TextField("Maximum buy", text: $maximumOverride).keyboardType(.decimalPad).focused($focusedField, equals: .maximum)
                     .accessibilityIdentifier("cardEditor.maximumOverride")
                 Text("USD per card. Leave blank to use session rates.").font(.caption).foregroundStyle(.secondary)
-                if let explanation = OfferOverrideFeedback.explanation(hasOverrides: hasOfferOverrides, marketPrice: pricing.card.marketPrice) {
+                if let explanation = OfferOverrideFeedback.explanation(hasOverrides: hasOfferOverrides, marketPrice: pricing.displayedMarket.price) {
                     Text(explanation).font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("cardEditor.overrideStatus")
                 }
@@ -1549,7 +1624,7 @@ struct CardEditorView: View {
                 HStack {
                     Text("Offer overrides")
                     Spacer()
-                    if let badge = OfferOverrideFeedback.badge(hasOverrides: hasOfferOverrides, marketPrice: pricing.card.marketPrice) {
+                    if let badge = OfferOverrideFeedback.badge(hasOverrides: hasOfferOverrides, marketPrice: pricing.displayedMarket.price) {
                         Text(badge).font(.caption).foregroundStyle(.indigo)
                     }
                 }

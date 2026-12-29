@@ -27,13 +27,20 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
         let name: String
         let cards: [ShowIncomingCard]
         let defaultValueCents: Int64?
+        // A list quote can differ from the saved card. Keep the unmodified
+        // source for the final change check, outside the persisted draft.
+        fileprivate let sourceCards: [ShowIncomingCard]?
+
+        fileprivate func matchesReviewedCards(_ incoming: [ShowIncomingCard]) -> Bool {
+            cards.elementsEqual(incoming) { reviewed, submitted in
+                // Only the seller's explicit cost allocation may change in checkout.
+                var expected = reviewed
+                expected.allocatedCostCents = submitted.allocatedCostCents
+                return expected == submitted
+            }
+        }
     }
 
-    static func incomingSnapshot(for list: CardList, kind: ShowTransactionKind,
-                                 context: ModelContext) throws -> IncomingSnapshot {
-        IncomingSnapshot(listID: list.id, name: list.name, cards: try costedIncomingCards(for: list, kind: kind, context: context),
-            defaultValueCents: try defaultIncomingValue(for: list, kind: kind, context: context))
-    }
     static func incomingCards(for list: CardList) throws -> [ShowIncomingCard] {
         guard !list.isCardShowInventory, !list.cards.isEmpty, list.cards.count <= 10_000 else {
             throw ShowTransactionListFailure.invalidCards
@@ -51,13 +58,19 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
 
     /// Allocation weights are calculated offers, not acquisition costs. The
     /// actual confirmed payment (or carried trade cost) is allocated later.
-    static func costedIncomingCards(for list: CardList, kind: ShowTransactionKind,
-                                    context: ModelContext) throws -> [ShowIncomingCard] {
+    static func incomingSnapshot(for list: CardList, kind: ShowTransactionKind, context: ModelContext,
+                                 listMarket: ListMarketSnapshot? = nil) throws -> IncomingSnapshot {
         var rows = try incomingCards(for: list)
+        let sourceCards = listMarket == nil ? nil : rows
         let rates = try offerRates(for: list, context: context)
         let items = Dictionary(uniqueKeysWithValues: list.cards.map { ($0.id, $0) })
+        var lines: [OfferLine] = []
         for index in rows.indices {
             guard let item = items[rows[index].id] else { throw ShowTransactionListFailure.invalidCards }
+            if let listMarket {
+                rows[index].card = listMarket.applying(to: item.id, card: rows[index].card)
+            }
+            lines.append(item.offerLine(at: rows[index].card.marketPrice))
             let override = kind == .purchase ? item.cashOverrideText : item.tradeOverrideText
             let rate = kind == .purchase ? rates.cash : rates.trade
             let perCopy: Decimal?
@@ -68,7 +81,17 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
                 rows[index].costWeightCents = try exactCents(OfferCalculator.cents(perCopy * Decimal(rows[index].quantity)))
             }
         }
-        return rows
+        // A partial total must never become the agreed value for the whole list.
+        let totals = OfferCalculator.calculate(lines, rates: rates)
+        let value = kind == .purchase ? totals.cash : totals.trade
+        let suggested = totals.unpricedQuantity == 0 ? try exactCents(value) : nil
+        return IncomingSnapshot(listID: list.id, name: list.name, cards: rows,
+                                defaultValueCents: suggested, sourceCards: sourceCards)
+    }
+
+    static func costedIncomingCards(for list: CardList, kind: ShowTransactionKind,
+                                    context: ModelContext) throws -> [ShowIncomingCard] {
+        try incomingSnapshot(for: list, kind: kind, context: context).cards
     }
 
     private static func offerRates(for list: CardList, context: ModelContext) throws -> OfferRates {
@@ -105,16 +128,11 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
     /// The form may accept an explicitly entered amount for an unpriced lot.
     static func defaultIncomingValue(for list: CardList, kind: ShowTransactionKind,
                                      context: ModelContext) throws -> Int64? {
-        _ = try incomingCards(for: list)
-        let rates = try offerRates(for: list, context: context)
-        let totals = OfferCalculator.calculate(list.cards.map(\.offerLine), rates: rates)
-        guard totals.unpricedQuantity == 0 else { return nil }
-        let value = kind == .purchase ? totals.cash : totals.trade
-        return try exactCents(value)
+        try incomingSnapshot(for: list, kind: kind, context: context).defaultValueCents
     }
 
     static func record(_ draft: ShowTransactionDraft, showID: UUID, context: ModelContext,
-                       store: ShowBudgetStore? = nil) throws -> ShowTransactionReceipt {
+                       store: ShowBudgetStore? = nil, reviewed: IncomingSnapshot? = nil) throws -> ShowTransactionReceipt {
         let store = store ?? .shared
         // A committed retry is independent of later edits/deletion of its source.
         if let old = store.transactions.first(where: { $0.id == draft.id }) {
@@ -126,7 +144,16 @@ enum ShowTransactionListFailure: LocalizedError, Equatable {
             guard !store.hasOwnedInventory(forListID: listID) else { throw ShowTransactionListFailure.alreadyInInventory }
             guard let list = try context.fetch(FetchDescriptor<CardList>(predicate: #Predicate { $0.id == listID })).first,
                   !list.isCardShowInventory else { throw ShowTransactionListFailure.listUnavailable }
-            guard sameCards(try incomingCards(for: list), draft.incoming), list.name == draft.incomingListName else {
+            let source = try incomingCards(for: list)
+            guard list.name == draft.incomingListName else { throw ShowTransactionListFailure.sourceChanged }
+            if let reviewed, let original = reviewed.sourceCards {
+                // Validate both sides. Re-applying a quote to today's source
+                // could conceal an edit to the saved market price itself.
+                guard reviewed.listID == listID, reviewed.name == list.name, original == source,
+                      reviewed.matchesReviewedCards(draft.incoming) else {
+                    throw ShowTransactionListFailure.sourceChanged
+                }
+            } else if !sameCards(source, draft.incoming) {
                 throw ShowTransactionListFailure.sourceChanged
             }
             guard store.transaction(forListID: listID) == nil,

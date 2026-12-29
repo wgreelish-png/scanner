@@ -47,6 +47,7 @@ struct HomeView: View {
                 .tag(Section.settings)
         }
         .environment(\.openFinishedScanList, openFinishedScanList)
+        .task { await ListMarketPrices.shared.restore() }
         .task(id: scenePhase == .active && FeedbackOutbox.current.hasPendingDelivery) {
             guard scenePhase == .active else { return }
             let feedback = FeedbackOutbox.current
@@ -302,7 +303,7 @@ struct HomeView: View {
     private func resumeList(_ session: ScanSession, list: CardList) -> some View {
         let count = leftoverStore.active?.countListIDs.contains(list.id) == true
         let title = count ? "Stock count · \(list.name)" : "List · \(list.name)"
-        let details = [session.game, cardCount(list.quantity), count ? nil : "\(list.knownValue.money) known"]
+        let details = [session.game, cardCount(list.quantity), count ? nil : ListMarketPrices.shared.total(for: list.cards).listLabel]
         return Button {
             guard canOpenScanner, session.isActive, session.listID == list.id else { return }
             DiagnosticLog.shared.activity(.action, screen: .scanHome, action: .resumeScanner,

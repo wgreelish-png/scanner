@@ -124,6 +124,7 @@ struct ShowTransactionOfferContext: Equatable {
     let incomingTradeValueCents: Int64?
     let cashSuggestionCents: Int64?
     let makeEven: Bool
+    var listMarket: ListMarketSnapshot? = nil
 
     static func make(totals: OfferTotals, input: TradeTransactionInput) throws -> Self {
         // Credit-only estimates can be viewed before selecting a selling price,

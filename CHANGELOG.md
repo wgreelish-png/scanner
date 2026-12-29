@@ -4,7 +4,8 @@ Selected milestones in the scanner repository, newest first. Build numbers descr
 
 | Build | Changes | Commit |
 | --- | --- | --- |
-| 163 | Added preview sharpness hints, tap to refocus, bounded camera recovery, optional camera details in feedback and a Ready for Show checklist. | `codex/2026-12-29` |
+| 164 | Personal lists, Card Details, offers and list exports use current market quotes. Checkout and new standalone label drafts retain the prices shown at review. | `codex/2026-12-29` |
+| 163 | Added preview sharpness hints, tap to refocus, bounded camera recovery, optional camera details in feedback and a Ready for Show checklist. | `70e4370` |
 | 162 | Defaulted to the rear camera, added Rear and Front controls to Scan and Research, and rejected streams identified as facing the wrong way. | `f336fa0` |
 | 161 | Simplified the camera controls, opened finished lists in one tap, displayed pending copies on the inventory button and kept post-show review separate. | `56b2048` |
 | 160 | Unified list and inventory starts with saved scan preferences, direct resume for paused additions and counts, and separate game selection in Research. | `d3d3173` |
