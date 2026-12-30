@@ -32,7 +32,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     /// A price-only sticker still needs a card identity for the on-screen
     /// printed order. Generic tags and older queues only have the saved name.
     let cardDetails: LabelCardDetails?
-    /// Zero is only a storage sentinel when blankPrice is true, not a price.
+    /// A standalone promotion stores the whole deal total. Zero is a storage
+    /// sentinel for write-in labels and the special 2 for $1 category.
     let priceCents: Int64
     let copyNumber: Int
     private(set) var scanPosition: Int? = nil
@@ -46,11 +47,18 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     let paperSize: InventoryLabelSize
     let style: InventoryLabelStyle
     let raster: LabelRaster
+    /// Reference for humans only. Neither printing nor a retry consults the
+    /// current version of this template or the profile's default.
+    private(set) var designName: String? = nil
+    var styleTitle: String { designName ?? style.title }
     /// Optional for saved queues from before durable pricing approvals existed.
     let pricingRevisionID: UUID?
     /// Explicit standalone discount category. Without a write-in flag,
     /// missing/false retains an ordinary price, including legacy $0 artwork.
     let customBulk: Bool?
+    /// Optional so pre-designer snapshots still open with their original artwork.
+    /// Promotional signage never participates in price approvals or list proofs.
+    private(set) var promotionQuantity: Int? = nil
     /// A standalone saved-list label keeps its row as provenance, separate from inventory approvals.
     private(set) var savedListRowID: UUID? = nil
     private(set) var savedListProof: SavedListLabelProof? = nil
@@ -108,11 +116,14 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
 
     var priceText: String {
         if blankPrice == true { return InventoryLabelDraft.blankPriceDescription }
+        if let promotionQuantity {
+            return CustomPriceTagDraft.promotionText(quantity: promotionQuantity, priceCents: priceCents)
+        }
         return stickerTag == .twoForOne ? StickerPrice.twoForOne.displayText : ShowBudgetMoney.decimal(priceCents).money
     }
 
     var stickerTag: StickerPrice? {
-        guard blankPrice != true else { return nil }
+        guard blankPrice != true, promotionQuantity == nil else { return nil }
         let isDeal = source == .custom ? customBulk == true : inventoryBulk == true
         return isDeal ? .twoForOne : .individual(priceCents)
     }
@@ -136,6 +147,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.copyNumber = copyNumber
         self.paperSize = draft.paperSize
         self.style = draft.style
+        self.designName = draft.design?.name
         self.raster = raster
         self.pricingRevisionID = draft.isBlankPrice ? nil : pricingRevisionID
         self.customBulk = nil
@@ -156,11 +168,14 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
     }
 
     init(customPriceCents: Int64, raster: LabelRaster, copyNumber: Int,
-         paperSize: InventoryLabelSize, isBulk: Bool = false, gradedCardName: String? = nil) throws {
-        try self.init(standaloneName: gradedCardName ?? (isBulk ? "Bulk price tag" : "Custom price tag"),
+         paperSize: InventoryLabelSize, isBulk: Bool = false, gradedCardName: String? = nil,
+         promotionQuantity: Int? = nil, designName: String? = nil, designedTitle: String? = nil) throws {
+        let genericTitle = promotionQuantity != nil ? "Custom deal" : (isBulk ? "Bulk price tag" : "Custom price tag")
+        try self.init(standaloneName: gradedCardName ?? designedTitle ?? genericTitle,
                       priceCents: customPriceCents, raster: raster, copyNumber: copyNumber,
                       paper: paperSize, style: .priceOnly, isBulk: isBulk, savedRowID: nil,
-                      isGraded: gradedCardName != nil)
+                      isGraded: gradedCardName != nil, promotionQuantity: promotionQuantity,
+                      designName: designName)
     }
 
     init(savedListDraft draft: InventoryLabelDraft, raster: LabelRaster, copyNumber: Int,
@@ -172,13 +187,13 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         try self.init(standaloneName: draft.cardName, priceCents: draft.tag?.integerPriceCents ?? 0,
                       raster: raster, copyNumber: copyNumber, paper: draft.paperSize, style: draft.style,
                       isBulk: draft.isBulk, savedRowID: draft.id, cardDetails: draft.cardDetails, proof: proof,
-                      destination: destination)
+                      destination: destination, designName: draft.design?.name)
     }
 
     private init(standaloneName: String, priceCents: Int64, raster: LabelRaster, copyNumber: Int,
                  paper: InventoryLabelSize, style: InventoryLabelStyle, isBulk: Bool, savedRowID: UUID?,
                  cardDetails: LabelCardDetails? = nil, isGraded: Bool = false, proof: SavedListLabelProof? = nil,
-                 destination: ShowInventoryLocation? = nil) throws {
+                 destination: ShowInventoryLocation? = nil, promotionQuantity: Int? = nil, designName: String? = nil) throws {
         self.id = UUID()
         self.source = .custom
         self.savedListRowID = savedRowID
@@ -186,6 +201,8 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.savedListPosition = proof?.position
         self.savedListDestination = destination
         self.isGraded = isGraded ? true : nil
+        self.promotionQuantity = promotionQuantity
+        self.designName = designName
         self.inventoryID = nil
         self.cardName = standaloneName
         self.cardDetails = cardDetails
@@ -197,7 +214,7 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         self.pricingRevisionID = nil
         self.customBulk = isBulk ? true : nil
         self.inventoryBulk = nil
-        self.blankPrice = !isBulk && priceCents == 0 ? true : nil
+        self.blankPrice = !isBulk && promotionQuantity == nil && priceCents == 0 ? true : nil
         self.inventoryRescanID = nil
         self.isRescanReplacement = nil
         self.showScanOperationID = nil
@@ -233,6 +250,18 @@ struct LabelQueueEntry: Codable, Equatable, Identifiable, Sendable {
         }
         guard isGraded != true || (source == .custom && savedListRowID == nil && customBulk != true) else {
             throw LabelPrintQueueFailure.invalidEntry
+        }
+        if let designName {
+            guard !designName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  designName.count <= 48, designName.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
+        }
+        if let promotionQuantity {
+            guard source == .custom, savedListRowID == nil, (2...999).contains(promotionQuantity), priceCents > 0,
+                  isGraded != true, blankPrice != true, customBulk != true else {
+                throw LabelPrintQueueFailure.invalidEntry
+            }
         }
         guard (1...InventoryLabelDraft.maximumCopies).contains(copyNumber) else {
             throw LabelPrintQueueFailure.invalidEntry

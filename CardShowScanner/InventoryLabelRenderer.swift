@@ -18,6 +18,13 @@ import UIKit
     static func renderRaster(_ draft: InventoryLabelDraft) throws -> LabelRaster {
         try draft.validate()
         guard let price = draft.priceText else { throw InventoryLabelFailure.invalidPrice }
+        if let design = draft.design {
+            let hasNumber = design.elements.contains { $0.kind == .number }
+            let title = hasNumber ? titleComponents(name: draft.cardName, number: draft.cardNumber).name : draft.cardName
+            let content = PriceTagContent(price: price, name: title, set: draft.cardDetails?.set ?? "",
+                                          number: draft.cardNumber, condition: draft.condition)
+            return try renderRaster(design: design, content: content, paper: draft.paperSize)
+        }
         return try Self.raster(price: price, name: draft.cardName, number: draft.cardNumber,
             condition: draft.condition, style: draft.style, paper: draft.paperSize,
             isBulk: draft.isBulk, pricePosition: draft.pricePosition)
@@ -30,6 +37,9 @@ import UIKit
 
     static func renderRaster(_ draft: CustomPriceTagDraft) throws -> LabelRaster {
         try draft.validate()
+        if let design = draft.design {
+            return try renderRaster(design: design, content: draft.designContent, paper: draft.paperSize)
+        }
         return try Self.raster(price: draft.priceText, name: "", number: "", condition: "",
             style: .priceOnly, paper: draft.paperSize, isBulk: draft.isBulk, pricePosition: draft.pricePosition)
     }
@@ -100,7 +110,19 @@ import UIKit
     private static func adaptiveRaster(price: String, name: String, number: String, condition: String,
                                        style: InventoryLabelStyle, isBulk: Bool,
                                        pricePosition: LabelPricePosition, geometry: LabelPrintGeometry) throws -> LabelRaster {
-        let width = geometry.feedDots, height = geometry.headDots, samples = 4
+        try drawOnStock(geometry) { size, context in
+            switch style {
+            case .priceOnly:
+                try drawAdaptivePrice(price, isBulk: isBulk, size: size,
+                                      pricePosition: pricePosition, context: context)
+            case .cardDetails:
+                try drawAdaptiveDetails(price: price, name: name, number: number, condition: condition, size: size)
+            }
+        }
+    }
+
+    static func printableBounds(for geometry: LabelPrintGeometry) throws -> CGRect {
+        let width = geometry.feedDots, height = geometry.headDots
         let area = geometry.printableArea
         guard (1...800).contains(width), height == 96,
               [area.x, area.y, area.width, area.height].allSatisfy({ $0.isFinite }) else {
@@ -112,8 +134,17 @@ import UIKit
         let right = floor(min(Double(width), area.x + area.width))
         let bottom = floor(min(Double(height), area.y + area.height))
         let bounds = CGRect(x: CGFloat(left), y: CGFloat(top), width: CGFloat(right - left), height: CGFloat(bottom - top))
-        guard bounds.width >= 24, bounds.height >= 16,
-              let context = CGContext(data: nil, width: width * samples, height: height * samples,
+        guard right - left >= 24, bottom - top >= 16 else { throw InventoryLabelFailure.invalidRaster }
+        return bounds
+    }
+
+    /// Draw in local printable dots. Both designed and built-in labels use the same
+    /// whole-dot clip, stock rotation, coverage threshold and one-bit printer packer.
+    static func drawOnStock(_ geometry: LabelPrintGeometry,
+                            draw: (CGSize, CGContext) throws -> Void) throws -> LabelRaster {
+        let width = geometry.feedDots, height = geometry.headDots, samples = 4
+        let bounds = try printableBounds(for: geometry)
+        guard let context = CGContext(data: nil, width: width * samples, height: height * samples,
                 bitsPerComponent: 8, bytesPerRow: width * samples, space: CGColorSpaceCreateDeviceGray(),
                 bitmapInfo: CGImageAlphaInfo.none.rawValue), let storage = context.data else {
             throw InventoryLabelFailure.invalidRaster
@@ -131,13 +162,7 @@ import UIKit
             context.translateBy(x: bounds.width, y: bounds.height)
             context.scaleBy(x: -1, y: -1)
         }
-        switch style {
-        case .priceOnly:
-            try drawAdaptivePrice(price, isBulk: isBulk, size: bounds.size,
-                                  pricePosition: pricePosition, context: context)
-        case .cardDetails:
-            try drawAdaptiveDetails(price: price, name: name, number: number, condition: condition, size: bounds.size)
-        }
+        try draw(bounds.size, context)
         let count = width * height * samples * samples
         let grayscale = Array(UnsafeBufferPointer(start: storage.assumingMemoryBound(to: UInt8.self), count: count))
         return try Self.raster(grayscale: grayscale, landscapeWidth: width, landscapeHeight: height, samplesPerDot: samples)
@@ -330,7 +355,7 @@ import UIKit
 
     /// The supplied reference lettering is bundled as outlined vector paths,
     /// avoiding app-icon crops, bitmap enlargement and font substitution.
-    private static let labelBrandDocument: CGPDFDocument? = {
+    static let labelBrandDocument: CGPDFDocument? = {
         guard let data = NSDataAsset(name: "PokeDenWordmark")?.data,
               let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGPDFDocument(provider)
@@ -451,7 +476,7 @@ import UIKit
     private static func measured(_ text: String, font: UIFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
-    private static func drawCentered(_ text: String, font: UIFont, rect: CGRect) {
+    static func drawCentered(_ text: String, font: UIFont, rect: CGRect) {
         let size = (text as NSString).size(withAttributes: [.font: font])
         let origin = CGPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)
         (text as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: UIColor.black])
@@ -465,7 +490,7 @@ import UIKit
         let prefix = truncated(name, font: font, width: max(0, width - measured(" · " + suffix, font: font)))
         return prefix.isEmpty ? suffix : prefix + " · " + suffix
     }
-    private static func truncated(_ text: String, font: UIFont, width: CGFloat) -> String {
+    static func truncated(_ text: String, font: UIFont, width: CGFloat) -> String {
         if measured(text, font: font) <= width { return text }
         let chars = Array(text), suffix = "…"
         guard measured(suffix, font: font) <= width else { return "" }

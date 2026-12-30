@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 164.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 165.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -15,6 +15,7 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 | Make a list | **Scan → Scan into List**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish List** opens that list in one tap. **Scan** inside the list appends to it. |
 | Review a page | **Photo Scan → Scan Binder Page**. Tap an outline or number, verify the edition, then add or skip that copy. **Search Manually** corrects one result. **Add Missed Card** inserts at a chosen position and returns to the current result. **Binder Pages** reopens the numbered grid from lists and finished scans. Checkmarks are private to the seller on this device. **Scan Order** follows the numbered positions. |
 | Review prices | **Lists** checks public market quotes using the same daily cache as Research. Pull down to refresh. [List market prices](CardShowScanner/ListMarketPrices.swift) keep display prices separate from the original card data and freeze the prices used in checkout. |
+| Design tags | **Settings → [Price Tag Designer](docs/PriceTagDesigner.md)** stores layouts, logos and location defaults in the active profile’s `price-tag-designs.plist`. Jobs resolve each copy’s layout before saving its final printer bits. **Show → Price Tags → Custom → Deal** prints a standalone offer without changing inventory or checkout. |
 | Print without adding stock | **Show → Price Tags → Lists** or **Cards → Print Price Tags** on a personal list. Search and use **Select Only Results**. Hidden selected copies block sending and saving. |
 | Print stock or count labels | Choose a location, source and game or start with a specific list or finished count. Review **Missing Tags** or **Changed Prices Only**, adjust copies and check the preview. **Save Batch** keeps a resumable queue. **Print** opens [Print Order](docs/LabelPrintOrder.md) after confirmation. |
 | Add owned cards | **Add to Inventory** honors each saved destination. **Add & Prepare Price Tags** commits stock first and prepares only newly added copies. Cancelling labels leaves stock intact. |

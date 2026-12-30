@@ -1,10 +1,12 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (164) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (165) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
 
 Double-click **review.command** on a Mac for a [local simulator review](docs/SimulatorReview.md#run-on-your-mac). Run `./review.command tags` for just the label workflow or `./review.command full` for 40 screens on three iPhone sizes in light and dark mode.
+
+Build 165 adds [Price Tag Designer](docs/PriceTagDesigner.md) in **Settings**. Import a logo, move and resize fields, save templates and choose a different default for each inventory location. Use **Show → Price Tags → Custom → Deal** for signs such as **3 for $5**.
 
 Build 164 shows [market prices in saved lists](docs/StandardMarketPricing.md#market-prices-in-saved-lists). Open **Lists** to update personal list values. Pull down for a fresh check. Card Details and Research share quotes for the selected printing, condition and language. Checkout keeps the prices you reviewed.
 

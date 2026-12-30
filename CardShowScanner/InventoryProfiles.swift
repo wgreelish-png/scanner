@@ -162,6 +162,7 @@ struct ProfileDirectory: Codable, Equatable {
     lazy var counts = LeftoverStockStore(directory: profile.directory.appendingPathComponent("LeftoverStock", isDirectory: true))
     lazy var feedback = FeedbackOutbox(directory: profile.directory.appendingPathComponent("Feedback", isDirectory: true))
     lazy var labels = LabelPrintQueue.forCurrentProfile()
+    lazy var priceTags = PriceTagDesignStore(url: profile.directory.appendingPathComponent("price-tag-designs.plist"))
     lazy var approvals = TagApprovalStore()
     lazy var nsp = NSPAccount.forCurrentProfile()
     lazy var sync = BetaIPAllowlistSync.forCurrentProfile()

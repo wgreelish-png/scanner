@@ -43,7 +43,10 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
         // Pending entries were sent in queue order. Earlier runs may have
         // completed copies interleaved with this run after a retry or sort.
         let run = entries.filter { requestedIDs.contains($0.id) }
-        guard run.contains(where: { $0.source != .custom || $0.savedListRowID != nil || $0.isGraded == true }) else { return nil }
+        guard run.contains(where: {
+            $0.source != .custom || $0.savedListRowID != nil || $0.isGraded == true ||
+                $0.promotionQuantity != nil || $0.designName != nil
+        }) else { return nil }
         self.id = id
         self.finishedAt = finishedAt
         total = requestedIDs.count

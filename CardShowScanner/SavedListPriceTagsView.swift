@@ -273,6 +273,7 @@ struct SavedListLabelSelection {
     @State private var printer = NiimbotPrinter.shared
     @State private var paper = LabelPaperPreferences.shared
     @State private var style: InventoryLabelStyle = .priceOnly
+    @State private var designChoice: PriceTagDesignChoice = .automatic
     @State private var printing = LabelDirectPrintController()
     @State private var selection = SavedListLabelSelection()
     @State private var loaded = false
@@ -287,7 +288,8 @@ struct SavedListLabelSelection {
     @State private var error: String?
 
     private var canPrepare: Bool {
-        selection.summary.canPrepare && preparation == nil && queue.canPrepareNewBatch &&
+        (designChoice == .builtIn || PriceTagDesignStore.shared.error == nil) &&
+            selection.summary.canPrepare && preparation == nil && queue.canPrepareNewBatch &&
             !printing.isBusy && !printer.isReadingRoll
     }
 
@@ -395,10 +397,14 @@ struct SavedListLabelSelection {
                 Text("Compared with recent labels confirmed for this list on this device. Blank labels and copies without a recorded price count as missing.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            if !showingLayout, designChoice != .builtIn, PriceTagDesignStore.shared.error != nil {
+                Text("Templates unavailable. Open Label layout & copies to retry or choose Built-in.")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
             layout
             if let first = summary.matches.first(where: { selection.rows[$0].selected }),
                !summary.matches.contains(where: { selection.rows[$0].selected && selection.rows[$0].id == previewID }) {
-                InventoryLabelPreview(draft: configured(selection.rows[first].draft)).frame(maxHeight: 112)
+                InventoryLabelPreview(draft: configured(selection.rows[first])).frame(maxHeight: 112)
             }
         }
     }
@@ -416,16 +422,24 @@ struct SavedListLabelSelection {
     }
 
     private var layout: some View {
-        DisclosureGroup("Label layout & copies", isExpanded: $showingLayout) {
-            Picker("Style", selection: $style) {
-                ForEach(InventoryLabelStyle.allCases) { value in Text(value.title).tag(value) }
-            }.pickerStyle(.menu)
-                .accessibilityValue(style.title)
-                .accessibilityIdentifier("savedListTags.style")
+        let selected = selection.selected
+        let locations = selected.isEmpty ? Set(selection.summary.matches.map { selection.rows[$0].location })
+                                         : Set(selected.map(\.location))
+        let builtIn = locations.isEmpty || locations.contains { designChoice.resolve(for: $0) == nil }
+        return DisclosureGroup("Label layout & copies", isExpanded: $showingLayout) {
+            PriceTagDesignPicker(selection: $designChoice, location: locations.first ?? nil,
+                                 multipleLocations: locations.count > 1)
+            if builtIn {
+                Picker("Style", selection: $style) {
+                    ForEach(InventoryLabelStyle.allCases) { value in Text(value.title).tag(value) }
+                }.pickerStyle(.menu)
+                    .accessibilityValue(style.title)
+                    .accessibilityIdentifier("savedListTags.style")
+            }
             Picker("Physical paper", selection: Binding(get: { paper.size }, set: { paper.select($0) })) {
                 ForEach(paper.availableSizes) { size in Text(size.title).tag(size) }
             }.disabled(paper.detectedProduct != nil)
-            if style == .priceOnly {
+            if builtIn && style == .priceOnly {
                 LabelPricePositionPicker(selection: Binding(get: { paper.pricePosition }, set: { paper.selectPricePosition($0) }),
                     identifier: "savedListTags.pricePosition")
             }
@@ -477,7 +491,12 @@ struct SavedListLabelSelection {
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
                         Text(row.draft.copies == 1 ? "1 label" : "\(row.draft.copies) labels").font(.subheadline)
-                        InventoryLabelPreview(draft: configured(row.draft))
+                        let label = configured(row)
+                        if let design = label.design {
+                            Text([row.location?.title, design.name].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        InventoryLabelPreview(draft: label)
                     }
                 }
             }
@@ -541,7 +560,7 @@ struct SavedListLabelSelection {
                         TextField("Whole-dollar price or blank", text: input.draft.askingPriceText)
                             .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
                     }
-                    InventoryLabelPreview(draft: configured(row.draft))
+                    InventoryLabelPreview(draft: configured(row))
                 }
             }
         }.padding(.vertical, 4)
@@ -566,8 +585,9 @@ struct SavedListLabelSelection {
         loaded = true
     }
 
-    private func configured(_ draft: InventoryLabelDraft) -> InventoryLabelDraft {
-        var result = draft
+    private func configured(_ row: SavedListLabelSelection.Row) -> InventoryLabelDraft {
+        var result = row.draft
+        result.design = designChoice.resolve(for: row.location)
         result.style = style
         result.paperSize = paper.size
         result.pricePosition = paper.pricePosition
@@ -583,7 +603,7 @@ struct SavedListLabelSelection {
     private func prepare(directPrint: Bool) {
         guard canPrepare, !directPrint || printing.printerReady(printer) else { return }
         let selected = selection.selected
-        let drafts = selected.map { configured($0.draft) }
+        let drafts = selected.map { configured($0) }
         let previousQueue = queue.entries
         preparation = Task {
             defer { preparation = nil }
@@ -591,7 +611,12 @@ struct SavedListLabelSelection {
                 var entries: [LabelQueueEntry] = []
                 for (row, draft) in zip(selected, drafts) {
                     try Task.checkCancellation()
-                    let raster = try InventoryLabelRenderer.renderRaster(draft)
+                    let raster: LabelRaster
+                    do {
+                        raster = try InventoryLabelRenderer.renderRaster(draft)
+                    } catch {
+                        throw PriceTagDesignError("\(draft.cardName) · \(draft.styleTitle)\n\(error.localizedDescription)")
+                    }
                     let positions = row.positions
                     guard positions.count == draft.copies else { throw LabelPrintQueueFailure.invalidEntry }
                     for (offset, position) in positions.enumerated() {
@@ -615,9 +640,8 @@ struct SavedListLabelSelection {
                           var updated = row
                           updated.apply(selection.mode, history: queue.savedListHistory)
                           return updated.positions == row.positions
-                      }), drafts.first?.paperSize == paper.size, drafts.first?.pricePosition == paper.pricePosition,
-                      !printer.isReadingRoll else {
-                    error = "The list or paper changed. Reopen Price Tags and review the current copies."
+                      }), drafts == selected.map({ configured($0) }), !printer.isReadingRoll else {
+                    error = "The list, template or paper changed. Reopen Price Tags and review the current copies."
                     return
                 }
                 guard queue.entries == previousQueue else {

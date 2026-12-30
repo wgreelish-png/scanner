@@ -5,6 +5,11 @@ import Observation
 /// Manual entries use the same editor without requiring Research access.
 struct GradedTagContext: Sendable {
     let card: String
+    // Keep the catalog fields separate for templates. The compact description
+    // is still the search term and identifies the card on the checklist.
+    let name: String
+    let set: String
+    let number: String
     let grade: String
     let variant: String
     let valuation: ResearchGradeValuation?
@@ -12,6 +17,9 @@ struct GradedTagContext: Sendable {
     static let manual = GradedTagContext()
     private init() {
         card = ""
+        name = ""
+        set = ""
+        number = ""
         grade = ""
         variant = ""
         valuation = nil
@@ -20,6 +28,9 @@ struct GradedTagContext: Sendable {
     @MainActor init(research: ResearchModel) {
         let selected = research.card
         card = [selected.name, selected.set, selected.number].filter { !$0.isEmpty }.joined(separator: " ")
+        name = selected.name
+        set = selected.set
+        number = selected.number
         grade = research.selectedGradeLabel.isEmpty ? "" : research.selectedGrader + " " + research.selectedGradeLabel
         variant = [selected.requiresPrintingSelection == true ? "" : selected.identity.printing,
                    selected.identity.language].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -38,27 +49,55 @@ struct GradedTagContext: Sendable {
 /// A manually entered sticker with no inventory identity, quote or cost basis.
 struct CustomPriceTagDraft: Equatable, Sendable {
     let priceCents: Int64
-    let copies: Int
+    var copies: Int
     let paperSize: InventoryLabelSize
     var isBulk: Bool = false
     var pricePosition: LabelPricePosition = .right
-    /// Identity changes invalidate a prepared queue, but do not alter the branded artwork.
     var gradedCardName: String? = nil
+    /// A custom deal is signage only. Its amount is the entire bundle price.
+    var promotionQuantity: Int? = nil
+    var design: PriceTagDesign? = nil
+    var fields = PriceTagContent(price: "")
 
-    var isBlankPrice: Bool { !isBulk && priceCents == 0 }
+    var designContent: PriceTagContent {
+        var value = fields
+        value.price = priceText
+        return value
+    }
+
+    var designedTitle: String? {
+        guard let design else { return nil }
+        let parts = [fields.name, fields.set, fields.number, fields.condition, fields.grade].filter { !$0.isEmpty }
+        return parts.isEmpty ? design.name : InventoryLabelDraft.singleLine(parts.joined(separator: " · "), maximumCharacters: 500)
+    }
+
+    static func promotionText(quantity: Int, priceCents: Int64) -> String {
+        "\(quantity) for $\(priceCents / 100)"
+    }
+
+    var isBlankPrice: Bool { !isBulk && promotionQuantity == nil && priceCents == 0 }
     var priceText: String {
-        isBlankPrice ? "" : (isBulk ? StickerPrice.twoForOne.displayText : StickerPrice.individual(priceCents).displayText)
+        if let promotionQuantity { return Self.promotionText(quantity: promotionQuantity, priceCents: priceCents) }
+        return isBlankPrice ? "" : (isBulk ? StickerPrice.twoForOne.displayText : StickerPrice.individual(priceCents).displayText)
     }
     var priceDescription: String { isBlankPrice ? InventoryLabelDraft.blankPriceDescription : priceText }
     /// Copy count is transport work, not part of the printed artwork.
     var artworkDraft: CustomPriceTagDraft {
-        CustomPriceTagDraft(priceCents: priceCents, copies: 1, paperSize: paperSize,
-                            isBulk: isBulk, pricePosition: pricePosition)
+        var snapshot = self
+        snapshot.copies = 1
+        // The separate checklist title is never printed in place of a field.
+        snapshot.gradedCardName = nil
+        return snapshot
     }
 
     func validate() throws {
         guard ShowBudgetMoney.isValid(priceCents) else { throw InventoryLabelFailure.invalidPrice }
         guard !isBulk || priceCents == 0 else { throw InventoryLabelFailure.invalidPrice }
+        if let promotionQuantity {
+            guard !isBulk, gradedCardName == nil, (2...999).contains(promotionQuantity), priceCents > 0 else {
+                throw InventoryLabelFailure.invalidPrice
+            }
+        }
         guard priceCents % 100 == 0 else { throw InventoryLabelFailure.wholeDollarRequired }
         guard (1...InventoryLabelDraft.maximumCopies).contains(copies) else { throw InventoryLabelFailure.invalidCopies }
     }
@@ -66,8 +105,19 @@ struct CustomPriceTagDraft: Equatable, Sendable {
 
 @MainActor @Observable final class CustomPriceTagModel {
     typealias Render = @MainActor (CustomPriceTagDraft) throws -> LabelRaster
+    enum Kind: Hashable { case individual, bulk, promotion }
+    var kind: Kind = .individual
     var price = ""
-    var isBulk = false
+    var isBulk: Bool {
+        get { kind == .bulk }
+        set { kind = newValue ? .bulk : .individual }
+    }
+    var promotionQuantity = "3"
+    var promotionPrice = "5"
+    var design: PriceTagDesign?
+    var setName: String
+    var number: String
+    var condition = ""
     var copies = "1"
     var paperSize: InventoryLabelSize
     var pricePosition: LabelPricePosition
@@ -92,21 +142,29 @@ struct CustomPriceTagDraft: Equatable, Sendable {
         self.graded = graded
         self.render = render
         cardDescription = graded?.card ?? ""
+        setName = graded?.set ?? ""
+        number = graded?.number ?? ""
         grade = graded?.grade ?? ""
         price = graded?.suggestedPrice ?? ""
     }
 
     private var gradedIdentity: (card: String, grade: String)? {
-        guard graded != nil, !isBulk else { return nil }
-        let card = cardDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let graded, kind == .individual else { return nil }
         let label = grade.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !card.isEmpty, !label.isEmpty else { return nil }
-        return (card, label)
+        guard !label.isEmpty else { return nil }
+        // Research already includes its set and collector number. For manual
+        // tags only the fields in the current design belong in the lookup.
+        if !graded.card.isEmpty { return (graded.card, label) }
+        let name = cardDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let parts = [name, printedField(.set, setName), printedField(.number, number)]
+        return (parts.filter { !$0.isEmpty }.joined(separator: " "), label)
     }
 
     var gradedCardName: String? {
         guard let identity = gradedIdentity, let graded else { return nil }
-        let name = [identity.card, identity.grade, graded.variant].filter { !$0.isEmpty }.joined(separator: " · ")
+        let parts = [identity.card, identity.grade, graded.variant]
+        let name = parts.filter { !$0.isEmpty }.joined(separator: " · ")
         return name.count <= 500 ? name : nil
     }
 
@@ -125,17 +183,46 @@ struct CustomPriceTagDraft: Equatable, Sendable {
     }
 
     var draft: CustomPriceTagDraft? {
-        guard let artworkDraft, let count = Int(copies), graded == nil || gradedCardName != nil else { return nil }
-        let draft = CustomPriceTagDraft(priceCents: artworkDraft.priceCents, copies: count, paperSize: paperSize,
-                                       isBulk: isBulk, pricePosition: pricePosition, gradedCardName: gradedCardName)
-        return (try? draft.validate()) != nil ? draft : nil
+        guard var value = artworkDraft, let count = Int(copies), graded == nil || gradedCardName != nil else { return nil }
+        value.copies = count
+        value.gradedCardName = gradedCardName
+        return (try? value.validate()) != nil ? value : nil
+    }
+
+    func uses(_ kind: PriceTagElement.Kind) -> Bool {
+        design?.elements.contains(where: { $0.kind == kind }) == true
+    }
+
+    /// A failed load is different from a profile with no saved default.
+    /// Never substitute a built-in sticker until the seller explicitly picks it.
+    func designIsReady(for choice: PriceTagDesignChoice, location: ShowInventoryLocation?,
+                       in store: PriceTagDesignStore) -> Bool {
+        guard choice == .builtIn || store.error == nil else { return false }
+        return design == choice.resolve(for: location, in: store)
+    }
+
+    private func printedField(_ kind: PriceTagElement.Kind, _ text: String) -> String {
+        uses(kind) ? InventoryLabelDraft.singleLine(text, maximumCharacters: 500) : ""
     }
 
     var artworkDraft: CustomPriceTagDraft? {
-        let amount: Int64? = isBulk ? 0 : ShowBudgetMoney.parse(price)
+        var quantity: Int? = nil
+        let amount: Int64?
+        switch kind {
+        case .individual: amount = ShowBudgetMoney.parse(price)
+        case .bulk: amount = 0
+        case .promotion:
+            guard let count = Int(promotionQuantity) else { return nil }
+            quantity = count
+            amount = ShowBudgetMoney.parse(promotionPrice)
+        }
         guard let cents = amount else { return nil }
-        let draft = CustomPriceTagDraft(priceCents: cents, copies: 1, paperSize: paperSize,
-                                       isBulk: isBulk, pricePosition: pricePosition)
+        let name = graded.flatMap { $0.name.isEmpty ? nil : $0.name } ?? cardDescription
+        let fields = PriceTagContent(price: "", name: printedField(.name, name), set: printedField(.set, setName),
+                                     number: printedField(.number, number), condition: printedField(.condition, condition),
+                                     grade: printedField(.grade, grade))
+        let draft = CustomPriceTagDraft(priceCents: cents, copies: 1, paperSize: paperSize, isBulk: isBulk,
+                                        pricePosition: pricePosition, promotionQuantity: quantity, design: design, fields: fields)
         return (try? draft.validate()) != nil ? draft : nil
     }
 
@@ -180,6 +267,8 @@ struct CustomPriceTagDraft: Equatable, Sendable {
         guard let draft else {
             if graded != nil && gradedCardName == nil {
                 error = "Enter a card and grade for the printed order."
+            } else if kind == .promotion {
+                error = "Enter 2–999 cards per deal, a positive whole-dollar total and 1–100 labels."
             } else {
                 error = isBulk ? "Enter 1–100 copies for the bulk price tag." : "Enter a whole-dollar price and 1–100 copies."
             }
@@ -201,7 +290,8 @@ struct CustomPriceTagDraft: Equatable, Sendable {
             let prepared = try raster(for: draft, metrics: &metrics)
             let entries = try (1...draft.copies).map { copy in
                 let entry = try LabelQueueEntry(customPriceCents: draft.priceCents, raster: prepared.raster,
-                    copyNumber: copy, paperSize: draft.paperSize, isBulk: draft.isBulk, gradedCardName: draft.gradedCardName)
+                    copyNumber: copy, paperSize: draft.paperSize, isBulk: draft.isBulk, gradedCardName: draft.gradedCardName,
+                    promotionQuantity: draft.promotionQuantity, designName: draft.design?.name, designedTitle: draft.designedTitle)
                 if prepared.reused || copy > 1 { metrics.reusedRaster() }
                 return entry
             }

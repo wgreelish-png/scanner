@@ -353,4 +353,200 @@ import XCTest
             XCTAssertEqual(rendered.raster.height, paper.feedDots)
         }
     }
+
+    func testNewDealUsesTheBundleTotalForPreviewQueueAndPrintOrderOnly() throws {
+        var bytes: Data?
+        let queue = LabelPrintQueue(read: { _ in bytes }, write: { data, _ in bytes = data })
+        let model = CustomPriceTagModel(queue: queue)
+        model.price = "19"
+        model.copies = "2"
+        model.kind = .promotion
+        model.promotionQuantity = "3"
+        model.promotionPrice = "5"
+        let original = try XCTUnwrap(model.artworkDraft)
+        XCTAssertEqual(original.priceText, "3 for $5")
+        let branded = try model.previewRaster(for: original)
+        XCTAssertNotEqual(branded, try InventoryLabelRenderer.renderRaster(
+            CustomPriceTagDraft(priceCents: 500, copies: 1, paperSize: original.paperSize)))
+        model.design = .deal()
+        let design = try XCTUnwrap(model.artworkDraft)
+        XCTAssertEqual(design.designContent.price, "3 for $5")
+        let preview = try model.previewRaster(for: design)
+        XCTAssertNotEqual(branded, preview)
+        XCTAssertTrue(model.prepare())
+        XCTAssertEqual(queue.entries.count, 2, "Deal quantity must not multiply the sticker count")
+        for entry in queue.entries {
+            XCTAssertEqual(entry.priceText, "3 for $5")
+            XCTAssertEqual(entry.raster, preview)
+            XCTAssertEqual(entry.promotionQuantity, 3)
+            XCTAssertEqual(entry.styleTitle, design.design?.name)
+            XCTAssertNil(entry.inventoryID)
+            XCTAssertNil(entry.pricingRevisionID)
+            XCTAssertNil(entry.stickerTag)
+            XCTAssertNil(TagPricingContext.printingIssue(for: entry))
+        }
+        model.promotionQuantity = "4"
+        XCTAssertFalse(model.hasPreparedQueue)
+        XCTAssertFalse(model.prepare(), "The saved job must not change without confirmation")
+        XCTAssertNotEqual(try model.previewRaster(for: XCTUnwrap(model.artworkDraft)), preview)
+        model.kind = .individual
+        XCTAssertEqual(model.draft?.priceText, "$19")
+        model.isBulk = true
+        XCTAssertEqual(model.draft?.priceText, "2 for $1")
+        XCTAssertNil(model.draft?.promotionQuantity)
+        let loaded = LabelPrintQueue(read: { _ in bytes }, write: { _, _ in XCTFail("Opening a saved job must not rewrite it") })
+        XCTAssertEqual(loaded.entries, queue.entries)
+        var completed = loaded.entries
+        for i in completed.indices { completed[i].state = .completed }
+        let receipt = try XCTUnwrap(LabelPrintReceipt(id: UUID(), entries: completed, requestedIDs: Set(completed.map(\.id))))
+        XCTAssertEqual(receipt.confirmed.map(\.priceText), ["3 for $5", "3 for $5"])
+    }
+
+    func testCustomDealRejectsInvalidInputsAndCannotBecomeAnInventoryOrSavedListProof() throws {
+        let queue = LabelPrintQueue(read: { _ in nil }, write: { _, _ in XCTFail("Unexpected queue save") })
+        let model = CustomPriceTagModel(queue: queue, render: raster)
+        model.kind = .promotion
+        for (quantity, total) in [("", "5"), ("1", "5"), ("3", "0"), ("3", "4.50"), ("1000", "5"), ("3", "-1")] {
+            model.promotionQuantity = quantity
+            model.promotionPrice = total
+            XCTAssertNil(model.artworkDraft)
+            XCTAssertFalse(model.prepare())
+        }
+        let draft = inventoryDraft()
+        let bits = try InventoryLabelRenderer.renderRaster(draft)
+        for entry in [try LabelQueueEntry(draft: draft, raster: bits, copyNumber: 1),
+                      try LabelQueueEntry(savedListDraft: draft, raster: bits, copyNumber: 1)] {
+            var encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(entry)) as? [String: Any])
+            encoded["promotionQuantity"] = 3
+            let data = try JSONSerialization.data(withJSONObject: encoded)
+            let invalid = try JSONDecoder().decode(LabelQueueEntry.self, from: data)
+            XCTAssertThrowsError(try invalid.validate())
+        }
+        XCTAssertThrowsError(try LabelQueueEntry(customPriceCents: 500, raster: bits, copyNumber: 1,
+            paperSize: draft.paperSize, gradedCardName: "PSA 8", promotionQuantity: 3))
+    }
+
+    func testGradedTemplateUsesSeparateCardAndGradeAndChangingEitherInvalidatesArtwork() throws {
+        var bytes: Data?
+        let queue = LabelPrintQueue(read: { _ in bytes }, write: { data, _ in bytes = data })
+        let model = CustomPriceTagModel(queue: queue, graded: .manual)
+        model.cardDescription = "Blastoise"
+        model.grade = "PSA 8"
+        model.price = "225"
+        model.design = .graded()
+        let draft = try XCTUnwrap(model.draft)
+        XCTAssertEqual(draft.designContent.name, "Blastoise")
+        XCTAssertEqual(draft.designContent.grade, "PSA 8")
+        let raster = try model.previewRaster(for: draft.artworkDraft)
+        XCTAssertTrue(model.prepare())
+        let entry = try XCTUnwrap(queue.entries.first)
+        XCTAssertEqual(entry.cardName, "Blastoise · PSA 8")
+        XCTAssertEqual(entry.raster, raster)
+        model.grade = "PSA 9"
+        XCTAssertFalse(model.hasPreparedQueue)
+        let newGrade = try model.previewRaster(for: XCTUnwrap(model.artworkDraft))
+        XCTAssertNotEqual(newGrade, raster)
+        model.cardDescription = "Pikachu"
+        XCTAssertNotEqual(try model.previewRaster(for: XCTUnwrap(model.artworkDraft)), newGrade)
+        XCTAssertEqual(queue.entries.first, entry)
+    }
+
+    func testManualGradedSearchAndPrintOrderUseOnlyActiveCardFields() throws {
+        let queue = LabelPrintQueue(read: { _ in nil }, write: { _, _ in })
+        let model = CustomPriceTagModel(queue: queue, graded: .manual, render: raster)
+        model.price = "225"
+        model.grade = "PSA 8"
+        model.design = .details()
+        model.setName = " Base Set 2 "
+        model.number = "002/130"
+        model.condition = "NM"
+        XCTAssertNil(model.soldListingsURL, "Set and number alone cannot identify a graded card")
+        model.cardDescription = "Blastoise"
+        XCTAssertEqual(try soldQuery(model), "Blastoise Base Set 2 002/130 PSA 8")
+        XCTAssertTrue(model.prepare())
+        XCTAssertEqual(queue.entries.first?.cardName, "Blastoise Base Set 2 002/130 · PSA 8")
+        model.design?.elements.removeAll { $0.kind == .set }
+        XCTAssertEqual(try soldQuery(model), "Blastoise 002/130 PSA 8")
+        XCTAssertEqual(model.gradedCardName, "Blastoise 002/130 · PSA 8")
+        model.design = .graded()
+        XCTAssertEqual(try soldQuery(model), "Blastoise PSA 8")
+        XCTAssertEqual(model.gradedCardName, "Blastoise · PSA 8")
+        XCTAssertEqual(queue.entries.first?.cardName, "Blastoise Base Set 2 002/130 · PSA 8")
+    }
+
+    func testResearchSearchAndPrintOrderKeepTheOriginalCardExactlyOnce() throws {
+        let card = CardCandidate(identity: .init(game: "Pokémon", productID: "p:42464", printing: "Holofoil"),
+            name: "Blastoise", set: "Base Set 2", number: "002/130", marketPrice: 5, confidence: 100, printings: ["Holofoil"])
+        let research = ResearchModel(card: card, provider: ConfiguredResearchProvider(), grader: "PSA", grade: "8")
+        let context = GradedTagContext(research: research)
+        let queue = LabelPrintQueue(read: { _ in nil }, write: { _, _ in })
+        let model = CustomPriceTagModel(queue: queue, graded: context, render: raster)
+        model.price = "225"
+        model.design = .details()
+        XCTAssertEqual(context.card, "Blastoise Base Set 2 002/130")
+        XCTAssertEqual(try soldQuery(model), context.card + " PSA 8")
+        XCTAssertEqual(model.draft?.designContent.name, card.name)
+        XCTAssertEqual(model.draft?.designContent.set, card.set)
+        XCTAssertEqual(model.draft?.designContent.number, card.number)
+        XCTAssertTrue(model.prepare())
+        XCTAssertEqual(queue.entries.first?.cardName, context.card + " · PSA 8 · " + context.variant)
+        model.design = .graded()
+        XCTAssertEqual(try soldQuery(model), context.card + " PSA 8")
+        XCTAssertEqual(model.gradedCardName, queue.entries.first?.cardName)
+    }
+
+    private func soldQuery(_ model: CustomPriceTagModel) throws -> String {
+        let url = try XCTUnwrap(model.soldListingsURL)
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        return try XCTUnwrap(components.queryItems?.first { $0.name == "_nkw" }?.value)
+    }
+
+    func testFailedTemplateLoadRequiresExplicitBuiltInChoiceEvenWithCachedDesign() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = PriceTagDesignStore(url: url)
+        let queue = LabelPrintQueue(read: { _ in nil }, write: { _, _ in XCTFail("No printing expected") })
+        let model = CustomPriceTagModel(queue: queue)
+        let design = PriceTagDesign.deal()
+        try store.save(design)
+        try store.setDefault(design.id)
+        model.design = design
+        XCTAssertTrue(model.designIsReady(for: .automatic, location: nil, in: store))
+        try Data([0xFF]).write(to: url)
+        store.reload()
+        XCTAssertNotNil(store.error)
+        XCTAssertFalse(model.designIsReady(for: .automatic, location: nil, in: store))
+        XCTAssertFalse(model.designIsReady(for: .template(design.id), location: nil, in: store))
+        XCTAssertFalse(model.designIsReady(for: .builtIn, location: nil, in: store))
+        model.design = nil
+        let cold = PriceTagDesignStore(url: url)
+        XCTAssertFalse(model.designIsReady(for: .automatic, location: nil, in: cold))
+        XCTAssertTrue(model.designIsReady(for: .builtIn, location: nil, in: cold))
+    }
+
+    func testTemplateMetadataAndArtworkSurviveReorderingAndReloadWithoutTheTemplate() throws {
+        var bytes: Data?
+        let queue = LabelPrintQueue(read: { _ in bytes }, write: { data, _ in bytes = data })
+        var draft = inventoryDraft()
+        let original = try LabelQueueEntry(draft: draft, raster: InventoryLabelRenderer.renderRaster(draft), copyNumber: 1)
+        XCTAssertNil(original.designName)
+        XCTAssertEqual(original.styleTitle, draft.style.title)
+        draft.design = .branded()
+        draft.design?.name = "Table A"
+        let bits = try InventoryLabelRenderer.renderRaster(draft)
+        let stock = try LabelQueueEntry(draft: draft, raster: bits, copyNumber: 1)
+        let list = try LabelQueueEntry(savedListDraft: draft, raster: bits, copyNumber: 1)
+        try queue.replace(with: [list.withScanPosition(1), original.withScanPosition(2), stock.withScanPosition(0)])
+        try queue.reorderPending(using: .scanOrder)
+        XCTAssertEqual(queue.entries.map(\.id), [stock.id, list.id, original.id])
+        draft.design?.name = "Table B"
+        let restored = LabelPrintQueue(read: { _ in bytes }, write: { _, _ in XCTFail("Unexpected save") })
+        XCTAssertEqual(restored.entries, queue.entries)
+        XCTAssertEqual(restored.entries.map(\.styleTitle), ["Table A", "Table A", draft.style.title])
+        XCTAssertEqual(restored.entries.first?.raster, bits)
+        for invalid in ["", " ", "name\nbreak", String(repeating: "a", count: 49)] {
+            XCTAssertThrowsError(try LabelQueueEntry(customPriceCents: 500, raster: bits, copyNumber: 1,
+                paperSize: draft.paperSize, designName: invalid))
+        }
+    }
 }

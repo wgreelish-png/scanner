@@ -495,20 +495,6 @@ struct LabelRollEstimatePresentation {
     }
 }
 
-/// The complete paper snapshot belongs in the key: a product code alone cannot
-/// distinguish corrected printable regions from an older catalog entry.
-struct LabelPriceRasterKey: Hashable {
-    let paperSize: InventoryLabelSize
-    let pricePosition: String
-    let priceText: String
-
-    init(paperSize: InventoryLabelSize, pricePosition: LabelPricePosition, priceText: String) {
-        self.paperSize = paperSize
-        self.pricePosition = pricePosition.rawValue
-        self.priceText = priceText
-    }
-}
-
 private enum InventoryLabelStep: Hashable { case review, queue }
 
 struct InventoryLabelRescanBatch: Identifiable {
@@ -559,6 +545,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     @State private var selectedIDs: Set<UUID>
     @State private var draftState: InventoryLabelFlowDrafts
     @State private var style: InventoryLabelStyle = .priceOnly
+    @State private var designChoice: PriceTagDesignChoice = .automatic
     @State private var paper: InventoryLabelSize
     @State private var pricePosition: LabelPricePosition
     @State private var paperPreferences: LabelPaperPreferences
@@ -702,6 +689,24 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         guard let locations = exactStock?.locations, locations.count == 1 else { return nil }
         return locations.first
     }
+    private var layouts: InventoryTagLayouts {
+        InventoryTagLayouts(choice: designChoice, location: inventoryLocation, selected: exactStock, store: .shared)
+    }
+    private var layoutLocations: Set<ShowInventoryLocation> {
+        guard let exactStock else { return [inventoryLocation] }
+        let active = Set(selectedIDs.flatMap { id in
+            exactStock.allocations[id]?.map { $0.key.location } ?? []
+        })
+        return active.isEmpty ? Set(exactStock.locations) : active
+    }
+    private var usesBuiltInStyle: Bool {
+        layoutLocations.contains { designChoice.resolve(for: $0) == nil }
+    }
+    private var batchStyleTitle: String {
+        let titles = layoutLocations.map { designChoice.resolve(for: $0)?.name ?? style.title }
+        return Set(titles).count > 1 ? "By location" : titles.first ?? style.title
+    }
+
     private var isPreparedBatch: Bool {
         !preparedSelectionEntryIDs.isEmpty && !queue.entries.isEmpty &&
             queue.entries.allSatisfy { preparedSelectionEntryIDs.contains($0.id) }
@@ -766,6 +771,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private var labelCount: Int { printableDrafts.reduce(0) { $0 + copies(for: $1) } }
     private var bulkCount: Int { printableDrafts.filter(\.isBulk).reduce(0) { $0 + copies(for: $1) } }
     private var validation: String? {
+        if designChoice != .builtIn, let issue = PriceTagDesignStore.shared.error { return issue }
         if let selectedStock {
             do {
                 let selection = try selectedStock.get()
@@ -893,6 +899,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 fixedCopyCount: exactStock?.copies(for: draft.id)) { updated in
                 if let index = drafts.firstIndex(where: { $0.id == updated.id }) {
                     var current = updated
+                    current.design = nil
                     current.style = style
                     current.paperSize = paperPreferences.size
                     current.pricePosition = paperPreferences.pricePosition
@@ -1088,11 +1095,12 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         Section {
             if let draft = printableDrafts.first {
                 HStack(spacing: 12) {
-                    InventoryLabelPreview(draft: draft)
+                    InventoryLabelPreview(draft: layouts.configured(draft))
                         .frame(maxWidth: 145, maxHeight: 82)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(draft.cardName).font(.subheadline.bold()).lineLimit(2)
                         Text(paper.title)
+                        if !PriceTagDesignStore.shared.designs.isEmpty { Text(batchStyleTitle) }
                         Text(printOrder.title)
                     }.font(.caption).foregroundStyle(.secondary)
                 }
@@ -1152,7 +1160,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             if let draft {
                 Button {
                     DiagnosticLog.shared.activity(.action, screen: activityScreen, action: .editLabel, state: activityState)
-                    editing = draft
+                    editing = layouts.configured(draft)
                 } label: {
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(draft.priceDescription)
@@ -1171,11 +1179,15 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     }
 
     @ViewBuilder private var layoutControls: some View {
-        Picker("Style", selection: $style) {
-            ForEach(InventoryLabelStyle.allCases) { value in
-                Text(value.title).tag(value).accessibilityIdentifier("labels.style." + value.rawValue)
-            }
-        }.accessibilityIdentifier("labels.style")
+        PriceTagDesignPicker(selection: $designChoice, location: layoutLocations.first,
+                             multipleLocations: layoutLocations.count > 1)
+        if usesBuiltInStyle {
+            Picker("Style", selection: $style) {
+                ForEach(InventoryLabelStyle.allCases) { value in
+                    Text(value.title).tag(value).accessibilityIdentifier("labels.style." + value.rawValue)
+                }
+            }.accessibilityIdentifier("labels.style")
+        }
         Picker("Physical paper", selection: Binding(get: { paperPreferences.size }, set: { size in
             DiagnosticLog.shared.activity(.action, screen: .labelDetails, action: .changePaper, state: activityState)
             paperPreferences.select(size)
@@ -1186,7 +1198,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             }
         }.disabled(paperPreferences.detectedProduct != nil)
             .accessibilityIdentifier("labels.paper")
-        if style == .priceOnly {
+        if usesBuiltInStyle && style == .priceOnly {
             LabelPricePositionPicker(selection: Binding(get: { pricePosition }, set: { position in
                 DiagnosticLog.shared.activity(.action, screen: .labelDetails, action: .changeLayout, state: activityState)
                 updatePricePosition(position)
@@ -1195,7 +1207,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         }
         Text(printer.isReadingRoll ? "Reading label measurements…" : paperPreferences.detectedProduct != nil
              ? "Detected from roll. The design uses these measurements within the printer's 12 mm head. Your price-side preference is remembered."
-             : (style == .priceOnly
+             : (usesBuiltInStyle && style == .priceOnly
                 ? "Label size and price position are remembered. Check the size matches the loaded roll. Artwork is centered in the printer's 12 mm printable strip."
                 : "Your last label size is remembered. Check it matches the loaded roll. Artwork is centered in the printer's 12 mm printable strip."))
             .font(.caption).foregroundStyle(.secondary)
@@ -1331,8 +1343,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                         .accessibilityIdentifier("labels.reviewBulkCount")
                 }
                 LabeledContent("Paper", value: paper.title)
-                LabeledContent("Style", value: style.title)
-                if style == .priceOnly { LabeledContent("Price position", value: pricePosition.title) }
+                LabeledContent("Style", value: batchStyleTitle)
+                if usesBuiltInStyle && style == .priceOnly { LabeledContent("Price position", value: pricePosition.title) }
                 printOrderPicker(identifier: "labels.review.sortOrder")
                 Text(reviewInstructions)
                     .font(.footnote).foregroundStyle(.secondary)
@@ -1394,7 +1406,12 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     }
 
     @ViewBuilder private func reviewDetails(_ draft: InventoryLabelDraft, summaryVisible: Bool = false) -> some View {
-        InventoryLabelPreview(draft: draft)
+        let scopes = layouts.locations(for: draft)
+        ForEach(scopes) { scope in
+            let label = layouts.configured(draft, at: scope)
+            if scopes.count > 1 { LabeledContent(scope.title, value: label.styleTitle) }
+            InventoryLabelPreview(draft: label)
+        }
         if !summaryVisible {
             LabeledContent("Asking price", value: draft.priceDescription)
                 .accessibilityIdentifier("labels.review.price." + draft.id.uuidString)
@@ -1418,7 +1435,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         if selectedStock == nil || !draft.isBulk {
             Button(selectedStock != nil ? "Edit Price" : draft.isBulk || rescanBatch != nil ? "Edit Copies" : "Edit Price or Copies") {
                 DiagnosticLog.shared.activity(.action, screen: activityScreen, action: .editLabel, state: activityState)
-                editing = draft
+                editing = layouts.configured(draft)
             }
             .accessibilityIdentifier("labels.reviewEdit." + draft.id.uuidString)
         }
@@ -1520,6 +1537,10 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         var pricesSaved = false
         do {
             keepExistingStickerIDs = Set(drafts.filter { keepExistingStickerIDs.contains($0.id) && canKeepExistingSticker(for: $0) }.map(\.id))
+            let draftsToPrint = printableDrafts
+            requestedCopies = draftsToPrint.reduce(0) { $0 + copies(for: $1) }
+            let layout = layouts
+            let artwork = try layout.prepare(draftsToPrint, metrics: &metrics)
             if rescanBatch == nil {
                 let scanOperations = selectedStock == nil
                     ? Dictionary(uniqueKeysWithValues: inventoryStore.inventoryTagResults(in: inventoryLocation).map {
@@ -1541,42 +1562,32 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                     pricesSaved = true
                 }
             }
-            let draftsToPrint = printableDrafts
-            requestedCopies = draftsToPrint.reduce(0) { $0 + copies(for: $1) }
             guard !draftsToPrint.isEmpty else {
                 preparationNotice = "Label choices saved. No labels need printing."
                 preparationPhase = .completed
                 return false
             }
             var entries: [LabelQueueEntry] = []
-            var priceRasters: [LabelPriceRasterKey: LabelRaster] = [:]
             let selectedPrintBases = exactStock?.ordinaryPrintBases(stock: inventoryStore, approvals: approvals, queueEntries: queue.entries) ?? [:]
             let ordinaryQuantities = Dictionary(uniqueKeysWithValues: draftsToPrint.compactMap { draft in
                 scopedQuantities[draft.id].map { (draft.id, $0) }
             })
             let ordinary = selectedStock == nil ? approvals.ordinaryPrintBases(in: inventoryStore, scopeID: sourceID,
                 scopedQuantities: ordinaryQuantities, mode: mode, queueEntries: queue.entries, location: inventoryLocation) : [:]
-            for draft in draftsToPrint {
-                let raster: LabelRaster
-                var reused = false
-                if draft.style == .priceOnly {
-                    // The branded design depends only on the final price and
-                    // roll. Reuse identical artwork across inventory entries.
-                    let key = LabelPriceRasterKey(paperSize: draft.paperSize,
-                        pricePosition: draft.pricePosition, priceText: draft.priceText ?? "")
-                    if let saved = priceRasters[key] { raster = saved; reused = true }
-                    else {
-                        raster = try metrics.measure(.render) { try InventoryLabelRenderer.renderRaster(draft) }
-                        priceRasters[key] = raster
-                    }
-                } else { raster = try metrics.measure(.render) { try InventoryLabelRenderer.renderRaster(draft) } }
+            for item in draftsToPrint {
                 if let exactStock {
-                    let revision = draft.isBlankPrice ? nil : approvals.record(for: draft.id)?.priceRevisionID
-                    let selectedEntries = try exactStock.queueEntries(for: draft, raster: raster, pricingRevisionID: revision, bases: selectedPrintBases)
+                    let revision = item.isBlankPrice ? nil : approvals.record(for: item.id)?.priceRevisionID
+                    let selectedEntries = try exactStock.queueEntries(for: item, pricingRevisionID: revision, bases: selectedPrintBases) { key in
+                        guard let raster = artwork[key] else { throw SelectedInventoryLabelFailure.changed }
+                        return (layout.configured(item, at: key.location), raster)
+                    }
                     entries.append(contentsOf: selectedEntries)
-                    for _ in selectedEntries.dropFirst(reused ? 0 : 1) { metrics.reusedRaster() }
+                    for _ in selectedEntries.dropFirst(layout.locations(for: item).count) { metrics.reusedRaster() }
                     continue
                 }
+                let draft = layout.configured(item)
+                let key = ShowInventorySelectionKey(lotID: draft.id, location: inventoryLocation)
+                guard let raster = artwork[key] else { throw LabelPrintQueueFailure.invalidEntry }
                 for copy in 1...draft.copies {
                     entries.append(try LabelQueueEntry(draft: draft, raster: raster, copyNumber: copy,
                         pricingRevisionID: draft.isBlankPrice ? nil : approvals.record(for: draft.id)?.priceRevisionID,
@@ -1586,7 +1597,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                         ordinaryPrint: rescanBatch == nil && scannedLabels[draft.id] == nil ? ordinary[draft.id] : nil,
                         inventorySourceID: sourceID, inventorySourceQuantity: sourceID == nil ? nil : scopedQuantities[draft.id],
                         inventoryLocation: inventoryLocation, inventoryStockVersion: stockVersions[draft.id]))
-                    if reused || copy > 1 { metrics.reusedRaster() }
+                    if copy > 1 { metrics.reusedRaster() }
                 }
             }
             let printingIDs = Set(draftsToPrint.map(\.id))
@@ -1680,7 +1691,12 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                     Text([draft.cardNumber, draft.condition].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(.secondary)
                     LabeledContent("Paper", value: edited.paperSize.title)
-                    if draft.style == .priceOnly { LabeledContent("Price position", value: edited.pricePosition.title) }
+                    if let design = draft.design { LabeledContent("Template", value: design.name) }
+                    if draft.usesPricePosition { LabeledContent("Price position", value: edited.pricePosition.title) }
+                    if inventoryLocation == nil {
+                        Text("This example shows the first location. Review the full batch to see each location’s label.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Section("Label price") {
                     if edited.isBulk {
@@ -1799,8 +1815,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     private var previewDescription: String {
         let shown = previewDraft ?? edited
         let amount = shown.priceDescription
-        return "\(shown.style.title), \(amount), \(shown.paperSize.title)"
-            + (shown.style == .priceOnly ? ", \(shown.pricePosition.title)" : "")
+        return "\(shown.styleTitle), \(amount), \(shown.paperSize.title)"
+            + (shown.usesPricePosition ? ", \(shown.pricePosition.title)" : "")
     }
 }
 
@@ -1814,8 +1830,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         VStack(alignment: .leading, spacing: 0) {
             if let image, renderedDraft == draft {
                 LabelBitmapImage(image: image,
-                    description: "\(draft.style.title), \(draft.priceDescription), \(draft.paperSize.title)"
-                        + (draft.style == .priceOnly ? ", \(draft.pricePosition.title)" : ""))
+                    description: "\(draft.styleTitle), \(draft.priceDescription), \(draft.paperSize.title)"
+                        + (draft.usesPricePosition ? ", \(draft.pricePosition.title)" : ""))
             }
             else {
                 Text(renderedDraft == draft ? (error ?? "Preparing preview…") : "Preparing preview…")
@@ -1928,7 +1944,7 @@ private struct LabelActionBar<Content: View>: View {
         Set(queue.entries.map { $0.paperSize.title }).sorted().joined(separator: ", ")
     }
     private var styleTitles: String {
-        Set(queue.entries.map { $0.style.title }).sorted().joined(separator: ", ")
+        Set(queue.entries.map { $0.styleTitle }).sorted().joined(separator: ", ")
     }
     private var queuedSourceID: ShowInventorySource.ID? {
         guard let sourceID = queue.entries.first?.inventorySourceID,
@@ -2066,7 +2082,7 @@ private struct LabelActionBar<Content: View>: View {
                                 .accessibilityIdentifier("labelQueue.preview.source")
                         }
                         LabeledContent("Paper", value: entry.paperSize.title)
-                        LabeledContent("Style", value: entry.style.title)
+                        LabeledContent("Style", value: entry.styleTitle)
                     }
                 }.navigationTitle("Queued Label").navigationBarTitleDisplayMode(.inline)
                     .onAppear { DiagnosticLog.shared.activity(.screen, screen: .labelPreview,
@@ -2200,7 +2216,7 @@ private struct LabelActionBar<Content: View>: View {
                         Text(location.title).font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("labelQueue.entry.inventory." + entry.id.uuidString)
                     }
-                    Text(entry.style.title)
+                    Text(entry.styleTitle)
                         .font(.caption).foregroundStyle(.secondary)
                     if entry.savedListRowID != nil, entry.savedListProof == nil, entry.state != .completed {
                         Text("Saved snapshot. Printing won’t update current list prices.")

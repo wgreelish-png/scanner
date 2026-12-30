@@ -3,6 +3,43 @@ import XCTest
 /// Automatic printer discovery is disabled for these offline UI fixtures.
 /// Queue files use the same isolated token as inventory and financial records.
 @MainActor final class InventoryLabelsUITests: XCTestCase {
+    func testPriceTagDesignerSavesTemplate() {
+        // Launch the real tab shell in a fresh seller profile. Reuse its UUID
+        // across both launches so this checks the on-disk template library.
+        let app = reviewLaunch([])
+        func openDesigner() {
+            XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+            UITestInteraction.tapToolbar(app.tabBars.buttons["Settings"], in: app)
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+            tap(app.buttons["settings.tagDesigner"], app: app)
+            XCTAssertTrue(app.navigationBars["Price Tag Designer"].waitForExistence(timeout: 5))
+        }
+
+        XCTAssertTrue(app.buttons["betaSetup.skip"].waitForExistence(timeout: 10))
+        UITestInteraction.tapToolbar(app.buttons["betaSetup.skip"], in: app)
+        openDesigner()
+        let template = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tagDesigner.edit.")).firstMatch
+        XCTAssertFalse(template.exists)
+        tap(app.buttons["tagDesigner.new"], app: app)
+        let branded = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                      "tagDesigner.branded", "Logo and price")).firstMatch
+        XCTAssertTrue(branded.waitForExistence(timeout: 5))
+        branded.tap()
+        XCTAssertTrue(app.navigationBars["New Template"].waitForExistence(timeout: 5))
+        let previewReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                                     object: app.buttons["tagDesigner.preview"])
+        XCTAssertEqual(XCTWaiter.wait(for: [previewReady], timeout: 10), .completed)
+        UITestInteraction.tapToolbar(app.buttons["tagDesigner.save"], in: app)
+        assertContains("Logo & price", element: template)
+        let savedID = template.identifier
+
+        app.terminate()
+        app.launch()
+        openDesigner()
+        assertContains("Logo & price", element: app.buttons[savedID])
+        assertNoBluetoothPrompt(app: app)
+    }
+
     func testTagPreviewsKeepTheSelectedListAndItsExactCopies() {
         continueAfterFailure = false
         let app = launch(extraArguments: ["--inventory-label-source-scope-fixture"])

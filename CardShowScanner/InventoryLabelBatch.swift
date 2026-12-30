@@ -341,10 +341,18 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
 
     func queueEntries(for draft: InventoryLabelDraft, raster: LabelRaster, pricingRevisionID: UUID?,
                       bases: [ShowInventorySelectionKey: OrdinaryLabelPrintBasis]) throws -> [LabelQueueEntry] {
+        try queueEntries(for: draft, pricingRevisionID: pricingRevisionID, bases: bases) { _ in (draft, raster) }
+    }
+
+    func queueEntries(for draft: InventoryLabelDraft, pricingRevisionID: UUID?,
+                      bases: [ShowInventorySelectionKey: OrdinaryLabelPrintBasis],
+                      artwork: (ShowInventorySelectionKey) throws -> (InventoryLabelDraft, LabelRaster)) throws -> [LabelQueueEntry] {
         guard let parts = allocations[draft.id], !parts.isEmpty else { throw SelectedInventoryLabelFailure.changed }
         return try parts.flatMap { part in
             guard let basis = bases[part.key] else { throw SelectedInventoryLabelFailure.changed }
-            var scopedDraft = draft
+            let (configured, raster) = try artwork(part.key)
+            guard configured.id == draft.id, configured.tag == draft.tag else { throw SelectedInventoryLabelFailure.changed }
+            var scopedDraft = configured
             scopedDraft.copies = part.copies
             return try (1...part.copies).map { copy in
                 try LabelQueueEntry(draft: scopedDraft, raster: raster, copyNumber: copy, pricingRevisionID: pricingRevisionID,
@@ -687,5 +695,85 @@ enum SelectedInventoryLabelFailure: LocalizedError, Equatable {
         if reprintAll { return true }
         guard let approval else { return true }
         return approval.approvedTag != draft.tag || approval.needsLabels
+    }
+}
+
+/// The complete paper snapshot belongs in the key: a product code alone cannot
+/// distinguish corrected printable regions from an older catalog entry.
+struct LabelPriceRasterKey: Hashable {
+    let paperSize: InventoryLabelSize
+    let pricePosition: String
+    let priceText: String
+    let designID: UUID?
+
+    init(paperSize: InventoryLabelSize, pricePosition: LabelPricePosition, priceText: String, designID: UUID? = nil) {
+        self.paperSize = paperSize
+        self.pricePosition = pricePosition.rawValue
+        self.priceText = priceText
+        self.designID = designID
+    }
+
+    /// The cache lives inside one synchronous preparation. A design ID always
+    /// refers to the same saved artwork until that operation returns.
+    init?(_ draft: InventoryLabelDraft) {
+        guard let price = draft.priceText else { return nil }
+        if let design = draft.design {
+            for element in design.elements {
+                switch element.kind {
+                case .price, .text, .logo, .horizontalLine, .verticalLine: continue
+                case .name, .set, .number, .condition, .grade: return nil
+                }
+            }
+        } else if !draft.usesPricePosition { return nil }
+        self.init(paperSize: draft.paperSize, pricePosition: draft.pricePosition,
+                  priceText: price, designID: draft.design?.id)
+    }
+}
+
+/// One lot can be selected from more than one location. Use the same resolution
+/// for the inline sample, review, price editor and final physical copies.
+@MainActor struct InventoryTagLayouts {
+    let choice: PriceTagDesignChoice
+    let location: ShowInventoryLocation
+    let selected: SelectedInventoryLabelBatch?
+    let store: PriceTagDesignStore
+
+    func locations(for draft: InventoryLabelDraft) -> [ShowInventoryLocation] {
+        selected?.allocations[draft.id]?.map { $0.key.location } ?? [location]
+    }
+
+    func configured(_ draft: InventoryLabelDraft, at destination: ShowInventoryLocation? = nil) -> InventoryLabelDraft {
+        var result = draft
+        let scope = destination ?? selected?.allocations[draft.id]?.first?.key.location ?? location
+        result.design = choice.resolve(for: scope, in: store)
+        return result
+    }
+
+    /// Render the complete batch before saving approvals. An unreadable field on
+    /// the last card must not change earlier prices or replace a waiting queue.
+    func prepare(_ drafts: [InventoryLabelDraft], metrics: inout LabelPreparationMetrics) throws
+        -> [ShowInventorySelectionKey: LabelRaster] {
+        var result: [ShowInventorySelectionKey: LabelRaster] = [:]
+        var branded: [LabelPriceRasterKey: LabelRaster] = [:]
+        for item in drafts {
+            for scope in locations(for: item) {
+                let draft = configured(item, at: scope)
+                let key = ShowInventorySelectionKey(lotID: item.id, location: scope)
+                let priceKey = LabelPriceRasterKey(draft)
+                if let priceKey, let cached = branded[priceKey] {
+                    result[key] = cached
+                    metrics.reusedRaster()
+                    continue
+                }
+                do {
+                    let raster = try metrics.measure(.render) { try InventoryLabelRenderer.renderRaster(draft) }
+                    result[key] = raster
+                    if let priceKey { branded[priceKey] = raster }
+                } catch {
+                    throw PriceTagDesignError("\(draft.cardName) · \(scope.title) · \(draft.styleTitle)\n\(error.localizedDescription)")
+                }
+            }
+        }
+        return result
     }
 }

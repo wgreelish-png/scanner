@@ -98,6 +98,10 @@ enum DiagnosticFileClipboard {
                     SettingsDestinationLabel("Website inventory locations", subtitle: "Choose the TCGTracking locations to use at shows",
                                              symbol: "shippingbox", tint: .teal)
                 }.accessibilityIdentifier("settings.websiteInventoryLocations")
+                NavigationLink { PriceTagDesignerView() } label: {
+                    SettingsDestinationLabel("Price Tag Designer", subtitle: "Templates, logos and location defaults",
+                                             symbol: "pencil.and.ruler", tint: .indigo)
+                }.accessibilityIdentifier("settings.tagDesigner")
                 NavigationLink { LabelPrinterSettingsView() } label: {
                     SettingsDestinationLabel("Label printer", subtitle: "Connect a D110 or D110-M and review your queue", symbol: "printer", tint: .indigo)
                 }.accessibilityIdentifier("settings.labelPrinter")
