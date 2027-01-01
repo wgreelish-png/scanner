@@ -41,6 +41,19 @@ main { padding:30px 0 36px }
 #meta { color:var(--muted); margin-top:6px; font-size:13px }
 .action { padding:9px 14px; background:white; border:1px solid #cfd8e1; border-radius:8px; font-weight:600; font-size:13px; color:var(--ink); box-shadow:0 1px 2px #15243908 }
 .action:hover { background:var(--faint); text-decoration:none }
+.action.kill { color:var(--red); border-color:#edc4c8 }
+.action.kill:hover { background:#fff4f4 }
+.action:disabled { color:var(--muted); background:var(--faint); border-color:var(--line); cursor:default }
+.action:disabled svg { display:none }
+#confirm { width:min(410px,92%); border:0; border-radius:14px; padding:23px; color:var(--ink); box-shadow:0 16px 60px #10203840 }
+#confirm::backdrop { background:#10203866 }
+#confirm h2 { font-size:19px }
+#consequence { margin:8px 0 21px; color:var(--muted) }
+#confirm .flex { justify-content:flex-end }
+#proceed { background:var(--red); color:white; border-color:var(--red) }
+#proceed:hover { background:#932832 }
+#control-note { margin:-7px 0 15px; font-size:13px; color:var(--blue); overflow-wrap:anywhere }
+#control-note.error { color:var(--red) }
 .primary { background:var(--blue); color:#fff; border-color:var(--blue) }
 .primary:hover { background:#034ba9 }
 .panel { background:#fff; border:1px solid var(--line); border-radius:13px; box-shadow:0 2px 4px #10203804; overflow:hidden; min-width:0 }
@@ -58,6 +71,12 @@ main { padding:30px 0 36px }
 #schedule-count { color:var(--blue); font-weight:600 }
 #schedule-reason { margin-top:5px; overflow-wrap:anywhere }
 #schedule-resources { margin-top:4px }
+#phone-controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr)); gap:12px 26px }
+#schedule-info:not([hidden]) + #phone-controls { margin-top:12px }
+.job { display:flex; align-items:center; gap:6px; padding-top:12px; border-top:1px solid var(--line) }
+.job strong { flex:1; overflow-wrap:anywhere }
+.job .small { display:block; font-weight:400 }
+.job .action { font-size:12px; padding:7px 12px }
 #message,.notice { background:#fff6e8; border:1px solid #f3d9af; border-radius:8px; padding:10px 14px; font-size:13px; overflow-wrap:anywhere; color:#854613; margin-bottom:15px }
 .layout { display:grid; grid-template-columns:minmax(0,1.42fr) minmax(0,1fr); align-items:start; gap:18px }
 .bar { padding:0 20px; height:57px; flex:none }
@@ -80,7 +99,7 @@ main { padding:30px 0 36px }
 .running { color:var(--blue); background:#e1efff }
 .passed { color:var(--teal); background:#e2f7ef }
 .failed,.interrupted { color:var(--red); background:#ffebec }
-.timeout,.paused,.pausing { color:var(--amber); background:#fff0da }
+.timeout,.paused,.pausing,.stopping,.killing { color:var(--amber); background:#fff0da }
 @media (prefers-reduced-motion:no-preference) {
   .running svg { animation:spin 1.8s linear infinite }
   @keyframes spin { to { transform:rotate(360deg) } }
@@ -167,6 +186,7 @@ main { padding:30px 0 36px }
 <svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
   <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9v6m6-6v6"/></symbol>
+  <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
   <symbol id="loading" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></symbol>
   <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
   <symbol id="cancel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
@@ -204,10 +224,12 @@ main { padding:30px 0 36px }
       <p id="meta"></p>
     </div>
     <div class="flex">
+      <div class="flex" id="review-controls" role="group" aria-label="Entire review" hidden></div>
       <a class="action" id="archive" hidden download><svg><use href="#download"/></svg>Download ZIP</a>
       <a class="action primary" id="gallery" hidden target="_blank" rel="noopener"><svg><use href="#picture"/></svg>Open gallery</a>
     </div>
   </div>
+  <p id="control-note" role="status" hidden></p>
   <p id="message" role="alert" hidden></p>
   <div id="data" hidden>
     <section class="stats panel" aria-label="Review summary">
@@ -229,9 +251,12 @@ main { padding:30px 0 36px }
       </div>
     </section>
     <section class="panel" id="scheduler" aria-label="Simulator scheduling" hidden>
-      <div class="between"><h2 id="schedule-mode"></h2><span id="schedule-count"></span></div>
-      <p id="schedule-reason" role="status"></p>
-      <p id="schedule-resources" class="small"></p>
+      <div id="schedule-info">
+        <div class="between"><h2 id="schedule-mode"></h2><span id="schedule-count"></span></div>
+        <p id="schedule-reason" role="status"></p>
+        <p id="schedule-resources" class="small"></p>
+      </div>
+      <div id="phone-controls" hidden></div>
     </section>
     <div class="layout">
       <section class="panel" aria-label="Run selection">
@@ -272,12 +297,22 @@ main { padding:30px 0 36px }
     <pre id="tail" tabindex="0" aria-label="Latest runner output">Connecting to the local runner…</pre>
   </section>
 </main>
+<dialog id="confirm" aria-labelledby="question" aria-describedby="consequence">
+  <h2 id="question"></h2>
+  <p id="consequence"></p>
+  <div class="flex">
+    <button class="action" id="cancel-action" autofocus>Cancel</button>
+    <button class="action" id="proceed"></button>
+  </div>
+</dialog>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const names = {passed:"Passed", running:"Running", failed:"Failed", interrupted:"Stopped",
+               stopping:"Stopping", killing:"Killing",
                skipped:"Skipped", timeout:"Timed out", queued:"Queued", paused:"Paused", pausing:"Pausing"};
 const icons = {passed:"check", running:"loading", failed:"cancel", interrupted:"minus",
+               stopping:"stop", killing:"cancel",
                skipped:"minus", timeout:"alert", queued:"clock", paused:"pause", pausing:"clock"};
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const inProgress = r => ["running","queued"].includes(r.status);
@@ -318,8 +353,117 @@ function note(id, text) {
   $(id).textContent = text || "";
   $(id).hidden = !text;
 }
+
+// The dashboard follows the latest run. A confirmation always belongs to the
+// run and phone the user actually selected, even if the next poll replaces them.
+let choice, posting = false, previousControls;
+function liveControls() {
+  const c = state?.controls;
+  return state?.status === "running" && c?.token && c.run && c.jobs &&
+    location.protocol === "http:" && ["localhost","127.0.0.1"].includes(location.hostname) ? c : null;
+}
+function queued(target) {
+  return state.scheduler?.waiting?.includes(target) || false;
+}
+function stillValid() {
+  const c = liveControls();
+  return choice && c && c.run === choice.run && c.token === choice.token &&
+    c.jobs[choice.target] === choice.status && queued(choice.target) === choice.queued;
+}
+function feedback(text, error = false) {
+  $("control-note").className = error ? "error" : "";
+  note("control-note", text);
+}
+function ask(action, target) {
+  const c = liveControls();
+  if (posting || !c?.jobs[target]) return;
+  choice = {action, target, run:c.run, token:c.token, status:c.jobs[target], queued:queued(target)};
+  const all = target === "all";
+  const subject = all ? "the entire review" : "the " + target + " phone job";
+  $("question").textContent = cap(action) + " " + subject + "?";
+  const scope = all ? "This cancels all running, paused and queued jobs." :
+    "This cancels all remaining tests on " + state.devices[target].split(" · ")[0] + ". Other phones can continue.";
+  $("consequence").textContent = scope + (action === "kill" ?
+    " Force quitting can lose unfinished results. Use it if Stop is stuck." :
+    choice.queued ? " The queued job will be skipped." : " The runner will clean up its temporary simulators.");
+  $("proceed").textContent = cap(action) + (all ? " review" : " job");
+  $("confirm").showModal();
+}
+function dismiss() {
+  choice = null;
+  $("confirm").close();
+}
+$("cancel-action").onclick = dismiss;
+$("confirm").oncancel = () => { choice = null; };
+$("proceed").onclick = async () => {
+  if (posting || !stillValid()) return;
+  const {run, token, target, action} = choice;
+  dismiss();
+  posting = true;
+  controls();
+  feedback("Sending request…");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch("/api/control", {
+      method:"POST", mode:"same-origin", redirect:"error", signal:controller.signal,
+      headers:{"Content-Type":"application/json","X-Review-Token":token},
+      body:JSON.stringify({run, target, action})
+    });
+    const result = await response.json();
+    if (liveControls()?.run === run) feedback(result.message, response.status !== 202);
+  } catch {
+    if (liveControls()?.run === run) feedback("Could not confirm the request. Check the job status before retrying.", true);
+  } finally {
+    clearTimeout(timer);
+    posting = false;
+    poll();
+  }
+};
+function controls() {
+  const c = liveControls();
+  if (choice && !stillValid()) {
+    dismiss();
+    feedback("The job changed. No request was sent.", true);
+  }
+  const key = c && JSON.stringify([c.run, c.jobs, state.devices, state.scheduler?.waiting, posting]);
+  if (key === previousControls) return;
+  previousControls = key;
+  const review = $("review-controls"), phones = $("phone-controls");
+  review.hidden = phones.hidden = true;
+  review.replaceChildren();
+  phones.replaceChildren();
+  if (!c) return;
+  for (const target of ["all", ...Object.keys(state.devices)]) {
+    const status = c.jobs[target];
+    if (!status) continue;
+    const all = target === "all";
+    const group = all ? review : element("div", "job");
+    if (!all) {
+      const label = element("strong", "", state.devices[target].split(" · ")[0]);
+      label.append(element("span", "small", cap(target) + " job"));
+      group.append(label);
+      phones.append(group);
+    }
+    (all ? review : phones).hidden = false;
+    for (const action of ["stop", "kill"]) {
+      if (action === "kill" && queued(target)) continue;
+      const pending = status === (action === "stop" ? "stopping" : "killing");
+      const text = pending ? names[status] + "…" : cap(action) + (all ? " review" : "");
+      const button = element("button", "action " + action, text);
+      if (all) button.prepend(icon(action === "stop" ? "stop" : "cancel"));
+      if (!all) button.setAttribute("aria-label", text + " " + target + " phone job");
+      button.disabled = posting || status === "killing" || pending;
+      button.onclick = () => ask(action, target);
+      group.append(button);
+    }
+  }
+}
 function phoneStatus(row) {
   const s = state.scheduler;
+  const jobs = liveControls()?.jobs;
+  const job = jobs?.[row.device] || jobs?.all;
+  if (inProgress(row) && (job === "stopping" || job === "killing")) return job;
   if (s && inProgress(row) && state.rows.find(r => r.device === row.device && inProgress(r)) === row) {
     if (s.paused.includes(row.device)) return "paused";
     if (s.pausing.includes(row.device)) return "pausing";
@@ -328,8 +472,9 @@ function phoneStatus(row) {
 }
 function schedule() {
   const s = state.scheduler;
-  $("scheduler").hidden = !s || state.status !== "running";
-  if ($("scheduler").hidden) return;
+  $("schedule-info").hidden = !s || state.status !== "running";
+  $("scheduler").hidden = $("schedule-info").hidden && $("phone-controls").hidden;
+  if ($("schedule-info").hidden) return;
   $("schedule-mode").textContent = (s.mode === "auto" ? "Automatic" : "Serial") +
     " · Up to " + s.limit + (s.limit === 1 ? " phone" : " phones") + " at a time";
   $("schedule-count").textContent = [
@@ -344,7 +489,9 @@ function schedule() {
   note("schedule-resources", resources.join(" · "));
 }
 function summary() {
-  const {rows, started, elapsed, scope, status, audit, message, exit_code} = state;
+  const {rows, started, elapsed, scope, audit, message, exit_code} = state;
+  const job = liveControls()?.jobs.all;
+  const status = job === "stopping" || job === "killing" ? job : state.status;
   const finished = rows.filter(r => !inProgress(r));
   const passed = finished.filter(r => r.status === "passed").length;
   const skipped = finished.filter(r => r.status === "skipped").length;
@@ -451,6 +598,8 @@ function details(r) {
   const status = phoneStatus(r);
   $("selected-status").replaceChildren(badge(status));
   note("activity", status === "paused" ? "Paused at a checkpoint. This phone will resume when resources are available." :
+    status === "stopping" ? "Stop requested. Waiting for cleanup." :
+    status === "killing" ? "Force quit requested. Waiting for the job to exit." :
     status === "pausing" ? "Finishing the current build or test before pausing." : r.stage);
   note("quiet", status === "running" && r.idle >= 60 ? "No new Xcode output for " + clock(r.idle) : "");
   link($("device-log"), state.logs[r.device]);
@@ -503,6 +652,7 @@ function setFollow(value) {
 }
 function render() {
   summary();
+  controls();
   schedule();
   const current = state.rows.find(r => key(r) === pinned)
     || state.rows.find(r => phoneStatus(r) === "running")
@@ -530,14 +680,20 @@ $("tail").onscroll = event => {
 document.querySelectorAll(".tab").forEach(btn => {
   btn.onclick = () => { tab = btn.dataset.tab; $("items").scrollTop = 0; render(); };
 });
+let pollTimer, pollController;
 async function poll() {
-  const controller = new AbortController();
+  // A control request triggers an immediate fresh read. Ignore older responses.
+  clearTimeout(pollTimer);
+  pollController?.abort();
+  const controller = pollController = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   let delay = 2000;
   try {
     const response = await fetch("/api/status", {cache:"no-store",signal:controller.signal});
     if (!response.ok) throw new Error("Status request failed");
     const next = await response.json();
+    if (controller !== pollController) return;
+    if (next.started !== state?.started || !next.controls) feedback("");
     if (next.started !== state?.started) {
       pinned = selected = previousDetails = null;
       setFollow(true);
@@ -548,6 +704,10 @@ async function poll() {
     $("sync").textContent = state.status === "running" ? "Live · Localhost" : "Local results";
     if (state.status !== "running") delay = 15000;
   } catch (error) {
+    if (controller !== pollController) return;
+    feedback("");
+    if (state) state.controls = null;
+    controls();
     $("scheduler").hidden = true;
     $("sync").className = "off";
     $("sync").textContent = "Disconnected · Retrying…";
@@ -555,7 +715,7 @@ async function poll() {
     delay = 4000;
   } finally {
     clearTimeout(timer);
-    setTimeout(poll, delay);
+    if (controller === pollController) pollTimer = setTimeout(poll, delay);
   }
 }
 poll();

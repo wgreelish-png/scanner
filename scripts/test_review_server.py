@@ -49,10 +49,10 @@ class DashboardTests(unittest.TestCase):
         threading.Thread(target=self.viewer.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.viewer.shutdown)
 
-    def request(self, path, status=200, headers=None, method="GET"):
+    def request(self, path, status=200, headers=None, method="GET", body=None):
         connection = HTTPConnection(*self.viewer.server_address, timeout=3)
         try:
-            connection.request(method, path, headers=headers or {})
+            connection.request(method, path, headers=headers or {}, body=body)
             response = connection.getresponse()
             body = response.read()
             self.assertEqual(response.status, status, (path, body[:100]))
@@ -93,18 +93,91 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request(final["gallery"]), b"gallery")
         self.assertEqual(self.request(final["archive"]), b"archive")
 
-    def test_read_only_loopback_paths_and_disappeared_runner(self):
+    def test_loopback_paths_and_disappeared_runner(self):
         result = json.loads(self.request("/api/status", headers={"Host": f"localhost:{self.viewer.server_port}"}))
         self.assertEqual(result["status"], "interrupted")
         self.assertEqual(result["rows"][0]["status"], "interrupted")
         self.request("/api/status", 403, {"Host": "outside.example"})
         self.request("/api/status", 403, {"Sec-Fetch-Site": "cross-site"})
-        self.request("/", 501, method="POST")
+        self.request("/", 404, method="POST")
         (self.files / "large.log").symlink_to(self.root / "scripts/review_dashboard.html")
         for suffix in ("logs/large.log", "logs/run.json", "logs/../logs/run.json", "%2e%2e/", "stop", ""):
             self.request(f"/run/{self.run.name}/{suffix}", 404)
         (self.cache / "latest").write_text("../")
         self.request("/api/status", 404)
+
+    def enable_controls(self):
+        lock = (self.cache / "review.lock").open("a")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        self.data.update(devices=["standard", "large", "compact"], control_version=1)
+        self.manifest.write_text(json.dumps(self.data))
+        (self.files / "scheduler.json").write_text(json.dumps(dict(
+            mode="auto", limit=2, active=["standard"], paused=["large"], waiting=["compact"])))
+        controls = json.loads(self.request("/api/status"))["controls"]
+        self.assertEqual(controls["jobs"], dict(all="ready", standard="ready", large="ready", compact="ready"))
+        self.headers = {"Origin": f"http://127.0.0.1:{self.viewer.server_port}", "Sec-Fetch-Site": "same-origin",
+                        "Content-Type": "application/json", "X-Review-Token": controls["token"]}
+        self.payload = dict(run=controls["run"], target="all", action="stop")
+        return lock
+
+    def submit(self, status=202, **overrides):
+        body = json.dumps(dict(self.payload, **overrides))
+        return json.loads(self.request("/api/control", status, self.headers, "POST", body))["message"]
+
+    def test_isolated_phone_and_whole_review_controls_and_escalation(self):
+        self.enable_controls()
+        self.submit(409, target="compact", action="kill")
+        for phone in self.data["devices"]:
+            self.assertIn(phone, self.submit(target=phone))
+            self.assertTrue((self.run / f"{phone}.stop").exists())
+            self.submit(409, target=phone)
+        self.assertFalse((self.run / "stop").exists())
+        self.submit(target="large", action="kill")
+        self.assertEqual(list(self.run.glob("*.kill")), [self.run / "large.kill"])
+        jobs = json.loads(self.request("/api/status"))["controls"]["jobs"]
+        self.assertEqual(jobs, dict(all="ready", standard="stopping", large="killing", compact="stopping"))
+        self.submit(409, target="large")
+        self.submit()
+        self.assertEqual(json.loads(self.request("/api/status"))["controls"]["jobs"], {"all": "stopping"})
+        self.submit(409, target="standard", action="kill")
+        self.submit(action="kill")
+        self.assertTrue((self.run / "kill").exists())
+        self.assertEqual(json.loads(self.request("/api/status"))["controls"]["jobs"], {"all": "killing"})
+        self.submit(409, action="kill")
+
+    def test_reject_cross_origin_missing_token_bad_body_and_non_job_targets(self):
+        self.enable_controls()
+        body = json.dumps(self.payload)
+        for change in [{"Host": "other.example"}, {"Origin": "https://other.example"}, {"Origin": "null"},
+                       {"Sec-Fetch-Site": "cross-site"}, {"X-Review-Token": "wrong"}]:
+            self.request("/api/control", 403, {**self.headers, **change}, "POST", body)
+        for field in ["Origin", "X-Review-Token"]:
+            self.request("/api/control", 403, {k: v for k, v in self.headers.items() if k != field}, "POST", body)
+        self.request("/api/control", 400, {**self.headers, "Content-Type": "text/plain"}, "POST", body)
+        self.request("/api/control?action=stop", 404, self.headers, "POST", body)
+        self.request("/api/control", 404, self.headers)
+        for invalid in ("", "{}", "{", "null", "[]", " " * 1025):
+            self.request("/api/control", 400, self.headers, "POST", invalid)
+        for invalid in (dict(target="../logs"), dict(target="123"), dict(target=False), dict(action="quit"),
+                        dict(action="kill", pid=123), dict(action=["stop"])):
+            self.submit(400, **invalid)
+        self.assertEqual(list(self.run.iterdir()), [self.files])
+
+    def test_stale_completed_unsupported_and_inactive_reviews_are_read_only(self):
+        lock = self.enable_controls()
+        self.submit(409, run="stale")
+        (self.files / "scheduler.json").write_text('{"mode":"serial","limit":1,"active":["standard"]}')
+        self.submit(409, target="large")
+        for state in (dict(self.data, control_version=None), dict(self.data, finished=time.time(), status="passed")):
+            self.manifest.write_text(json.dumps(state))
+            self.assertIsNone(json.loads(self.request("/api/status"))["controls"])
+            self.submit(409)
+        self.manifest.write_text(json.dumps(self.data))
+        lock.close()
+        self.assertIsNone(json.loads(self.request("/api/status"))["controls"])
+        self.submit(409)
+        self.assertFalse((self.run / "stop").exists())
 
     def test_interleaved_dashboard_shows_live_capacity_and_partial_exports_only_while_running(self):
         self.data.update(devices=["standard", "compact", "large"], expected=["30-price-tags", "31-tag-layout"])
@@ -169,6 +242,9 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("full --testers --ios 27.0", command[-1])
             self.assertIn("--dashboard", command[-1])
             self.assertIn("--stop", command[-1])
+            self.assertIn("Kill current review", command[-1])
+            self.assertIn("--kill", command[-1])
+            self.assertIn('buttons {"Cancel", "Kill"} default button "Cancel"', command[-1])
             self.assertTrue((self.root / "Applications/PokeDen Review.app/Contents/Info.plist").exists())
             with self.assertRaises(RuntimeError):
                 review_background.install_app(self.root)

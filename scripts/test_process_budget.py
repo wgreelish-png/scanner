@@ -103,6 +103,42 @@ class ProcessBudgetTests(unittest.TestCase):
             finally:
                 survivor.kill(); survivor.wait()
 
+    def test_force_request_interrupts_grace_only_for_the_selected_review_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            child = """
+import pathlib, signal, time
+signal.signal(signal.SIGTERM, lambda *_: pathlib.Path('received').touch())
+pathlib.Path('ready').touch()
+time.sleep(30)
+"""
+            for force in ("large.kill", "kill"):
+                with self.subTest(force=force):
+                    (folder / "standard.kill").touch()
+                    runner = subprocess.Popen(
+                        [sys.executable, str(Path(process_budget.__file__).resolve()), "--seconds", "15", "--",
+                         sys.executable, "-c", child], cwd=folder,
+                        env=dict(os.environ, SCANNER_REVIEW_KILL_FILE=str(folder / "large.kill")))
+                    try:
+                        for marker in ("ready", "received"):
+                            deadline = time.monotonic() + 3
+                            while not (folder / marker).exists() and time.monotonic() < deadline:
+                                time.sleep(.01)
+                            self.assertTrue((folder / marker).exists())
+                            if marker == "ready":
+                                runner.terminate()
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            runner.wait(timeout=.15)
+                        (folder / force).touch()
+                        self.assertEqual(runner.wait(timeout=2), 143)
+                    finally:
+                        if runner.poll() is None:
+                            (folder / force).touch()
+                            runner.terminate()
+                            runner.wait(timeout=6)
+                        for name in ("ready", "received", force):
+                            (folder / name).unlink(missing_ok=True)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -154,7 +154,7 @@ def compare(row: dict, image: Image.Image, path: Path, baseline: Path, output: P
 
 def build_gallery(source: Path, output: Path, baseline: Path | None = None,
                   expected: set[str] | None = None, *, devices=DEVICES, appearances=APPEARANCES,
-                  audited: bool = True, local: bool = False, failed_runs=()) -> dict:
+                  audited: bool = True, local: bool = False, failed_runs=(), cancelled=()) -> dict:
     """Keep partial runs inspectable. The caller checks the expected capture matrix."""
     if Image is None and not local:
         raise ValueError("Install Pillow from scripts/requirements-ci.txt to build this gallery")
@@ -174,6 +174,8 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
             raise ValueError("Use separate input, output and baseline directories")
     output.mkdir(parents=True, exist_ok=True)
     warnings, captures = [], []
+    if cancelled:
+        warnings.append("Cancelled phone jobs · " + ", ".join(cancelled) + ". This review is incomplete.")
     if failed_runs:
         warnings.append("Review steps failed on " + ", ".join(failed_runs) + ". Check this run’s Xcode logs.")
     seen = set()
@@ -226,10 +228,12 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
         captures.append(row)
 
     captures.sort(key=lambda r: (r["slug"], APPEARANCES.index(r["appearance"]), DEVICES.index(r["device"])))
-    if not captures:
+    if not captures and not cancelled:
         warnings.append("No usable screenshots were collected. Check the simulator run logs.")
     if expected:
         for device in devices:
+            if device in cancelled:
+                continue
             for appearance in appearances:
                 missing = [slug for slug in sorted(expected)
                            if Path(device) / appearance / (slug + ".json") not in seen]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -87,8 +88,17 @@ def run(arguments, *, timeout, check=False, text=True, capture_output=False, idl
         initial_size = os.fstat(output.fileno()).st_size
     process = None
     previous = {}
+    pending = None
 
     def interrupted(signum, frame):
+        nonlocal pending
+        if pending is not None:
+            return
+        pending = signum
+        # A cancellation can land while Popen is still setting up the group.
+        # Register the child before unwinding so the cleanup owns it.
+        if process is None:
+            return
         raise SystemExit(128 + signum)
 
     def kill_group(sig):
@@ -103,6 +113,8 @@ def run(arguments, *, timeout, check=False, text=True, capture_output=False, idl
             previous[sig] = signal.signal(sig, interrupted)
         process = subprocess.Popen(arguments, start_new_session=True, text=text,
                                    **({"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if capture_output else {}), **kwargs)
+        if pending is not None:
+            raise SystemExit(128 + pending)
         if not monitor:
             stdout, stderr = process.communicate(timeout=timeout)
         else:
@@ -113,10 +125,24 @@ def run(arguments, *, timeout, check=False, text=True, capture_output=False, idl
             result.check_returncode()
         return result
     finally:
-        # Kill only this invocation's group, even if the direct child exited and
-        # left a worker behind. SIGKILL avoids adding an unbounded grace period.
+        # A local Stop gives the command a chance to flush its output. A Kill
+        # skips (or interrupts) that grace period without killing the shell
+        # responsible for deleting the simulator. Timeouts and CI never wait.
         try:
-            kill_group(signal.SIGKILL)
+            try:
+                force = os.environ.get("SCANNER_REVIEW_KILL_FILE")
+                if pending == signal.SIGTERM and force and process is not None:
+                    marker = Path(force)
+                    deadline = time.monotonic() + 5
+                    if not (marker.exists() or (marker.parent / "kill").exists()):
+                        kill_group(signal.SIGTERM)
+                        while process.poll() is None and time.monotonic() < deadline:
+                            if marker.exists() or (marker.parent / "kill").exists():
+                                break
+                            time.sleep(.05)
+            finally:
+                # A child may exit leaving other members of its group behind.
+                kill_group(signal.SIGKILL)
             if process is not None:
                 try:
                     process.wait(timeout=5)

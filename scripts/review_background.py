@@ -16,7 +16,7 @@ import time
 import traceback
 
 import review_mac
-from review_server import active, latest
+from review_server import active, latest, read_manifest, request_control
 from ui_review_capture import screens
 
 
@@ -79,7 +79,7 @@ def install_app(root, app_dir=None):
     launcher = str(root / "review.command").replace("\\", "\\\\").replace('"', '\\"')
     source = f'''
 set launcher to "/bin/bash " & quoted form of "{launcher}"
-set choices to {{"Full review · 3 iPhones · iOS 27.0", "Quick review · 1 iPhone", "Open dashboard", "Stop current review"}}
+set choices to {{"Full review · 3 iPhones · iOS 27.0", "Quick review · 1 iPhone", "Open dashboard", "Stop current review", "Kill current review"}}
 set selectedAction to choose from list choices with title "PokeDen Review" with prompt "Choose a simulator review or view the latest results." default items {{item 1 of choices}}
 if selectedAction is false then return
 set picked to item 1 of selectedAction
@@ -89,13 +89,16 @@ else if picked is item 2 of choices then
     set argumentsText to " quick"
 else if picked is item 3 of choices then
     set argumentsText to " --dashboard"
-else
+else if picked is item 4 of choices then
     display dialog "Stop this review and clean up its temporary simulators?" buttons {{"Cancel", "Stop"}} default button "Cancel"
     set argumentsText to " --stop"
+else
+    display dialog "Force quit all jobs in this review? Unfinished results may be lost." buttons {{"Cancel", "Kill"}} default button "Cancel" with icon caution
+    set argumentsText to " --kill"
 end if
 try
     set responseText to do shell script (launcher & argumentsText)
-    if picked is item 4 of choices or responseText contains "Open the dashboard address" then display dialog responseText buttons {{"OK"}} default button "OK"
+    if picked is item 4 of choices or picked is item 5 of choices or responseText contains "Open the dashboard address" then display dialog responseText buttons {{"OK"}} default button "OK"
 on error reason
     display alert "PokeDen Review" message reason
 end try
@@ -122,12 +125,17 @@ def control(root, args):
         install_app(root, args.app_dir)
         return 0
     folder = latest(root)
-    if args.stop:
-        if not active(root) or json.loads((folder / "logs/run.json").read_text()).get("finished"):
+    if args.stop or args.kill:
+        state = read_manifest(folder)
+        if not active(root) or state.get("finished"):
             raise RuntimeError("No active background review.")
-        # Only this run watches this file. Never signal a PID left by a previous run.
-        (folder / "stop").touch()
-        print("Stop requested. The runner will clean up its temporary simulators.")
+        if state.get("control_version") != 1:
+            if args.kill:
+                raise RuntimeError("This review predates Kill. Use Stop current review instead.")
+            (folder / "stop").touch(exist_ok=False)
+            print("Stop requested. The runner will clean up its temporary simulators.")
+        else:
+            print(request_control(root, folder.name, "all", "kill" if args.kill else "stop"))
     else:
         print(f"Log  {folder / 'logs/review.log'}")
         show_dashboard(root, args.no_open)
@@ -137,7 +145,7 @@ def control(root, args):
 def start(root, args, argv, lock):
     state = dict(scope=args.scope, devices=args.devices, appearances=args.appearances,
                  audit=args.audit, expected=sorted(screens(args.scope)), started=time.time(),
-                 status="running", exit_code=None, message="")
+                 status="running", exit_code=None, message="", control_version=1)
     folder = review_mac.new_directory(root, args)
     manifest = folder / "logs/run.json"
     atomic_text(manifest, json.dumps(state))
@@ -166,10 +174,12 @@ def worker(folder, argv):
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     done = threading.Event()
+    # Device discovery runs in this process before the phone shells exist.
+    os.environ["SCANNER_REVIEW_KILL_FILE"] = str(folder / "kill")
 
     def watch_stop():
         while not done.wait(0.4):
-            if (folder / "stop").exists():
+            if (folder / "stop").exists() or (folder / "kill").exists():
                 os.kill(os.getpid(), signal.SIGTERM)
                 return
 
@@ -177,16 +187,22 @@ def worker(folder, argv):
     code = 1
     try:
         code = review_mac.execute(args, folder)
-    except KeyboardInterrupt:
-        code = 130
-        state["message"] = "Review stopped."
+        if code in (130, 137):
+            state["message"] = "One or more phone jobs were cancelled. This review is incomplete."
+    except (KeyboardInterrupt, SystemExit) as exc:
+        # process_budget may be supervising a preflight command when TERM arrives.
+        if isinstance(exc, SystemExit) and exc.code != 128 + signal.SIGTERM:
+            raise
+        forced = (folder / "kill").exists()
+        code = 137 if forced else 130
+        state["message"] = "Review killed." if forced else "Review stopped."
     except Exception as exc:
         traceback.print_exc()
         state["message"] = f"Review could not finish. {exc}"
     finally:
         done.set()
         state.update(finished=time.time(), exit_code=code,
-                     status="passed" if code == 0 else "interrupted" if code == 130 else "failed")
+                     status="passed" if code == 0 else "interrupted" if code in (130, 137) else "failed")
         print(state["message"] or f"Review {state['status']} (exit {code}).")
         atomic_text(manifest, json.dumps(state))
     return code

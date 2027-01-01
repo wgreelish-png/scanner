@@ -1,4 +1,4 @@
-"""Read-only, loopback-only viewer for the latest detached review in one checkout."""
+"""Loopback dashboard and run-scoped controls for the latest detached review."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import sys
 import time
@@ -21,6 +22,8 @@ PORT = 8765
 CACHE = Path(".build/SimulatorReview")
 VIEWER_IDLE = 3600
 SCHEDULER_MAX_AGE = 90
+CONTROL_TOKEN = secrets.token_urlsafe(32)
+PHONES = ("compact", "standard", "large")
 LOG_NAME = r"logs/(?:review|compact|standard|large)\.log"
 SCREEN = r"(?:compact|standard|large)/(?:light|dark)/[0-9]{2}-[a-z0-9-]+\.png"
 ARTIFACT = re.compile(rf"{LOG_NAME}|captures/{SCREEN}|gallery/(?:index\.html|(?:comparison/)?{SCREEN})|PokeDen-UI-Review\.zip")
@@ -58,7 +61,7 @@ def scheduler_snapshot(folder, devices):
     """Capacity data is optional. Never let an old or invalid sample hide test results."""
     path = folder / "logs/scheduler.json"
     try:
-        if (folder / "stop").exists() or not regular(folder, "logs/scheduler.json"):
+        if (folder / "stop").exists() or (folder / "kill").exists() or not regular(folder, "logs/scheduler.json"):
             return None
         if time.time() - path.stat().st_mtime > SCHEDULER_MAX_AGE:
             return None
@@ -81,11 +84,62 @@ def scheduler_snapshot(folder, devices):
         return None
 
 
-def snapshot(root):
-    folder = latest(root)
+def read_manifest(folder):
     if not regular(folder, "logs/run.json"):
         raise ValueError("Invalid review manifest")
-    state = json.loads((folder / "logs/run.json").read_text())
+    return json.loads((folder / "logs/run.json").read_text())
+
+
+def controls(folder, state, scheduler):
+    # The dashboard may have been reopened over an older worker or saved run.
+    if state.get("control_version") != 1 or state.get("finished") or state.get("status") != "running":
+        return None
+
+    def requested(prefix):
+        if (folder / (prefix + "kill")).exists():
+            return "killing"
+        if (folder / (prefix + "stop")).exists():
+            return "stopping"
+        return "ready"
+
+    jobs = {"all": requested("")}
+    if scheduler and jobs["all"] == "ready":
+        for name in scheduler["active"] + scheduler["paused"] + scheduler["waiting"]:
+            if name in PHONES:
+                jobs[name] = requested(name + ".")
+        if len(jobs) == 1:  # All phone jobs finished. Leave packaging alone.
+            return None
+    return dict(run=folder.name, jobs=jobs, token=CONTROL_TOKEN)
+
+
+def request_control(root, run, target, action):
+    # A delayed confirmation must never apply to the next review. Resolve the
+    # path from the checkout, never from a browser-supplied path or process ID.
+    if target not in ("all", *PHONES) or action not in ("stop", "kill"):
+        raise ValueError("Unknown job or action.")
+    folder = latest(root)
+    if run != folder.name or not active(root):
+        raise RuntimeError("That review is no longer active. Refresh the page.")
+    state = read_manifest(folder)
+    scheduler = scheduler_snapshot(folder, state["devices"])
+    available = controls(folder, state, scheduler)
+    current = available and available["jobs"].get(target)
+    if current != "ready" and not (current == "stopping" and action == "kill"):
+        raise RuntimeError("This job has already changed. Check the latest status.")
+    if action == "kill" and scheduler and target in scheduler["waiting"]:
+        raise RuntimeError("This phone is queued. Use Stop to remove it.")
+    marker = action if target == "all" else f"{target}.{action}"
+    try:
+        (folder / marker).touch(exist_ok=False)
+    except FileExistsError:
+        raise RuntimeError("A request for this job is already pending.") from None
+    label = "the entire review" if target == "all" else f"the {target} iPhone"
+    return f"{action.title()} requested for {label}."
+
+
+def snapshot(root):
+    folder = latest(root)
+    state = read_manifest(folder)
     prefix = f"/run/{folder.name}/"
     if not state.get("finished") and not active(root):
         # A shutdown or forced exit may have left only the logs.
@@ -115,6 +169,7 @@ def snapshot(root):
                 devices[match[1]] = match[2]
     rows = progress(devices, state["appearances"], state["expected"], lines, logs, finished, unavailable)
     state["scheduler"] = None if finished or state["status"] != "running" else scheduler_snapshot(folder, devices)
+    state["controls"] = controls(folder, state, state["scheduler"])
     published = finished and regular(folder, "gallery/index.html")
     for row in rows:
         side = f"{row['device']}/{row['appearance']}"
@@ -146,23 +201,60 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(10)
 
-    def headers_for(self, mime, size):
-        self.send_response(200)
+    def headers_for(self, mime, size, status=200):
+        self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; "
                          "style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; "
                          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
 
-    def do_GET(self):
+    def local_host(self):
         port = self.server.server_port
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) == 1 and hosts[0].lower() in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return hosts[0].lower()
+
+    def reply(self, status, message):
+        data = json.dumps(dict(message=message)).encode()
+        self.headers_for("application/json; charset=utf-8", len(data), status)
+        self.wfile.write(data)
+
+    def do_POST(self):
+        if self.path != "/api/control":
+            return self.reply(404, "Unknown dashboard action.")
+        host = self.local_host()
+        if (not host or self.headers.get_all("Origin") != ["http://" + host]
+                or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+                or self.headers.get_all("X-Review-Token") != [CONTROL_TOKEN]):
+            return self.reply(403, "Reopen the local dashboard to control this review.")
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.get_content_type() != "application/json" or "Transfer-Encoding" in self.headers
+                or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0]) or int(lengths[0]) > 1024):
+            return self.reply(400, "Expected a small JSON request.")
+        try:
+            data = json.loads(self.rfile.read(int(lengths[0])))
+            if not isinstance(data, dict) or set(data) != {"run", "target", "action"} or not all(
+                    isinstance(item, str) for item in data.values()):
+                raise ValueError
+            message = request_control(self.server.root, **data)
+        except (ValueError, RecursionError):
+            return self.reply(400, "Invalid review, job or action.")
+        except RuntimeError as exc:
+            return self.reply(409, str(exc))
+        except (OSError, KeyError, TypeError):
+            return self.reply(409, "Could not request a change. Check the latest review.")
+        self.server.last_access = time.monotonic()
+        self.reply(202, message)
+
+    def do_GET(self):
         home = self.path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"
-        if (self.headers.get("Host", "").lower() not in (f"127.0.0.1:{port}", f"localhost:{port}")
+        if (not self.local_host()
                 or (not home and self.headers.get("Sec-Fetch-Site", "none") not in ("none", "same-origin"))):
             self.send_error(403)
             return
@@ -204,9 +296,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Don't reuse a viewer from before the multi-phone log format. An older
+    # Don't reuse a read-only viewer from before job controls. An older
     # process can finish its idle timeout on its own port without being killed.
-    with (cache / "dashboard-v2.lock").open("a+") as lock:
+    with (cache / "dashboard-v3.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

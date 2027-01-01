@@ -23,7 +23,7 @@ For a Finder application, run `./review.command --install-app` once. It tries yo
 ./review.command --install-app --app-dir .
 ```
 
-Open **PokeDen Review.app** at the printed location. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard or a graceful stop. The app uses this checkout, including local edits. If you move the checkout, move the old app aside and install the launcher again. The installer preserves existing apps and does not need administrator access. If the Mac blocks app creation, the background command above works independently of the Finder launcher.
+Open **PokeDen Review.app** at the printed location. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard, **Stop current review** or **Kill current review**. An existing launcher can open the updated dashboard without reinstalling. The new Kill menu item appears in newly installed launchers. The app uses this checkout, including local edits. If you move the checkout, move the old app aside and install the launcher again. The installer preserves existing apps and does not need administrator access. If the Mac blocks app creation, the background command above works independently of the Finder launcher.
 
 ### Automatic scheduling
 
@@ -39,19 +39,29 @@ An additional phone needs at least 35% idle CPU, 6 GiB of estimated available me
 
 If idle CPU falls to 5% or less, available memory falls to 1.5 GiB or less, or memory pressure rises, two consecutive readings trigger a return to one phone. The dashboard shows **Pausing** while an extra phone finishes its current build or test and saves the results. **Paused** means the next test is on hold. The runner shuts down that temporary simulator to free memory when possible. After three healthy readings it resumes one phone at its next test. If the only running phone finishes first, another continues even on a busy Mac.
 
-Extra phones use separate build folders and run one XCTest method per invocation. The extra launches take time but preserve completed checkpoints. Only Xcode execution counts against their per-appearance test budget. **Stop current review** ends the entire run and cleans up active and paused simulators. It does not resume the review later.
+Extra phones use separate build folders and run one XCTest method per invocation. The extra launches take time but preserve completed checkpoints. Only Xcode execution counts against their per-appearance test budget.
 
 ### Follow the tests
 
-The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The viewer is read-only and stops after the review ends and an hour passes without requests. Local processes and users on the same Mac can read the page and logs while it runs.
+The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The server stops after the review ends and an hour passes without requests. The dashboard listens only on this Mac. Other users and processes on this Mac can read logs and request cancellation while it runs.
 
 - The dashboard refreshes every two seconds. The scheduling panel shows active, paused and waiting phones, the latest resource estimates and the reason for waiting. Select any device and appearance for test results, failed assertions, exported screenshots and missing screens. Choose **Follow active run** to resume following the runner.
 - **Saved** means XCTest recorded an attachment. **Verified captures** counts exported screenshots with metadata. The Issues tab separates saved attachments missing from the gallery from screens with no save record. After each appearance exports, open its images while the remaining tests run. The full gallery and download appear after packaging.
 - **Pause tail** freezes the visible log. **Full log** and **Xcode log** open the underlying files. A quiet Xcode phase shows the time since the log last grew.
-- Use `./review.command --stop` to request cleanup. The per-run logs and any completed exports stay on disk. Only one review may use this checkout’s build cache at a time.
 - For a synchronous run with live Terminal output and a final test exit code, add `--foreground`. Use Control-C to stop that mode. Background commands return a launch status. The final result is in the dashboard and `logs/run.json`. Planning and runtime checks always stay in the foreground.
 - On supported Xcode versions, local reviews skip verbose simulator diagnostics to avoid a long wait on failed tests. Assertion messages, screenshots and audits remain enabled. For deeper investigation use `SCANNER_REVIEW_DIAGNOSTICS=1 ./review.command tags`.
 - Local reviews allow 660 seconds of silence so Xcode can finish its 600-second diagnostics wait and close the result bundle. An explicit `SCANNER_UI_IDLE_TIMEOUT_SECONDS` overrides this default. The overall time limit still applies.
+
+### Stop one phone or the whole review
+
+Open **PokeDen Review → Open dashboard**. The controls appear for background jobs launched with this version. A review already running on an older version still supports **Stop current review** from its launcher. Saved results are read-only.
+
+- Choose **Stop** beside a phone to cancel its remaining tests in both appearances. Other phones continue. A queued phone is removed before it starts. A paused phone is cancelled without resuming.
+- Choose **Stop review** at the top to cancel every job, including the queue. An active command gets up to five seconds to exit before the runner force quits it.
+- Use **Kill** beside a running or paused phone, or **Kill review** for all phones, to skip that wait. You can escalate a pending Stop. Unfinished results may be lost. The runner still tries to remove the temporary simulators, which can take longer.
+- Check the phone or review named in the confirmation. Select **Cancel** to leave it running. Both actions end the selected work permanently. They preserve the logs and completed exports. When other phones finish, their results are included in the partial gallery. A cancelled review cannot become the next comparison baseline.
+
+The matching whole-review commands are `./review.command --stop` and `./review.command --kill`. Wait for cleanup to finish before starting another review in this checkout.
 
 ### Choose a review
 
@@ -67,7 +77,7 @@ The launcher checks local app edits for [missing simulator test updates](TestWor
 | `./review.command tags` | Six price-tag screens, including selection, layout, preview and simulated printing |
 | `./review.command scanner --device compact` | Camera and binder workflows on a smaller iPhone |
 | `./review.command lists --appearance both --audit` | Lists in light and dark mode with accessibility audits |
-| `./review.command full` | All 240 captures with audits, one phone size at a time |
+| `./review.command full` | All 240 captures with audits and automatic scheduling |
 | `./review.command binder --plan` | Show the expected screenshots without building or opening the simulator |
 
 The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventory`, `transactions`, `research`, `picking`, `count`, `settings` and `feedback`. Choose `--device compact`, `standard`, `large` or `all`. Choose `--appearance light`, `dark` or `both`. Focused reviews default to one standard phone in dark mode. Add `--audit` for accessibility checks. Use `--no-open` to skip the browser.

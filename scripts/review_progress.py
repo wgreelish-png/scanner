@@ -113,11 +113,20 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
     for raw in lines:
         device, line = runner_line(raw)
         current = streams.get(device)
-        if device is None and line.startswith(("Preparing the gallery", "Review stopped.")):
+        if device is None and line.startswith(("Preparing the gallery", "Review stopped.", "Review killed.")):
             for active in streams.values():
                 _close(active, len(expected))
             streams.clear()
             finished = True
+            continue
+        if device and line in ("Cancelled before starting.", "Phone stopped.", "Phone killed."):
+            for row in rows.values():
+                if row["device"] != device:
+                    continue
+                if row["status"] == "queued":
+                    row.update(status="skipped", stage="Cancelled before starting")
+                elif row["status"] in ("running", "interrupted"):
+                    row.update(status="interrupted", stage=line.rstrip("."))
             continue
         if device and (exit_code := DEVICE_EXIT.fullmatch(line)):
             code = int(exit_code[1])
@@ -126,7 +135,7 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
             # any earlier failure when the other appearance ran successfully.
             if current and current["status"] == "running" and code:
                 current["errors"].append(line)
-                if code < 0 or code in (129, 130, 143):
+                if code < 0 or code in (129, 130, 137, 143):
                     current.update(status="interrupted", stage="Interrupted")
             _close(streams.pop(device, None), len(expected))
             for row in planned:

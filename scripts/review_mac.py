@@ -50,6 +50,7 @@ def options(argv=None):
     preview.add_argument("--foreground", action="store_true", help="Stay in Terminal and return the test exit code.")
     preview.add_argument("--dashboard", action="store_true", help="Reopen the latest background review without starting tests.")
     preview.add_argument("--stop", action="store_true", help="Ask the active background review to stop and clean up.")
+    preview.add_argument("--kill", action="store_true", help="Force quit this review's jobs and clean up its simulators.")
     preview.add_argument("--install-app", action="store_true",
                          help="Create PokeDen Review.app in ~/Applications or beside review.command if access is denied.")
     parser.add_argument("--app-dir", type=Path, metavar="DIR",
@@ -167,25 +168,34 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     results = schedule(root, directory, available, args.max_parallel,
                        lambda device, extra: device_command(env, directory, device, args, extra))
     failures = []
+    cancelled = []
     for device in args.devices:
         if device in unavailable:
             failures.append(f"{device} (runtime unavailable)")
             continue
         status = results[device]
+        if status in (130, 137) and any((directory / f"{device}.{action}").exists() for action in ("stop", "kill")):
+            cancelled.append(device)
+            continue
         if status:
             failures.append(f"{device} (exit {status})")
             print(f"Check {directory / 'logs' / (device + '.log')} for Xcode details.", file=sys.stderr)
     print("\nPreparing the gallery…")
     report = build_gallery(captures, gallery, previous, expected, devices=args.devices,
                            appearances=args.appearances, audited=args.audit, local=True,
-                           failed_runs=failures)
+                           failed_runs=failures, cancelled=cancelled)
     total = len(expected) * len(args.devices) * len(args.appearances)
-    complete = not failures and report["captures"] == total
+    complete = not failures and not cancelled and report["captures"] == total
+    incomplete_code = 1
+    if cancelled and not failures:
+        incomplete_code = 137 if any(results[d] == 137 for d in cancelled) else 130
     minutes, seconds = divmod(int(time.monotonic() - start), 60)
     print(f"{report['captures']}/{total} screenshots in {minutes}m {seconds}s.")
     for warning in report["warnings"]:
         print(warning)
     if not report["captures"]:
+        if cancelled:
+            return incomplete_code
         print("No screenshots. Check Xcode → Settings → Components for an installed iOS 17 or newer simulator runtime.",
               file=sys.stderr)
         return 1
@@ -204,7 +214,7 @@ def review(root, args, env, expected, unavailable=(), directory=None):
             print("Open the gallery path above in your browser.")
     if not complete:
         print("Partial review. Check the logs in this run's folder.", file=sys.stderr)
-    return 0 if complete else 1
+    return 0 if complete else incomplete_code
 
 
 def check_devices(args):
@@ -267,7 +277,7 @@ def main(argv=None):
     args = options(argv)
     if args.plan or args.check:
         return execute(args)
-    if args.install_app or args.dashboard or args.stop:
+    if args.install_app or args.dashboard or args.stop or args.kill:
         import review_background
         return review_background.control(ROOT, args)
     cache = ROOT / ".build/SimulatorReview"

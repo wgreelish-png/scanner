@@ -1,5 +1,6 @@
 """Exercise real launch, lock inheritance and shutdown against a fake Apple toolchain."""
 
+import fcntl
 import json
 from pathlib import Path
 import shutil
@@ -96,20 +97,37 @@ def mac_environment():
         self.assertEqual(actions[-2:], [["simctl", "shutdown"], ["simctl", "delete"]])
         self.assertIn("No active background review", self.launch("--stop", expected=1).stderr)
 
-
-    def test_stop_cleans_up_running_and_parked_simulators(self):
-        # The first phone stays inside xcodebuild. The second reaches the
-        # checkpoint immediately after building and stays parked until Stop.
+    def launch_parked_review(self):
+        # Keep one phone in xcodebuild, one parked at a checkpoint and one
+        # queued until we issue a control request against this specific run.
         with (self.root / "scripts/review_mac.py").open("a") as stub:
             stub.write("""
 import review_scheduler as scheduler
 scheduler.SAMPLE_SECONDS = .04
 scheduler.POLL_SECONDS = .01
 def simulated_load(active, limit):
-    return dict(allow=active == 1, overloaded=active > 1, recovered=False, limit=2,
+    return dict(allow=active == 1, overloaded=active > 1, recovered=Path("recovered").exists(), limit=2,
                 cpu_free=3, memory_free_gib=1, memory_gib=16, cores=8, message="Busy")
 scheduler.review_capacity.assess = simulated_load
 """)
+        # Report TERM only in the primary. Its stubborn child inherits the
+        # ignored signal and a lock that stays held if either survives.
+        tool = self.root / "bin/xcodebuild"
+        tool.write_text(tool.read_text().replace("    time.sleep(60)", """
+    if os.environ.get("SCANNER_REVIEW_EXTRA") != "1":
+        import fcntl, signal, subprocess
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        root = pathlib.Path(os.environ["RUNNER_TEMP"])
+        with (root / "owned.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], pass_fds=(lock.fileno(),))
+            def graceful_exit(*_):
+                (root / "primary.terminated").touch()
+                sys.exit(143)
+            signal.signal(signal.SIGTERM, graceful_exit)
+            (root / "primary.ready").touch()
+            time.sleep(30)
+"""))
         self.env.update(SCANNER_HANG_ACTION="test-without-building", SCANNER_TEST_TIMEOUT_SECONDS="30")
         self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(
             test_review_mac.MacReviewTests().fixture_runtimes("27.0")[:1]), REVIEW_FAKE_SDK="27.0")
@@ -117,17 +135,83 @@ scheduler.review_capacity.assess = simulated_load
         folder = review_server.latest(self.root)
         def parked():
             sample = review_server.snapshot(self.root)["scheduler"]
-            return sample and len(sample["paused"]) == 1
+            return sample and sample["paused"] == ["standard"] and (self.root / "primary.ready").exists()
         self.wait_for(parked)
         sample = review_server.snapshot(self.root)["scheduler"]
-        self.assertEqual(len(sample["active"]), 1)
-        self.assertEqual(len(sample["waiting"]), 1)
-        self.launch("--stop")
+        self.assertEqual(sample["active"], ["large"])
+        self.assertEqual(sample["waiting"], ["compact"])
+        return folder
+
+    def wait_for_partial_review(self, folder, action, created=2):
         self.wait_for(lambda: not review_server.active(self.root))
-        state = review_server.snapshot(self.root)
-        self.assertEqual((state["status"], state["exit_code"]), ("interrupted", 130))
-        self.assertIsNone(state["scheduler"])
+        self.assertEqual((self.root / "primary.terminated").exists(), action == "stop")
+        with (self.root / "owned.lock").open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertFalse((folder / "complete").exists())
         self.assertFalse(list((folder / "logs").glob("*.pause*")))
         actions = [json.loads(line)["args"][:2] for line in self.events.read_text().splitlines()]
-        self.assertEqual(actions.count(["simctl", "delete"]), 2)
-        self.assertEqual(actions.count(["simctl", "create"]), 2)
+        self.assertEqual(actions.count(["simctl", "create"]), created)
+        self.assertEqual(actions.count(["simctl", "delete"]), created)
+        state = review_server.snapshot(self.root)
+        self.assertIsNone(state["scheduler"])
+        self.assertNotEqual(state["exit_code"], 0)
+        return state
+
+    def test_stop_cleans_up_running_and_parked_simulators(self):
+        folder = self.launch_parked_review()
+        self.launch("--stop")
+        state = self.wait_for_partial_review(folder, "stop")
+        self.assertEqual((state["status"], state["exit_code"]), ("interrupted", 130))
+
+    def test_kill_all_ends_stubborn_command_and_parked_phone_without_starting_queue(self):
+        folder = self.launch_parked_review()
+        self.assertIn("Kill requested", self.launch("--kill").stdout)
+        state = self.wait_for_partial_review(folder, "kill")
+        self.assertEqual((state["status"], state["exit_code"]), ("interrupted", 137))
+
+    def test_stop_parked_worker_frees_its_slot_without_ending_primary(self):
+        folder = self.launch_parked_review()
+        (folder / "standard.stop").touch()
+        (self.root / "recovered").touch()
+
+        def replaced():
+            sample = review_server.snapshot(self.root)["scheduler"]
+            return sample and sample["active"] == ["large"] and sample["paused"] == ["compact"]
+
+        self.wait_for(replaced)
+        (folder / "kill").touch()
+        state = self.wait_for_partial_review(folder, "kill", created=3)
+        self.assertEqual(state["exit_code"], 137)
+
+    def check_individual_cancellation(self, action):
+        folder = self.launch_parked_review()
+        (folder / "compact.stop").touch()
+        (folder / ("large." + action)).touch()
+        state = self.wait_for_partial_review(folder, action)
+        self.assertEqual(state["status"], "interrupted")
+        self.assertIn("cancelled", state["message"])
+        rows = {row["device"]: row for row in state["rows"]}
+        self.assertEqual(rows["large"]["status"], "interrupted")
+        self.assertEqual(rows["compact"]["status"], "skipped")
+        self.assertEqual((rows["standard"]["status"], rows["standard"]["confirmed"]), ("passed", 6))
+        self.assertTrue(state["archive"] and state["gallery"])
+        summary = json.loads((folder / "gallery/summary.json").read_text())
+        self.assertEqual(summary["captures"], 6)
+        self.assertIn("Cancelled phone jobs", summary["warnings"][0])
+        self.assertNotIn("Missing", str(summary["warnings"]))
+
+    def test_stop_one_phone_skips_cancelled_queue_and_resumes_parked_phone(self):
+        self.check_individual_cancellation("stop")
+
+    def test_kill_one_phone_skips_cancelled_queue_and_resumes_parked_phone(self):
+        self.check_individual_cancellation("kill")
+
+    def test_kill_during_preflight_closes_the_review_without_starting_a_phone(self):
+        self.env["SCANNER_HANG_SIMCTL"] = "list"
+        self.launch("tags", "--testers", "--no-open")
+        self.wait_for(lambda: self.events.exists() and "list" in self.events.read_text())
+        self.launch("--kill")
+        self.wait_for(lambda: not review_server.active(self.root))
+        state = review_server.snapshot(self.root)
+        self.assertEqual((state["status"], state["exit_code"]), ("interrupted", 137))
+        self.assertNotIn("create", self.events.read_text())

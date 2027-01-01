@@ -53,12 +53,14 @@ class Phone:
         self.name = name
         self.request = folder / "logs" / (name + ".pause")
         self.ack = folder / "logs" / (name + ".paused")
+        self.cancelled = None
         self.extra = extra
         self.offset = 0
         self.partial = b""
         # A pipe could stall Xcode cleanup if the Python parent is interrupted.
         self.stream = tempfile.TemporaryFile(dir=folder / "logs")
         try:
+            env = dict(env, SCANNER_REVIEW_KILL_FILE=str(folder / (name + ".kill")))
             self.process = subprocess.Popen(command, cwd=root, env=env,
                                             stdout=self.stream, stderr=subprocess.STDOUT)
         except BaseException:
@@ -67,6 +69,15 @@ class Phone:
 
     def report(self, line):
         print(f"[{self.name}] {line}", flush=True)
+
+    def cancel(self, action):
+        if not self.cancelled:
+            # The shell forwards TERM to the active command's supervisor and
+            # cleans up its own simulator. Only the supervisor kills the group.
+            self.process.terminate()
+        if self.cancelled != action:
+            self.report(f"{action.title()} requested. Cleaning up this phone.")
+            self.cancelled = action
 
     def drain(self, final=False):
         while True:
@@ -104,7 +115,30 @@ def schedule(root, folder, devices, ceiling, make_command):
         nonlocal stopped
         stopped = True
 
+    def check_stop():
+        nonlocal stopped
+        if stopped or (folder / "stop").exists() or (folder / "kill").exists():
+            stopped = True
+            raise KeyboardInterrupt
+
+    def cancellation(name):
+        for action in ("kill", "stop"):
+            if (folder / f"{name}.{action}").exists():
+                return action
+        return None
+
+    def skip_cancelled():
+        for name in queue.copy():
+            if cancellation(name):
+                queue.remove(name)
+                exits[name] = 130
+                print(f"[{name}] Cancelled before starting.", flush=True)
+
     def start():
+        check_stop()
+        skip_cancelled()
+        if not queue:
+            return
         name = queue.pop(0)
         extra = bool(running)
         command, env = make_command(name, extra)
@@ -119,7 +153,9 @@ def schedule(root, folder, devices, ceiling, make_command):
                 (paused if phone.ack.exists() else pausing).append(name)
         active = [name for name in running if name not in paused]
         reason = message
-        if pausing:
+        if any(phone.cancelled for phone in running.values()):
+            reason = "Cleaning up cancelled jobs. Other phones can keep running."
+        elif pausing:
             reason = "High load. Extra phones will pause after the current build or test."
         elif paused:
             reason = "Extra phones paused. " + message
@@ -136,16 +172,24 @@ def schedule(root, folder, devices, ceiling, make_command):
     try:
         paused = []
         while queue or running:
-            if stopped:
-                raise KeyboardInterrupt
-            changed = False
+            check_stop()
+            previous_count = len(queue)
+            skip_cancelled()
+            changed = len(queue) != previous_count
             for name, phone in list(running.items()):
                 code = phone.process.poll()
                 if code is None:
                     phone.drain()
+                    action = cancellation(name)
+                    if action and action != phone.cancelled:
+                        phone.cancel(action)
+                        changed = True
                     continue
                 phone.close()
                 del running[name]
+                if phone.cancelled:
+                    code = 137 if phone.cancelled == "kill" else 130
+                    phone.report("Phone killed." if code == 137 else "Phone stopped.")
                 phone.report(f"Device finished (exit {code}).")
                 exits[name] = code
                 changed = True
@@ -153,8 +197,7 @@ def schedule(root, folder, devices, ceiling, make_command):
                 # Only a stop received by the review parent cancels the run.
 
             now = time.monotonic()
-            if stopped:
-                raise KeyboardInterrupt
+            check_stop()
             if changed:
                 policy.good = policy.busy = 0
                 next_sample = now + SAMPLE_SECONDS
@@ -168,6 +211,13 @@ def schedule(root, folder, devices, ceiling, make_command):
                            else "Running one phone at a time.")
             if not running:
                 break
+            # Never resume a cancelled worker or assign its build slot while
+            # the cleanup trap still owns that phone.
+            if any(p.cancelled for p in running.values()):
+                if changed:
+                    paused = publish()
+                time.sleep(POLL_SECONDS)
+                continue
 
             requests = [p for p in running.values() if p.request.exists()]
             # Always resume one if only parked workers remain. Never deadlock
@@ -185,10 +235,9 @@ def schedule(root, folder, devices, ceiling, make_command):
                 if maximum > 1 and (queue or len(running) > 1):
                     active_count = len(running) - len(requests)
                     sample = review_capacity.assess(active_count, maximum)
-                    if stopped:
-                        raise KeyboardInterrupt
+                    check_stop()
                     # Reap exits before making decisions from the latest sample.
-                    if any(p.process.poll() is not None for p in running.values()):
+                    if any(p.process.poll() is not None or cancellation(p.name) for p in running.values()):
                         continue
                     action = policy.decide(sample, active_count, any(not p.ack.exists() for p in requests))
                     message = sample["message"]
@@ -213,13 +262,12 @@ def schedule(root, folder, devices, ceiling, make_command):
             if changed or any(p.ack.exists() != (p.name in paused) for p in running.values() if p.request.exists()):
                 paused = publish()
             time.sleep(POLL_SECONDS)
-        if stopped:
-            raise KeyboardInterrupt
+        check_stop()
         return exits
     finally:
         try:
             for phone in running.values():
-                if phone.process.poll() is None:
+                if not phone.cancelled and phone.process.poll() is None:
                     phone.process.terminate()
             for phone in running.values():
                 phone.process.wait()
