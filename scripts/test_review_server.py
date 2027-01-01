@@ -2,10 +2,14 @@
 
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+import contextlib
+import errno
 import fcntl
+import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -101,8 +105,15 @@ class DashboardTests(unittest.TestCase):
         (self.cache / "latest").write_text("../")
         self.request("/api/status", 404)
 
+    @staticmethod
+    def fake_compile(command, **kwargs):
+        bundle = Path(command[2]) / "Contents"
+        bundle.mkdir(parents=True)
+        (bundle / "Info.plist").touch()
+
     def test_app_quotes_checkout_and_refuses_to_overwrite(self):
-        with patch.object(Path, "home", return_value=self.root), patch("subprocess.run") as compile_app:
+        with patch.object(Path, "home", return_value=self.root), \
+                patch("subprocess.run", side_effect=self.fake_compile) as compile_app:
             review_background.install_app(self.root / 'spaces & "quotes"')
             command = compile_app.call_args.args[0]
             self.assertEqual(command[0], "/usr/bin/osacompile")
@@ -110,6 +121,61 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("full --testers --ios 27.0", command[-1])
             self.assertIn("--dashboard", command[-1])
             self.assertIn("--stop", command[-1])
-            (self.root / "Applications/PokeDen Review.app").mkdir()
+            self.assertTrue((self.root / "Applications/PokeDen Review.app/Contents/Info.plist").exists())
             with self.assertRaises(RuntimeError):
                 review_background.install_app(self.root)
+            self.assertEqual(compile_app.call_count, 1)
+
+    def test_denied_osacompile_cleans_partial_bundle_and_retries_in_checkout(self):
+        def compile_with_denial(command, **kwargs):
+            self.fake_compile(command)
+            if (self.root / "Applications") in Path(command[2]).parents:
+                raise subprocess.CalledProcessError(1, command, stderr="osacompile: couldn't write to file: Permission denied")
+
+        with patch.object(Path, "home", return_value=self.root), \
+                patch("subprocess.run", side_effect=compile_with_denial) as compile_app:
+            destination = review_background.install_app(self.root)
+            self.assertEqual(destination, self.root / "PokeDen Review.app")
+            self.assertTrue((destination / "Contents/Info.plist").is_file())
+            self.assertEqual(compile_app.call_count, 2)
+            self.assertEqual(list((self.root / "Applications").iterdir()), [])
+
+    def test_denied_directory_creation_and_explicit_choice(self):
+        original_mkdir = Path.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            if path == self.root / "Applications":
+                raise PermissionError(errno.EACCES, "No access")
+            return original_mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "home", return_value=self.root), patch.object(Path, "mkdir", mkdir), \
+                patch("subprocess.run", side_effect=self.fake_compile):
+            self.assertEqual(review_background.install_app(self.root), self.root / "PokeDen Review.app")
+            with self.assertRaisesRegex(RuntimeError, "without installing"):
+                review_background.install_app(self.root, self.root / "Applications")
+            directory = self.root / "My apps"
+            args = review_mac.options(["--install-app", "--app-dir", str(directory)])
+            self.assertEqual(review_background.control(self.root, args), 0)
+            self.assertTrue((directory / "PokeDen Review.app").is_dir())
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            review_mac.options(["--app-dir", "."])
+
+    def test_compiler_errors_are_short_and_do_not_expose_the_applescript(self):
+        for error, message in [(subprocess.CalledProcessError(1, ["set launcher"], stderr="Syntax error"), "Syntax error"),
+                               (subprocess.TimeoutExpired(["set launcher"], 60), "timed out"),
+                               (subprocess.CalledProcessError(1, ["set launcher"], stderr="Operation not permitted"),
+                                "Cannot write")]:
+            with self.subTest(message=message), patch("subprocess.run", side_effect=error) as compile_app, \
+                    self.assertRaisesRegex(RuntimeError, message) as caught:
+                review_background.install_app(self.root, self.root)
+            self.assertNotIn("set launcher", str(caught.exception))
+            self.assertEqual(compile_app.call_count, 1)
+            self.assertFalse(list(self.root.glob(".pokeden-install-*")))
+
+    def test_app_install_preserves_a_dangling_link(self):
+        app = self.root / "PokeDen Review.app"
+        app.symlink_to(self.root / "absent")
+        with patch("subprocess.run") as compiler, self.assertRaisesRegex(RuntimeError, "already exists"):
+            review_background.install_app(self.root, self.root)
+        compiler.assert_not_called()
+        self.assertTrue(app.is_symlink())

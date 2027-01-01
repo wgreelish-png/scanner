@@ -17,7 +17,13 @@ cd ~/Documents/scanner
 
 The launcher prints the log path and opens a local dashboard. Once it returns, you can close Terminal and the browser. Keep the Mac awake and signed in. Logging out, restarting or shutting down can interrupt the review.
 
-For a Finder application, run `./review.command --install-app` once. Open **PokeDen Review** in your home folder’s **Applications** folder. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard or a graceful stop. The app uses this checkout, including local edits. If you move it, move the old app aside and install the launcher again. macOS may ask for access to the project folder.
+For a Finder application, run `./review.command --install-app` once. It tries your home folder’s **Applications** folder first. If macOS denies write access, it tries the scanner folder and prints the resulting path. To install directly beside `review.command`, including after an earlier permission error, use the following command.
+
+```bash
+./review.command --install-app --app-dir .
+```
+
+Open **PokeDen Review.app** at the printed location. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard or a graceful stop. The app uses this checkout, including local edits. If you move the checkout, move the old app aside and install the launcher again. The installer preserves existing apps and does not need administrator access. If the Mac blocks app creation, the background command above works independently of the Finder launcher.
 
 ### Follow the tests
 

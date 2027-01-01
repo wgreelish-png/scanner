@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -45,12 +47,35 @@ def show_dashboard(root, no_open):
             print("Open the dashboard address above in a browser.")
 
 
-def install_app(root):
-    # Compile on this Mac so Finder has a real app and never opens Terminal.
-    destination = Path.home() / "Applications/PokeDen Review.app"
+def compile_app(source, destination):
+    # Build beside the destination. A failed compile must not leave a partial
+    # bundle at the final path or change any existing launcher.
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        raise RuntimeError(f"{destination} already exists. Move it aside before reinstalling.")
+    if os.path.lexists(destination):
+        raise RuntimeError(f"{destination} already exists. Choose another --app-dir or move it aside.")
+    with tempfile.TemporaryDirectory(prefix=".pokeden-install-", dir=destination.parent) as staging:
+        app = Path(staging) / destination.name
+        try:
+            subprocess.run(["/usr/bin/osacompile", "-o", str(app), "-e", source],
+                           capture_output=True, text=True, errors="replace", timeout=60, check=True)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("The Mac app compiler timed out after 60 seconds.") from None
+        except subprocess.CalledProcessError as exc:
+            message = (exc.stderr or exc.stdout or "").strip()
+            if any(reason in message.lower() for reason in
+                   ("permission denied", "operation not permitted", "read-only file system")):
+                raise PermissionError(errno.EACCES, "Cannot write the app", str(destination)) from None
+            # The exception itself contains the complete AppleScript command.
+            detail = message.splitlines()[0][:200] if message else f"exit {exc.returncode}"
+            raise RuntimeError(f"Mac app compilation failed. {detail}") from None
+        if not (app / "Contents/Info.plist").is_file():
+            raise RuntimeError("The Mac app compiler did not produce a complete launcher.")
+        if os.path.lexists(destination):
+            raise RuntimeError(f"{destination} appeared during installation. It was left unchanged.")
+        app.rename(destination)
+
+
+def install_app(root, app_dir=None):
     launcher = str(root / "review.command").replace("\\", "\\\\").replace('"', '\\"')
     source = f'''
 set launcher to "/bin/bash " & quoted form of "{launcher}"
@@ -75,14 +100,26 @@ on error reason
     display alert "PokeDen Review" message reason
 end try
 '''
-    subprocess.run(["/usr/bin/osacompile", "-o", str(destination), "-e", source],
-                   text=True, timeout=60, check=True)
-    print(f"Created {destination}")
+    folders = [app_dir.expanduser().absolute()] if app_dir is not None else [Path.home() / "Applications", root]
+    for index, folder in enumerate(folders):
+        destination = folder / "PokeDen Review.app"
+        try:
+            compile_app(source, destination)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            if index + 1 == len(folders):
+                raise RuntimeError(f"Cannot write to {folder}. Choose a writable --app-dir or run "
+                                   "./review.command full --testers --ios 27.0 without installing.") from None
+            print(f"Cannot write to {folder}. Trying the scanner folder instead.")
+            continue
+        print(f"Created {destination}")
+        return destination
 
 
 def control(root, args):
     if args.install_app:
-        install_app(root)
+        install_app(root, args.app_dir)
         return 0
     folder = latest(root)
     if args.stop:

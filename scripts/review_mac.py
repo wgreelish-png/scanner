@@ -46,8 +46,13 @@ def options(argv=None):
     preview.add_argument("--foreground", action="store_true", help="Stay in Terminal and return the test exit code.")
     preview.add_argument("--dashboard", action="store_true", help="Reopen the latest background review without starting tests.")
     preview.add_argument("--stop", action="store_true", help="Ask the active background review to stop and clean up.")
-    preview.add_argument("--install-app", action="store_true", help="Create PokeDen Review.app in your Applications folder.")
+    preview.add_argument("--install-app", action="store_true",
+                         help="Create PokeDen Review.app in ~/Applications or beside review.command if access is denied.")
+    parser.add_argument("--app-dir", type=Path, metavar="DIR",
+                        help="Choose the install folder. Use --install-app --app-dir . for this checkout.")
     args = parser.parse_args(argv)
+    if args.app_dir is not None and not args.install_app:
+        parser.error("--app-dir requires --install-app")
     if args.allow_patch_fallback and not args.testers:
         parser.error("--allow-patch-fallback requires --testers")
     if args.ios and not args.testers:
