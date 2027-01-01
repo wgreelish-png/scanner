@@ -354,6 +354,9 @@ if [ "$SCANNER_UI_RUN" = true ]; then
   scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_BUILD_TIMEOUT_SECONDS" "${SCANNER_UI_LOG_OPTIONS[@]}" -- xcodebuild build-for-testing "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}"
   scanner_phase "Waiting for UI simulator readiness"
   scanner_command python3 scripts/prepare_ui_simulator.py ready "$DEVICE_ID" >> "$SCANNER_LOG" 2>&1
+  if [ -n "$SCANNER_REVIEW_LOCAL" ] && [ "${SCANNER_SKIP_VERBOSE_DIAGNOSTICS:-}" = 1 ]; then
+    SCANNER_UI_BUILD_OPTIONS+=(-collect-test-diagnostics never)
+  fi
   scanner_test_pass() {
     scanner_command python3 scripts/process_budget.py --seconds "$SCANNER_TEST_TIMEOUT_SECONDS" --idle-seconds "$SCANNER_UI_IDLE_TIMEOUT_SECONDS" "${SCANNER_UI_LOG_OPTIONS[@]}" --append -- xcodebuild test-without-building "${SCANNER_TEST_SELECTION[@]}" "${SCANNER_UI_BUILD_OPTIONS[@]}" -test-timeouts-enabled YES -default-test-execution-time-allowance 360 -maximum-test-execution-time-allowance 360 -resultBundlePath "$1"
   }

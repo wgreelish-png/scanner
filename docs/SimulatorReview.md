@@ -6,12 +6,33 @@ Run a guided tour of PokeDen on your Mac or on GitHub. Each review opens the nat
 
 Open Xcode 16 or newer once and finish setup. In **Xcode → Settings → Components** (or **Platforms**), install an iOS simulator runtime for iOS 17 or newer. The launcher needs Python 3.9 or newer. It uses the macOS image tools if Pillow is unavailable. It does not install packages, use an Apple developer account, or upload screenshots.
 
-Double-click **review.command** in the scanner folder to run Quick Review. For a shorter first check, run these commands in Terminal.
+### Start a background review
+
+From the scanner checkout, run the full review on the three tester models using your installed iOS 27.0 runtime.
 
 ```bash
 cd ~/Documents/scanner
-./review.command tags
+./review.command full --testers --ios 27.0
 ```
+
+The launcher prints the log path and opens a local dashboard. Once it returns, you can close Terminal and the browser. Keep the Mac awake and signed in. Logging out, restarting or shutting down can interrupt the review.
+
+For a Finder application, run `./review.command --install-app` once. Open **PokeDen Review** in your home folder’s **Applications** folder. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard or a graceful stop. The app uses this checkout, including local edits. If you move it, move the old app aside and install the launcher again. macOS may ask for access to the project folder.
+
+### Follow the tests
+
+The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The viewer is read-only and stops after the review ends and an hour passes without requests. Local processes and users on the same Mac can read the page and logs while it runs.
+
+- The dashboard refreshes every two seconds. Select any device and appearance for test results, failed assertions, exported screenshots and missing screens. Choose **Follow active run** to resume following the runner.
+- **Saved** means XCTest recorded an attachment. **Verified captures** counts exported screenshots with metadata. After each appearance exports, open its images while the remaining tests run. The full gallery and download appear after packaging.
+- **Pause tail** freezes the visible log. **Full log** and **Xcode log** open the underlying files. A quiet Xcode phase shows the time since the log last grew.
+- Use `./review.command --stop` to request cleanup. The per-run logs and any completed exports stay on disk. Only one review may use this checkout’s build cache at a time.
+- For a synchronous run with live Terminal output and a final test exit code, add `--foreground`. Use Control-C to stop that mode. Background commands return a launch status. The final result is in the dashboard and `logs/run.json`. Planning and runtime checks always stay in the foreground.
+- On supported Xcode versions, local reviews skip verbose simulator diagnostics to avoid a long wait on failed tests. Assertion messages, screenshots and audits remain enabled. For deeper investigation use `SCANNER_REVIEW_DIAGNOSTICS=1 ./review.command tags`.
+
+### Choose a review
+
+Double-click **review.command** for Quick Review or choose a focused command below.
 
 The first build takes longer. Repeat runs use the same Xcode build cache and compile changed files before the tests start. Your uncommitted changes are included. Each run creates and removes its own temporary iPhone. It leaves your phone and existing simulators alone.
 
@@ -58,15 +79,15 @@ If your Mac only has iOS 27.0, use an explicit version to review the layouts on 
 
 This requests 240 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
 
-Each tester run checks simulator availability before compiling. If no pairs are available, the launcher exits without creating an empty gallery. If some are available, it runs those phones and keeps the partial results.
+Each tester run checks simulator availability before compiling. If no pairs are available, the runner records the error and skips the build and gallery. If some are available, it runs those phones and keeps the partial results.
 
 The walkthrough uses sample data. Verify physical camera startup, lens switching and print quality on real hardware.
 
 ### Find and share a local review
 
-The script opens the gallery and prints the paths to the gallery and **PokeDen-UI-Review.zip**. Each run has its own dated directory in `ReviewGallery/` in this checkout. Keep the ZIP for sharing. It includes the gallery and screenshot metadata. Xcode logs stay in the separate `logs/` folder. Optional pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow.
+Each review has its own dated folder under `ReviewGallery/`. Background reviews write combined output to `logs/review.log` and detailed Xcode logs to `logs/large.log`, `logs/standard.log` and `logs/compact.log` as those phones start. The offline gallery is `gallery/index.html`. Keep **PokeDen-UI-Review.zip** for sharing. It contains the gallery and screenshots with metadata. Logs remain separate and may include personal paths.
 
-The script reports progress every 15 seconds during compilation and testing. On failure it returns a nonzero status, saves any completed screens and identifies missing screens. If no captures were recovered, look at the first error in the Terminal output and the device log. Use Control-C to stop an active review. Only one review can use a checkout’s cache at once. You can remove old review folders to reclaim space after saving any ZIPs you want to keep. The build cache lives in `.build/SimulatorReview/`.
+Pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow. You can remove old review folders after saving any ZIPs you need. The build cache and pointer to the latest background run live in `.build/SimulatorReview/`.
 
 ## Get screenshots through GitHub Actions
 

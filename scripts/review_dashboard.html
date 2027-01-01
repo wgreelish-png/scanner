@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>PokeDen · Simulator review</title>
+<style>
+:root {
+  --ink:#152439; --muted:#53657a; --line:#dce3ea; --faint:#f6f8fb;
+  --blue:#105bc2; --tint:#eff6ff; --teal:#00775f; --red:#b1313b; --amber:#95510a;
+  --mono:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+* { box-sizing:border-box }
+body { margin:0; color:var(--ink); background:#f4f7fa; font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif; font-variant-numeric:tabular-nums }
+h1,h2,p,pre { margin:0 }
+h1 { font-size:clamp(26px,3vw,32px); letter-spacing:-1.1px; line-height:1.2 }
+h2 { font-size:16px; letter-spacing:-.35px }
+a,button { font:inherit; color:var(--blue); text-decoration:none; cursor:pointer }
+button { background:none; padding:0; border:0; text-align:inherit }
+a:hover,button:hover { text-decoration:underline }
+:is(button,a):focus-visible { outline:3px solid #3790ee; outline-offset:-2px }
+[hidden] { display:none!important }
+svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.75; vertical-align:middle; flex:none }
+.wrap { width:min(1280px,94%); margin:auto }
+.flex,.between,.line,.action,.badge,.mode,.tab,.heading { display:flex; align-items:center; gap:8px }
+.between { justify-content:space-between }
+.flex,.heading { flex-wrap:wrap }
+header { background:white; border-bottom:1px solid var(--line) }
+header .wrap { min-height:65px }
+.brand { font-weight:720; font-size:19px; letter-spacing:-.7px }
+.brand svg { width:35px; height:35px; margin-left:-3px }
+.brand span { border-left:1px solid var(--line); padding-left:16px; margin-left:8px; color:var(--muted); font-size:14px; letter-spacing:-.1px; font-weight:510 }
+.small,#sync { font-size:12px; color:var(--muted) }
+#sync::before { content:""; display:inline-block; width:7px; height:7px; background:currentColor; border-radius:50%; margin-right:7px; vertical-align:1px }
+#sync.ok::before { background:#099477 }
+#sync.off { color:var(--red) }
+main { padding:30px 0 36px }
+#titlebar { flex-wrap:wrap; gap:14px; margin-bottom:21px }
+.heading { gap:13px }
+#meta { color:var(--muted); margin-top:6px; font-size:13px }
+.action { padding:9px 14px; background:white; border:1px solid #cfd8e1; border-radius:8px; font-weight:600; font-size:13px; color:var(--ink); box-shadow:0 1px 2px #15243908 }
+.action:hover { background:var(--faint); text-decoration:none }
+.primary { background:var(--blue); color:#fff; border-color:var(--blue) }
+.primary:hover { background:#034ba9 }
+.panel { background:#fff; border:1px solid var(--line); border-radius:13px; box-shadow:0 2px 4px #10203804; overflow:hidden; min-width:0 }
+.stats { display:grid; grid-template-columns:repeat(4,1fr); padding:20px 0; margin-bottom:20px }
+.stat { padding:0 clamp(15px,2vw,30px); min-width:0 }
+.stat + .stat { border-left:1px solid var(--line) }
+.stat .line { font-size:13px; color:var(--muted); font-weight:520; margin-bottom:5px }
+.big { font-size:28px; font-weight:670; letter-spacing:-.85px; line-height:1.25 }
+.big span { font-weight:480; letter-spacing:-.2px; font-size:17px; color:var(--muted) }
+.stat .small { margin-top:4px }
+#bad-count { color:var(--red) }
+#message,.notice { background:#fff6e8; border:1px solid #f3d9af; border-radius:8px; padding:10px 14px; font-size:13px; overflow-wrap:anywhere; color:#854613; margin-bottom:15px }
+.layout { display:grid; grid-template-columns:minmax(0,1.42fr) minmax(0,1fr); align-items:start; gap:18px }
+.bar { padding:0 20px; height:57px; flex:none }
+.bar button,.bar a { font-size:12px; font-weight:560 }
+.matrix { display:grid; grid-template-columns:minmax(125px,1.5fr) minmax(65px,.77fr) minmax(94px,.94fr) minmax(78px,1fr) 56px 12px; align-items:center; gap:10px; width:100%; padding:0 20px }
+.labels { background:var(--faint); height:36px; font-size:12px; font-weight:530; color:var(--muted); border-block:1px solid var(--line) }
+.right { text-align:right }
+.run { color:var(--ink); min-height:65px; position:relative; font-size:13px; padding-block:8px }
+.run + .run { border-top:1px solid #ebeff4 }
+.run:hover { background:#f6f9fd; text-decoration:none }
+.run[aria-pressed=true] { background:var(--tint); box-shadow:inset 3px 0 0 #1469dd }
+.run > svg { color:#a6b3c1; width:14px }
+.run[aria-pressed=true] > svg { color:var(--blue) }
+.device { font-weight:600; line-height:1.5 }
+.device small { display:block; font-weight:420; color:var(--muted); font-size:12px }
+.mode { gap:5px }
+.mode svg { color:#52647a; width:15px }
+.badge { display:inline-flex; justify-self:start; font-size:12px; font-weight:590; white-space:nowrap; padding:4px 8px; border-radius:6px; gap:5px; color:#55667b; background:#eff2f6 }
+.badge svg { width:14px; height:14px; stroke-width:2.15 }
+.running { color:var(--blue); background:#e1efff }
+.passed { color:var(--teal); background:#e2f7ef }
+.failed,.interrupted { color:var(--red); background:#ffebec }
+.timeout { color:var(--amber); background:#fff0da }
+@media (prefers-reduced-motion:no-preference) {
+  .running svg { animation:spin 1.8s linear infinite }
+  @keyframes spin { to { transform:rotate(360deg) } }
+}
+.capture { font-size:12px; line-height:1.4; min-width:0 }
+.track { display:block; width:100%; height:5px; margin-top:5px; background:#e7edf2; border-radius:4px; overflow:hidden }
+.track i { display:block; height:100%; border-radius:4px; background:#069d80 }
+.track.pending i { background:#3988eb }
+.detail { display:flex; flex-direction:column; height:484px }
+#phone { overflow-wrap:anywhere; font-size:15px }
+#activity { margin:0 20px 10px; color:var(--muted); font-size:13px; overflow-wrap:anywhere; max-height:86px; overflow:auto; flex:none }
+#quiet { margin:0 20px 7px; font-size:12px; color:var(--amber) }
+.tabs { padding:0 20px; border-bottom:1px solid var(--line); gap:20px; flex:none }
+.tab { padding:11px 0; font-size:13px; font-weight:540; color:var(--muted); border-bottom:2px solid transparent; gap:6px }
+.tab:hover { text-decoration:none; color:var(--ink) }
+.tab[aria-pressed=true] { color:var(--blue); border-bottom-color:currentColor }
+.tab span { border-radius:5px; font-size:11px; padding:1px 5px; background:#f0f3f7 }
+.tab[aria-pressed=true] span { background:var(--tint) }
+#items { overflow:auto; flex:1; min-height:0; padding:0 20px }
+.entry { display:flex; align-items:flex-start; gap:9px; padding:12px 0; font-size:13px; overflow-wrap:anywhere }
+.entry + .entry { border-top:1px solid #ecf0f4 }
+.entry > svg { margin-top:1px }
+.entry > div { flex:1; min-width:0 }
+.entry .small { padding-top:2px; line-height:1.6 }
+.entry .error { color:var(--red); margin-top:4px; font-size:12px; white-space:pre-wrap }
+.entry .right { white-space:nowrap }
+.entry a { font-weight:550 }
+.foot { padding:11px 20px; border-top:1px solid var(--line); font-size:12px; min-height:42px }
+.empty { padding:20px 0; color:var(--muted); font-size:13px }
+.log { margin-top:20px; border-radius:12px; background:#132135; color:#f6f9ff; overflow:hidden }
+.log .bar { height:50px; background:#1d2e45 }
+.log button,.log a { color:#d6e6fa }
+.log button[aria-pressed=true] { color:#72e6c4 }
+.log .line { gap:18px }
+#tail { overflow:auto; height:222px; padding:15px 20px; font:12px/1.8 var(--mono); white-space:pre-wrap; color:#d4e2f3; overflow-wrap:anywhere }
+@media(max-width:1100px) {
+  .matrix { padding-inline:14px; gap:6px; grid-template-columns:minmax(116px,1.5fr) 56px 91px minmax(71px,1fr) 51px 12px }
+  .layout { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); gap:14px }
+  .tabs { gap:12px }
+}
+@media(max-width:930px) {
+  .layout { grid-template-columns:1fr }
+  .matrix { grid-template-columns:1.6fr .85fr 1fr 1fr 70px 16px; gap:12px; padding-inline:18px }
+  .detail { height:auto; max-height:500px }
+  #items { flex:auto }
+}
+@media(max-width:700px) {
+  .wrap { width:calc(100% - 28px) }
+  header .wrap { min-height:55px }
+  main { padding-top:20px }
+  .brand span,.matrix .duration { display:none }
+  .stats { grid-template-columns:repeat(2,1fr); padding:0; margin-bottom:14px }
+  .stat { padding:13px 15px }
+  .stat:nth-child(3) { border-left:0 }
+  .stat:nth-child(n+3) { border-top:1px solid var(--line) }
+  .big { font-size:24px }
+  .big span { font-size:15px }
+  .stat .line { font-size:12px; gap:5px }
+  .stat .small { font-size:11px }
+  .matrix { grid-template-columns:1.45fr 57px 92px 1fr 12px; gap:6px; padding-inline:12px }
+  .bar,.tabs,.foot,#items { padding-inline:14px }
+  #activity,#quiet { margin-inline:14px }
+  #meta,.tab,.entry,#phone { font-size:12px }
+  .log .line { gap:10px }
+  .action { font-size:12px; padding:8px 10px }
+}
+@media(max-width:520px) {
+  .labels { display:none }
+  .run { grid-template-columns:1.35fr 1fr 12px; grid-template-rows:auto auto; row-gap:4px; min-height:82px }
+  .run:first-child { border-top:1px solid var(--line) }
+  .device { grid-column:1; grid-row:1 }
+  .badge { grid-column:2; grid-row:1; font-size:11px }
+  .mode { grid-column:1; grid-row:2; font-size:12px }
+  .capture { grid-column:2; grid-row:2; display:flex; align-items:center; gap:6px; font-size:11px; white-space:nowrap }
+  .capture .track { margin:0 }
+  .run > svg { grid-column:3; grid-row:1/3 }
+  .tabs { gap:14px }
+  .log h2 { font-size:14px }
+  #tail { padding:12px; font-size:11px }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="loading" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="cancel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.1"/></symbol>
+  <symbol id="minus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14a9.5 9.5 0 0 1-11-11A9.2 9.2 0 1 0 21 14Z"/></symbol>
+  <symbol id="phone-icon" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="3"/><path d="M10 5h4m-3 14h2"/></symbol>
+  <symbol id="picture" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m5 19 5-5 2 2 4-5 5 5"/></symbol>
+  <symbol id="tests-icon" viewBox="0 0 24 24"><path d="m2 7 2 2 4-5m-6 12 2 2 4-5m4-6h9m-9 9h9"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L10 14m0-10H4v16h16v-6"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+</svg>
+<header>
+  <div class="wrap between">
+    <div class="brand line">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <rect x="6" y="7" width="21" height="28" rx="4" fill="#079f87" stroke="none" transform="rotate(-17 17 22)"/>
+        <g transform="rotate(8 23 19)">
+          <rect x="12" y="4" width="23" height="30" rx="5" fill="#155fc8" stroke="#fff" stroke-width="2"/>
+          <path d="m23.5 10 2.4 6.1 5.2 2.4-5.2 2.4-2.4 6.1-2.3-6.1-5.3-2.4 5.3-2.4Z" fill="white" stroke="none"/>
+        </g>
+      </svg>
+      PokeDen <span>Simulator review</span>
+    </div>
+    <div id="sync" role="status">Connecting…</div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="between" id="titlebar">
+    <div>
+      <div class="heading"><h1 id="heading">Simulator review</h1><div id="overall" role="status"></div></div>
+      <p id="meta"></p>
+    </div>
+    <div class="flex">
+      <a class="action" id="archive" hidden download><svg><use href="#download"/></svg>Download ZIP</a>
+      <a class="action primary" id="gallery" hidden target="_blank" rel="noopener"><svg><use href="#picture"/></svg>Open gallery</a>
+    </div>
+  </div>
+  <p id="message" role="alert" hidden></p>
+  <div id="data" hidden>
+    <section class="stats panel" aria-label="Review summary">
+      <div class="stat">
+        <div class="line"><svg><use href="#phone-icon"/></svg>Runs finished</div>
+        <p class="big" id="finished"></p><p class="small" id="run-summary"></p>
+      </div>
+      <div class="stat">
+        <div class="line"><svg><use href="#picture"/></svg>Verified captures</div>
+        <p class="big" id="captures"></p><p class="small" id="capture-summary"></p>
+      </div>
+      <div class="stat">
+        <div class="line"><svg><use href="#tests-icon"/></svg>Tests passed</div>
+        <p class="big" id="tests"></p><p class="small" id="test-summary"></p>
+      </div>
+      <div class="stat">
+        <div class="line"><svg><use href="#clock"/></svg>Elapsed time</div>
+        <p class="big" id="elapsed"></p><p class="small" id="start"></p>
+      </div>
+    </section>
+    <div class="layout">
+      <section class="panel" aria-label="Run selection">
+        <div class="between bar">
+          <h2>Device runs</h2>
+          <button id="follow" hidden>Follow active run</button>
+        </div>
+        <div class="matrix labels" aria-hidden="true">
+          <span>Device</span><span>Mode</span><span>Status</span><span>Captures</span><span class="right duration">Time</span>
+        </div>
+        <div id="runs"></div>
+      </section>
+      <section class="panel detail" id="detail" aria-label="Run details">
+        <div class="between bar"><h2 id="phone"></h2><span id="selected-status"></span></div>
+        <div id="activity"></div>
+        <p id="quiet" hidden></p>
+        <nav class="tabs line" aria-label="Run details">
+          <button class="tab" data-tab="tests">Tests <span></span></button>
+          <button class="tab" data-tab="screens">Screens <span></span></button>
+          <button class="tab" data-tab="issues">Issues <span></span></button>
+        </nav>
+        <div id="items" tabindex="0" aria-label="Selected run results"></div>
+        <div class="foot between">
+          <span id="detail-summary" class="small"></span>
+          <a id="device-log" hidden target="_blank" rel="noopener">Xcode log &#8599;</a>
+        </div>
+      </section>
+    </div>
+  </div>
+  <section class="log">
+    <div class="between bar">
+      <h2 class="flex"><svg><use href="#terminal"/></svg>Runner log</h2>
+      <div class="line">
+        <button id="scroll" aria-pressed="true">Follow tail</button>
+        <a id="log" hidden target="_blank" rel="noopener">Full log &#8599;</a>
+      </div>
+    </div>
+    <pre id="tail" tabindex="0" aria-label="Latest runner output">Connecting to the local runner…</pre>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const names = {passed:"Passed", running:"Running", failed:"Failed", interrupted:"Stopped",
+               skipped:"Skipped", timeout:"Timed out", queued:"Queued"};
+const icons = {passed:"check", running:"loading", failed:"cancel", interrupted:"minus",
+               skipped:"minus", timeout:"alert", queued:"clock"};
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const inProgress = r => ["running","queued"].includes(r.status);
+const key = r => r.device + "/" + r.appearance;
+const model = r => state.devices[r.device] || cap(r.device);
+const clock = s => [Math.floor(s/3600), Math.floor(s/60)%60, Math.floor(s)%60]
+  .map(n => String(n).padStart(2,"0")).join(":");
+let state, pinned, selected, tab, previousDetails, followLog = true;
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "#" + name);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
+}
+function badge(status) {
+  const node = element("span", "badge " + status, names[status]);
+  node.prepend(icon(icons[status]));
+  return node;
+}
+function link(node, href) {
+  // Serve only links into this same local review.
+  const url = href && new URL(href, location.href);
+  node.hidden = !url || url.origin !== location.origin;
+  if (!node.hidden) node.href = url.href;
+}
+function note(id, text) {
+  $(id).textContent = text || "";
+  $(id).hidden = !text;
+}
+function summary() {
+  const {rows, started, elapsed, scope, status, audit, message, exit_code} = state;
+  const finished = rows.filter(r => !inProgress(r));
+  const passed = finished.filter(r => r.status === "passed").length;
+  const skipped = finished.filter(r => r.status === "skipped").length;
+  const total = rows.length * state.expected.length;
+  const checked = rows.reduce((n,r) => n + (r.confirmed || 0), 0);
+  const tests = rows.flatMap(r => r.tests);
+  const failed = tests.filter(t => t.status === "failed").length;
+  const title = cap(scope) + " review";
+  document.title = names[status] + " · " + title + " · PokeDen";
+  $("heading").textContent = title;
+  if ($("overall").dataset.status !== status) {
+    $("overall").replaceChildren(badge(status));
+    $("overall").dataset.status = status;
+  }
+  $("meta").textContent = [
+    new Date(started*1000).toLocaleDateString(undefined, {month:"short",day:"numeric",year:"numeric"}),
+    audit ? "Accessibility audits on" : "Accessibility audits off",
+    exit_code == null ? "" : "Exit code " + exit_code
+  ].filter(Boolean).join("  ·  ");
+  note("message", message);
+  for (const name of ["gallery", "archive", "log"]) link($(name), state[name]);
+  $("finished").replaceChildren(String(finished.length), element("span", "", " / " + rows.length));
+  $("run-summary").textContent = passed + " passed · " + (finished.length - passed - skipped) +
+    " unsuccessful" + (skipped ? " · " + skipped + " skipped" : "");
+  $("captures").replaceChildren(String(checked), element("span", "", " / " + total));
+  const pending = rows.reduce((n,r) => n + (r.confirmed == null && inProgress(r) ? r.saved.length : 0), 0);
+  $("capture-summary").textContent = pending ? pending + " awaiting export" : state.expected.length + " planned per run";
+  $("tests").textContent = tests.filter(t => t.status === "passed").length;
+  const testCount = element("span", "", failed + " failed");
+  if (failed) testCount.id = "bad-count";
+  $("test-summary").replaceChildren(testCount, " · " + tests.length + " reported");
+  $("elapsed").textContent = clock(elapsed);
+  $("start").textContent = "Started " + new Date(started*1000).toLocaleTimeString();
+}
+function matrix(current) {
+  const runs = $("runs");
+  const total = state.expected.length;
+  state.rows.forEach((r,i) => {
+    let row = runs.children[i];
+    if (!row) {
+      row = element("button","matrix run");
+      row.setAttribute("aria-controls","detail");
+      row.onclick = () => { pinned = key(state.rows[i]); render(); };
+      runs.append(row);
+    }
+    row.setAttribute("aria-pressed", key(r) === key(current));
+    const [device,os] = model(r).split(" · ");
+    const phone = element("span","device",device);
+    phone.append(element("small","",os || cap(r.device)));
+    const mode = element("span","mode",cap(r.appearance));
+    mode.prepend(icon(r.appearance === "dark" ? "moon" : "sun"));
+    const pending = r.confirmed == null;
+    const count = pending ? r.saved.length : r.confirmed;
+    const value = pending ? (count ? count + " saved" : "—") : count + " / " + total;
+    const capture = element("span","capture",value);
+    capture.title = pending ? "Unverified until Xcode exports the screenshots" : "Verified screenshots";
+    const track = element("span","track" + (pending ? " pending" : ""));
+    const fill = element("i");
+    fill.style.width = Math.min(100, 100 * count / Math.max(total,1)) + "%";
+    track.append(fill);
+    capture.append(track);
+    const duration = r.elapsed ? clock(r.elapsed) : "";
+    row.replaceChildren(phone, mode, badge(r.status), capture,
+      element("span","right duration small",duration ? (r.elapsed < 3600 ? duration.slice(3) : duration) : "—"), icon("arrow"));
+  });
+  while (runs.children.length > state.rows.length) runs.lastChild.remove();
+  $("follow").hidden = !pinned || state.status !== "running";
+}
+function entry(label, status, detail, error, url) {
+  const item = element("div","entry");
+  const body = element("div");
+  if (url) {
+    const anchor = element("a","",label + " ↗");
+    link(anchor,url);
+    anchor.target = "_blank";
+    anchor.rel = "noopener";
+    body.append(anchor);
+  } else body.textContent = label;
+  if (error) body.append(element("p","error",error));
+  item.append(body, element("span","small right",detail));
+  if (status) item.prepend(badge(status));
+  return item;
+}
+function testItem(test) {
+  const label = test.name.split(".").pop().replace(/^test(?=[A-Z])/,"")
+    .replace(/([a-z])([A-Z])/g, "$1 $2");
+  const item = entry(label, test.status, test.duration == null ? "" : test.duration.toFixed(1) + "s", test.error);
+  item.title = test.name;
+  return item;
+}
+function details(r) {
+  const changed = key(r) !== selected;
+  const issues = r.errors.length + r.tests.filter(t => t.status === "failed").length + (r.missing.length ? 1 : 0);
+  if (changed) {
+    selected = key(r);
+    tab = issues && !inProgress(r) ? "issues" : (r.tests.length || inProgress(r) ? "tests" : "screens");
+  }
+  $("phone").textContent = model(r).split(" · ")[0] + " · " + cap(r.appearance);
+  $("selected-status").replaceChildren(badge(r.status));
+  note("activity", r.stage);
+  note("quiet", r.status === "running" && r.idle >= 60 ? "No new Xcode output for " + clock(r.idle) : "");
+  link($("device-log"), state.logs[r.device]);
+  $("detail-summary").textContent = r.confirmed == null ?
+    (r.saved.length ? r.saved.length + " saved · Unverified" : "No verified captures yet") :
+    r.confirmed + " verified · " + r.missing.length + " missing";
+  const counts = {tests:r.tests.length, screens:state.expected.length, issues};
+  document.querySelectorAll(".tab").forEach(btn => {
+    btn.setAttribute("aria-pressed", btn.dataset.tab === tab);
+    btn.querySelector("span").textContent = counts[btn.dataset.tab];
+  });
+
+  // Only refresh the active list when its content changes. Preserve keyboard
+  // focus on a screenshot and the reader's position during live updates.
+  const fingerprint = JSON.stringify([selected, tab, r.tests, r.missing, r.errors, r.saved, r.images, r.status]);
+  if (fingerprint === previousDetails) return;
+  previousDetails = fingerprint;
+  const items = $("items");
+  const position = changed ? 0 : items.scrollTop;
+  const active = items.contains(document.activeElement) && document.activeElement.href;
+  let list = [];
+  if (tab === "tests") {
+    list = r.tests.map(testItem);
+    if (!list.length) list.push(element("p","empty",inProgress(r) ?
+      "Test results will appear as Xcode reports them." : "No individual test results were recorded. Check the logs for details."));
+  } else if (tab === "screens") {
+    for (const slug of state.expected) {
+      const url = r.images[slug];
+      const label = url ? "View" : r.missing.includes(slug) ? "Missing" : r.saved.includes(slug) ?
+        "Saved · Unverified" : inProgress(r) ? "Pending" : "Unavailable";
+      list.push(entry(slug, null, label, "", url));
+    }
+  } else {
+    for (const error of r.errors) list.push(entry(error, null, ""));
+    for (const t of r.tests.filter(t => t.status === "failed")) list.push(testItem(t));
+    if (r.missing.length) list.push(entry("Missing or incomplete screenshots", null, "", r.missing.join("\n")));
+    if (!list.length) list.push(element("p","empty","No run errors or missing screenshots reported."));
+  }
+  items.replaceChildren(...list);
+  if (active) [...items.querySelectorAll("a")].find(a => a.href === active)?.focus({preventScroll:true});
+  items.scrollTop = position;
+}
+function setFollow(value) {
+  followLog = value;
+  $("scroll").setAttribute("aria-pressed", value);
+  $("scroll").textContent = value ? "Pause tail" : "Follow tail";
+  if (value) $("tail").scrollTop = $("tail").scrollHeight;
+}
+function render() {
+  summary();
+  const current = state.rows.find(r => key(r) === pinned)
+    || state.rows.find(r => r.status === "running")
+    || state.rows.find(r => r.status === "queued")
+    || state.rows.find(r => r.status !== "passed") || state.rows[0];
+  $("data").hidden = !current;
+  if (current) {
+    matrix(current);
+    details(current);
+  }
+  const tail = $("tail");
+  const text = state.tail.join("\n") || "Waiting for runner output…";
+  if (followLog && text !== tail.textContent) {
+    tail.textContent = text;
+    setFollow(true);
+  }
+}
+$("follow").onclick = () => { pinned = null; render(); };
+$("scroll").onclick = () => { setFollow(!followLog); if (state) render(); };
+$("tail").onscroll = event => {
+  const el = event.target;
+  if (followLog && el.scrollHeight - el.scrollTop - el.clientHeight > 10) setFollow(false);
+};
+document.querySelectorAll(".tab").forEach(btn => {
+  btn.onclick = () => { tab = btn.dataset.tab; $("items").scrollTop = 0; render(); };
+});
+async function poll() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let delay = 2000;
+  try {
+    const response = await fetch("/api/status", {cache:"no-store",signal:controller.signal});
+    if (!response.ok) throw new Error("Status request failed");
+    const next = await response.json();
+    if (next.started !== state?.started) {
+      pinned = selected = previousDetails = null;
+      setFollow(true);
+    }
+    state = next;
+    render();
+    $("sync").className = "ok";
+    $("sync").textContent = state.status === "running" ? "Live · Localhost" : "Local results";
+    if (state.status !== "running") delay = 15000;
+  } catch (error) {
+    $("sync").className = "off";
+    $("sync").textContent = "Disconnected · Retrying…";
+    if (!state) $("tail").textContent = "Waiting for the local review dashboard to reconnect…";
+    delay = 4000;
+  } finally {
+    clearTimeout(timer);
+    setTimeout(poll, delay);
+  }
+}
+poll();
+</script>
+</body>
+</html>

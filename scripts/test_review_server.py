@@ -1,0 +1,115 @@
+"""Exercise the dashboard with real HTTP, temporary local logs and no simulator."""
+
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+import fcntl
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import review_background
+import review_mac
+import review_server
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = self.root = Path(temporary.name).resolve()
+        self.cache = root / review_server.CACHE
+        self.cache.mkdir(parents=True)
+        (root / "scripts").mkdir()
+        shutil.copy(Path(__file__).with_name("review_dashboard.html"), root / "scripts")
+        self.run = review_mac.new_directory(root, review_mac.options(["tags"]))
+        self.files = self.run / "logs"
+        (self.cache / "latest").write_text(self.run.name)
+        self.data = dict(started=time.time() - 30, devices=["standard"], appearances=["dark"],
+                         expected=["30-price-tags"], status="running", scope="tags", audit=False)
+        self.manifest = self.files / "run.json"
+        self.manifest.write_text(json.dumps(self.data))
+        self.log = self.files / "review.log"
+        self.log.write_text("Starting the standard iPhone review.\nDedicated UI simulator: iPhone 14 Pro · iOS 27.0\n"
+                            "Reviewing standard in dark mode\n")
+        (self.files / "standard.log").write_text("--- Reviewing standard in dark mode ---\n"
+                                                 "PokeDen review 30-price-tags saved\n")
+        self.viewer = ThreadingHTTPServer(("127.0.0.1", 0), review_server.Handler)
+        self.viewer.root = self.root
+        self.addCleanup(self.viewer.server_close)
+        threading.Thread(target=self.viewer.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(self.viewer.shutdown)
+
+    def request(self, path, status=200, headers=None, method="GET"):
+        connection = HTTPConnection(*self.viewer.server_address, timeout=3)
+        try:
+            connection.request(method, path, headers=headers or {})
+            response = connection.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, status, (path, body[:100]))
+            return body
+        finally:
+            connection.close()
+
+    def test_live_status_then_export_and_published_gallery(self):
+        self.assertIn(b"/api/status", self.request("/"))
+        with (self.cache / "review.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(self.request("/api/status"))
+            self.assertEqual(state["devices"]["standard"], "iPhone 14 Pro · iOS 27.0")
+            self.assertEqual(state["rows"][0]["saved"], ["30-price-tags"])
+            self.assertIsNone(state["rows"][0]["confirmed"])
+            self.assertIsNone(state["archive"])
+            self.assertEqual(self.request(state["log"]), self.log.read_bytes())
+            self.assertIn(b"saved", self.request(state["logs"]["standard"]))
+            png = self.run / "captures/standard/dark/30-price-tags.png"
+            png.parent.mkdir(parents=True)
+            png.write_bytes(b"capture")
+            with self.log.open("a") as output:
+                output.write("iPhone 14 Pro · iOS 27.0 · dark · 1/1 captures\n")
+            live = json.loads(self.request("/api/status"))["rows"][0]
+            self.assertEqual(live["confirmed"], 1)
+            self.assertEqual(self.request(live["images"]["30-price-tags"]), b"capture")
+        (self.run / "captures").rename(self.run / "gallery")
+        (self.run / "complete").touch()
+        self.assertEqual(self.request(live["images"]["30-price-tags"]), b"capture")
+        (self.run / "gallery/index.html").write_text("gallery")
+        (self.run / "PokeDen-UI-Review.zip").write_bytes(b"archive")
+        with self.log.open("a") as output:
+            output.write("ZIP      PokeDen-UI-Review.zip\n")
+        self.manifest.write_text(json.dumps(dict(self.data, finished=time.time(), status="passed", exit_code=0)))
+        final = json.loads(self.request("/api/status"))
+        self.assertEqual(final["rows"][0]["status"], "passed")
+        self.assertEqual(self.request(final["rows"][0]["images"]["30-price-tags"]), b"capture")
+        self.assertEqual(self.request(final["gallery"]), b"gallery")
+        self.assertEqual(self.request(final["archive"]), b"archive")
+
+    def test_read_only_loopback_paths_and_disappeared_runner(self):
+        result = json.loads(self.request("/api/status", headers={"Host": f"localhost:{self.viewer.server_port}"}))
+        self.assertEqual(result["status"], "interrupted")
+        self.assertEqual(result["rows"][0]["status"], "interrupted")
+        self.request("/api/status", 403, {"Host": "outside.example"})
+        self.request("/api/status", 403, {"Sec-Fetch-Site": "cross-site"})
+        self.request("/", 501, method="POST")
+        (self.files / "large.log").symlink_to(self.root / "scripts/review_dashboard.html")
+        for suffix in ("logs/large.log", "logs/run.json", "logs/../logs/run.json", "%2e%2e/", "stop", ""):
+            self.request(f"/run/{self.run.name}/{suffix}", 404)
+        (self.cache / "latest").write_text("../")
+        self.request("/api/status", 404)
+
+    def test_app_quotes_checkout_and_refuses_to_overwrite(self):
+        with patch.object(Path, "home", return_value=self.root), patch("subprocess.run") as compile_app:
+            review_background.install_app(self.root / 'spaces & "quotes"')
+            command = compile_app.call_args.args[0]
+            self.assertEqual(command[0], "/usr/bin/osacompile")
+            self.assertIn("quoted form of", command[-1])
+            self.assertIn("full --testers --ios 27.0", command[-1])
+            self.assertIn("--dashboard", command[-1])
+            self.assertIn("--stop", command[-1])
+            (self.root / "Applications/PokeDen Review.app").mkdir()
+            with self.assertRaises(RuntimeError):
+                review_background.install_app(self.root)

@@ -122,7 +122,7 @@ class MacReviewTests(unittest.TestCase):
         with patch.object(review_mac, "ROOT", self.root), patch.dict(os.environ, self.env), \
              patch.object(review_mac, "mac_environment", return_value=self.env), \
              contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            self.assertEqual(review_mac.main(["full", "--testers", "--allow-patch-fallback"]), 1)
+            self.assertEqual(review_mac.main(["full", "--testers", "--allow-patch-fallback", "--foreground"]), 1)
         self.assertIn("27.0", output.getvalue())
         self.assertNotIn("Missing 01-setup", output.getvalue())
         self.assert_discovery_only()
@@ -217,3 +217,20 @@ class MacReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Another local review"):
                 review_mac.main(["scanner"])
         self.assertFalse(self.events.exists())
+
+    def test_skip_verbose_diagnostics_only_on_supported_local_test_actions(self):
+        version = subprocess.CompletedProcess([], 0, "Xcode 27.0\n")
+        help_text = subprocess.CompletedProcess([], 0, b"-collect-test-diagnostics on-failure|never")
+        with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, SCANNER_REVIEW_DIAGNOSTICS="0"), \
+             patch("subprocess.run", side_effect=[version, help_text, version,
+                                                   subprocess.CompletedProcess([], 0, b""), version]):
+            self.assertEqual(review_mac.mac_environment()["SCANNER_SKIP_VERBOSE_DIAGNOSTICS"], "1")
+            self.assertNotIn("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", review_mac.mac_environment())
+            os.environ["SCANNER_REVIEW_DIAGNOSTICS"] = "1"
+            self.assertNotIn("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", review_mac.mac_environment())
+        self.env["SCANNER_SKIP_VERBOSE_DIAGNOSTICS"] = "1"
+        self.invoke("tags")
+        calls = [json.loads(line) for line in self.events.read_text().splitlines()]
+        build, test = [c["args"] for c in calls if c["tool"] == "xcodebuild"]
+        self.assertNotIn("-collect-test-diagnostics", build)
+        self.assertEqual(test[test.index("-collect-test-diagnostics") + 1], "never")

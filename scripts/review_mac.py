@@ -1,4 +1,4 @@
-"""Run PokeDen's simulator walkthrough locally and open its offline gallery."""
+"""Start a PokeDen simulator review in the background with a live local dashboard."""
 
 from __future__ import annotations
 
@@ -39,10 +39,14 @@ def options(argv=None):
                          help="Run the selected tester models on one specific installed version, e.g. --testers --ios 27.0.")
     parser.add_argument("--appearance", choices=(*APPEARANCES, "both"), help="Default is dark, or both for full.")
     parser.add_argument("--audit", action="store_true", help="Include XCTest accessibility audits.")
-    parser.add_argument("--no-open", action="store_true", help="Save the gallery without launching a browser.")
+    parser.add_argument("--no-open", action="store_true", help="Skip automatically opening a browser.")
     preview = parser.add_mutually_exclusive_group()
     preview.add_argument("--plan", action="store_true", help="Show the requested screens without starting Xcode.")
     preview.add_argument("--check", action="store_true", help="Check installed simulator pairs without building or booting.")
+    preview.add_argument("--foreground", action="store_true", help="Stay in Terminal and return the test exit code.")
+    preview.add_argument("--dashboard", action="store_true", help="Reopen the latest background review without starting tests.")
+    preview.add_argument("--stop", action="store_true", help="Ask the active background review to stop and clean up.")
+    preview.add_argument("--install-app", action="store_true", help="Create PokeDen Review.app in your Applications folder.")
     args = parser.parse_args(argv)
     if args.allow_patch_fallback and not args.testers:
         parser.error("--allow-patch-fallback requires --testers")
@@ -71,6 +75,18 @@ def mac_environment():
     if version.returncode or not match or int(match[1]) < 16:
         raise RuntimeError("Open Xcode 16 or newer, complete first launch and select it under Settings → Locations → Command Line Tools.")
     print(version.stdout.splitlines()[0])
+    # On failed suites, verbose simulator diagnostics can block result export
+    # for the entire idle budget. Leave older Xcodes and CI untouched.
+    env.pop("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", None)
+    if env.get("SCANNER_REVIEW_DIAGNOSTICS") != "1":
+        try:
+            help_text = subprocess.run(["xcodebuild", "-help"], env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, timeout=15).stdout
+            if b"-collect-test-diagnostics" in help_text:
+                env["SCANNER_SKIP_VERBOSE_DIAGNOSTICS"] = "1"
+                print("Skipping verbose simulator diagnostics. XCTest results and attachments stay enabled.")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return env
 
 
@@ -113,21 +129,30 @@ def save_archive(gallery, archive):
                              compress_type=zipfile.ZIP_STORED if item.suffix == ".png" else zipfile.ZIP_DEFLATED)
 
 
-def review(root, args, env, expected, unavailable=()):
-    start = time.monotonic()
-    outputs = root / "ReviewGallery"
-    outputs.mkdir(exist_ok=True)
+def review_key(args):
     profile = f"testers-{args.tester_mode}-{args.device}" if args.testers else args.device
     if args.ios:
         profile = f"testers-ios{ios_version(args.ios)}-{args.device}"
-    key = f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
-    previous = next((p.parent / "gallery" for p in sorted(outputs.glob(f"*-{key}-*/complete"), reverse=True)
-                     if (p.parent / "gallery/summary.json").is_file()), None)
+    return f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
+
+
+def new_directory(root, args):
+    outputs = root / "ReviewGallery"
+    outputs.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    directory = Path(tempfile.mkdtemp(prefix=f"{stamp}-{key}-", dir=outputs))
+    directory = Path(tempfile.mkdtemp(prefix=f"{stamp}-{review_key(args)}-", dir=outputs))
+    (directory / "logs").mkdir()
+    return directory
+
+
+def review(root, args, env, expected, unavailable=(), directory=None):
+    start = time.monotonic()
+    directory = directory or new_directory(root, args)
+    outputs = directory.parent
+    previous = next((p.parent / "gallery" for p in sorted(outputs.glob(f"*-{review_key(args)}-*/complete"), reverse=True)
+                     if (p.parent / "gallery/summary.json").is_file()), None)
     captures, gallery = directory / "captures", directory / "gallery"
     captures.mkdir()
-    (directory / "logs").mkdir()
     print(f"Saving this review in {directory}")
     env["GITHUB_SHA"] = revision(root)
     failures = []
@@ -188,8 +213,7 @@ def check_devices(args):
     return missing
 
 
-def main(argv=None):
-    args = options(argv)
+def execute(args, directory=None):
     expected = screens(args.scope)
     total = len(expected) * len(args.devices) * len(args.appearances)
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "
@@ -210,10 +234,23 @@ def main(argv=None):
     unavailable = check_devices(args) if args.check or args.testers else set()
     if args.check:
         return int(bool(unavailable))
+    if directory and unavailable:
+        print("Unavailable simulators: " + ", ".join(sorted(unavailable)))
     if len(unavailable) == len(args.devices):
         print("No matching simulators. Review stopped before building. To keep the models and use one "
               "installed runtime, run with --testers --ios VERSION.", file=sys.stderr)
         return 1
+    return review(ROOT, args, env, expected, unavailable, directory)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    args = options(argv)
+    if args.plan or args.check:
+        return execute(args)
+    if args.install_app or args.dashboard or args.stop:
+        import review_background
+        return review_background.control(ROOT, args)
     cache = ROOT / ".build/SimulatorReview"
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / "review.lock").open("a") as lock:
@@ -221,7 +258,12 @@ def main(argv=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another local review is using this checkout. Let it finish before starting another.")
-        return review(ROOT, args, env, expected, unavailable)
+        if args.foreground:
+            return execute(args)
+        if sys.platform != "darwin":
+            raise RuntimeError("A Mac with Xcode is required. Use --plan to preview the screens.")
+        import review_background
+        return review_background.start(ROOT, args, argv, lock)
 
 
 if __name__ == "__main__":
