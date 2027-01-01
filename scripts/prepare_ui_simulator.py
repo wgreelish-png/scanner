@@ -58,14 +58,24 @@ def ios_version(value):
     return ".".join(map(str, value))
 
 
+def parse_tester_ios(value: str) -> tuple[int, ...]:
+    if not re.fullmatch(r"[0-9]{2,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?", value) or int(value.split(".")[0]) < 17:
+        raise ValueError("Use an iOS version of 17.0 or later, such as 27.0 or 27.2.1.")
+    return tuple(map(int, value.split(".")))
+
+
 def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None,
-                  review_size: str | None = None, tester_mode: str | None = None) -> Selection:
+                  review_size: str | None = None, tester_mode: str | None = None,
+                  tester_ios: tuple[int, ...] | None = None) -> Selection:
     """Use an installed iPhone/runtime pair, or a supported type for a review."""
     models = REVIEW_MODELS[review_size] if review_size else MODELS
+    if tester_ios and tester_mode != "exact":
+        raise ValueError("An iOS override requires an exact tester review.")
     if tester_mode:
         if tester_mode not in ("exact", "patch") or review_size not in TESTER_TARGETS:
             raise ValueError("A tester review needs a known size and runtime policy.")
         model, requested = TESTER_TARGETS[review_size]
+        requested = tester_ios or requested
         models = (model,)
     if sdk_version is not None and not re.fullmatch(r"\d+(?:\.\d+){0,3}", sdk_version):
         raise ValueError("The selected Xcode did not report a simulator SDK version.")
@@ -124,7 +134,7 @@ def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None,
         versions = sorted({c.version for c in candidates}, key=version_key)
         found = ", ".join(map(ios_version, versions)) or "none"
         hint = ("Use --allow-patch-fallback to accept a different patch."
-                if same_minor else "Check Xcode → Settings → Components and the selected Xcode.")
+                if same_minor and not tester_ios else "Check Xcode → Settings → Components and the selected Xcode.")
         raise ValueError(f"{model} · iOS {ios_version(requested)} unavailable. "
                          f"Compatible installed versions for this model: {found}. {hint}")
     if not candidates:
@@ -155,7 +165,7 @@ def simulator_inventory():
 
 def describe_selection(selection, size, tester_mode):
     description = f"{selection.name} · iOS {ios_version(selection.version)}"
-    if tester_mode:
+    if tester_mode == "patch":
         requested = TESTER_TARGETS[size][1]
         if version_key(selection.version) != version_key(requested):
             return f"{description} (patch fallback, requested iOS {ios_version(requested)})"
@@ -187,7 +197,9 @@ def main() -> int:
                 raise ValueError("Owned simulator name is ambiguous")
         elif arguments.command == "create":
             mode = os.environ.get("SCANNER_REVIEW_TESTERS") if arguments.review_size else None
-            selection = select_device(*simulator_inventory(), arguments.review_size, mode)
+            override = os.environ.get("SCANNER_REVIEW_IOS") if mode else None
+            selection = select_device(*simulator_inventory(), arguments.review_size, mode,
+                                      parse_tester_ios(override) if override else None)
             if arguments.selection_file:
                 arguments.selection_file.write_text(json.dumps({
                     "model": selection.name, "os": ios_version(selection.version),

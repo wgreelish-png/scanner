@@ -84,6 +84,19 @@ class SelectUISimulatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "iPhone 17 Pro Max"):
             select_device(devices, inventory, "27.3", "large", "patch")
 
+    def test_ios_override_respects_the_model_and_version_even_with_a_newer_runtime(self):
+        base, patch, newer = [self.runtime(v) for v in ("27.0", "27.0.1", "27.2")]
+        inventory = {"runtimes": [newer, patch, base]}
+        devices = {"devices": {r["identifier"]: [self.device("iPhone 13 mini"), self.device()]
+                               for r in inventory["runtimes"]}}
+        choice = select_device(devices, inventory, "27.2", "compact", "exact", (27, 0))
+        self.assertEqual((choice.name, choice.version), ("iPhone 13 mini", (27, 0)))
+        self.assertEqual(prepare_ui_simulator.describe_selection(choice, "compact", "exact"),
+                         "iPhone 13 mini · iOS 27.0")
+        base["isAvailable"] = False
+        with self.assertRaisesRegex(ValueError, "27.0 unavailable"):
+            select_device(devices, inventory, "27.2", "compact", "exact", (27, 0))
+
     def test_unavailable_and_non_ios_and_unsupported_devices_do_not_become_candidates(self):
         available, unavailable, too_old = self.runtime(), self.runtime("26.1", False), self.runtime("16.4")
         tv = {"identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-26-1", "version": "26.1", "isAvailable": True}

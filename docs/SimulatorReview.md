@@ -47,6 +47,19 @@ If a pair is unavailable, check **Xcode → Settings → Components** for the re
 
 If a nearby patch is acceptable, run `./review.command --testers --allow-patch-fallback`. This can use 27.2 in place of 27.2.1, for example. It keeps the model and major/minor version fixed, prefers an exact match and records the actual runtime in the gallery. Add `--check` to preview the selection first.
 
+#### Run the three models on one installed iOS version
+
+If your Mac only has iOS 27.0, use an explicit version to review the layouts on all three phone models.
+
+```bash
+./review.command --testers --ios 27.0 --check
+./review.command full --testers --ios 27.0
+```
+
+This requests 240 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
+
+Each tester run checks simulator availability before compiling. If no pairs are available, the launcher exits without creating an empty gallery. If some are available, it runs those phones and keeps the partial results.
+
 The walkthrough uses sample data. Verify physical camera startup, lens switching and print quality on real hardware.
 
 ### Find and share a local review

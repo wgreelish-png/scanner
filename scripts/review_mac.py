@@ -16,7 +16,8 @@ import tempfile
 import time
 import zipfile
 
-from prepare_ui_simulator import TESTER_TARGETS, describe_selection, ios_version, select_device, simulator_inventory
+from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_tester_ios,
+                                  select_device, simulator_inventory)
 from ui_review_capture import SCOPES, screens
 from ui_review_gallery import APPEARANCES, DEVICES, build_gallery
 
@@ -31,8 +32,11 @@ def options(argv=None):
     parser.add_argument("--device", choices=(*DEVICES, "all"), help="Default is standard, or all for full.")
     parser.add_argument("--testers", action="store_true",
                         help="Use the three tester models and iOS versions. Add --device for one.")
-    parser.add_argument("--allow-patch-fallback", action="store_true",
-                        help="With --testers, accept the closest installed patch of the same iOS major.minor.")
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument("--allow-patch-fallback", action="store_true",
+                         help="With --testers, accept the closest installed patch of the same iOS major.minor.")
+    runtime.add_argument("--ios", metavar="VERSION", type=parse_tester_ios,
+                         help="Run the selected tester models on one specific installed version, e.g. --testers --ios 27.0.")
     parser.add_argument("--appearance", choices=(*APPEARANCES, "both"), help="Default is dark, or both for full.")
     parser.add_argument("--audit", action="store_true", help="Include XCTest accessibility audits.")
     parser.add_argument("--no-open", action="store_true", help="Save the gallery without launching a browser.")
@@ -42,6 +46,8 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.allow_patch_fallback and not args.testers:
         parser.error("--allow-patch-fallback requires --testers")
+    if args.ios and not args.testers:
+        parser.error("--ios requires --testers")
     args.tester_mode = ("patch" if args.allow_patch_fallback else "exact") if args.testers else None
     full = args.scope == "full"
     args.audit |= full
@@ -83,8 +89,11 @@ def run_device(root, env, directory, device, args):
                args.scope, args.appearance, "audit" if args.audit else "skip", str(directory)]
     env = env.copy()
     env.pop("SCANNER_REVIEW_TESTERS", None)
+    env.pop("SCANNER_REVIEW_IOS", None)
     if args.tester_mode:
         env["SCANNER_REVIEW_TESTERS"] = args.tester_mode
+    if args.ios:
+        env["SCANNER_REVIEW_IOS"] = ios_version(args.ios)
     process = subprocess.Popen(command, cwd=root, env=env)
     try:
         return process.wait()
@@ -104,11 +113,13 @@ def save_archive(gallery, archive):
                              compress_type=zipfile.ZIP_STORED if item.suffix == ".png" else zipfile.ZIP_DEFLATED)
 
 
-def review(root, args, env, expected):
+def review(root, args, env, expected, unavailable=()):
     start = time.monotonic()
     outputs = root / "ReviewGallery"
     outputs.mkdir(exist_ok=True)
     profile = f"testers-{args.tester_mode}-{args.device}" if args.testers else args.device
+    if args.ios:
+        profile = f"testers-ios{ios_version(args.ios)}-{args.device}"
     key = f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
     previous = next((p.parent / "gallery" for p in sorted(outputs.glob(f"*-{key}-*/complete"), reverse=True)
                      if (p.parent / "gallery/summary.json").is_file()), None)
@@ -121,6 +132,9 @@ def review(root, args, env, expected):
     env["GITHUB_SHA"] = revision(root)
     failures = []
     for device in args.devices:
+        if device in unavailable:
+            failures.append(f"{device} (runtime unavailable)")
+            continue
         print(f"\nStarting the {device} iPhone review.")
         status = run_device(root, env, directory, device, args)
         if status:
@@ -163,15 +177,15 @@ def review(root, args, env, expected):
 def check_devices(args):
     inventory = simulator_inventory()
     print(f"Simulator SDK {inventory[2]}")
-    missing = False
+    missing = set()
     for size in args.devices:
         try:
-            selection = select_device(*inventory, size, args.tester_mode)
+            selection = select_device(*inventory, size, args.tester_mode, args.ios)
             print(f"{size} · {describe_selection(selection, size, args.tester_mode)}")
         except ValueError as error:
-            missing = True
+            missing.add(size)
             print(f"{size} · {error}", file=sys.stderr)
-    return int(missing)
+    return missing
 
 
 def main(argv=None):
@@ -184,15 +198,22 @@ def main(argv=None):
     if args.testers:
         for size in args.devices:
             model, version = TESTER_TARGETS[size]
-            print(f"Target {size} · {model} · iOS {ios_version(version)}")
+            print(f"Target {size} · {model} · iOS {ios_version(args.ios or version)}")
+        if args.ios:
+            print("Using the specified iOS version on every selected tester model.")
         if args.allow_patch_fallback:
             print("Same minor version required. Patch fallback enabled.")
     if args.plan:
         print("\n".join(sorted(expected)))
         return 0
     env = mac_environment()
+    unavailable = check_devices(args) if args.check or args.testers else set()
     if args.check:
-        return check_devices(args)
+        return int(bool(unavailable))
+    if len(unavailable) == len(args.devices):
+        print("No matching simulators. Review stopped before building. To keep the models and use one "
+              "installed runtime, run with --testers --ios VERSION.", file=sys.stderr)
+        return 1
     cache = ROOT / ".build/SimulatorReview"
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / "review.lock").open("a") as lock:
@@ -200,7 +221,7 @@ def main(argv=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another local review is using this checkout. Let it finish before starting another.")
-        return review(ROOT, args, env, expected)
+        return review(ROOT, args, env, expected, unavailable)
 
 
 if __name__ == "__main__":

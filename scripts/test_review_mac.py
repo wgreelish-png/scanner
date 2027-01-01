@@ -94,16 +94,54 @@ class MacReviewTests(unittest.TestCase):
             self.assertEqual(errors.getvalue().count("27.2.1 unavailable"), 2)
             self.assertEqual(review_mac.main([*args, "--check", "--allow-patch-fallback"]), 0)
             self.assertIn("iPhone 14 Pro · iOS 27.2 (patch fallback", output.getvalue())
+        self.assert_discovery_only()
+
+    def test_tester_review_creates_the_three_requested_pairs_and_labels_the_archive(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes()), REVIEW_FAKE_SDK="27.2")
+        folder = self.invoke("tags", "--testers")
+        self.assert_tester_archive(folder, [("large", "iPhone 17 Pro Max", "27.2.1"),
+                                            ("standard", "iPhone 14 Pro", "27.2.1"),
+                                            ("compact", "iPhone 13 mini", "26.2")])
+
+    def test_explicit_ios_keeps_all_three_models_and_records_the_actual_runtime(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.0")[:1]), REVIEW_FAKE_SDK="27.0")
+        args = ["--testers", "--ios", "27.0"]
+        expected = [("large", "iPhone 17 Pro Max", "27.0"), ("standard", "iPhone 14 Pro", "27.0"),
+                    ("compact", "iPhone 13 mini", "27.0")]
+        for flag in ("--plan", "--check"):
+            with patch.object(review_mac, "mac_environment", return_value=self.env), \
+                 patch.dict(os.environ, self.env), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(review_mac.main(["full", *args, flag]), 0)
+            for _, model, version in expected:
+                self.assertIn(f"{model} · iOS {version}", output.getvalue())
+        self.assert_tester_archive(self.invoke("tags", *args), expected)
+
+    def test_no_compatible_tester_pairs_stops_before_build_or_empty_gallery(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.0")[:1]), REVIEW_FAKE_SDK="27.0")
+        output = io.StringIO()
+        with patch.object(review_mac, "ROOT", self.root), patch.dict(os.environ, self.env), \
+             patch.object(review_mac, "mac_environment", return_value=self.env), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            self.assertEqual(review_mac.main(["full", "--testers", "--allow-patch-fallback"]), 1)
+        self.assertIn("27.0", output.getvalue())
+        self.assertNotIn("Missing 01-setup", output.getvalue())
+        self.assert_discovery_only()
+
+    def assert_discovery_only(self):
         self.assertFalse(self.runs.exists())
         for call in map(json.loads, self.events.read_text().splitlines()):
             self.assertEqual(call["tool"], "xcrun")
             self.assertIn(call["args"][:2], [["simctl", "list"], ["--sdk", "iphonesimulator"]])
 
-    def test_tester_review_creates_the_three_requested_pairs_and_labels_the_archive(self):
-        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes()), REVIEW_FAKE_SDK="27.2")
-        folder = self.invoke("tags", "--testers")
-        expected = [("large", "iPhone 17 Pro Max", "27.2.1"), ("standard", "iPhone 14 Pro", "27.2.1"),
-                    ("compact", "iPhone 13 mini", "26.2")]
+    def test_ios_override_requires_testers_and_one_valid_exact_version(self):
+        for args in (["--ios", "27.0"], ["--testers", "--ios", "27.0", "--allow-patch-fallback"],
+                     ["--testers", "--ios", "27.x"], ["--testers", "--ios", "../27.0"]):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    review_mac.options(args)
+                self.assertEqual(raised.exception.code, 2)
+
+    def assert_tester_archive(self, folder, expected):
         calls = [json.loads(line)["args"] for line in self.events.read_text().splitlines()]
         creates = [args[-2:] for args in calls if args[:2] == ["simctl", "create"]]
         self.assertEqual(creates, [["com.apple.CoreSimulator.SimDeviceType." + model.replace(" ", "-"),
