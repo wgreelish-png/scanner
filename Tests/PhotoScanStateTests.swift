@@ -94,6 +94,29 @@ final class PhotoScanStateTests: XCTestCase {
 
 @MainActor final class PhotoScanProviderPreferenceTests: XCTestCase {
     #if DEBUG
+    func testFailureFollowsCurrentCameraUntilRetryAndIgnoresOtherSideOrMode() throws {
+        let provider = TCGTrackingScannerProvider()
+        provider.usesPhotoLayoutFixture = true
+        defer { provider.stop() }
+        XCTAssertTrue(provider.setCaptureMode(.photo))
+        provider.start(game: "Pokémon")
+        func fail(_ reason: String, side: String = "environment", mode: String = "photo") throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "nonce": "test", "kind": "cameraEvent", "cameraAction": "unavailable",
+                "requestedFacing": side, "detectedFacing": "unknown", "captureMode": mode, "cameraFailure": reason])
+            provider.receivePreviewEvent(try JSONDecoder().decode(TCGBridgeEnvelope.self, from: data))
+        }
+        try fail("constraints")
+        XCTAssertEqual(provider.cameraFailure, .constraints)
+        try fail("busy", side: "user")
+        try fail("not_found", mode: "live")
+        XCTAssertEqual(provider.cameraFailure, .constraints)
+        try fail("private lens name")
+        XCTAssertEqual(provider.cameraFailure, .unknown)
+        XCTAssertTrue(provider.selectCamera(.rear) { provider.stop() })
+        XCTAssertNil(provider.cameraFailure)
+    }
+
     func testPreviewHintsAreAdvisoryAndRetireWithTheCamera() throws {
         let provider = TCGTrackingScannerProvider()
         provider.usesPhotoLayoutFixture = true

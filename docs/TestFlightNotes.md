@@ -1,4 +1,4 @@
-# PokeDen Collectibles • Build 164 • TestFlight submission text
+# PokeDen Collectibles • Build 166 • TestFlight submission text
 
 Copy each section separately after checking the uploaded build.
 
@@ -8,7 +8,9 @@ PokeDen Collectibles helps trading card sellers prepare for shows. Scan cards, c
 
 ## What to test
 
-For Build 164, use a practice profile. Open an older list and pull down to refresh. Check the per-card market price against **Market** and **Edit Card** for the same printing, condition and language. Increase the quantity to two and compare the total and offer. Open checkout and cancel. Reopen the list offline and check the saved or cached prices.
+Use a practice profile. Choose **Scan into Inventory** with **Read printed price tags** on. Check that the rear camera opens. Switch to Front and back to Rear. Scan a tagged card and confirm the count. Retry Rear and verify the card appears once. If the camera fails, note the message and use **Add camera details** in the bug report if available.
+
+In **Settings → Price Tag Designer → New Template**, choose **Seller and condition**. Enter a short name or code, change the logo, and save. Reopen the template and set it as your profile default. Preview two copies of the same card with the same price but different conditions. Check the code, logo, price and NM or LP on each tag. If you have a printer, compare the printed strip with the preview.
 
 Open **Show → Ready for Show**. Check the saved game in Airplane Mode, then reconnect and tap **Market pricing**. Confirm inventory and saved scans match your profile. A printer is optional.
 

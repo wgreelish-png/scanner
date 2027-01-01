@@ -48,7 +48,7 @@ import UIKit
 
     func testAllStartersPreviewTheFinalPackedBitsOnEveryManualStock() throws {
         for paper in InventoryLabelSize.allCases {
-            for design in [PriceTagDesign.branded(), .details(), .graded(), .deal()] {
+            for design in [PriceTagDesign.branded(), .seller("WG"), .details(), .graded(), .deal()] {
                 let preview = try InventoryLabelRenderer.render(design: design, content: .sample, paper: paper)
                 let raster = try InventoryLabelRenderer.renderRaster(design: design, content: .sample, paper: paper)
                 XCTAssertEqual(preview.raster, raster)
@@ -58,6 +58,31 @@ import UIKit
                 XCTAssertTrue(previewBits.allSatisfy { $0 == 0 || $0 == 255 })
                 XCTAssertEqual(previewBits, try pixels(InventoryLabelRenderer.image(raster: raster, paper: paper)))
             }
+        }
+    }
+
+    func testSellerMarkLogoPriceAndConditionFitTheSmallD110Roll() throws {
+        var design = PriceTagDesign.seller("Will")
+        design.logoPNG = try InventoryLabelRenderer.normalizedLogo(mark(.black))
+        let content = PriceTagContent(price: "$125", condition: "DMG")
+        let raster = try InventoryLabelRenderer.renderRaster(design: design, content: content, paper: .small30x14)
+        XCTAssertEqual(raster.width, 96)
+        XCTAssertEqual(raster.height, 240)
+        // Check ink inside each field, excluding the divider and border.
+        for field in design.elements where !field.kind.isLine {
+            let columns = Int(field.x * 240)..<Int((field.x + field.width) * 240)
+            let rows = Int(field.y * 96)..<Int((field.y + field.height) * 96)
+            XCTAssertTrue(columns.contains { x in rows.contains { y in ink(in: raster, x: x, y: y) } },
+                          "Missing \(field.kind.title) in the packed dots")
+        }
+        let caption = try XCTUnwrap(design.elements.firstIndex { $0.kind == .text })
+        design.elements[caption].text = "Tim"
+        XCTAssertNotEqual(raster, try InventoryLabelRenderer.renderRaster(design: design, content: content,
+                                                                           paper: .small30x14))
+        design.elements[caption].text = String(repeating: "W", count: 50)
+        XCTAssertThrowsError(try InventoryLabelRenderer.renderRaster(design: design, content: content,
+                                                                      paper: .small30x14)) { error in
+            XCTAssertEqual(error as? PriceTagArtworkFailure, .doesNotFit("Custom text"))
         }
     }
 

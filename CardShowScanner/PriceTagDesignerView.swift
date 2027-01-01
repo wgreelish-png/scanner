@@ -5,6 +5,7 @@ import PhotosUI
 @MainActor struct PriceTagDesignerView: View {
     @State private var store = PriceTagDesignStore.shared
     @State private var locations = ShowWebsiteLocations.shared
+    @State private var showingStarters = false
     @State private var editing: TagEditingSession?
     @State private var deleting: PriceTagDesign?
     @State private var error: String?
@@ -16,29 +17,40 @@ import PhotosUI
                 Button("Reload Templates") { store.reload() }
             }
             Section {
-                Menu {
+                Button {
+                    showingStarters.toggle()
+                } label: {
+                    HStack {
+                        Label("New Template", systemImage: "plus.circle.fill")
+                        Spacer()
+                        Image(systemName: showingStarters ? "chevron.up" : "chevron.down")
+                            .font(.caption).accessibilityHidden(true)
+                    }
+                    .font(.headline).frame(minHeight: 44)
+                }
+                .disabled(store.error != nil)
+                .accessibilityValue(showingStarters ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("tagDesigner.new")
+                if showingStarters && store.error == nil {
                     Button("Logo and price", systemImage: "tag") { create(.branded()) }
                         .accessibilityIdentifier("tagDesigner.branded")
+                    Button("Seller and condition", systemImage: "person.crop.rectangle") { create(.seller("")) }
+                        .accessibilityHint("Add your name or code alongside a logo, price and each card’s condition.")
+                        .accessibilityIdentifier("tagDesigner.seller")
                     Button("Card details", systemImage: "rectangle.stack") { create(.details()) }
                         .accessibilityIdentifier("tagDesigner.details")
                     Button("Graded card", systemImage: "medal") { create(.graded()) }
                         .accessibilityIdentifier("tagDesigner.graded")
                     Button("Bulk deal", systemImage: "tag.square") { create(.deal(), deal: true) }
                         .accessibilityIdentifier("tagDesigner.deal")
-                } label: {
-                    Label("New Template", systemImage: "plus.circle.fill")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .menuOrder(.fixed)
-                .disabled(store.error != nil)
-                .accessibilityIdentifier("tagDesigner.new")
                 ForEach(store.designs) { design in
                     templateRow(design)
                 }
             } header: {
                 Text("My templates")
             } footer: {
-                Text("Start with a layout, then add your own logo and fields. To print a promotion like 3 for $5, enter the deal in Show → Price Tags → Custom.")
+                Text("Choose Seller and condition to print a name or code with your logo and each card’s condition. For deals like 3 for $5, enter the offer in Show → Price Tags → Custom.")
             }
             if !store.designs.isEmpty {
                 Section {
@@ -134,6 +146,7 @@ import PhotosUI
     }
 
     private func create(_ starter: PriceTagDesign, deal: Bool = false) {
+        showingStarters = false
         var design = starter
         var counter = 2
         while store.designs.contains(where: { $0.name.localizedCaseInsensitiveCompare(design.name) == .orderedSame }) {
@@ -217,10 +230,8 @@ private struct TagPreviewRequest: Equatable {
         // Saving always validates the actual fields, never the sample placeholders.
         var preview = layout
         preview.name = "Preview"
-        for index in preview.elements.indices where preview.elements[index].kind == .text {
-            if preview.elements[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                preview.elements[index].text = "Text"
-            }
+        for index in preview.elements.indices where preview.elements[index].isEmptyCaption {
+            preview.elements[index].text = "Text"
         }
         return TagPreviewRequest(design: preview, paper: paper, deal: deal)
     }
@@ -236,7 +247,7 @@ private struct TagPreviewRequest: Equatable {
                     canvasToolbar
                     Form {
                         Section {
-                            LabeledContent("Name") {
+                            LabeledContent("Template name") {
                                 TextField("Template name", text: $design.name)
                                     .multilineTextAlignment(.trailing)
                                     .accessibilityIdentifier("tagDesigner.name")
@@ -247,7 +258,9 @@ private struct TagPreviewRequest: Equatable {
                                     .accessibilityIdentifier("tagDesigner.previewError")
                             }
                         } footer: {
-                            if !hideGuides {
+                            if design.elements.contains(where: \.isEmptyCaption) {
+                                Text("Enter a name or code in Custom text, or remove that field before saving.")
+                            } else if !hideGuides {
                                 Text("Drag a field to move it or its corner to resize it. For precise adjustments, use Size & position.")
                             }
                         }
@@ -271,7 +284,7 @@ private struct TagPreviewRequest: Equatable {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
-                        .disabled(photo != nil)
+                        .disabled(photo != nil || design.elements.contains(where: \.isEmptyCaption))
                         .accessibilityIdentifier("tagDesigner.save")
                 }
             }
@@ -372,7 +385,8 @@ private struct TagPreviewRequest: Equatable {
                 }
             } else if kind.isText {
                 if kind == .text {
-                    TextField("Custom text", text: field.text)
+                    TextField("Seller name, code or caption", text: field.text)
+                        .autocorrectionDisabled()
                         .accessibilityIdentifier("tagDesigner.text")
                 }
                 Picker("Font", selection: field.font) {
@@ -403,7 +417,9 @@ private struct TagPreviewRequest: Equatable {
             } else if kind == .price {
                 Text("The price comes from each tag and shrinks to fit.")
             } else if kind == .text {
-                Text("Up to 50 characters. Use the Price field for amounts so prices stay accurate.")
+                Text("This text prints on every tag using this template. Use a short name or code, up to 50 characters.")
+            } else if kind == .condition {
+                Text("List and inventory tags use each copy’s condition. For custom tags, enter the condition when preparing the tag.")
             } else if !kind.isLine {
                 Text("Sample data is for preview only. Missing card details leave this area blank.")
             }

@@ -1379,6 +1379,7 @@ test('a frozen preview retries the selected side once and does not loop or reloa
     await previewTicks(h, 20, false);
     assert.equal(h.cameraRequests, 2);
     assert.ok(h.messages.some(m => m.event === 'camera_interrupted'));
+    assert.equal(h.messages.find(m => m.cameraAction === 'recovery_failed').cameraFailure, 'playback');
     assert.equal(h.activeLoops, 0);
     assert.ok(h.cameraTracks.every(t => t.readyState === 'ended'));
     h.bridge.stop();
@@ -1540,6 +1541,143 @@ test('an unavailable camera side never falls back to an unrequested side or logs
     assert.ok(!JSON.stringify(h.messages).includes('private-lens-34'));
     h.bridge.stop();
   }
+});
+
+test('tag checks keep working when WebKit needs an exact rear device instead of exact facingMode', async () => {
+  const label = 'Caméra arrière principale', deviceId = 'private-wide';
+  for (const captureMode of ['live', 'photo']) {
+    const nonce = 'tagged-rear';
+    const h = harness({
+      cameraDevices: () => [
+        { kind: 'videoinput', label: 'Front', deviceId: 'private-front' },
+        { kind: 'videoinput', label, deviceId }
+      ],
+      acquireCamera({ video }) {
+        if (video.facingMode?.exact === 'environment') {
+          throw Object.assign(new Error('private-lens'), { name: 'OverconstrainedError', constraint: 'facingMode' });
+        }
+      },
+      cameraSettings: track => ({ deviceId: track.requestedDeviceId, facingMode: track.requestedFacing }),
+      canvasJPEG: () => 'data:image/jpeg;base64,/9j/2Q==',
+      scanPhoto() {
+        const result = photoResult();
+        result.cards[0].quad = [[225, 140], [1010, 140], [1010, 915], [225, 915]];
+        return { ...result, w: 1920, h: 1080 };
+      }
+    });
+    await h.bridge.install({ nonce, game: 'tcgp:3', autoStart: true, captureMode, priceTagCaptureEnabled: true,
+      previewAssist: true, rearCameraLabels: [label], frontCameraLabels: ['Front'], preferredPhotoCameraLabel: label });
+    assert.equal(h.cameraRequests, captureMode === 'photo' ? 3 : 2);
+    const fallback = h.cameraRequestOptions.at(-1);
+    assert.equal(fallback.audio, false);
+    assert.equal(fallback.video.facingMode, undefined);
+    assert.deepEqual(fallback.video.deviceId, { exact: deviceId });
+    assert.deepEqual(fallback.video.frameRate, { ideal: 30 });
+    assert.equal(h.cameraTracks.length, 1);
+    assert.equal(h.messages.filter(m => m.event === 'scanner_ready').length, 1);
+    assert.equal(h.messages.some(m => m.cameraAction === 'unavailable'), false);
+    if (captureMode === 'photo') {
+      assert.equal(await h.bridge.capturePhoto(nonce), true);
+    } else {
+      assert.equal(h.activeLoops, 1);
+      const loop = h.scannerOptions;
+      loop.onShow({ ref: tuple(), accepted: true, confidence: 96 });
+      h.advance(400); loop.onShow({ same: true, accepted: true, confidence: 96 });
+      h.advance(400); loop.onShow({ same: true, accepted: true, confidence: 96 }, {
+        source: { width: 1200, height: 900 }, quad: [[300, 200], [870, 200], [870, 950], [300, 950]], w: 1200, h: 1200 });
+    }
+    assert.deepEqual(h.messages.filter(m => m.kind === 'scan').map(m => m.priceTagImageBase64), ['/9j/2Q==']);
+    assert.doesNotMatch(JSON.stringify(h.messages), /private|Caméra/);
+    h.bridge.stop();
+  }
+});
+
+test('rear device fallback rejects ambiguous discovery, mismatched tracks and late camera changes', async () => {
+  const label = 'private-rear', deviceId = 'private-requested';
+  const back = { kind: 'videoinput', deviceId, label };
+  for (const scenario of ['ambiguous', 'unknown', 'wrong-id', 'front', 'late-front', 'denied']) {
+    let plays = 0;
+    const h = harness({
+      cameraDevices: () => scenario === 'ambiguous' ? [back, { ...back, deviceId: 'other' }] : [back],
+      acquireCamera({ video }) {
+        if (video.facingMode) throw Object.assign(new Error(label), { name: 'NotFoundError' });
+        if (scenario === 'denied') throw Object.assign(new Error(deviceId), { name: 'NotAllowedError' });
+      },
+      cameraSettings() {
+        if (scenario === 'unknown') return {};
+        if (scenario === 'wrong-id') return { deviceId: 'private-other', facingMode: 'environment' };
+        return { deviceId, facingMode: scenario === 'front' || plays ? 'user' : 'environment' };
+      },
+      playVideo() { plays++; }
+    });
+    await h.bridge.install({ nonce: scenario, game: 'tcgp:3', autoStart: true, previewAssist: true, rearCameraLabels: [label] });
+    assert.equal(h.cameraRequests, scenario === 'ambiguous' ? 1 : 2);
+    assert.equal(plays, scenario === 'late-front' ? 1 : 0);
+    assert.equal(h.scannerStarts, 0);
+    assert.ok(h.cameraTracks.every(t => t.readyState === 'ended'));
+    assert.equal(h.messages.find(m => m.cameraAction === 'unavailable').cameraFailure,
+      scenario === 'ambiguous' ? 'not_found' : scenario === 'denied' ? 'permission' : 'wrong_facing');
+    assert.doesNotMatch(JSON.stringify(h.messages), /private/);
+    h.bridge.stop();
+  }
+});
+
+test('camera failures expose a fixed reason only, distinguish playback and never retry a denied request', async () => {
+  for (const [name, expected, playback] of [
+    ['NotAllowedError', 'permission'], ['SecurityError', 'permission'], ['NotReadableError', 'busy'],
+    ['AbortError', 'busy'], ['OverconstrainedError', 'constraints'], ['NotFoundError', 'not_found'],
+    ['private-error', 'unknown'], ['NotAllowedError', 'playback', true]
+  ]) {
+    const fail = () => { throw Object.assign(new Error('private message'), { name, constraint: 'facingMode' }); };
+    const h = harness({
+      acquireCamera: playback ? undefined : fail, playVideo: playback ? fail : undefined,
+      cameraDevices: () => [{ kind: 'videoinput', deviceId: 'private-id', label: 'private-label' }]
+    });
+    await h.bridge.install({ nonce: 'reason', game: 'tcgp:3', autoStart: true, previewAssist: true,
+      rearCameraLabels: ['private-label'] });
+    assert.equal(h.cameraRequests, ['constraints', 'not_found'].includes(expected) ? 2 : 1, name);
+    assert.equal(h.messages.find(m => m.cameraAction === 'unavailable').cameraFailure, expected);
+    assert.equal(h.messages.filter(m => m.cameraFailure).length, 1);
+    assert.equal(h.scannerStarts, 0);
+    assert.doesNotMatch(JSON.stringify(h.messages), /private/);
+    h.bridge.stop();
+  }
+});
+
+test('an unspecified constraint failure relaxes FPS once without changing the selected side', async () => {
+  for (const cameraFacing of ['environment', 'user']) {
+    const h = harness({ acquireCamera({ video }) {
+      if (video.frameRate.max) throw Object.assign(new Error('unsupported'), { name: 'OverconstrainedError' });
+    } });
+    await h.bridge.install({ nonce: 'fps-only', game: 'tcgp:3', autoStart: true, cameraFacing, resourceMode: 'reduced' });
+    assert.deepEqual(h.cameraRequestOptions.map(r => r.video.frameRate), [{ ideal: 10, max: 10 }, { ideal: 10 }]);
+    assert.ok(h.cameraRequestOptions.every(r => r.video.facingMode.exact === cameraFacing));
+    assert.equal(h.activeLoops, 1);
+    h.bridge.stop();
+  }
+});
+
+test('a timed out device-only rear retry releases its late stream without starting recognition', { timeout: 5000 }, async () => {
+  const entered = deferred(), release = deferred();
+  const h = harness({
+    cameraDevices: () => [{ kind: 'videoinput', label: 'Back', deviceId: 'rear-device' }],
+    acquireCamera({ video }) {
+      if (video.facingMode) throw Object.assign(new Error(), { name: 'OverconstrainedError', constraint: 'facingMode' });
+      entered.resolve();
+      return release.promise;
+    }
+  });
+  const startup = h.bridge.install({ nonce: 'late-lens', game: 'tcgp:3', autoStart: true, previewAssist: true,
+    rearCameraLabels: ['Back'] });
+  await entered.promise;
+  h.advance(6000); h.flushTimers();
+  await startup;
+  assert.equal(h.cameraRequests, 2);
+  assert.equal(h.elements.find(e => e.tag === 'button').textContent, 'Retry Scanner');
+  release.resolve(); await finishCameraWork();
+  assert.deepEqual(h.cameraTracks.map(t => t.readyState), ['ended']);
+  assert.equal(h.scannerStarts, 0);
+  h.bridge.stop();
 });
 
 test('a localized wrong-facing track without settings is replaced by a same-side device after permission', async () => {

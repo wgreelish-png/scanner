@@ -41,9 +41,11 @@ struct LabelSelectionControls: View {
         VStack(alignment: .leading, spacing: 6) {
             if totalCopies > visibleCopies {
                 let hidden = totalCopies - visibleCopies
-                Label(hidden == 1 ? "1 selected copy hidden" : "\(hidden.formatted()) selected copies hidden",
-                      systemImage: "exclamationmark.triangle.fill")
+                let warning = hidden == 1 ? "1 selected copy hidden" : "\(hidden.formatted()) selected copies hidden"
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote.weight(.medium)).foregroundStyle(.orange)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(warning))
                     .accessibilityIdentifier(identifier + ".hiddenSelection")
             }
             ViewThatFits(in: .horizontal) {

@@ -8,8 +8,8 @@ import XCTest
         return root
     }
 
-    private func card(_ name: String) -> CardCandidate {
-        CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Normal", condition: "Near Mint"),
+    private func card(_ name: String, condition: String = "Near Mint") -> CardCandidate {
+        CardCandidate(identity: .init(game: "Pokémon", productID: "p:42", printing: "Normal", condition: condition),
                       name: name, set: "Base Set", number: "42", marketPrice: 10, confidence: 100, printings: ["Normal"])
     }
 
@@ -86,9 +86,10 @@ import XCTest
     }
 
     func testFieldValidationProtectsLegibilityAndPrintableBounds() throws {
-        for starter in [PriceTagDesign.deal(), .graded(), .details(), .branded()] {
+        for starter in [PriceTagDesign.deal(), .graded(), .details(), .branded(), .seller("WG")] {
             XCTAssertNoThrow(try starter.validate())
         }
+        XCTAssertThrowsError(try PriceTagDesign.seller("  ").validate())
         var design = PriceTagDesign.deal()
         design.elements[0].x = .nan
         XCTAssertThrowsError(try design.validate())
@@ -183,6 +184,44 @@ import XCTest
         other.design = .deal()
         XCTAssertNotEqual(LabelPriceRasterKey(other), LabelPriceRasterKey(layout.configured(first)))
         XCTAssertNotEqual(LabelPriceRasterKey(first), LabelPriceRasterKey(layout.configured(first)))
+    }
+
+    func testSellerTemplatePrintsEachConditionForIdenticalCardsAtTheSamePrice() throws {
+        let url = temporaryRoot().appendingPathComponent("templates.plist")
+        let store = PriceTagDesignStore(url: url)
+        let design = PriceTagDesign.seller("WG")
+        try store.save(design)
+        try store.setDefault(design.id, for: .binder)
+        let ledger = ShowBudgetStore(read: { _ in nil }, write: { _, _ in })
+        let listID = UUID()
+        try ledger.addOwnedInventory(listID: listID, listName: "Same card", rows: [
+            .init(card: card("Pikachu", condition: "Near Mint"), quantity: 1, inventoryLocation: .binder),
+            .init(card: card("Pikachu", condition: "Lightly Played"), quantity: 1, inventoryLocation: .binder)
+        ])
+        let quantities = Dictionary(uniqueKeysWithValues: ledger.inventory.map {
+            (ShowInventorySelectionKey(lotID: $0.id, location: .binder), 1)
+        })
+        let batch = try SelectedInventoryLabelBatch(quantities: quantities, stock: ledger,
+            sourceID: .list(listID), includedLocations: [.binder])
+        let drafts = batch.inventory.map { InventoryLabelDraft(item: $0) }
+        let nm = try XCTUnwrap(drafts.first { $0.condition == "NM" })
+        let lp = try XCTUnwrap(drafts.first { $0.condition == "LP" })
+        XCTAssertEqual(nm.tag, lp.tag)
+        let price = try XCTUnwrap(nm.priceText)
+        XCTAssertFalse(price.isEmpty)
+        let layout = InventoryTagLayouts(choice: .automatic, location: .binder, selected: batch,
+                                         store: PriceTagDesignStore(url: url))
+        var metrics = LabelPreparationMetrics()
+        let bits = try layout.prepare(drafts, metrics: &metrics)
+        XCTAssertEqual(bits.count, 2)
+        XCTAssertEqual(metrics.rasterReuseCount, 0)
+        let first = try XCTUnwrap(bits[.init(lotID: nm.id, location: .binder)])
+        let second = try XCTUnwrap(bits[.init(lotID: lp.id, location: .binder)])
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(first, try InventoryLabelRenderer.renderRaster(design: design,
+            content: .init(price: price, condition: "NM"), paper: nm.paperSize))
+        XCTAssertEqual(second, try InventoryLabelRenderer.renderRaster(design: design,
+            content: .init(price: price, condition: "LP"), paper: lp.paperSize))
     }
 
     func testEqualPricesCannotReuseDifferentCardDetails() throws {

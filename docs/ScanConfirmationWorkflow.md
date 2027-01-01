@@ -21,6 +21,10 @@ After four seconds without frame progress the scanner tries the selected camera 
 
 Each new scanner opens on **Rear**. In Scan and Research, use **Rear** or **Front** just below the header to switch cameras. Tap the selected side again to retry if the preview looks wrong. Retakes, manual search and changes between Live and Photo keep your selection until you leave the scanner.
 
+If the rear camera rejects the capture settings, the scanner can try a specific rear lens identified by the phone. It checks the returned video track before starting recognition. Front remains a manual choice. If a retry fails, the message distinguishes camera access, the wrong side, unsupported settings, missing or busy hardware and playback. Only an iOS permission denial calls for changing Settings.
+
+For a device check, start **Scan into Inventory** with price-tag checking on and the location **Unassigned**. Select **Front → Rear**, scan a tagged card, open and close Search, and retry Rear. Verify the physical lens by covering it. The pending card and its tag reading should appear exactly once. Repeat without tag checking and in **Scan into List**. Check a Photo retake and a fresh Research scan. Camera details include only approved event categories, never a device name, device ID, frame or raw camera error.
+
 The bottom-left button describes what happens next. **Search** stays on the right. Use the top-left arrow to close an empty scan. **Save & Close** keeps a scan available to continue. The pause icon stops the camera while you stay on this screen.
 
 | Scan | Bottom-left action | Verify on a practice profile |

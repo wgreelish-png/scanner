@@ -1105,9 +1105,19 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                     }.font(.caption).foregroundStyle(.secondary)
                 }
             }
-            DisclosureGroup("Label layout & copies", isExpanded: $showingLayout) {
-                layoutControls
-            }.accessibilityIdentifier("labels.layout")
+            // Keep the disclosure button's identifier off the individual controls.
+            Button { showingLayout.toggle() } label: {
+                HStack {
+                    Text("Label layout & copies")
+                    Spacer()
+                    Image(systemName: showingLayout ? "chevron.down" : "chevron.right")
+                        .font(.footnote.bold()).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showingLayout ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("labels.layout")
+            if showingLayout { layoutControls }
             if bulkCount > 0 {
                 Text("\(bulkCount.formatted()) labels at 2 for $1 included in the total.")
                     .font(.caption).accessibilityIdentifier("labels.bulkCount")
@@ -1198,6 +1208,16 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             }
         }.disabled(paperPreferences.detectedProduct != nil)
             .accessibilityIdentifier("labels.paper")
+        printOrderPicker(identifier: "labels.sortOrder")
+        if selectedStock == nil {
+            Button(rescanBatch != nil || limitsAutomaticBatch ? "Match Label Quantities" : "Match Stock Quantities") {
+                matchQuantities()
+            }.disabled(drafts.isEmpty).accessibilityIdentifier("labels.matchQuantities")
+            Button("Use One Label per Card") {
+                for index in drafts.indices { drafts[index].copies = 1 }
+                resetPreparationNotice()
+            }.disabled(drafts.isEmpty).accessibilityIdentifier("labels.oneEach")
+        }
         if usesBuiltInStyle && style == .priceOnly {
             LabelPricePositionPicker(selection: Binding(get: { pricePosition }, set: { position in
                 DiagnosticLog.shared.activity(.action, screen: .labelDetails, action: .changeLayout, state: activityState)
@@ -1212,15 +1232,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 : "Your last label size is remembered. Check it matches the loaded roll. Artwork is centered in the printer's 12 mm printable strip."))
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityIdentifier("labels.paperSource")
-        printOrderPicker(identifier: "labels.sortOrder")
         if selectedStock == nil {
-            Button(rescanBatch != nil || limitsAutomaticBatch ? "Match Label Quantities" : "Match Stock Quantities") {
-                matchQuantities()
-            }.disabled(drafts.isEmpty).accessibilityIdentifier("labels.matchQuantities")
-            Button("Use One Label per Card") {
-                for index in drafts.indices { drafts[index].copies = 1 }
-                resetPreparationNotice()
-            }.disabled(drafts.isEmpty).accessibilityIdentifier("labels.oneEach")
             Text(copyInstructions).font(.caption).foregroundStyle(.secondary)
         }
         if mode == .custom {

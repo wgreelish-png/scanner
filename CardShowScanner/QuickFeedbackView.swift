@@ -182,7 +182,7 @@ private struct QuickFeedbackPresenter: ViewModifier {
             }
             .font(.subheadline)
             .accessibilityIdentifier("quickFeedback.cameraDetails")
-            .accessibilityHint("Include camera direction, focus requests and retries for the last 10 minutes in this profile.")
+            .accessibilityHint("Include camera direction, focus requests, retries and failure categories from the last 10 minutes in this profile.")
         }
         if selectedImage != nil { ProgressView("Preparing screenshot…") }
         if let screenshot, let image = UIImage(data: screenshot) {

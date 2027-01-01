@@ -68,6 +68,10 @@ struct PriceTagElement: Identifiable, Codable, Equatable, Sendable {
     private var minimumWidth: Double { kind == .verticalLine ? 0.01 : 0.05 }
     private var minimumHeight: Double { kind == .horizontalLine ? 0.01 : 0.05 }
 
+    var isEmptyCaption: Bool {
+        kind == .text && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     mutating func constrain() {
         width = min(1, max(minimumWidth, width))
         height = min(1, max(minimumHeight, height))
@@ -124,6 +128,29 @@ struct PriceTagDesign: Identifiable, Codable, Equatable, Sendable {
 
     static func branded() -> Self {
         Self(name: "Logo & price", elements: [.init(kind: .logo), .init(kind: .verticalLine), .init(kind: .price)])
+    }
+
+    /// The seller mark is fixed per template. Only the price and condition
+    /// change from copy to copy, even when the same card appears twice.
+    static func seller(_ mark: String) -> Self {
+        var seller = PriceTagElement(kind: .text)
+        seller.text = mark
+        seller.y = 0.64
+        seller.height = 0.30
+        seller.fontSize = 22
+        var logo = PriceTagElement(kind: .logo)
+        logo.y = 0.06
+        logo.height = 0.54
+        var price = PriceTagElement(kind: .price)
+        price.y = logo.y
+        price.height = logo.height
+        var condition = PriceTagElement(kind: .condition)
+        condition.x = price.x
+        condition.y = seller.y
+        condition.height = seller.height
+        condition.fontSize = seller.fontSize
+        condition.bold = true
+        return Self(name: "Seller & condition", elements: [seller, logo, .init(kind: .verticalLine), price, condition])
     }
 
     static func details() -> Self {
@@ -191,7 +218,7 @@ struct PriceTagDesign: Identifiable, Codable, Equatable, Sendable {
                 throw PriceTagDesignError("Move or resize \(element.kind.title) so it does not overlap \(other.kind.title).")
             }
             guard element.text.count <= 50, element.text.rangeOfCharacter(from: .controlCharacters) == nil,
-                  element.kind != .text || !element.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                  !element.isEmptyCaption else {
                 throw PriceTagDesignError("Use 1–50 characters on one line for custom text.")
             }
         }

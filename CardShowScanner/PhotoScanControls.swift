@@ -92,9 +92,10 @@ struct ScannerCameraSelector: View {
                 .layoutPriority(1)
             }
             if provider.cameraAvailability == .unavailable {
-                Text("\(provider.cameraFacing.title) camera unavailable. Check access or choose another camera.")
+                Text(provider.cameraGuidance)
                     .font(.caption).foregroundStyle(.white).multilineTextAlignment(.trailing)
                     .padding(8).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityIdentifier("scanner.camera.failure")
             }
         }
     }

@@ -4,6 +4,7 @@ Selected milestones in the scanner repository, newest first. Build numbers descr
 
 | Build | Changes | Commit |
 | --- | --- | --- |
+| 166 | Added a verified rear camera retry and more specific camera guidance. Added the Seller and condition starter, inline template choices and clearer print order, quantity and hidden selection controls. | `codex/2027-01-01` |
 | 165 | Added the [Price Tag Designer](docs/PriceTagDesigner.md), per-profile and location defaults, imported logos, field placement and custom multi-buy labels. Saved batches keep their original artwork. | `codex/2026-12-30` |
 | 164 | Personal lists, Card Details, offers and list exports use current market quotes. Checkout and new standalone label drafts retain the prices shown at review. | `24e1c21` |
 | 163 | Added preview sharpness hints, tap to refocus, bounded camera recovery, optional camera details in feedback and a Ready for Show checklist. | `70e4370` |

@@ -2,11 +2,19 @@
 
 ## Make a template
 
-1. Open **Settings → Price Tag Designer → New Template**. Start with **Logo and price**, **Card details**, **Graded card** or **Bulk deal**.
+1. Open **Settings → Price Tag Designer → New Template**. Choose **Logo and price**, **Seller and condition**, **Card details**, **Graded card** or **Bulk deal**.
 2. Give the template a name. Tap a field on the tag or choose it from the field menu. Drag it to move it and drag its corner to resize it. **Size & position** gives finer control.
 3. Select the logo and tap **Choose Logo** to pick an image from Photos. Use a dark, high-contrast mark with a simple background. The app saves a small black-and-white copy in the active profile. Removing the logo field also removes the imported image from that design.
 4. Add fields, a caption or dividers. Choose a font, size and weight for each text field. Set **Border** to zero for a borderless label. Orange outlines indicate overlapping fields. Shrink or move the highlighted fields before saving.
 5. Check the paper and sample price, then tap **Save**. Sample values are for preview only. Each actual tag gets its own price and available card details. Missing details leave that area blank. Long card names and sets can shorten. The app stops a batch if a price or grade cannot fit.
+
+## Identify a seller's cards
+
+Choose **Seller and condition**. Enter a short name or code in **Custom text**, such as **WG**. Select the logo on the canvas to replace it or remove the field. Give the template a name you can recognize later, such as **Will · Toploaders**. The template name stays in the app. The custom text prints on every tag that uses this template.
+
+Each inventory or list copy supplies its own price and condition. Two copies of the same card can print **NM** and **LP** even at the same price. For a standalone custom tag, enter its condition when preparing the tag. Use **Preview** to check the actual roll before printing. Shorten the code or enlarge the field if it doesn't fit.
+
+For another seller, duplicate the template, change the code or logo and assign it to that seller’s location. A seller code is a printed identifier only. It does not transfer ownership or split a sale.
 
 ## Apply your design
 

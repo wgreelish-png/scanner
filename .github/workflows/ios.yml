@@ -308,6 +308,9 @@ jobs:
               CardShowScannerTests/ScannerManualSearchLifecycleTests
           elif [ "$SCANNER_TEST_SCOPE" = camera_lifecycle ]; then
             bash scripts/run_ios_tests.sh \
+              CardShowScannerTests/CameraPermissionTests \
+              CardShowScannerTests/PhotoScanStateTests \
+              CardShowScannerTests/PhotoScanProviderPreferenceTests \
               CardShowScannerTests/ScannerDiagnosticsTests \
               CardShowScannerTests/DeviceHealthMonitorTests \
               CardShowScannerTests/DeviceHealthValuesTests \
@@ -608,12 +611,15 @@ jobs:
           if [ "$SCANNER_TEST_SCOPE" = label_preview ]; then
             bash scripts/run_ios_tests.sh \
               CardShowScannerUITests/InventoryLabelsUITests/testPriceTagDesignerSavesTemplate \
+              CardShowScannerUITests/InventoryLabelsUITests/testSellerTemplateRequiresAnIdentifierAndRestoresIt \
               CardShowScannerUITests/InventoryLabelsUITests/testSelectedInventoryIsReadyImmediatelyOnFirstNavigation \
               CardShowScannerUITests/InventoryLabelsUITests/testReselectedInventoryIsReadyImmediatelyWithoutLayoutChanges \
               CardShowScannerUITests/InventoryLabelsUITests/testPrintAllIsReadyImmediatelyWithoutLayoutChanges \
               CardShowScannerUITests/InventoryLabelsUITests/testInventoryPrintOrderSortsNumericPricesAndRemembersSelection \
               CardShowScannerUITests/InventoryLabelsUITests/testGameFilterCarriesFromInventoryIntoPrintedLabelBatch \
               CardShowScannerUITests/InventoryLabelsUITests/testTagPreviewsKeepTheSelectedListAndItsExactCopies \
+              CardShowScannerUITests/InventoryLabelsUITests/testSearchingSourceLabelsProtectsHiddenCopies \
+              CardShowScannerUITests/InventoryLabelsUITests/testStockQuantitiesEnableWholeLotStickerConfirmation \
               CardShowScannerUITests/InventoryLabelsUITests/testExplicitlySelectedCardQueuesReplacementAfterKeepingExistingStickerAcrossRelaunch \
               CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory
           elif [ "$SCANNER_TEST_SCOPE" = label_queue ]; then
@@ -629,6 +635,7 @@ jobs:
               CardShowScannerUITests/InventoryLabelsUITests/testSavedListPrintShowsCardAndStickerBeforeReturningToList \
               CardShowScannerUITests/InventoryLabelsUITests/testPausedInventoryPrintShowsOnlyConfirmedLabelsAndAllowsQueueReview \
               CardShowScannerUITests/InventoryLabelsUITests/testTagPreviewsKeepTheSelectedListAndItsExactCopies \
+              CardShowScannerUITests/InventoryLabelsUITests/testSearchingSourceLabelsProtectsHiddenCopies \
               CardShowScannerUITests/InventoryLabelsUITests/testUnaddedSavedListCanPreviewTagsWithoutEnteringInventory \
               CardShowScannerUITests/InventoryLabelsUITests/testReopenedFinishedScanPreviewsOnlyItsReplacementLabels \
               CardShowScannerUITests/InventoryLabelsUITests/testSavedListSelectOnlyResultsProtectsHiddenCards \

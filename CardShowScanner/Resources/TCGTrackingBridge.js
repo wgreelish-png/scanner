@@ -228,9 +228,9 @@
     let running = true, stopLoop = null, stream = null, backend = null, overlay = null, starting = false, held = false, awaitingRemoval = false, beginLoop = null;
     const post = message => { if (running) window.webkit?.messageHandlers?.scanResult?.postMessage({ ...message, nonce: config.nonce }); };
     const diagnostic = (event, fields = {}) => post({ kind: 'diagnostic', event, ...fields });
-    const cameraEvent = (cameraAction, camera = stream) => {
+    const cameraEvent = (cameraAction, camera = stream, cameraFailure) => {
       if (config.previewAssist === true) post({ kind: 'cameraEvent', cameraAction, captureMode,
-        requestedFacing: cameraFacing, detectedFacing: detectedFacing(camera) });
+        requestedFacing: cameraFacing, detectedFacing: detectedFacing(camera), ...(cameraFailure && { cameraFailure }) });
     };
     const clock = () => globalThis.performance?.now?.() ?? Date.now();
     const cooling = () => resourceMode === 'cooling';
@@ -554,7 +554,28 @@
       diagnostic('scan_issue', { issueReason: reason, ...issueFields() });
       return true;
     };
-    const errorKind = error => ['NotAllowedError', 'NotFoundError', 'NotReadableError', 'AbortError', 'SecurityError', 'TypeError', 'RangeError'].includes(error?.name) ? error.name : 'Error';
+    const errorKind = error => ['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError', 'AbortError', 'SecurityError', 'TypeError', 'RangeError'].includes(error?.name) ? error.name : 'Error';
+    const wrongCamera = new Error('Requested camera unavailable.');
+    // Do not forward WebKit messages, constraint values or localized camera names.
+    const cameraFailureKind = (error, stage) => {
+      if (error === wrongCamera) return 'wrong_facing';
+      if (stage === 'video') return 'playback';
+      if (stage !== 'camera') return 'unknown';
+      if (['NotAllowedError', 'SecurityError'].includes(error?.name) || /permission denied/i.test(text(error?.message))) return 'permission';
+      if (error?.name === 'OverconstrainedError') return 'constraints';
+      if (error?.name === 'NotFoundError') return 'not_found';
+      if (['NotReadableError', 'AbortError'].includes(error?.name)) return 'busy';
+      return 'unknown';
+    };
+    const cameraFailureText = {
+      permission: 'Camera permission denied. Allow camera access and retry.',
+      wrong_facing: 'Could not verify the selected camera. Retry or choose another camera.',
+      constraints: 'This camera could not use the requested settings. Retry or choose another camera.',
+      not_found: 'The selected camera was not found. Retry or choose another camera.',
+      busy: 'Camera is busy or interrupted. Close other camera apps and retry.',
+      playback: 'Camera preview stopped. Retry the scanner.',
+      unknown: 'Camera could not start. Retry or choose another camera.'
+    };
     const recover = () => {
       if (!running || !stream) return;
       startupFailed = true;
@@ -1333,6 +1354,15 @@
         acquisitionGeneration = cameraGeneration;
         const currentCamera = () => acquisitionGeneration === cameraGeneration && eligible() && (captureMode !== 'photo' || photoFramingRequested);
         const acquisitionFPS = previewFPS();
+        let verifiedDeviceID = null;
+        const matchesSelection = camera => {
+          if (wrongFacing(camera)) return false;
+          if (!verifiedDeviceID) return true;
+          // A device-only retry needs positive evidence before playback and again
+          // before recognition. Reject conflicting IDs even if facingMode agrees.
+          const { deviceId } = cameraSettings(videoTrack(camera));
+          return deviceId ? deviceId === verifiedDeviceID : detectedFacing(camera) === cameraFacing;
+        };
         const acquire = async (deviceID, exact) => {
           const constraints = { facingMode: { exact: cameraFacing }, width: { ideal: 1920 }, height: { ideal: 1080 },
             frameRate: { ideal: acquisitionFPS, max: acquisitionFPS } };
@@ -1347,12 +1377,13 @@
           while (currentCamera()) {
             try {
               const opening = navigator.mediaDevices.getUserMedia({ audio: false, video: { ...constraints } });
-              const acquired = options.recovering ? await boundedRecovery(opening) : await opening;
+              const acquired = options.recovering || verifiedDeviceID ? await boundedRecovery(opening) : await opening;
               if (!currentCamera()) { acquired.getTracks().forEach(t => t.stop()); return null; }
               const settings = cameraSettings(videoTrack(acquired));
-              if (wrongFacing(acquired)) {
+              if (!matchesSelection(acquired)) {
                 cameraEvent('wrong_facing', acquired);
                 acquired.getTracks().forEach(t => t.stop());
+                if (verifiedDeviceID) throw wrongCamera;
                 rejected.add(settings.deviceId);
                 if (!triedGeneric) {
                   rejected.add(deviceID);
@@ -1363,7 +1394,7 @@
                 // Try one unambiguous replacement, never relax the side.
                 const id = triedReplacement ? null : await discoverDevice(labels[cameraFacing], rejected);
                 if (!currentCamera()) return null;
-                if (!id) throw new Error('Requested camera unavailable.');
+                if (!id) throw wrongCamera;
                 triedReplacement = true;
                 constraints.deviceId = { exact: id };
                 continue;
@@ -1372,14 +1403,30 @@
               return acquired;
             } catch (error) {
               if (!currentCamera()) return null;
-              if (error?.name === 'OverconstrainedError' && error.constraint === 'frameRate' && constraints.frameRate.max) {
+              const failure = cameraFailureKind(error, 'camera');
+              if (verifiedDeviceID || !['constraints', 'not_found'].includes(failure)) throw error;
+              // WebKit may omit the offending constraint. Release only the
+              // frame-rate ceiling first, keeping the requested direction exact.
+              if (failure === 'constraints' && (!error.constraint || error.constraint === 'frameRate') && constraints.frameRate.max) {
                 constraints.frameRate = { ideal: acquisitionFPS };
-              } else if (!triedGeneric && (error?.name === 'NotFoundError' ||
-                         (error?.name === 'OverconstrainedError' && ['deviceId', 'facingMode'].includes(error.constraint)))) {
+              } else if (!triedGeneric && (failure === 'not_found' || !error.constraint || ['deviceId', 'facingMode'].includes(error.constraint))) {
                 // A remembered camera can disappear. Relax this hint once;
                 // permission and hardware failures still use normal recovery.
+                if (failure === 'not_found' || error.constraint === 'deviceId') rejected.add(deviceID);
                 dropDeviceHint();
                 checkedPhotoDevices = false;
+              } else if (rear() && (failure === 'not_found' || !error.constraint || error.constraint === 'facingMode')) {
+                // Some rear cameras cannot satisfy exact facingMode. Try one
+                // exact device identified by a unique native rear name instead.
+                // Never request an unconstrained camera or guess by list order.
+                const names = labels.environment.filter(label => !labels.user.includes(label));
+                const id = await discoverDevice(names, rejected);
+                if (!currentCamera()) return null;
+                if (!id) throw error;
+                verifiedDeviceID = id;
+                delete constraints.facingMode;
+                constraints.deviceId = { exact: id };
+                constraints.frameRate = { ideal: acquisitionFPS };
               } else throw error;
             }
           }
@@ -1401,7 +1448,7 @@
         if (!currentCamera()) { captured.getTracks().forEach(t => t.stop()); return; }
         // Before the initial grant, WebKit may conceal all camera names. Keep
         // the authorized provisional track stoppable during the second lookup.
-        if (captureMode === 'photo' && lookupAfterGrant) {
+        if (captureMode === 'photo' && lookupAfterGrant && !verifiedDeviceID) {
           provisionalCamera = captured;
           const id = await discoverPhotoDevice();
           if (provisionalCamera !== captured) return;
@@ -1422,15 +1469,15 @@
           interruptPreview();
         }, { once: true });
         video.srcObject = stream;
-        if (options.recovering) await boundedRecovery(video.play());
+        if (options.recovering || verifiedDeviceID) await boundedRecovery(video.play());
         else await video.play();
         if (!currentCamera() || stream !== captured) {
           if (stream === captured) stopCamera(cooling());
           return;
         }
-        if (wrongFacing(captured)) {
+        if (!matchesSelection(captured)) {
           cameraEvent('wrong_facing', captured);
-          throw new Error('Requested camera unavailable.');
+          throw wrongCamera;
         }
         const playback = { elapsedMS: clock() - began };
         if (captureMode === 'photo') {
@@ -1686,15 +1733,15 @@
       } catch (error) {
         if (!running || (acquisitionGeneration !== undefined && acquisitionGeneration !== cameraGeneration)) return;
         startupFailed = true; resumeRequested = false;
-        if (options.recovering) cameraEvent('recovery_failed');
-        else if (stage === 'camera' || stage === 'video') cameraEvent('unavailable');
+        const cameraFailure = cameraFailureKind(error, stage);
+        if (options.recovering) cameraEvent('recovery_failed', stream, cameraFailure);
+        else if (stage === 'camera' || stage === 'video') cameraEvent('unavailable', stream, cameraFailure);
         diagnostic('startup_failed', { stage, errorKind: errorKind(error), elapsedMS: clock() - began });
         stopCamera(); backend?.dispose(); backend = null;
         if (captureMode === 'photo') emitPhotoState('failed');
         // Browser camera errors can include device IDs and localized labels.
         const reason = stage === 'camera' || stage === 'video'
-          ? (error?.name === 'NotAllowedError' || /permission denied/i.test(text(error?.message))
-            ? 'Camera permission denied. Allow camera access and retry.' : 'Check camera access and try again.')
+          ? cameraFailureText[cameraFailure]
           : text(error?.message) || 'Check your connection and camera permission.';
         report(`Scanner unavailable: ${reason}`);
         button.hidden = false; button.textContent = 'Retry Scanner';
@@ -1728,7 +1775,7 @@
         restartPreview(cameraFacing, true);
         return;
       }
-      if (recoveryUsed) cameraEvent('recovery_failed');
+      cameraEvent(recoveryUsed ? 'recovery_failed' : 'unavailable', stream, 'playback');
       diagnostic('camera_interrupted');
       recover();
     };

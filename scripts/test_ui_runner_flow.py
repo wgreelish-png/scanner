@@ -639,6 +639,7 @@ class UIRunnerFlowTests(unittest.TestCase):
         workflow = (root / ".github/workflows/ios.yml").read_text()
         jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", workflow.split("\njobs:\n", 1)[1]))
         targets = tuple("CardShowScannerTests/" + name for name in (
+            "CameraPermissionTests", "PhotoScanStateTests", "PhotoScanProviderPreferenceTests",
             "ScannerDiagnosticsTests", "DeviceHealthMonitorTests", "DeviceHealthValuesTests",
             "ScannerPageRecoveryTests", "ScannerManualSearchLifecycleTests"))
         branch = re.search(r'elif \[ "\$SCANNER_TEST_SCOPE" = camera_lifecycle \]; then\n'

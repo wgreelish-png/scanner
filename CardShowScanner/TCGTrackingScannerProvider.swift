@@ -79,6 +79,7 @@ struct TCGBridgeEnvelope: Decodable {
     var photoLens: String?
     var quality: String?
     var cameraAction: String?
+    var cameraFailure: String?
     var requestedFacing: String?
     var detectedFacing: String?
 }
@@ -115,6 +116,29 @@ enum ScannerCameraFacing: String, CaseIterable {
 }
 
 enum ScannerCameraAvailability { case waiting, ready, unavailable }
+
+/// Only these codes can cross from the camera bridge into feedback or UI.
+/// A rejected WebKit capture does not by itself establish an iOS denial.
+enum ScannerCameraFailure: String, CaseIterable {
+    case permission, constraints, busy, playback, unknown
+    case wrongFacing = "wrong_facing"
+    case notFound = "not_found"
+
+    func guidance(for facing: ScannerCameraFacing, authorization: AVAuthorizationStatus) -> String {
+        if authorization == .denied { return "Allow camera access in Settings → Privacy & Security → Camera, then retry." }
+        if authorization == .restricted { return "Camera access is restricted on this device." }
+        let side = facing.title
+        switch self {
+        case .permission: return "Camera access was blocked. Tap \(side) to retry."
+        case .wrongFacing: return "Couldn’t confirm the \(side.lowercased()) camera. Tap \(side) to retry."
+        case .constraints: return "\(side) camera settings weren’t supported. Retry or choose another camera."
+        case .busy: return "\(side) camera couldn’t start. Close other camera apps, then retry."
+        case .notFound: return "\(side) camera wasn’t found. Retry or choose another camera."
+        case .playback: return "\(side) camera preview stopped. Tap \(side) to restart it."
+        case .unknown: return "\(side) camera unavailable. Retry or choose another camera."
+        }
+    }
+}
 
 enum ScannerPreviewQuality: String {
     case unknown, steady, clear
@@ -243,7 +267,7 @@ struct ScannerDiagnosticRecord {
         }
         if let stage = message.stage, ["modules", "index", "pack", "backend", "camera", "video", "scan"].contains(stage) { fields["stage"] = stage }
         if let backend = message.backend, ["worker", "main"].contains(backend) { fields["backend"] = backend }
-        if let kind = message.errorKind, ["NotAllowedError", "NotFoundError", "NotReadableError", "AbortError", "SecurityError", "TypeError", "RangeError", "Error"].contains(kind) { fields["reason"] = kind }
+        if let kind = message.errorKind, ["NotAllowedError", "NotFoundError", "NotReadableError", "OverconstrainedError", "AbortError", "SecurityError", "TypeError", "RangeError", "Error"].contains(kind) { fields["reason"] = kind }
         for (key, value) in [("elapsed_ms", message.elapsedMS), ("scan_ms", message.scanMS), ("capture_ms", message.captureMS)] {
             if let value, value.isFinite, (0...86400000).contains(value) { fields[key] = String(Int(value)) }
         }
@@ -662,8 +686,15 @@ enum ScannerResourceMode: String, Equatable {
     // Keep an explicit choice across camera restarts on this scanner only.
     // A fresh scanner must never inherit a previous selfie camera selection.
     @Published private(set) var cameraFacing: ScannerCameraFacing = .rear
+    @Published private(set) var cameraFailure: ScannerCameraFailure?
+    var cameraGuidance: String {
+        (cameraFailure ?? .unknown).guidance(for: cameraFacing, authorization: AVCaptureDevice.authorizationStatus(for: .video))
+    }
     @Published private(set) var cameraAvailability: ScannerCameraAvailability = .waiting {
-        didSet { if cameraAvailability != .ready { clearFocusHint() } }
+        didSet {
+            if cameraAvailability != .ready { clearFocusHint() }
+            if cameraAvailability != .unavailable, cameraFailure != nil { cameraFailure = nil }
+        }
     }
     @Published private(set) var previewQuality: ScannerPreviewQuality = .unknown
     @Published private(set) var focusNotice: String?
@@ -1098,13 +1129,19 @@ enum ScannerResourceMode: String, Equatable {
         }
         guard message.kind == "cameraEvent", let action = message.cameraAction,
               let requested = message.requestedFacing, let detected = message.detectedFacing,
-              let mode = message.captureMode,
-              let fields = DiagnosticCameraPreviewFields.validated([
-                "camera_action": action, "requested_facing": requested, "detected_facing": detected,
-                "capture_mode": mode
-              ]) else { return }
+              let mode = message.captureMode else { return }
+        var event = ["camera_action": action, "requested_facing": requested, "detected_facing": detected,
+                     "capture_mode": mode]
+        event["camera_failure"] = message.cameraFailure
+        guard let fields = DiagnosticCameraPreviewFields.validated(event) else { return }
         DiagnosticLog.shared.record(DiagnosticCameraPreviewFields.event, fields)
-        guard requested == cameraFacing.rawValue, mode == captureMode.rawValue, canRefocus else { return }
+        guard requested == cameraFacing.rawValue, mode == captureMode.rawValue else { return }
+        // Startup can fail before a preview exists, while refocus is disabled.
+        if action == "unavailable" || action == "recovery_failed" {
+            cameraFailure = fields["camera_failure"].flatMap(ScannerCameraFailure.init(rawValue:)) ?? .unknown
+            return
+        }
+        guard canRefocus else { return }
         switch action {
         case "refocus_requested": showFocusHint("Focusing…")
         case "refocus_unsupported": showFocusHint("Unavailable")

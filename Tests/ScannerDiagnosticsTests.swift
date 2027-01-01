@@ -1370,6 +1370,23 @@ import SwiftUI
             "requested_facing": "unknown", "detected_facing": "environment", "camera_action": "playing"]))
     }
 
+    func testCameraFailureDetailsKeepOnlyKnownReasonsOnFailedAttempts() throws {
+        let base = ["capture_mode": "live", "requested_facing": "environment", "detected_facing": "unknown"]
+        for action in ["unavailable", "recovery_failed", "playing"] {
+            var fields = base
+            fields["camera_action"] = action
+            for code in ["permission", "wrong_facing", "constraints", "busy", "not_found", "playback", "unknown", "PRIVATE_ID"] {
+                fields["camera_failure"] = code
+                let safe = try XCTUnwrap(DiagnosticCameraPreviewFields.validated(fields))
+                XCTAssertEqual(safe["camera_failure"], action == "playing" || code == "PRIVATE_ID" ? nil : code)
+            }
+        }
+        let record = try XCTUnwrap(ScannerDiagnosticRecord.validated(envelope([
+            "event": "startup_failed", "stage": "camera", "errorKind": "OverconstrainedError"
+        ])))
+        XCTAssertEqual(record.fields["reason"], "OverconstrainedError")
+    }
+
     func testCameraDetailsRejectFreeTextAndRequireExplicitFeedbackConsent() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

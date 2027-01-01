@@ -3,6 +3,17 @@ import AVFoundation
 @testable import CardShowScanner
 
 @MainActor final class CameraPermissionTests: XCTestCase {
+    func testOnlyNativeDenialDirectsTheSellerToCameraSettings() {
+        for reason in ScannerCameraFailure.allCases {
+            let authorized = reason.guidance(for: .rear, authorization: .authorized)
+            XCTAssertFalse(authorized.contains("Settings"))
+            XCTAssertTrue(reason.guidance(for: .front, authorization: .denied).contains("Settings"))
+            XCTAssertTrue(reason.guidance(for: .rear, authorization: .restricted).contains("restricted"))
+        }
+        XCTAssertTrue(ScannerCameraFailure.wrongFacing.guidance(for: .rear, authorization: .authorized).contains("Tap Rear"))
+        XCTAssertTrue(ScannerCameraFailure.playback.guidance(for: .front, authorization: .authorized).contains("Tap Front"))
+    }
+
     private func scannerRequest() -> ScannerCameraRequestContext {
         let page = URL(string: "http://127.0.0.1:18764/index.html")!
         return ScannerCameraRequestContext(active: true, scheme: "http", host: "127.0.0.1", port: 18764,

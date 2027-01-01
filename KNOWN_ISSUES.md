@@ -1,4 +1,4 @@
-# Open findings through Build 164
+# Open findings through Build 166
 
 Earlier baseline `6d9cb49` · [Project context](PROJECT_CONTEXT.md) · [Proposed changes](ROADMAP.md)
 
@@ -13,6 +13,8 @@ Verify Build 164 against a large personal library. Compare the same printing, co
 In Build 163, confirm that a saved game opens offline and compare it with a game missing files. The checklist checks the local manifest and file sizes. It cannot verify every byte or actual recognition. Test camera permission changes in Settings, a disconnected printer and the optional public sample price check. Confirm current profile stock and saved scan counts after switching profiles.
 
 ## Camera controls on iPhone
+
+Build 166 adds a rear lens retry for unsupported capture settings and separates camera startup failures from preview errors. Physical verification on iOS 26.2 is still open. Use [Scan into Inventory with tag checking](docs/ScanConfirmationWorkflow.md#camera-controls) first. Compare with tag checking off and a new list. Verify the lens, the pending card count and the tag reading before and after a retry.
 
 Check the new sharpness hint with small print, foil glare and a binder page. Confirm the shutter stays available and the focus button fits alongside Rear and Front on a mini. WebKit may omit focus control or the detected direction. Confirm an interruption never resumes behind a match or manual search. Review **Add camera details** in a draft report without sending it.
 
@@ -35,6 +37,8 @@ The [Build 157 native label run](https://github.com/wgreelish-png/scanner/action
 Build 158 removes the separate per-location checkout that cleared the cart on an inventory change. Use the [checkout test](docs/ShowInventoryTransactions.md#check-on-an-iphone) to verify filtering, manual amounts, Undo and restored quantities on a practice profile.
 
 ## Price-tag changes awaiting device verification
+
+The [Build 165 UI run](https://github.com/wgreelish-png/scanner/actions/runs/52811557705/job/163474364334) failed to find the logo starter, print order and quantity controls. The hidden-selection test also exceeded its time allowance and read only the warning icon. Build 166 updates the controls and separates long tests. Run the label preview suite before marking those paths verified. Print a pair of equal-priced NM and LP copies with the same seller code on a D110 and compare with Preview.
 
 Build 157 blocks hidden selections and preserves prepared batches when leaving the app. Check direct and queued returns, partial output and confirmed prices using the [label checklist](docs/LabelPrintOrder.md#check-on-an-iphone). The reopened scan test now supplies the draft location on each start. Its original failure remains below until a native run verifies the fix.
 

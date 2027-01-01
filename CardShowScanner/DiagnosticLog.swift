@@ -208,8 +208,13 @@ enum DiagnosticCameraPreviewFields {
               let detected = fields["detected_facing"], ["environment", "user", "unknown"].contains(detected),
               let mode = fields["capture_mode"], ["live", "photo"].contains(mode),
               let action = fields["camera_action"], actions.contains(action) else { return nil }
-        return ["requested_facing": requested, "detected_facing": detected,
-                "capture_mode": mode, "camera_action": action]
+        var safe = ["requested_facing": requested, "detected_facing": detected,
+                    "capture_mode": mode, "camera_action": action]
+        if action == "unavailable" || action == "recovery_failed",
+           let raw = fields["camera_failure"], let failure = ScannerCameraFailure(rawValue: raw) {
+            safe["camera_failure"] = failure.rawValue
+        }
+        return safe
     }
 }
 
