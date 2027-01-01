@@ -31,7 +31,7 @@ class MacReviewTests(unittest.TestCase):
         self.cache = self.root / ".build/SimulatorReview"
         self.cache.mkdir(parents=True)
         self.runs = self.root / "ReviewGallery"
-        for filename in ["prepare_ui_simulator.py", "process_budget.py", "ui_review_capture.py",
+        for filename in ["check_simulator_coverage.py", "prepare_ui_simulator.py", "process_budget.py", "ui_review_capture.py",
                          "review_mac.py", "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
         for suite in ("ReviewSellerUITests.swift", "ReviewWorkflowUITests.swift"):
@@ -69,6 +69,19 @@ class MacReviewTests(unittest.TestCase):
         self.assertIn("35-print-order", result.stdout)
         self.assertFalse(self.events.exists())
         self.assertFalse(self.runs.exists())
+
+    def test_local_edit_warning_does_not_block_the_requested_plan(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "add", "UITests"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Reviewer", "-c", "user.email=review@example.invalid",
+                        "commit", "-qm", "Walkthroughs"], cwd=self.root, check=True)
+        (self.root / "CardShowScanner").mkdir()
+        (self.root / "CardShowScanner/PriceView.swift").touch()
+        result = subprocess.run(["/bin/bash", str(self.root / "review.command"), "tags", "--plan"],
+                                cwd=self.root.parent, env=self.env, check=True, capture_output=True, text=True)
+        self.assertIn("Update simulator coverage in UITests/", result.stderr)
+        self.assertIn("35-print-order", result.stdout)
+        self.assertFalse(self.events.exists())
 
     def fixture_runtimes(self, large_os="27.2.1"):
         def runtime(version, *names):

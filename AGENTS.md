@@ -31,6 +31,22 @@ See [integrations](INTEGRATIONS.md) for service boundaries and setup links.
 - Verify each status change on the board. If access is unavailable, report the
   pending moves. Do not substitute issue labels or close issues to move cards.
 
+# Simulator coverage for every app change
+
+- Review the full app diff, including the owner's edits, before finishing a task.
+  Add or extend the matching simulator regression tests in the same change.
+  Do this without waiting for a separate request. Preserve unrelated local edits.
+- Exercise changed logic in `Tests/` and changed user interactions in `UITests/`.
+  Assert the result and relevant failure or recovery path. For a bug, reproduce
+  the original failure. Use deterministic fixtures and simulated hardware.
+- For visible changes, update the relevant [review walkthrough](docs/SimulatorReview.md)
+  with assertions before captures. Keep focused selectors, capture totals,
+  fixtures and Xcode test target membership in sync. Preserve existing coverage.
+- Run `python3 scripts/check_simulator_coverage.py` before committing. It flags
+  missing test edits. Verify each behavior against the actual assertions even
+  when the check passes. Include the scenarios covered, what ran and what
+  remains unverified in the handoff. Cover changes to tooling with portable tests.
+
 # Validation workflow
 
 - Finish implementation before running checks.
@@ -41,8 +57,8 @@ See [integrations](INTEGRATIONS.md) for service boundaries and setup links.
   `.github/workflows/ios.yml`; use `tooling` for runner/parser/workflow-only changes.
   Full UI and Release checks remain explicit opt-ins (`job_scope=all` for all jobs).
 - Automatic PR and main-push validation runs portable checks and native tests.
-  Work-branch pushes do not also start duplicate checks; before a PR exists,
-  dispatch the relevant focused scope after pushing.
+  Branch pushes also check simulator test edits on Linux. Before a PR exists,
+  dispatch the relevant focused iOS scope after pushing.
 - Report the exact commit and run link promptly. A queued/running check is not a
   passing result. Do not use synchronous `gh run watch` or poll until completion
   unless the user asks to wait.

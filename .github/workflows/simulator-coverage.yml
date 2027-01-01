@@ -1,0 +1,32 @@
+name: Simulator test updates
+on:
+  push:
+    branches: ['**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  coverage:
+    # Look at both the incremental push and the cumulative PR. A subsequent
+    # docs-only push cannot clear an outstanding PR coverage gap.
+    name: Test edits (${{ github.event_name }})
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the coverage checker
+        run: python3 -m unittest discover -s scripts -p 'test_simulator_coverage.py'
+      - name: Check for simulator test updates
+        env:
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$PR_BASE" ]; then
+            BEFORE="$(git merge-base "$PR_BASE" HEAD)"
+          fi
+          python3 scripts/check_simulator_coverage.py --base "$BEFORE"

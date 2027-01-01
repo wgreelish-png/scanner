@@ -43,6 +43,8 @@ Double-click **review.command** for Quick Review or choose a focused command bel
 
 The first build takes longer. Repeat runs use the same Xcode build cache and compile changed files before the tests start. Your uncommitted changes are included. Each run creates and removes its own temporary iPhone. It leaves your phone and existing simulators alone.
 
+The launcher checks local app edits for [missing simulator test updates](TestWorkflow.md#keep-simulator-tests-with-app-changes). Warnings appear in Terminal or the background review log and leave the requested review running. Use `./review.command --plan` to see the warning and screen list without starting Xcode.
+
 | Command | What runs |
 | --- | --- |
 | `./review.command` | Quick Review, all 40 screens on one standard iPhone in dark mode, without accessibility audits |

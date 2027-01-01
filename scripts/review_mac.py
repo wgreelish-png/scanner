@@ -16,6 +16,7 @@ import tempfile
 import time
 import zipfile
 
+from check_simulator_coverage import missing_tests
 from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_tester_ios,
                                   select_device, simulator_inventory)
 from ui_review_capture import SCOPES, screens
@@ -222,6 +223,13 @@ def check_devices(args):
 
 
 def execute(args, directory=None):
+    if not args.check and (ROOT / ".git").exists():
+        try:
+            gap = missing_tests(ROOT)
+            if gap:
+                print(f"Warning: {gap}", file=sys.stderr)
+        except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+            print(f"Could not check local simulator test edits. {error}", file=sys.stderr)
     expected = screens(args.scope)
     total = len(expected) * len(args.devices) * len(args.appearances)
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "

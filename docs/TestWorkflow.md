@@ -1,5 +1,28 @@
 # Focused, bounded validation
 
+## Keep simulator tests with app changes
+
+For every app edit, include a regression test for the changed behavior. Use
+`Tests/` for logic and `UITests/` for user interactions. Both targets run on
+the iOS Simulator. Update the [review walkthrough](SimulatorReview.md) for
+visible changes. Assert the resulting state, including a relevant error or
+recovery case. Keep device-only camera and printer checks in the handoff.
+
+Run `python3 scripts/check_simulator_coverage.py` before committing. It checks
+staged, unstaged and untracked files together. Use `--base <commit>` to include
+committed work. The separate **Simulator test updates** workflow checks each
+branch push against its previous tip, new branches against the common ancestor
+with `main`, and PRs against their merge base on opening, reopening and every
+update. This keeps earlier gaps visible after a later docs-only push.
+
+Edits under `CardShowScanner/`, `Config/` or to the Xcode project file require
+a new or changed XCTest case with an assertion. Files ending in `View`,
+`Views`, `Controls` or `Picker`, plus app navigation and launch, require a UI case. The check uses
+the project's Swift naming and indentation conventions. It cannot tell if the
+assertions cover each behavior. Review the actual diff and run the affected
+tests, including changes in files with less specific names. A green check
+alone gives no evidence of simulator execution.
+
 ## Choose the smallest useful run
 
 The iOS workflow defaults to native tests plus portable tooling checks. Pull
