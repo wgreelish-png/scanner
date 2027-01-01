@@ -70,6 +70,62 @@ class MacReviewTests(unittest.TestCase):
         self.assertFalse(self.events.exists())
         self.assertFalse(self.runs.exists())
 
+    def fixture_runtimes(self, large_os="27.2.1"):
+        def runtime(version, *names):
+            return {"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-"),
+                    "version": version, "isAvailable": True,
+                    "supportedDeviceTypes": [
+                        {"name": name, "identifier": "com.apple.CoreSimulator.SimDeviceType." + name.replace(" ", "-")}
+                        for name in names]}
+        return [runtime(large_os, "iPhone 17 Pro Max", "iPhone 14 Pro", "iPhone 13 mini"),
+                runtime("26.2", "iPhone 13 mini")]
+
+    def test_tester_plan_and_preflight_do_not_build_or_create_phones(self):
+        args = ["scanner", "--testers"]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(review_mac.main([*args, "--plan"]), 0)
+        self.assertIn("15 screenshots", output.getvalue())
+        self.assertIn("iPhone 13 mini · iOS 26.2", output.getvalue())
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.2")), REVIEW_FAKE_SDK="27.2")
+        with patch.object(review_mac, "mac_environment", return_value=self.env), \
+             patch.dict(os.environ, self.env), contextlib.redirect_stdout(io.StringIO()) as output, \
+             contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(review_mac.main([*args, "--check"]), 1)
+            self.assertEqual(errors.getvalue().count("27.2.1 unavailable"), 2)
+            self.assertEqual(review_mac.main([*args, "--check", "--allow-patch-fallback"]), 0)
+            self.assertIn("iPhone 14 Pro · iOS 27.2 (patch fallback", output.getvalue())
+        self.assertFalse(self.runs.exists())
+        for call in map(json.loads, self.events.read_text().splitlines()):
+            self.assertEqual(call["tool"], "xcrun")
+            self.assertIn(call["args"][:2], [["simctl", "list"], ["--sdk", "iphonesimulator"]])
+
+    def test_tester_review_creates_the_three_requested_pairs_and_labels_the_archive(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes()), REVIEW_FAKE_SDK="27.2")
+        folder = self.invoke("tags", "--testers")
+        expected = [("large", "iPhone 17 Pro Max", "27.2.1"), ("standard", "iPhone 14 Pro", "27.2.1"),
+                    ("compact", "iPhone 13 mini", "26.2")]
+        calls = [json.loads(line)["args"] for line in self.events.read_text().splitlines()]
+        creates = [args[-2:] for args in calls if args[:2] == ["simctl", "create"]]
+        self.assertEqual(creates, [["com.apple.CoreSimulator.SimDeviceType." + model.replace(" ", "-"),
+                                    "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")]
+                                   for _, model, version in expected])
+        self.assertEqual(sum(args[:2] == ["simctl", "delete"] for args in calls), 3)
+        self.assertTrue((folder / "complete").exists())
+        with zipfile.ZipFile(folder / "PokeDen-UI-Review.zip") as archive:
+            self.assertEqual(json.loads(archive.read("summary.json"))["captures"], 18)
+            for size, model, version in expected:
+                row = json.loads(archive.read(f"{size}/dark/35-print-order.json"))
+                self.assertEqual((row["model"], row["os"]), (model, version))
+
+    def test_missing_tester_versions_keep_successful_phone_as_partial_review(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.2")), REVIEW_FAKE_SDK="27.2")
+        folder = self.invoke("tags", "--testers", expected_status=1)
+        self.assertFalse((folder / "complete").exists())
+        self.assertEqual(json.loads((folder / "gallery/summary.json").read_text())["captures"], 6)
+        folder = self.invoke("tags", "--testers", "--device", "standard", "--allow-patch-fallback")
+        row = json.loads((folder / "gallery/standard/dark/35-print-order.json").read_text())
+        self.assertEqual((row["model"], row["os"]), ("iPhone 14 Pro", "27.2"))
+
     def test_focused_run_reuses_only_the_build_cache_and_keeps_logs_out_of_zip(self):
         (self.root / "NativeTests.log").write_text("unrelated")
         first = self.invoke("tags")

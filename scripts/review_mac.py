@@ -16,6 +16,7 @@ import tempfile
 import time
 import zipfile
 
+from prepare_ui_simulator import TESTER_TARGETS, describe_selection, ios_version, select_device, simulator_inventory
 from ui_review_capture import SCOPES, screens
 from ui_review_gallery import APPEARANCES, DEVICES, build_gallery
 
@@ -24,20 +25,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def options(argv=None):
     parser = argparse.ArgumentParser(prog="./review.command", description=__doc__,
-        epilog="Examples: ./review.command tags   |   ./review.command scanner --device compact   |   ./review.command full")
+        epilog="Examples: ./review.command tags   |   ./review.command --testers --check   |   ./review.command full --testers")
     parser.add_argument("scope", choices=SCOPES, nargs="?", default="quick",
                         help="Quick visits every screen on one phone. Full reviews all sizes and both appearances with audits.")
     parser.add_argument("--device", choices=(*DEVICES, "all"), help="Default is standard, or all for full.")
+    parser.add_argument("--testers", action="store_true",
+                        help="Use the three tester models and iOS versions. Add --device for one.")
+    parser.add_argument("--allow-patch-fallback", action="store_true",
+                        help="With --testers, accept the closest installed patch of the same iOS major.minor.")
     parser.add_argument("--appearance", choices=(*APPEARANCES, "both"), help="Default is dark, or both for full.")
     parser.add_argument("--audit", action="store_true", help="Include XCTest accessibility audits.")
     parser.add_argument("--no-open", action="store_true", help="Save the gallery without launching a browser.")
-    parser.add_argument("--plan", action="store_true", help="Show the requested screens without starting Xcode.")
+    preview = parser.add_mutually_exclusive_group()
+    preview.add_argument("--plan", action="store_true", help="Show the requested screens without starting Xcode.")
+    preview.add_argument("--check", action="store_true", help="Check installed simulator pairs without building or booting.")
     args = parser.parse_args(argv)
+    if args.allow_patch_fallback and not args.testers:
+        parser.error("--allow-patch-fallback requires --testers")
+    args.tester_mode = ("patch" if args.allow_patch_fallback else "exact") if args.testers else None
     full = args.scope == "full"
     args.audit |= full
-    args.device = args.device or ("all" if full else "standard")
+    args.device = args.device or ("all" if full or args.testers else "standard")
     args.appearance = args.appearance or ("both" if full else "dark")
-    args.devices = DEVICES if args.device == "all" else (args.device,)
+    sizes = tuple(TESTER_TARGETS) if args.testers else DEVICES
+    args.devices = sizes if args.device == "all" else (args.device,)
     args.appearances = APPEARANCES if args.appearance == "both" else (args.appearance,)
     return args
 
@@ -70,6 +81,10 @@ def revision(root):
 def run_device(root, env, directory, device, args):
     command = ["/bin/bash", "scripts/run_ios_tests.sh", "review-" + device, "--local",
                args.scope, args.appearance, "audit" if args.audit else "skip", str(directory)]
+    env = env.copy()
+    env.pop("SCANNER_REVIEW_TESTERS", None)
+    if args.tester_mode:
+        env["SCANNER_REVIEW_TESTERS"] = args.tester_mode
     process = subprocess.Popen(command, cwd=root, env=env)
     try:
         return process.wait()
@@ -93,7 +108,8 @@ def review(root, args, env, expected):
     start = time.monotonic()
     outputs = root / "ReviewGallery"
     outputs.mkdir(exist_ok=True)
-    key = f"{args.scope}-{args.device}-{args.appearance}-{'audit' if args.audit else 'fast'}"
+    profile = f"testers-{args.tester_mode}-{args.device}" if args.testers else args.device
+    key = f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
     previous = next((p.parent / "gallery" for p in sorted(outputs.glob(f"*-{key}-*/complete"), reverse=True)
                      if (p.parent / "gallery/summary.json").is_file()), None)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -144,17 +160,39 @@ def review(root, args, env, expected):
     return 0 if complete else 1
 
 
+def check_devices(args):
+    inventory = simulator_inventory()
+    print(f"Simulator SDK {inventory[2]}")
+    missing = False
+    for size in args.devices:
+        try:
+            selection = select_device(*inventory, size, args.tester_mode)
+            print(f"{size} · {describe_selection(selection, size, args.tester_mode)}")
+        except ValueError as error:
+            missing = True
+            print(f"{size} · {error}", file=sys.stderr)
+    return int(missing)
+
+
 def main(argv=None):
     args = options(argv)
     expected = screens(args.scope)
     total = len(expected) * len(args.devices) * len(args.appearances)
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "
                f"{total} screenshots · audits {'on' if args.audit else 'off'}")
-    if args.plan:
-        print("\n".join([heading, *sorted(expected)]))
-        return 0
     print(heading)
+    if args.testers:
+        for size in args.devices:
+            model, version = TESTER_TARGETS[size]
+            print(f"Target {size} · {model} · iOS {ios_version(version)}")
+        if args.allow_patch_fallback:
+            print("Same minor version required. Patch fallback enabled.")
+    if args.plan:
+        print("\n".join(sorted(expected)))
+        return 0
     env = mac_environment()
+    if args.check:
+        return check_devices(args)
     cache = ROOT / ".build/SimulatorReview"
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / "review.lock").open("a") as lock:

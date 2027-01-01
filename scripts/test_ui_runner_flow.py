@@ -58,10 +58,11 @@ elif args[:3] == ["simctl", "list", "devices"]:
         {"name": "Scanner UI Tests", "udid": owned, "isAvailable": True}
     ]}}))
 elif args[:3] == ["simctl", "list", "runtimes"]:
+    extra = json.loads(os.environ.get("REVIEW_FAKE_RUNTIMES", "[]"))
     print(json.dumps({"runtimes": [{"identifier": runtime, "version": "18.5",
-        "isAvailable": True, "runtimeRoot": os.environ.get("RUNNER_TEMP", "/tmp") + "/RuntimeRoot"}]}))
+        "isAvailable": True, "runtimeRoot": os.environ.get("RUNNER_TEMP", "/tmp") + "/RuntimeRoot"}, *extra]}))
 elif args[:2] == ["--sdk", "iphonesimulator"]:
-    print("18.5")
+    print(os.environ.get("REVIEW_FAKE_SDK", "18.5"))
 elif args[:2] == ["simctl", "create"]:
     print(owned)
 elif args[:2] == ["simctl", "bootstatus"] and os.environ.get("SCANNER_FAIL_READY"):

@@ -58,6 +58,32 @@ class SelectUISimulatorTests(unittest.TestCase):
                                  {"runtimes": [runtime]}, "18.5")
         self.assertEqual(selected.runtime, runtime["identifier"])
 
+    def test_tester_prefers_exact_model_and_runtime_over_size_and_recency(self):
+        installed = [self.runtime(v) for v in ("27.2", "27.2.1", "27.2.2", "27.3")]
+        devices = {"devices": {r["identifier"]: [self.device(), self.device("iPhone 14 Pro")]
+                               for r in installed}}
+        for sdk in ("27.2", "27.3"):
+            for mode in ("exact", "patch"):
+                chosen = select_device(devices, {"runtimes": installed}, sdk, "standard", mode)
+                self.assertEqual((chosen.name, chosen.version), ("iPhone 14 Pro", (27, 2, 1)))
+        with self.assertRaisesRegex(ValueError, "iPhone 14 Pro"):
+            select_device(devices, {"runtimes": installed}, "27.1", "standard", "patch")
+
+    def test_tester_patch_fallback_is_explicit_and_never_changes_model_or_minor(self):
+        base, exact, newer = self.runtime("27.2"), self.runtime("27.2.1"), self.runtime("27.3")
+        devices = {"devices": {base["identifier"]: [self.device("iPhone 17 Pro Max")],
+                               exact["identifier"]: [self.device("iPhone 16 Pro Max")],
+                               newer["identifier"]: [self.device("iPhone 17 Pro Max")]}}
+        inventory = {"runtimes": [newer, exact, base]}
+        with self.assertRaisesRegex(ValueError, "--allow-patch-fallback"):
+            select_device(devices, inventory, "27.3", "large", "exact")
+        chosen = select_device(devices, inventory, "27.3", "large", "patch")
+        self.assertEqual(chosen.version, (27, 2))
+        self.assertIn("requested iOS 27.2.1", prepare_ui_simulator.describe_selection(chosen, "large", "patch"))
+        base["isAvailable"] = False
+        with self.assertRaisesRegex(ValueError, "iPhone 17 Pro Max"):
+            select_device(devices, inventory, "27.3", "large", "patch")
+
     def test_unavailable_and_non_ios_and_unsupported_devices_do_not_become_candidates(self):
         available, unavailable, too_old = self.runtime(), self.runtime("26.1", False), self.runtime("16.4")
         tv = {"identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-26-1", "version": "26.1", "isAvailable": True}

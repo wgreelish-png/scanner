@@ -27,6 +27,13 @@ REVIEW_MODELS = {
     "large": tuple(f"iPhone {generation} Pro Max" for generation in (16, 17, 15, 14, 13)),
 }
 
+# Keep the gallery's size slots, but pin both halves of each tester's pair.
+TESTER_TARGETS = {
+    "large": ("iPhone 17 Pro Max", (27, 2, 1)),
+    "standard": ("iPhone 14 Pro", (27, 2, 1)),
+    "compact": ("iPhone 13 mini", (26, 2)),
+}
+
 # A cold hosted runner can spend more than 90 seconds starting CoreSimulator
 # before it returns its device list. Keep setup bounded without resetting any
 # existing device or hiding a stalled service behind unbounded retries.
@@ -47,10 +54,19 @@ def version_key(value: tuple[int, ...]) -> tuple[int, ...]:
     return value + (0,) * (4 - len(value))
 
 
+def ios_version(value):
+    return ".".join(map(str, value))
+
+
 def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None,
-                  review_size: str | None = None) -> Selection:
+                  review_size: str | None = None, tester_mode: str | None = None) -> Selection:
     """Use an installed iPhone/runtime pair, or a supported type for a review."""
     models = REVIEW_MODELS[review_size] if review_size else MODELS
+    if tester_mode:
+        if tester_mode not in ("exact", "patch") or review_size not in TESTER_TARGETS:
+            raise ValueError("A tester review needs a known size and runtime policy.")
+        model, requested = TESTER_TARGETS[review_size]
+        models = (model,)
     if sdk_version is not None and not re.fullmatch(r"\d+(?:\.\d+){0,3}", sdk_version):
         raise ValueError("The selected Xcode did not report a simulator SDK version.")
     maximum = tuple(int(part) for part in sdk_version.split(".")) if sdk_version else None
@@ -64,7 +80,12 @@ def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None,
         if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+){0,3}", version):
             continue
         numeric = tuple(int(part) for part in version.split("."))
-        if numeric[0] >= 17 and (maximum is None or version_key(numeric) <= version_key(maximum)):
+        # The SDK may report 27.2 for a locally available 27.2.1 runtime.
+        # Still reject newer major/minor runtimes and preserve normal CI selection.
+        if maximum and version_key(numeric) > version_key(maximum):
+            if not tester_mode or version_key(numeric)[:2] != version_key(maximum)[:2]:
+                continue
+        if numeric[0] >= 17:
             available[identifier] = numeric
 
     candidates = []
@@ -92,6 +113,20 @@ def select_device(devices: dict, runtimes: dict, sdk_version: str | None = None,
             if device_type != expected_type:
                 continue
             candidates.append(Selection(name, device_type, runtime, available[runtime]))
+    if tester_mode:
+        exact = [c for c in candidates if version_key(c.version) == version_key(requested)]
+        if exact:
+            return min(exact, key=lambda c: c.runtime)
+        same_minor = [c for c in candidates if version_key(c.version)[:2] == requested[:2]]
+        if tester_mode == "patch" and same_minor:
+            return min(same_minor, key=lambda c: (abs(version_key(c.version)[2] - version_key(requested)[2]),
+                                                  version_key(c.version), c.runtime))
+        versions = sorted({c.version for c in candidates}, key=version_key)
+        found = ", ".join(map(ios_version, versions)) or "none"
+        hint = ("Use --allow-patch-fallback to accept a different patch."
+                if same_minor else "Check Xcode → Settings → Components and the selected Xcode.")
+        raise ValueError(f"{model} · iOS {ios_version(requested)} unavailable. "
+                         f"Compatible installed versions for this model: {found}. {hint}")
     if not candidates:
         raise ValueError("No supported, available iPhone/iOS pair for UI tests (iOS 17+).")
     newest = max(version_key(candidate.version) for candidate in candidates)
@@ -106,6 +141,25 @@ def run(*arguments: str, timeout: int = 30) -> str:
 
 def checked_id(value: str) -> str:
     return str(uuid.UUID(value)).upper()
+
+
+def simulator_inventory():
+    return (
+        json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j",
+                       timeout=SIMULATOR_DISCOVERY_TIMEOUT)),
+        json.loads(run("xcrun", "simctl", "list", "runtimes", "-j",
+                       timeout=SIMULATOR_DISCOVERY_TIMEOUT)),
+        run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"),
+    )
+
+
+def describe_selection(selection, size, tester_mode):
+    description = f"{selection.name} · iOS {ios_version(selection.version)}"
+    if tester_mode:
+        requested = TESTER_TARGETS[size][1]
+        if version_key(selection.version) != version_key(requested):
+            return f"{description} (patch fallback, requested iOS {ios_version(requested)})"
+    return description
 
 
 def main() -> int:
@@ -132,17 +186,11 @@ def main() -> int:
             elif matches:
                 raise ValueError("Owned simulator name is ambiguous")
         elif arguments.command == "create":
-            selection = select_device(
-                json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j",
-                               timeout=SIMULATOR_DISCOVERY_TIMEOUT)),
-                json.loads(run("xcrun", "simctl", "list", "runtimes", "-j",
-                               timeout=SIMULATOR_DISCOVERY_TIMEOUT)),
-                run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"),
-                arguments.review_size,
-            )
+            mode = os.environ.get("SCANNER_REVIEW_TESTERS") if arguments.review_size else None
+            selection = select_device(*simulator_inventory(), arguments.review_size, mode)
             if arguments.selection_file:
                 arguments.selection_file.write_text(json.dumps({
-                    "model": selection.name, "os": ".".join(map(str, selection.version)),
+                    "model": selection.name, "os": ios_version(selection.version),
                     "device": arguments.review_size,
                 }))
             stage = "device creation"
@@ -152,7 +200,7 @@ def main() -> int:
             device_id = checked_id(run("xcrun", "simctl", "create", name,
                                        selection.device_type, selection.runtime,
                                        timeout=SIMULATOR_CREATION_TIMEOUT))
-            print(f"Dedicated UI simulator: {selection.name}, iOS {'.'.join(map(str, selection.version))}",
+            print("Dedicated UI simulator: " + describe_selection(selection, arguments.review_size, mode),
                   file=sys.stderr)
             print(device_id)
         else:

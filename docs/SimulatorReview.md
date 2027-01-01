@@ -26,6 +26,29 @@ The first build takes longer. Repeat runs use the same Xcode build cache and com
 
 The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventory`, `transactions`, `research`, `picking`, `count`, `settings` and `feedback`. Choose `--device compact`, `standard`, `large` or `all`. Choose `--appearance light`, `dark` or `both`. Focused reviews default to one standard phone in dark mode. Add `--audit` for accessibility checks. Use `--no-open` to skip the browser.
 
+### Match the three tester phones
+
+Use `--testers` to run all three pairs in sequence and get one gallery. Start by checking the runtimes on your Mac. The check does not build the app or create simulators.
+
+```bash
+./review.command --testers --check
+./review.command --testers
+```
+
+| Size for a single run | iPhone | Requested iOS |
+| --- | --- | --- |
+| `large` | iPhone 17 Pro Max | 27.2.1 |
+| `standard` | iPhone 14 Pro | 27.2.1 |
+| `compact` | iPhone 13 mini | 26.2 |
+
+The default tester run captures 40 screens on each phone in dark mode. Run `./review.command scanner --testers` for the five scanner and binder screens on each phone, or `./review.command full --testers` for both appearances and accessibility audits. To isolate one phone, use `./review.command scanner --testers --device compact`. Add `--plan` to see the targets and screens without Xcode.
+
+If a pair is unavailable, check **Xcode → Settings → Components** for the requested iOS Simulator runtimes. Select **+** for older versions. Use an Xcode installation that supports the requested runtimes. The exact software version on a physical phone may be missing from the list. The launcher keeps the exact model and OS by default. If any are missing, the review still attempts the other phones and reports an incomplete run.
+
+If a nearby patch is acceptable, run `./review.command --testers --allow-patch-fallback`. This can use 27.2 in place of 27.2.1, for example. It keeps the model and major/minor version fixed, prefers an exact match and records the actual runtime in the gallery. Add `--check` to preview the selection first.
+
+The walkthrough uses sample data. Verify physical camera startup, lens switching and print quality on real hardware.
+
 ### Find and share a local review
 
 The script opens the gallery and prints the paths to the gallery and **PokeDen-UI-Review.zip**. Each run has its own dated directory in `ReviewGallery/` in this checkout. Keep the ZIP for sharing. It includes the gallery and screenshot metadata. Xcode logs stay in the separate `logs/` folder. Optional pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow.
