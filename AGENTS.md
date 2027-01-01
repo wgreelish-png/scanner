@@ -16,6 +16,19 @@ See [integrations](INTEGRATIONS.md) for service boundaries and setup links.
 - When starting a new day's branch, carry forward the accumulated app changes,
   including unmerged work from the previous day. Keep existing history intact.
 
+# GitHub project status
+
+- Track assigned features and bugs on the [scanner board](https://github.com/users/wgreelish-png/projects/1).
+  Match cards by repository and issue number. Read the current Status options
+  and any instructions on the board before moving cards.
+- Move a Planned card into the active work column when implementation starts.
+  Move it to the matching review or testing column when the change is ready for
+  that step. If there is no matching column, keep it active until verified.
+- Move a card to Done once its acceptance checks pass or the owner confirms
+  completion. Respect manual moves and closures. Keep unrelated cards intact.
+- Verify each status change on the board. If access is unavailable, report the
+  pending moves. Do not substitute issue labels or close issues to move cards.
+
 # Validation workflow
 
 - Finish implementation before running checks.
