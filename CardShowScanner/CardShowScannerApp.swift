@@ -87,6 +87,23 @@ enum AppIdentity {
 
 @MainActor private struct ProfileRoot: View {
     let profiles: InventoryProfiles
+    @State private var deferredNameFor: UUID?
+
+    private var needsTagName: Bool {
+#if DEBUG
+        // Existing setup and review fixtures start directly on their chosen route.
+        let process = ProcessInfo.processInfo
+        if !process.arguments.contains("--uitest-price-tag-name"),
+           process.arguments.contains("-autoDatabaseUpdates") ||
+           process.arguments.contains("-tcgTrackingConnectionIntroduced") ||
+           process.environment["XCTestConfigurationFilePath"] != nil {
+            return false
+        }
+#endif
+        let resources = profiles.resources
+        return deferredNameFor != resources.generation &&
+            resources.priceTags.error == nil && !resources.priceTags.hasChosenSellerName
+    }
 
     var body: some View {
         if let container = profiles.container {
@@ -95,6 +112,12 @@ enum AppIdentity {
                 if profiles.showingSetup {
                     BetaSetupView(accountStatus: profiles.activeName) { path in
                         profiles.finishSetup(for: generation, path: path)
+                    }
+                } else if needsTagName {
+                    NavigationStack {
+                        PriceTagSellerEditor(store: profiles.resources.priceTags) {
+                            deferredNameFor = generation
+                        }
                     }
                 } else {
                     HomeView()

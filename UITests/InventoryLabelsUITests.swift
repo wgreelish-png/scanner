@@ -1549,6 +1549,12 @@ import XCTest
         tap(app.buttons["priceTags.chooseCards"], app: app)
         tap(app.buttons["labels.select." + stockAID], app: app)
         tap(app.buttons["labels.layout"], app: app)
+        let rememberedStyle = app.buttons["labels.style"]
+        reveal(rememberedStyle, app: app)
+        XCTAssertEqual(rememberedStyle.value as? String, "Card details")
+        XCTAssertFalse(batchPosition.exists)
+        tap(rememberedStyle, app: app)
+        tap(app.buttons["PokéDen price"], app: app)
         reveal(batchPosition, app: app)
         XCTAssertTrue(batchPosition.buttons["Price Left"].isSelected, "Newly selected inventory drafts use the remembered side")
         tap(app.buttons["labels.edit." + stockAID], app: app)

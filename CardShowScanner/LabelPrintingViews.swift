@@ -544,8 +544,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     @State private var preparedSelectionEntryIDs: Set<UUID> = []
     @State private var selectedIDs: Set<UUID>
     @State private var draftState: InventoryLabelFlowDrafts
-    @State private var style: InventoryLabelStyle = .priceOnly
-    @State private var designChoice: PriceTagDesignChoice = .automatic
+    private var style: InventoryLabelStyle { PriceTagDesignStore.shared.style }
+    private var designChoice: PriceTagDesignChoice { PriceTagDesignStore.shared.choice }
     @State private var paper: InventoryLabelSize
     @State private var pricePosition: LabelPricePosition
     @State private var paperPreferences: LabelPaperPreferences
@@ -670,6 +670,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             if let replacement = rescanBatch?.replacements[initialDrafts[index].id] {
                 initialDrafts[index].copies = min(initialDrafts[index].copies, replacement.copies)
             }
+            initialDrafts[index].style = PriceTagDesignStore.shared.style
             initialDrafts[index].paperSize = paperPreferences.size
             initialDrafts[index].pricePosition = paperPreferences.pricePosition
         }
@@ -900,6 +901,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                 if let index = drafts.firstIndex(where: { $0.id == updated.id }) {
                     var current = updated
                     current.design = nil
+                    current.sellerName = nil
                     current.style = style
                     current.paperSize = paperPreferences.size
                     current.pricePosition = paperPreferences.pricePosition
@@ -1189,14 +1191,10 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     }
 
     @ViewBuilder private var layoutControls: some View {
-        PriceTagDesignPicker(selection: $designChoice, location: layoutLocations.first,
+        PriceTagDesignPicker(location: layoutLocations.first,
                              multipleLocations: layoutLocations.count > 1)
         if usesBuiltInStyle {
-            Picker("Style", selection: $style) {
-                ForEach(InventoryLabelStyle.allCases) { value in
-                    Text(value.title).tag(value).accessibilityIdentifier("labels.style." + value.rawValue)
-                }
-            }.accessibilityIdentifier("labels.style")
+            PriceTagStylePicker(identifier: "labels.style")
         }
         Picker("Physical paper", selection: Binding(get: { paperPreferences.size }, set: { size in
             DiagnosticLog.shared.activity(.action, screen: .labelDetails, action: .changePaper, state: activityState)
@@ -1228,8 +1226,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         Text(printer.isReadingRoll ? "Reading label measurements…" : paperPreferences.detectedProduct != nil
              ? "Detected from roll. The design uses these measurements within the printer's 12 mm head. Your price-side preference is remembered."
              : (usesBuiltInStyle && style == .priceOnly
-                ? "Label size and price position are remembered. Check the size matches the loaded roll. Artwork is centered in the printer's 12 mm printable strip."
-                : "Your last label size is remembered. Check it matches the loaded roll. Artwork is centered in the printer's 12 mm printable strip."))
+                ? "Style, paper and price position are saved for new labels. Check the loaded roll."
+                : "Check that the saved paper size matches the loaded roll."))
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityIdentifier("labels.paperSource")
         if selectedStock == nil {
@@ -1843,7 +1841,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             if let image, renderedDraft == draft {
                 LabelBitmapImage(image: image,
                     description: "\(draft.styleTitle), \(draft.priceDescription), \(draft.paperSize.title)"
-                        + (draft.usesPricePosition ? ", \(draft.pricePosition.title)" : ""))
+                        + (draft.usesPricePosition ? ", \(draft.pricePosition.title)" : "")
+                        + (draft.sellerName.map { ", Seller " + $0 } ?? ""))
             }
             else {
                 Text(renderedDraft == draft ? (error ?? "Preparing preview…") : "Preparing preview…")

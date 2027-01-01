@@ -256,6 +256,7 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     var copies: Int = 1
     var style: InventoryLabelStyle = .priceOnly
     var design: PriceTagDesign?
+    var sellerName: String?
     var styleTitle: String { design?.name ?? style.title }
     var usesPricePosition: Bool { design == nil && style == .priceOnly }
     var paperSize: InventoryLabelSize = .small30x14
@@ -297,7 +298,7 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, cardName, cardNumber, condition, askingPriceText, copies, style, paperSize, pricePosition
-        case marketValue, profitInputs, isBulk, isManualOverride, cardDetails, design
+        case marketValue, profitInputs, isBulk, isManualOverride, cardDetails, design, sellerName
     }
 
     init(from decoder: Decoder) throws {
@@ -311,6 +312,7 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
         copies = try values.decode(Int.self, forKey: .copies)
         style = try values.decode(InventoryLabelStyle.self, forKey: .style)
         design = try values.decodeIfPresent(PriceTagDesign.self, forKey: .design)
+        sellerName = try values.decodeIfPresent(String.self, forKey: .sellerName)
         paperSize = try values.decode(InventoryLabelSize.self, forKey: .paperSize)
         if values.contains(.pricePosition) {
             pricePosition = try values.decode(LabelPricePosition.self, forKey: .pricePosition)

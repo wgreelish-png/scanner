@@ -247,6 +247,10 @@ struct PriceTagDesignError: LocalizedError {
         var designs: [PriceTagDesign] = []
         var defaultID: UUID?
         var overrides: [String: UUID] = [:]
+        // Absent in older libraries. An empty name records an explicit opt-out.
+        var sellerName: String?
+        var choice: PriceTagDesignChoice?
+        var style: InventoryLabelStyle?
 
         func validate() throws {
             let ids = Set(designs.map(\.id))
@@ -254,10 +258,65 @@ struct PriceTagDesignError: LocalizedError {
                   overrides.allSatisfy({ ShowInventoryLocation(rawValue: $0.key) != nil && ids.contains($0.value) }) else {
                 throw PriceTagDesignError("Unable to read the saved template settings.")
             }
+            if case let .template(id)? = choice, !ids.contains(id) {
+                throw PriceTagDesignError("The selected price tag template is unavailable.")
+            }
             for design in designs { try design.validate() }
         }
     }
     private var library = Library()
+    // A damaged file must never be overwritten to print a built-in label.
+    private var recoveryChoice: PriceTagDesignChoice?
+    var hasChosenSellerName: Bool { library.sellerName != nil }
+    var sellerName: String? { library.sellerName.flatMap(Self.normalizedSellerName) }
+    var choice: PriceTagDesignChoice { recoveryChoice ?? library.choice ?? .automatic }
+    var style: InventoryLabelStyle { library.style ?? .priceOnly }
+
+    nonisolated static func normalizedSellerName(_ value: String) -> String? {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...12).contains(text.count), text.utf8.count <= 96,
+              text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        return text
+    }
+
+    func setSellerName(_ name: String?) throws {
+        var next = library
+        if let name {
+            guard let normalized = Self.normalizedSellerName(name) else {
+                throw PriceTagDesignError("Use a name with 1–12 characters on one line.")
+            }
+            next.sellerName = normalized
+        } else {
+            next.sellerName = ""
+        }
+        try persist(next)
+    }
+
+    func setChoice(_ value: PriceTagDesignChoice) throws {
+        if error != nil, value == .builtIn {
+            recoveryChoice = .builtIn
+            return
+        }
+        var next = library
+        next.choice = value == .automatic ? nil : value
+        try persist(next)
+    }
+
+    func setStyle(_ value: InventoryLabelStyle) throws {
+        var next = library
+        next.style = value
+        try persist(next)
+    }
+
+    /// Snapshot the live preferences at both preview and queue preparation.
+    func configured(_ draft: InventoryLabelDraft, for location: ShowInventoryLocation?,
+                    using selection: PriceTagDesignChoice? = nil) -> InventoryLabelDraft {
+        var result = draft
+        result.style = style
+        result.design = (selection ?? choice).resolve(for: location, in: self)
+        result.sellerName = result.usesPricePosition ? sellerName : nil
+        return result
+    }
     private(set) var error: String?
     var designs: [PriceTagDesign] { library.designs }
     var defaultID: UUID? { library.defaultID }
@@ -269,6 +328,7 @@ struct PriceTagDesignError: LocalizedError {
     }
 
     func reload() {
+        recoveryChoice = nil
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             guard ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= Self.limit else {
@@ -318,6 +378,8 @@ struct PriceTagDesignError: LocalizedError {
         var updated = library
         updated.designs.removeAll { $0.id == id }
         if defaultID == id { updated.defaultID = nil }
+        if updated.choice == .template(id) { updated.choice = nil }
+        if updated.designs.isEmpty { updated.choice = nil }
         updated.overrides = updated.overrides.filter { $0.value != id }
         try persist(updated)
     }
@@ -325,6 +387,9 @@ struct PriceTagDesignError: LocalizedError {
     func setDefault(_ id: UUID?, for location: ShowInventoryLocation? = nil) throws {
         guard id == nil || design(id) != nil else { throw PriceTagDesignError("Select a saved template.") }
         var updated = library
+        // An explicit default assignment must take effect immediately, even
+        // when an earlier batch selected one template for every location.
+        updated.choice = nil
         if let location {
             updated.overrides[location.rawValue] = id
         } else {
@@ -348,7 +413,7 @@ struct PriceTagDesignError: LocalizedError {
     }
 }
 
-enum PriceTagDesignChoice: Hashable {
+enum PriceTagDesignChoice: Hashable, Codable, Sendable {
     case automatic, builtIn, template(UUID)
 
     @MainActor func resolve(for location: ShowInventoryLocation?, in store: PriceTagDesignStore) -> PriceTagDesign? {

@@ -272,8 +272,8 @@ struct SavedListLabelSelection {
     @State private var queue = LabelPrintQueue.shared
     @State private var printer = NiimbotPrinter.shared
     @State private var paper = LabelPaperPreferences.shared
-    @State private var style: InventoryLabelStyle = .priceOnly
-    @State private var designChoice: PriceTagDesignChoice = .automatic
+    private var style: InventoryLabelStyle { PriceTagDesignStore.shared.style }
+    private var designChoice: PriceTagDesignChoice { PriceTagDesignStore.shared.choice }
     @State private var printing = LabelDirectPrintController()
     @State private var selection = SavedListLabelSelection()
     @State private var loaded = false
@@ -421,20 +421,27 @@ struct SavedListLabelSelection {
         showingQueue = true
     }
 
-    private var layout: some View {
+    @ViewBuilder private var layout: some View {
         let selected = selection.selected
         let locations = selected.isEmpty ? Set(selection.summary.matches.map { selection.rows[$0].location })
                                          : Set(selected.map(\.location))
         let builtIn = locations.isEmpty || locations.contains { designChoice.resolve(for: $0) == nil }
-        return DisclosureGroup("Label layout & copies", isExpanded: $showingLayout) {
-            PriceTagDesignPicker(selection: $designChoice, location: locations.first ?? nil,
+        Button { showingLayout.toggle() } label: {
+            HStack {
+                Text("Label layout & copies")
+                Spacer()
+                Image(systemName: showingLayout ? "chevron.down" : "chevron.right")
+                    .font(.footnote.bold()).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(showingLayout ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("savedListTags.layout")
+        if showingLayout {
+            PriceTagDesignPicker(location: locations.first ?? nil,
                                  multipleLocations: locations.count > 1)
             if builtIn {
-                Picker("Style", selection: $style) {
-                    ForEach(InventoryLabelStyle.allCases) { value in Text(value.title).tag(value) }
-                }.pickerStyle(.menu)
-                    .accessibilityValue(style.title)
-                    .accessibilityIdentifier("savedListTags.style")
+                PriceTagStylePicker(identifier: "savedListTags.style")
             }
             Picker("Physical paper", selection: Binding(get: { paper.size }, set: { paper.select($0) })) {
                 ForEach(paper.availableSizes) { size in Text(size.title).tag(size) }
@@ -445,7 +452,7 @@ struct SavedListLabelSelection {
             }
             Text("Use the stepper on each selected card to choose how many labels to print.")
                 .font(.footnote).foregroundStyle(.secondary)
-        }.accessibilityIdentifier("savedListTags.layout")
+        }
     }
 
     private func footer(_ summary: SavedListLabelSelection.Summary) -> some View {
@@ -586,9 +593,7 @@ struct SavedListLabelSelection {
     }
 
     private func configured(_ row: SavedListLabelSelection.Row) -> InventoryLabelDraft {
-        var result = row.draft
-        result.design = designChoice.resolve(for: row.location)
-        result.style = style
+        var result = PriceTagDesignStore.shared.configured(row.draft, for: row.location)
         result.paperSize = paper.size
         result.pricePosition = paper.pricePosition
         return result

@@ -13,6 +13,37 @@ import XCTest
         return InventoryLabelDraft(item: ShowInventoryItem(card: card, quantity: 3, remainingCostCents: 700))
     }
 
+    func testChangingProfileArtworkInvalidatesCustomPreviewAndPreservesQueuedLabel() throws {
+        var bytes: Data?
+        let queue = LabelPrintQueue(read: { _ in bytes }, write: { data, _ in bytes = data })
+        let model = CustomPriceTagModel(queue: queue)
+        model.price = "25"
+        model.sellerName = "Will"
+        model.condition = "Near Mint"
+        let first = try XCTUnwrap(model.artworkDraft)
+        XCTAssertEqual(first.fields.condition, "NM")
+        let preview = try model.previewRaster(for: first)
+        XCTAssertTrue(model.prepare())
+        let saved = try XCTUnwrap(queue.entries.first)
+        XCTAssertEqual(saved.raster, preview)
+        model.sellerName = "Mike"
+        XCTAssertFalse(model.hasPreparedQueue)
+        XCTAssertNotEqual(try model.previewRaster(for: XCTUnwrap(model.artworkDraft)), preview)
+        model.style = .cardDetails
+        let empty = CustomPriceTagDraft(priceCents: 0, copies: 1, paperSize: .small30x14, style: .cardDetails)
+        XCTAssertThrowsError(try InventoryLabelRenderer.renderRaster(empty)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("write-in tag"))
+        }
+        model.cardDescription = "Pikachu"
+        model.number = "42"
+        let details = try XCTUnwrap(model.artworkDraft)
+        XCTAssertNil(details.sellerName)
+        XCTAssertEqual(details.style, .cardDetails)
+        XCTAssertEqual(details.designedTitle, "Pikachu · 42 · NM")
+        XCTAssertNotEqual(try model.previewRaster(for: details), preview)
+        XCTAssertEqual(queue.entries.first, saved)
+    }
+
     func testPricePositionPreferencePersistsBothChoicesAcrossReopenWithoutChangingPaperOrMedia() throws {
         let suite = "LabelPricePositionTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

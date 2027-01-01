@@ -21,6 +21,50 @@ import XCTest
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), file: file, line: line)
     }
 
+    func testPriceTagNameSurvivesRelaunchAndCanBeRemovedInSettings() {
+        let app = launch(arguments: ["--uitest-beta-setup", "--uitest-price-tag-name"])
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["betaSetup.skip"].waitForExistence(timeout: 10))
+        UITestInteraction.tapToolbar(app.buttons["betaSetup.skip"], in: app)
+        let field = app.textFields["priceTagName.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["priceTagName.save"].isEnabled)
+        field.tap()
+        field.typeText("Will")
+        UITestInteraction.tap(app.buttons["priceTagName.save"], in: app)
+        XCTAssertTrue(app.tabBars.buttons["Scan"].waitForExistence(timeout: 5))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
+        XCTAssertFalse(field.exists)
+        UITestInteraction.tapToolbar(app.tabBars.buttons["Settings"], in: app)
+        UITestInteraction.tap(app.buttons["settings.priceTagName"], in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual((field.value as? String)?.uppercased(), "WILL")
+        UITestInteraction.tap(app.buttons["priceTagName.hide"], in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Scan"].waitForExistence(timeout: 10))
+        XCTAssertFalse(field.exists)
+    }
+
+    func testPriceTagNameCanBeDeclinedOnce() {
+        let app = launch(arguments: ["--uitest-beta-setup", "--uitest-price-tag-name"])
+        defer { app.terminate() }
+        choose("standalone", expecting: "Set up your scanner", in: app)
+        choose("next", expecting: "Ready to scan", in: app)
+        UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
+        XCTAssertTrue(app.buttons["priceTagName.hide"].waitForExistence(timeout: 5))
+        UITestInteraction.tap(app.buttons["priceTagName.hide"], in: app)
+        XCTAssertTrue(app.tabBars.buttons["Scan"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Scan"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["priceTagName.field"].exists)
+    }
+
     func testSetupCanReachScanWithoutCredentialsAndReopenFeatureAccess() {
         let app = launch()
         defer { app.terminate() }

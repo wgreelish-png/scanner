@@ -13,6 +13,101 @@ import XCTest
                       name: name, set: "Base Set", number: "42", marketPrice: 10, confidence: 100, printings: ["Normal"])
     }
 
+    func testLegacyProfileKeepsItsDefaultsAndAsksForANameOnlyOnce() throws {
+        struct PreviousLibrary: Encodable {
+            let version = 1
+            let designs: [PriceTagDesign]
+            let defaultID: UUID
+            let overrides: [String: UUID]
+        }
+        let root = temporaryRoot()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("price-tag-designs.plist")
+        let standard = PriceTagDesign.branded(), special = PriceTagDesign.details()
+        let old = PreviousLibrary(designs: [standard, special], defaultID: standard.id,
+                                  overrides: [ShowInventoryLocation.binder.rawValue: special.id])
+        try PropertyListEncoder().encode(old).write(to: url)
+        let store = PriceTagDesignStore(url: url)
+        XCTAssertNil(store.error)
+        XCTAssertFalse(store.hasChosenSellerName)
+        XCTAssertEqual(store.choice, .automatic)
+        XCTAssertEqual(store.style, .priceOnly)
+        try store.setSellerName("  Will  ")
+        for invalid in ["   ", "A\nB", "1234567890123"] {
+            XCTAssertThrowsError(try store.setSellerName(invalid))
+        }
+        let loaded = PriceTagDesignStore(url: url)
+        XCTAssertEqual(loaded.sellerName, "Will")
+        XCTAssertTrue(loaded.hasChosenSellerName)
+        XCTAssertEqual(loaded.preferred(for: .binder), special)
+        XCTAssertEqual(loaded.preferred(for: nil), standard)
+        try loaded.setSellerName(nil)
+        let hidden = PriceTagDesignStore(url: url)
+        XCTAssertTrue(hidden.hasChosenSellerName)
+        XCTAssertNil(hidden.sellerName)
+        XCTAssertEqual(hidden.designs, old.designs)
+    }
+
+    func testActiveDesignAndStyleFollowNewListAndInventoryLabelsAcrossRelaunch() throws {
+        let root = temporaryRoot()
+        let url = root.appendingPathComponent("first.plist")
+        let store = PriceTagDesignStore(url: url)
+        var template = PriceTagDesign.branded()
+        try store.save(template)
+        try store.setSellerName("Will")
+        try store.setStyle(.cardDetails)
+        try store.setChoice(.template(template.id))
+        let loaded = PriceTagDesignStore(url: url)
+        let draft = InventoryLabelDraft(savedRowID: UUID(), card: card("Pikachu"))
+        let layouts = InventoryTagLayouts(choice: loaded.choice, location: .binder, selected: nil, store: loaded)
+        XCTAssertEqual(loaded.choice, .template(template.id))
+        XCTAssertEqual(loaded.style, .cardDetails)
+        XCTAssertEqual(layouts.configured(draft).design, template)
+        XCTAssertNil(layouts.configured(draft).sellerName)
+        template.name = "Updated"
+        try loaded.save(template)
+        XCTAssertEqual(layouts.configured(draft).design, template)
+        try loaded.setChoice(.builtIn)
+        let reopened = PriceTagDesignStore(url: url)
+        XCTAssertEqual(reopened.choice, .builtIn)
+        XCTAssertEqual(reopened.configured(draft, for: .topLoaders).style, .cardDetails)
+        XCTAssertNil(reopened.configured(draft, for: nil).sellerName)
+        try reopened.setStyle(.priceOnly)
+        XCTAssertEqual(reopened.configured(draft, for: nil).sellerName, "Will")
+        try reopened.setDefault(template.id, for: .binder)
+        XCTAssertEqual(reopened.choice, .automatic)
+        XCTAssertEqual(reopened.configured(draft, for: .binder).design, template)
+        try reopened.setChoice(.template(template.id))
+        try reopened.delete(template.id)
+        let deleted = PriceTagDesignStore(url: url)
+        XCTAssertEqual(deleted.choice, .automatic)
+        XCTAssertEqual(deleted.configured(draft, for: .binder).sellerName, "Will")
+        let second = PriceTagDesignStore(url: root.appendingPathComponent("other.plist"))
+        XCTAssertFalse(second.hasChosenSellerName)
+        XCTAssertTrue(second.designs.isEmpty)
+        XCTAssertEqual(second.choice, .automatic)
+        XCTAssertEqual(second.style, .priceOnly)
+    }
+
+    func testNamedLabelsReuseOnlyMatchingConditionsAndNamesAtTheSamePrice() throws {
+        let store = PriceTagDesignStore(url: temporaryRoot().appendingPathComponent("tags.plist"))
+        try store.setSellerName("Will")
+        let layout = InventoryTagLayouts(choice: .automatic, location: .binder, selected: nil, store: store)
+        let mint = InventoryLabelDraft(savedRowID: UUID(), card: card("Pikachu"))
+        let played = InventoryLabelDraft(savedRowID: UUID(), card: card("Pikachu", condition: "Lightly Played"))
+        let other = InventoryLabelDraft(savedRowID: UUID(), card: card("Raichu"))
+        let old = layout.configured(mint)
+        XCTAssertEqual(old.priceText, played.priceText)
+        XCTAssertEqual(try JSONDecoder().decode(InventoryLabelDraft.self, from: JSONEncoder().encode(old)), old)
+        var metrics = LabelPreparationMetrics()
+        let results = try layout.prepare([mint, played, other], metrics: &metrics)
+        XCTAssertEqual(results.count, 3)
+        XCTAssertEqual(metrics.renderCount, 2)
+        XCTAssertEqual(metrics.rasterReuseCount, 1)
+        try store.setSellerName("Mike")
+        XCTAssertNotEqual(LabelPriceRasterKey(old), LabelPriceRasterKey(layout.configured(mint)))
+    }
+
     func testDefaultsSurviveRelaunchByProfileAndLocationAndCanBeOverriddenForOneJob() throws {
         let root = temporaryRoot()
         let first = InventoryProfile.original.root(in: root).appendingPathComponent("price-tag-designs.plist")
@@ -78,6 +173,10 @@ import XCTest
         XCTAssertNotNil(store.error)
         XCTAssertThrowsError(try store.save(.branded()))
         XCTAssertThrowsError(try store.delete(design.id))
+        XCTAssertThrowsError(try store.setStyle(.cardDetails))
+        XCTAssertThrowsError(try store.setSellerName("Will"))
+        try store.setChoice(.builtIn)
+        XCTAssertEqual(store.choice, .builtIn)
         XCTAssertEqual(try Data(contentsOf: url), broken)
         try original.write(to: url)
         store.reload()

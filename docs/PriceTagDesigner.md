@@ -1,5 +1,13 @@
 # Price Tag Designer
 
+## Put your name on PokéDen tags
+
+Enter your first name or nickname when the app first asks. You can also choose **Continue Without a Name**. Each profile remembers that choice. Open **Settings → Price Tag Name** to preview, change or remove the name later.
+
+Use **Built-in → PokéDen price** with a name of 1–12 characters. On a 30 × 14 mm roll the name reads from bottom to top beside the illustrated PokéDen logo. Your price keeps its original size and adjusts for longer amounts. The card’s condition appears below it. For an individual custom label, enter the condition if you want it printed. A blank price leaves room to write. Very narrow rolls can omit the illustration or put the name horizontally so it fits. Check the preview on the loaded roll.
+
+**Card details** and saved templates have their own layouts. Selecting a built-in style or template in one place carries over to new labels in inventory, saved lists and individual custom tags. Graded, bulk and deal tags keep their specialized built-in layouts. Paper size and price side follow the printer settings. Prices, copy counts and print order belong to the batch.
+
 ## Make a template
 
 1. Open **Settings → Price Tag Designer → New Template**. Choose **Logo and price**, **Seller and condition**, **Card details**, **Graded card** or **Bulk deal**.
@@ -8,9 +16,9 @@
 4. Add fields, a caption or dividers. Choose a font, size and weight for each text field. Set **Border** to zero for a borderless label. Orange outlines indicate overlapping fields. Shrink or move the highlighted fields before saving.
 5. Check the paper and sample price, then tap **Save**. Sample values are for preview only. Each actual tag gets its own price and available card details. Missing details leave that area blank. Long card names and sets can shorten. The app stops a batch if a price or grade cannot fit.
 
-## Identify a seller's cards
+## Create a template for a different seller
 
-Choose **Seller and condition**. Enter a short name or code in **Custom text**, such as **WG**. Select the logo on the canvas to replace it or remove the field. Give the template a name you can recognize later, such as **Will · Toploaders**. The template name stays in the app. The custom text prints on every tag that uses this template.
+Choose **Seller and condition**. Its **Custom text** starts with your saved name. Replace it with the name you want printed, such as **Mike**. That caption stays with the template if you change your profile name. Select the logo on the canvas to replace it or remove the field. Give the template a name you can recognize later, such as **Will · Toploaders**. The template name stays in the app. The custom text prints on every tag that uses this template.
 
 Each inventory or list copy supplies its own price and condition. Two copies of the same card can print **NM** and **LP** even at the same price. For a standalone custom tag, enter its condition when preparing the tag. Use **Preview** to check the actual roll before printing. Shorten the code or enlarge the field if it doesn't fit.
 
@@ -20,7 +28,7 @@ For another seller, duplicate the template, change the code or logo and assign i
 
 Use **Profile default** for all new labels on this profile. Under **By location**, choose exceptions such as **Binder** or **Toploaders**. A location set to **Use profile default** follows any later changes. You can also leave the profile on **Built-in layout** and assign a single location.
 
-From a list or inventory batch, open **Label layout & copies → Template**. Keep the default to use each location’s design, select a template for the entire batch or choose **Built-in**. Check **Preview** before printing. Paper selection still belongs to the printer. When there are no saved templates, use **Price Tag Designer** in the layout controls to create one.
+From a list or inventory batch, open **Label layout & copies → Template**. Keep the default to use each location’s design, select one template across locations or choose **Built-in**. The selection stays active until you change it. **Use Profile and Location Defaults** in the designer restores automatic selection. Assigning a new default also restores automatic selection. Check **Preview** before printing. Paper selection still belongs to the printer. When there are no saved templates, use **Price Tag Designer** in the layout controls to create one.
 
 The menu beside a saved template lets you duplicate or delete it. Editing or deleting a template leaves an existing [saved batch and print order](LabelPrintOrder.md) unchanged. Prepare a new batch to print the revised artwork.
 

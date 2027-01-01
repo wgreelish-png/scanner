@@ -77,6 +77,15 @@ import SwiftData
     private var inventoryLocation: ShowInventoryLocation {
         pinnedInventoryLocation ?? selectedInventoryLocation ?? availableLocations.first ?? .legacyDefault
     }
+    private var newLabelSummary: String {
+        let settings = PriceTagDesignStore.shared
+        if settings.error != nil && settings.choice != .builtIn { return "Templates unavailable" }
+        if let design = settings.choice.resolve(for: inventoryLocation, in: settings) { return design.name }
+        if settings.style == .cardDetails { return settings.style.title }
+        let position = paperPreferences.pricePosition.title
+        return settings.sellerName.map { $0 + " · " + position } ?? position
+    }
+
     private var inventoryIncluded: Bool { availableLocations.contains(inventoryLocation) }
     private var sourceOptions: [ShowInventorySource] { store.availableInventorySources(in: inventoryLocation) }
     private var sourceInventory: [ShowInventoryItem] {
@@ -446,7 +455,7 @@ import SwiftData
                  : "Detected from roll: \(paperPreferences.size.title) · \(paperPreferences.detectedProduct?.paperType == 5 ? "Transparent" : "Gap")")
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("priceTags.paperSize")
-            Text("New labels: \(paperPreferences.pricePosition.title)")
+            Text("New labels: \(newLabelSummary)")
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("priceTags.pricePosition")
         }

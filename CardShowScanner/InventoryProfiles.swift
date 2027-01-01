@@ -162,7 +162,26 @@ struct ProfileDirectory: Codable, Equatable {
     lazy var counts = LeftoverStockStore(directory: profile.directory.appendingPathComponent("LeftoverStock", isDirectory: true))
     lazy var feedback = FeedbackOutbox(directory: profile.directory.appendingPathComponent("Feedback", isDirectory: true))
     lazy var labels = LabelPrintQueue.forCurrentProfile()
-    lazy var priceTags = PriceTagDesignStore(url: profile.directory.appendingPathComponent("price-tag-designs.plist"))
+    lazy var priceTags: PriceTagDesignStore = {
+#if DEBUG
+        // Match each Show UI fixture's queue across relaunches without
+        // changing the real seller's template library or other tests.
+        let arguments = ProcessInfo.processInfo.arguments
+        let prefix = "--show-transactions-fixture-id="
+        if arguments.contains("--show-transactions-ui-fixture"),
+           let rawID = arguments.first(where: { $0.hasPrefix(prefix) }),
+           let token = UUID(uuidString: String(rawID.dropFirst(prefix.count))) {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ShowTransactionsFixture-" + token.uuidString, isDirectory: true)
+            let fixture = PriceTagDesignStore(url: directory.appendingPathComponent("price-tag-designs.plist"))
+            if arguments.contains("--uitest-illustrated-label"), !fixture.hasChosenSellerName {
+                try? fixture.setSellerName("WILL")
+            }
+            return fixture
+        }
+#endif
+        return PriceTagDesignStore(url: profile.directory.appendingPathComponent("price-tag-designs.plist"))
+    }()
     lazy var approvals = TagApprovalStore()
     lazy var nsp = NSPAccount.forCurrentProfile()
     lazy var sync = BetaIPAllowlistSync.forCurrentProfile()

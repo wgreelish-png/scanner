@@ -412,6 +412,91 @@ import UIKit
         return raster.data[x * 12 + head / 8] & (0x80 >> (head % 8)) != 0
     }
 
+    func testIllustratedSellerStripAndConditionKeepTheOriginalPriceSizeOnBothSides() throws {
+        for position in LabelPricePosition.allCases {
+            let layout = InventoryLabelRenderer.brandedPriceLayout(width: 240, height: 96, pricePosition: position)
+            let panel = layout.priceArea
+            XCTAssertEqual(panel.width, 88)
+            let strip = CGRect(x: position == .right ? 6 : 212, y: 14, width: 22, height: 68)
+            let house = CGRect(x: position == .right ? 54 : 130, y: 10, width: 56, height: 43)
+            func occupiedRows(_ raster: LabelRaster) -> [Int] {
+                (Int(panel.minY)..<Int(panel.maxY)).filter { y in
+                    (Int(panel.minX)..<Int(panel.maxX)).contains { x in black(raster, x: x, y: y) }
+                }
+            }
+            for cents in [Int64(500), 2_500, 12_500, 125_000, ShowBudgetMoney.maximumCents / 100 * 100] {
+                var draft = CustomPriceTagDraft(priceCents: cents, copies: 1, paperSize: .small30x14, pricePosition: position)
+                let original = try InventoryLabelRenderer.renderRaster(draft)
+                draft.sellerName = "WILL"
+                let named = try InventoryLabelRenderer.renderRaster(draft)
+                XCTAssertEqual(pixels(named, in: panel), pixels(original, in: panel))
+                XCTAssertTrue(pixels(named, in: strip).contains(false), "Seller lettering must knock out of the black strip")
+                XCTAssertGreaterThan(pixels(named, in: strip).filter { $0 }.count, 900)
+                XCTAssertGreaterThan(pixels(named, in: house).filter { $0 }.count, 300)
+
+                draft.fields.condition = "Near Mint"
+                let graded = try InventoryLabelRenderer.renderRaster(draft)
+                let rows = occupiedRows(graded)
+                let last = try XCTUnwrap(rows.last)
+                let gap = try XCTUnwrap((Int(panel.minY)..<last).last { !rows.contains($0) })
+                let amount = rows.prefix { $0 < gap }.count
+                XCTAssertLessThanOrEqual(abs(amount - occupiedRows(original).count), 2,
+                    "The amount retains the same font size, allowing for fractional dot alignment")
+                XCTAssertGreaterThan(rows.count - amount, 3, "Condition must be separated below the price")
+                draft.sellerName = "ALEX"
+                let other = try InventoryLabelRenderer.renderRaster(draft)
+                XCTAssertNotEqual(pixels(graded, in: strip), pixels(other, in: strip))
+                XCTAssertEqual(pixels(graded, in: panel), pixels(other, in: panel))
+            }
+        }
+    }
+
+    func testSellerTagsAgreeBetweenInventoryListsAndCustomOnManualAndDetectedPaper() throws {
+        let product = try XCTUnwrap(NiimbotLabelCatalog.shared.product(code: "120425109"))
+        let item = stock(price: 25)
+        for paper in InventoryLabelSize.allCases + [try InventoryLabelSize(product: product)] {
+            var inventory = InventoryLabelDraft(item: item)
+            var saved = InventoryLabelDraft(savedRowID: UUID(), card: item.card)
+            var custom = CustomPriceTagDraft(priceCents: 2_500, copies: 1, paperSize: paper)
+            inventory.paperSize = paper
+            saved.paperSize = paper
+            inventory.sellerName = "ChristopherS"
+            saved.sellerName = inventory.sellerName
+            custom.sellerName = inventory.sellerName
+            custom.fields = PriceTagContent(price: "", name: inventory.cardName,
+                                            number: inventory.cardNumber, condition: "NM")
+            let preview = try InventoryLabelRenderer.render(inventory)
+            XCTAssertEqual(preview.raster, try InventoryLabelRenderer.renderRaster(saved))
+            XCTAssertEqual(preview.raster, try InventoryLabelRenderer.renderRaster(custom))
+            custom.fields.condition = "LP"
+            XCTAssertNotEqual(preview.raster, try InventoryLabelRenderer.renderRaster(custom))
+            custom.fields.condition = "NM"
+            custom.style = .cardDetails
+            inventory.style = .cardDetails
+            inventory.sellerName = nil
+            XCTAssertEqual(try InventoryLabelRenderer.renderRaster(custom), try InventoryLabelRenderer.renderRaster(inventory))
+        }
+    }
+
+    func testSellerDoesNotChangeWriteInSpaceDealsOrSelectedTemplate() throws {
+        let panel = InventoryLabelRenderer.brandedPriceLayout(width: 240, height: 96, pricePosition: .right).priceArea
+        for var draft in [CustomPriceTagDraft(priceCents: 0, copies: 1, paperSize: .small30x14),
+                          CustomPriceTagDraft(priceCents: 0, copies: 1, paperSize: .small30x14, isBulk: true),
+                          CustomPriceTagDraft(priceCents: 500, copies: 1, paperSize: .small30x14, promotionQuantity: 3)] {
+            let original = try InventoryLabelRenderer.renderRaster(draft)
+            draft.sellerName = "WILL"
+            draft.fields.condition = "NM"
+            XCTAssertEqual(pixels(try InventoryLabelRenderer.renderRaster(draft), in: panel), pixels(original, in: panel))
+        }
+        var custom = CustomPriceTagDraft(priceCents: 2_500, copies: 1, paperSize: .small30x14, design: .branded())
+        let template = try InventoryLabelRenderer.renderRaster(custom)
+        custom.sellerName = "WILL"
+        XCTAssertEqual(try InventoryLabelRenderer.renderRaster(custom), template)
+        custom.design = nil
+        custom.sellerName = "1234567890123"
+        XCTAssertThrowsError(try InventoryLabelRenderer.renderRaster(custom), "Never truncate a long name into another seller's name")
+    }
+
     func testUnavailableAndZeroPriceTagsKeepTheBrandAndLeaveTheWholePricePanelWhite() throws {
         let zeroItem = stock(price: 20), original = zeroItem
         let sources = [InventoryLabelDraft(item: stock(price: nil)),

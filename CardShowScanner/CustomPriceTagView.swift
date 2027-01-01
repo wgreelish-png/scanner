@@ -7,7 +7,8 @@ import SafariServices
     @Environment(\.dismiss) private var dismiss
     @State private var model: CustomPriceTagModel
     @State private var paperPreferences: LabelPaperPreferences
-    @State private var choice: PriceTagDesignChoice = .automatic
+    private var tagSettings: PriceTagDesignStore { .shared }
+    private var choice: PriceTagDesignChoice { tagSettings.choice }
     @State private var queue = LabelPrintQueue.shared
     @State private var printer = NiimbotPrinter.shared
     @State private var printing = LabelDirectPrintController()
@@ -25,7 +26,8 @@ import SafariServices
 
     private var artworkReady: Bool {
         guard designReady else { return false }
-        if model.design == nil && model.kind != .promotion { return true }
+        if model.design == nil && model.kind != .promotion && model.sellerName == nil &&
+            model.builtInStyle == .priceOnly { return true }
         return bitmap != nil && previewDraft == model.artworkDraft && previewError == nil
     }
 
@@ -134,6 +136,8 @@ import SafariServices
         .onChange(of: choice.resolve(for: inventoryLocation), initial: true) { _, design in
             model.design = design
         }
+        .onChange(of: tagSettings.sellerName, initial: true) { _, name in model.sellerName = name }
+        .onChange(of: tagSettings.style, initial: true) { _, style in model.style = style }
         .onChange(of: model.kind) { _, _ in
             DiagnosticLog.shared.activity(.action, screen: .customLabels, action: .changeLayout)
             focused = nil
@@ -263,8 +267,11 @@ import SafariServices
                 .accessibilityIdentifier("customLabels.paper")
             Text(paperNote).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("customLabels.paperSource")
-            PriceTagDesignPicker(selection: $choice, location: inventoryLocation)
-            if model.design == nil {
+            PriceTagDesignPicker(location: inventoryLocation)
+            if model.design == nil && model.kind == .individual && model.graded == nil {
+                PriceTagStylePicker(identifier: "customLabels.style")
+            }
+            if model.design == nil && model.builtInStyle == .priceOnly {
                 LabelPricePositionPicker(selection: Binding(get: { model.pricePosition }, set: { position in
                     DiagnosticLog.shared.activity(.action, screen: .customLabels, action: .changeLayout)
                     model.pricePosition = position
@@ -287,7 +294,8 @@ import SafariServices
             if !designReady && PriceTagDesignStore.shared.error != nil {
                 Text("Reload templates or choose Built-in to print.").font(.footnote).foregroundStyle(.secondary)
             } else if designReady, let bitmap, let previewDraft, previewDraft == model.artworkDraft {
-                let layout = previewDraft.design?.name ?? previewDraft.pricePosition.title
+                let layout = previewDraft.design?.name ?? (previewDraft.style == .cardDetails
+                    ? previewDraft.style.title : previewDraft.pricePosition.title)
                 Image(uiImage: bitmap.previewImage).resizable().interpolation(.high).scaledToFit()
                     .frame(maxWidth: .infinity).padding(12).background(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 12))

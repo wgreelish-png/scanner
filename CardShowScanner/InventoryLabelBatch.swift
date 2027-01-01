@@ -705,12 +705,17 @@ struct LabelPriceRasterKey: Hashable {
     let pricePosition: String
     let priceText: String
     let designID: UUID?
+    private let sellerName: String?
+    private let condition: String?
 
-    init(paperSize: InventoryLabelSize, pricePosition: LabelPricePosition, priceText: String, designID: UUID? = nil) {
+    init(paperSize: InventoryLabelSize, pricePosition: LabelPricePosition, priceText: String, designID: UUID? = nil,
+         sellerName: String? = nil, condition: String? = nil) {
         self.paperSize = paperSize
         self.pricePosition = pricePosition.rawValue
         self.priceText = priceText
         self.designID = designID
+        self.sellerName = sellerName
+        self.condition = condition
     }
 
     /// The cache lives inside one synchronous preparation. A design ID always
@@ -726,7 +731,8 @@ struct LabelPriceRasterKey: Hashable {
             }
         } else if !draft.usesPricePosition { return nil }
         self.init(paperSize: draft.paperSize, pricePosition: draft.pricePosition,
-                  priceText: price, designID: draft.design?.id)
+                  priceText: price, designID: draft.design?.id, sellerName: draft.sellerName,
+                  condition: draft.sellerName == nil ? nil : draft.condition)
     }
 }
 
@@ -743,10 +749,8 @@ struct LabelPriceRasterKey: Hashable {
     }
 
     func configured(_ draft: InventoryLabelDraft, at destination: ShowInventoryLocation? = nil) -> InventoryLabelDraft {
-        var result = draft
         let scope = destination ?? selected?.allocations[draft.id]?.first?.key.location ?? location
-        result.design = choice.resolve(for: scope, in: store)
-        return result
+        return store.configured(draft, for: scope, using: choice)
     }
 
     /// Render the complete batch before saving approvals. An unreadable field on

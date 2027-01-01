@@ -98,6 +98,7 @@ enum DiagnosticFileClipboard {
                     SettingsDestinationLabel("Website inventory locations", subtitle: "Choose the TCGTracking locations to use at shows",
                                              symbol: "shippingbox", tint: .teal)
                 }.accessibilityIdentifier("settings.websiteInventoryLocations")
+                PriceTagSellerSettings()
                 NavigationLink { PriceTagDesignerView() } label: {
                     SettingsDestinationLabel("Price Tag Designer", subtitle: "Templates, logos and location defaults",
                                              symbol: "pencil.and.ruler", tint: .indigo)
@@ -143,6 +144,126 @@ enum DiagnosticFileClipboard {
                 showingConnection = false
                 DiagnosticLog.shared.record("connection.continued", ["phase": "settings"])
             }
+        }
+    }
+}
+
+/// Settings and the designer edit the same profile-owned name.
+@MainActor struct PriceTagSellerSettings: View {
+    var body: some View {
+        let store = PriceTagDesignStore.shared
+        NavigationLink {
+            PriceTagSellerEditor(store: store)
+        } label: {
+            SettingsDestinationLabel("Price Tag Name", subtitle: store.sellerName ?? "No name on tags",
+                                     symbol: "person.crop.rectangle", tint: .indigo)
+        }
+        .accessibilityIdentifier("settings.priceTagName")
+    }
+}
+
+@MainActor struct PriceTagSellerEditor: View {
+    let store: PriceTagDesignStore
+    let onContinue: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var saveError: String?
+
+    init(store: PriceTagDesignStore, onContinue: (() -> Void)? = nil) {
+        self.store = store
+        self.onContinue = onContinue
+        _name = State(initialValue: store.sellerName ?? "")
+    }
+
+    var body: some View {
+        let value = PriceTagDesignStore.normalizedSellerName(name)
+        Form {
+            Section {
+                TextField("First name or nickname", text: $name)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .accessibilityIdentifier("priceTagName.field")
+                if !name.isEmpty && value == nil {
+                    Text("Use 1–12 characters on one line.").foregroundStyle(.red)
+                }
+            } header: {
+                Text("Name on your tags")
+            } footer: {
+                Text("Customers will see this name on built-in PokéDen price tags. Use up to 12 characters. You can change it in Settings for this profile.")
+            }
+
+            Section {
+                Button("Save Name") {
+                    if let value { save(value) }
+                }
+                .disabled(value == nil || store.error != nil)
+                .accessibilityIdentifier("priceTagName.save")
+                if onContinue != nil || store.sellerName != nil {
+                    Button(onContinue == nil ? "Remove Name" : "Continue Without a Name") { save(nil) }
+                        .disabled(store.error != nil)
+                        .accessibilityIdentifier("priceTagName.hide")
+                }
+                if let problem = store.error {
+                    Text(problem).foregroundStyle(.orange)
+                    Button("Reload Settings") {
+                        store.reload()
+                        if store.error == nil { name = store.sellerName ?? "" }
+                    }
+                } else if let saveError {
+                    Text(saveError).foregroundStyle(.red)
+                    if let onContinue {
+                        Button("Continue Without Saving", action: onContinue)
+                    }
+                }
+            }
+
+            if let value {
+                Section {
+                    PriceTagSellerPreview(name: value)
+                } header: {
+                    Text("Sample tag · 30 × 14 mm")
+                } footer: {
+                    Text("Custom templates and saved print batches keep their own artwork.")
+                }
+            }
+        }
+        .navigationTitle("Price Tag Name")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func save(_ value: String?) {
+        do {
+            try store.setSellerName(value)
+            if let onContinue { onContinue() } else { dismiss() }
+        } catch {
+            saveError = "Couldn’t save your price tag name. " + error.localizedDescription
+        }
+    }
+}
+
+@MainActor private struct PriceTagSellerPreview: View {
+    let name: String
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                    .frame(maxWidth: 300)
+                    .accessibilityLabel("Sample PokéDen price tag for \(name), $25, Near Mint")
+            } else {
+                Text("Preview unavailable").foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onChange(of: name, initial: true) { _, value in
+            var draft = CustomPriceTagDraft(priceCents: 2_500, copies: 1, paperSize: .small30x14)
+            draft.pricePosition = LabelPaperPreferences.shared.pricePosition
+            draft.sellerName = value
+            draft.fields.condition = "NM"
+            image = try? InventoryLabelRenderer.render(draft).previewImage
         }
     }
 }

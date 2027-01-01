@@ -17,6 +17,20 @@ import PhotosUI
                 Button("Reload Templates") { store.reload() }
             }
             Section {
+                PriceTagSellerSettings()
+                PriceTagStylePicker(identifier: "tagDesigner.style")
+                if store.choice != .automatic, store.error == nil {
+                    Button("Use Profile and Location Defaults") {
+                        do { try store.setChoice(.automatic) }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }
+            } header: {
+                Text("Built-in labels")
+            } footer: {
+                Text("PokéDen price uses your saved name and the card’s condition. Custom templates keep their own fields. Settings apply to new labels throughout this profile.")
+            }
+            Section {
                 Button {
                     showingStarters.toggle()
                 } label: {
@@ -34,7 +48,7 @@ import PhotosUI
                 if showingStarters && store.error == nil {
                     Button("Logo and price", systemImage: "tag") { create(.branded()) }
                         .accessibilityIdentifier("tagDesigner.branded")
-                    Button("Seller and condition", systemImage: "person.crop.rectangle") { create(.seller("")) }
+                    Button("Seller and condition", systemImage: "person.crop.rectangle") { create(.seller(store.sellerName ?? "")) }
                         .accessibilityHint("Add your name or code alongside a logo, price and each card’s condition.")
                         .accessibilityIdentifier("tagDesigner.seller")
                     Button("Card details", systemImage: "rectangle.stack") { create(.details()) }
@@ -50,7 +64,7 @@ import PhotosUI
             } header: {
                 Text("My templates")
             } footer: {
-                Text("Choose Seller and condition to print a name or code with your logo and each card’s condition. For deals like 3 for $5, enter the offer in Show → Price Tags → Custom.")
+                Text("Seller and condition starts with your current name. Its caption stays fixed so you can make separate templates for other sellers.")
             }
             if !store.designs.isEmpty {
                 Section {

@@ -133,9 +133,9 @@ The 40 checkpoints run on compact, standard and Pro Max phones in light and dark
 
 | Screens | What to inspect |
 | --- | --- |
-| Setup and Scan | Standalone onboarding, local locations, Photo Scan, match review, full-screen camera return and binder pockets |
+| Setup and Scan | Standalone onboarding, seller name validation and save, local locations, Photo Scan, match review, full-screen camera return and binder pockets |
 | Lists and offers | Market totals, card research, editing, cash offers and an 80-card list |
-| Price Tags | Disconnected printer, layout, selection, individual editor, batch preview and simulated Print Order |
+| Price Tags | Disconnected printer, saved seller name on illustrated tags, layout, selection, individual editor, batch preview and simulated Print Order |
 | Show | Inventory, multi-select sale, purchase confirmation, receipt and long checkout |
 | Counts and picking | Post-show add and replace choices, differences, pick filters, quantities and locations |
 | Research and Settings | Market versus guide estimate, feature access and opening and cancelling feedback |

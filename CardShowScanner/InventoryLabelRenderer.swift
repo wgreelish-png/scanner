@@ -1,3 +1,4 @@
+import CoreText
 import UIKit
 
 @MainActor struct InventoryLabelBitmap {
@@ -27,7 +28,7 @@ import UIKit
         }
         return try Self.raster(price: price, name: draft.cardName, number: draft.cardNumber,
             condition: draft.condition, style: draft.style, paper: draft.paperSize,
-            isBulk: draft.isBulk, pricePosition: draft.pricePosition)
+            isBulk: draft.isBulk, pricePosition: draft.pricePosition, sellerName: draft.sellerName)
     }
 
     static func render(_ draft: CustomPriceTagDraft) throws -> InventoryLabelBitmap {
@@ -40,16 +41,26 @@ import UIKit
         if let design = draft.design {
             return try renderRaster(design: design, content: draft.designContent, paper: draft.paperSize)
         }
-        return try Self.raster(price: draft.priceText, name: "", number: "", condition: "",
-            style: .priceOnly, paper: draft.paperSize, isBulk: draft.isBulk, pricePosition: draft.pricePosition)
+        if draft.style == .cardDetails, draft.isBlankPrice, draft.designedTitle == nil {
+            throw PriceTagDesignError("Enter a card name, number or condition, or choose PokéDen price for a write-in tag.")
+        }
+        return try Self.raster(price: draft.priceText, name: draft.fields.name, number: draft.fields.number,
+            condition: draft.promotionQuantity == nil ? draft.fields.condition : "",
+            style: draft.style, paper: draft.paperSize, isBulk: draft.isBulk,
+            pricePosition: draft.pricePosition, sellerName: draft.sellerName)
     }
 
     private static func raster(price: String, name cardName: String, number cardNumber: String, condition conditionText: String,
                                style: InventoryLabelStyle, paper: InventoryLabelSize, isBulk: Bool = false,
-                               pricePosition: LabelPricePosition) throws -> LabelRaster {
+                               pricePosition: LabelPricePosition, sellerName: String?) throws -> LabelRaster {
+        let seller = style == .priceOnly ? (sellerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        guard seller.isEmpty || PriceTagDesignStore.normalizedSellerName(seller) != nil else {
+            throw InventoryLabelFailure.invalidText
+        }
         if let geometry = paper.geometry {
             return try adaptiveRaster(price: price, name: cardName, number: cardNumber, condition: conditionText,
-                                      style: style, isBulk: isBulk, pricePosition: pricePosition, geometry: geometry)
+                                      style: style, isBulk: isBulk, pricePosition: pricePosition,
+                                      seller: seller, geometry: geometry)
         }
         let width = paper.feedDots, height = paper.headDots
         // Draw the branded vectors at four samples per printer dot, then use
@@ -71,7 +82,7 @@ import UIKit
         switch style {
         case .priceOnly:
             try drawBrandedPrice(price, isBulk: isBulk, width: width, height: height,
-                                 pricePosition: pricePosition, context: context)
+                                 pricePosition: pricePosition, seller: seller, condition: conditionText, context: context)
         case .cardDetails:
             let titleFont = UIFont.systemFont(ofSize: 17, weight: .semibold)
             let title = titleComponents(name: cardName, number: cardNumber)
@@ -109,12 +120,13 @@ import UIKit
     /// Draw into one usable region so a queue copy still produces one design.
     private static func adaptiveRaster(price: String, name: String, number: String, condition: String,
                                        style: InventoryLabelStyle, isBulk: Bool,
-                                       pricePosition: LabelPricePosition, geometry: LabelPrintGeometry) throws -> LabelRaster {
+                                       pricePosition: LabelPricePosition, seller: String,
+                                       geometry: LabelPrintGeometry) throws -> LabelRaster {
         try drawOnStock(geometry) { size, context in
             switch style {
             case .priceOnly:
                 try drawAdaptivePrice(price, isBulk: isBulk, size: size,
-                                      pricePosition: pricePosition, context: context)
+                                      pricePosition: pricePosition, seller: seller, condition: condition, context: context)
             case .cardDetails:
                 try drawAdaptiveDetails(price: price, name: name, number: number, condition: condition, size: size)
             }
@@ -189,37 +201,15 @@ import UIKit
     }
 
     private static func drawAdaptivePrice(_ price: String, isBulk: Bool, size: CGSize,
-                                          pricePosition: LabelPricePosition, context: CGContext) throws {
-        guard let page = labelBrandDocument?.page(at: 1) else { throw InventoryLabelFailure.invalidRaster }
-        let pageBounds = page.getBoxRect(.mediaBox)
+                                          pricePosition: LabelPricePosition, seller: String,
+                                          condition: String, context: CGContext) throws {
         let text = isBulk && size.width < 270 ? "2/$1" : price
         let layout = adaptiveBrandedPriceLayout(width: size.width, height: size.height, price: text, pricePosition: pricePosition)
-        guard pageBounds.width > 0, pageBounds.height > 0,
-              layout.logoArea.width > 0, layout.logoArea.height > 0 else { throw InventoryLabelFailure.invalidRaster }
         let frame = adaptiveBrandedPriceFrame(size: size)
-        context.saveGState()
-        context.setStrokeColor(UIColor.black.cgColor)
-        context.setLineWidth(frame.lineWidth)
-        let border = UIBezierPath(roundedRect: frame.border, cornerRadius: frame.cornerRadius)
-        context.addPath(border.cgPath)
-        context.strokePath()
-        // A one-dot rule needs a half-dot centre; two-dot rules use integer
-        // centres. Keep both edges on dot boundaries before bilevel packing.
-        let dividerX = (layout.dividerX - frame.phase).rounded() + frame.phase
-        context.move(to: CGPoint(x: dividerX, y: frame.dividerInset))
-        context.addLine(to: CGPoint(x: dividerX, y: size.height - frame.dividerInset))
-        context.strokePath()
-        let scale = min(layout.logoArea.width / pageBounds.width, layout.logoArea.height / pageBounds.height)
-        let logoSize = CGSize(width: pageBounds.width * scale, height: pageBounds.height * scale)
-        context.translateBy(x: layout.logoArea.midX - logoSize.width / 2, y: layout.logoArea.midY + logoSize.height / 2)
-        context.scaleBy(x: scale, y: -scale)
-        context.translateBy(x: -pageBounds.minX, y: -pageBounds.minY)
-        context.drawPDFPage(page)
-        context.restoreGState()
-        guard !text.isEmpty else { return }
         let maximum: CGFloat = isBulk ? min(44, size.height * 0.6) : min(64, size.height * 0.75)
-        let font = try fittedPriceFont(text, maximum: maximum, rect: layout.priceArea)
-        drawCentered(text, font: font, rect: layout.priceArea)
+        let font: UIFont? = text.isEmpty ? nil : (try fittedPriceFont(text, maximum: maximum, rect: layout.priceArea))
+        try drawBrand(layout: layout, frame: frame, price: text, font: font, seller: seller,
+                      condition: isBulk ? "" : condition, context: context)
     }
 
     struct BrandedPriceFrame {
@@ -307,50 +297,222 @@ import UIKit
     }
 
     private static func drawBrandedPrice(_ price: String, isBulk: Bool, width: Int, height: Int,
-                                         pricePosition: LabelPricePosition,
-                                         context: CGContext) throws {
+                                         pricePosition: LabelPricePosition, seller: String,
+                                         condition: String, context: CGContext) throws {
+        let layout = brandedPriceLayout(width: width, height: height, pricePosition: pricePosition)
+        let frame = BrandedPriceFrame(border: CGRect(x: 4, y: 4, width: CGFloat(width) - 8, height: CGFloat(height) - 8),
+                                      lineWidth: 2, cornerRadius: 10, dividerInset: 13)
+        let text = isBulk ? (width == 240 ? "2/$1" : "2 FOR $1") : price
+        let maximum: CGFloat = isBulk ? (width == 240 ? 44 : 32) : 64
+        let font: UIFont? = text.isEmpty ? nil : (try priceFont(text, maximum: maximum, minimum: 9, width: layout.priceArea.width))
+        try drawBrand(layout: layout, frame: frame, price: text, font: font, seller: seller,
+                      condition: isBulk ? "" : condition, context: context)
+    }
+
+    /// Both stock paths have already chosen the price font against their original
+    /// price box. The seller strip and illustration only spend space on the logo side.
+    private static func drawBrand(layout: BrandedPriceLayout, frame: BrandedPriceFrame, price: String,
+                                  font: UIFont?, seller: String, condition: String, context: CGContext) throws {
         guard let page = labelBrandDocument?.page(at: 1) else { throw InventoryLabelFailure.invalidRaster }
         let bounds = page.getBoxRect(.mediaBox)
-        guard bounds.width > 0, bounds.height > 0 else { throw InventoryLabelFailure.invalidRaster }
-        let layout = brandedPriceLayout(width: width, height: height, pricePosition: pricePosition)
-        let dividerX = layout.dividerX
+        guard bounds.width > 0, bounds.height > 0, layout.logoArea.width > 0, layout.logoArea.height > 0 else {
+            throw InventoryLabelFailure.invalidRaster
+        }
         context.saveGState()
-        context.setStrokeColor(UIColor.black.cgColor)
-        context.setLineWidth(2)
-        let border = UIBezierPath(roundedRect: CGRect(x: 4, y: 4,
-            width: CGFloat(width) - 8, height: CGFloat(height) - 8), cornerRadius: 10)
+        defer { context.restoreGState() }
+        context.setStrokeColor(gray: 0, alpha: 1)
+        context.setLineWidth(frame.lineWidth)
+        let border = UIBezierPath(roundedRect: frame.border, cornerRadius: frame.cornerRadius)
         context.addPath(border.cgPath)
         context.strokePath()
-        context.move(to: CGPoint(x: dividerX, y: 13))
-        context.addLine(to: CGPoint(x: dividerX, y: CGFloat(height) - 13))
+        // One-dot rules need half-dot centres, two-dot rules need integer centres.
+        let divider = (layout.dividerX - frame.phase).rounded() + frame.phase
+        context.move(to: CGPoint(x: divider, y: frame.dividerInset))
+        context.addLine(to: CGPoint(x: divider, y: 2 * frame.border.midY - frame.dividerInset))
         context.strokePath()
 
-        let logoArea = layout.logoArea
-        let scale = min(logoArea.width / bounds.width, logoArea.height / bounds.height)
-        let logoSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        let logoRect = CGRect(x: logoArea.midX - logoSize.width / 2, y: logoArea.midY - logoSize.height / 2,
-                              width: logoSize.width, height: logoSize.height)
-        // PDF paths use a bottom-left origin; the label's drawing coordinates
-        // use a top-left origin. Draw the outlined letters directly, preserving
-        // vectors until the final printer-dot coverage calculation.
-        context.translateBy(x: logoRect.minX, y: logoRect.maxY)
-        context.scaleBy(x: scale, y: -scale)
-        context.translateBy(x: -bounds.minX, y: -bounds.minY)
-        context.drawPDFPage(page)
+        var logo = layout.logoArea
+        if !seller.isEmpty {
+            let onLeft = layout.logoArea.midX < divider
+            let panel = CGRect(x: onLeft ? frame.border.minX : divider, y: frame.border.minY,
+                               width: onLeft ? divider - frame.border.minX : frame.border.maxX - divider,
+                               height: frame.border.height)
+            logo = try drawSeller(seller, panel: panel, onLeft: onLeft, border: border, context: context)
+        }
+        if !logo.isEmpty {
+            context.saveGState()
+            let scale = min(logo.width / bounds.width, logo.height / bounds.height)
+            context.translateBy(x: logo.midX, y: logo.midY)
+            context.scaleBy(x: scale, y: -scale)
+            context.translateBy(x: -bounds.midX, y: -bounds.midY)
+            context.drawPDFPage(page)
+            context.restoreGState()
+        }
+
+        // Keep the full writing area on a blank tag. A missing condition is
+        // ordinary for custom labels and deals and never implies Near Mint.
+        guard let font else { return }
+        let area = layout.priceArea
+        guard !seller.isEmpty, !condition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            drawCentered(price, font: font, rect: area)
+            return
+        }
+        // A one-digit price needs nearly the entire height at 64 dots. Use actual
+        // ink bounds (including the $) and tighten the gap and condition first.
+        let amount = Ink(price, font: font)
+        let available = CGSize(width: area.width, height: area.height - amount.bounds.height - 2)
+        let grade = try Ink.fitted(InventoryLabelDraft.shortCondition(condition), in: available,
+                                   field: "condition", maximum: min(17, max(9, font.pointSize * 0.7)))
+        let gap = min(8, area.height - amount.bounds.height - grade.bounds.height)
+        amount.draw(x: area.midX, y: area.midY - (grade.bounds.height + gap) / 2, in: context)
+        grade.draw(x: area.midX, y: area.midY + (amount.bounds.height + gap) / 2, in: context)
+    }
+
+    /// A named tag must identify the entire seller. Never truncate two similar
+    /// names to the same prefix or fit a condition by distorting the amount.
+    @MainActor private struct Ink {
+        let line: CTLine
+        let bounds: CGRect
+
+        init(_ value: String, font: UIFont, color: UIColor = .black) {
+            let text = NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: color])
+            let line = CTLineCreateWithAttributedString(text as CFAttributedString)
+            self.line = line
+            bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        }
+
+        static func fitted(_ value: String, in size: CGSize, field: String,
+                           maximum: CGFloat = 17, color: UIColor = .black) throws -> Ink {
+            for pointSize in stride(from: floor(maximum), through: 8, by: -1) {
+                let ink = Ink(value, font: .systemFont(ofSize: pointSize, weight: .bold), color: color)
+                if !ink.bounds.isEmpty, ink.bounds.width <= size.width, ink.bounds.height <= size.height {
+                    return ink
+                }
+            }
+            throw PriceTagArtworkFailure.doesNotFit(field)
+        }
+
+        func draw(x: CGFloat, y: CGFloat, in context: CGContext) {
+            context.saveGState()
+            let prior = context.textMatrix
+            context.translateBy(x: x, y: y)
+            context.scaleBy(x: 1, y: -1)
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: -bounds.midX, y: -bounds.midY)
+            CTLineDraw(line, context)
+            context.textMatrix = prior
+            context.restoreGState()
+        }
+    }
+
+    /// On the standard 240 × 96 canvas the strip occupies x=4…30, the artwork
+    /// uses x=34…130 and the divider stays at 134. Swap sides without mirroring.
+    private static func drawSeller(_ name: String, panel: CGRect, onLeft: Bool,
+                                   border: UIBezierPath, context: CGContext) throws -> CGRect {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.addPath(border.cgPath)
+        context.clip()
+        let width = min(26, floor(panel.width * 0.32))
+        let room = CGSize(width: panel.height - 10, height: width - 6)
+        // A particularly wide 12-letter name can be set slightly narrower at
+        // the minimum size without taking any of the price or artwork space.
+        let wide = CGSize(width: room.width / 0.75, height: room.height)
+        guard let text = (try? Ink.fitted(name, in: room, field: "seller name", color: .white))
+                ?? (try? Ink.fitted(name, in: wide, field: "seller name", maximum: 8, color: .white)) else {
+            // Some detected rolls are too shallow to turn the name vertically.
+            // Reserve the logo panel for a horizontal seller before giving up.
+            let text = try Ink.fitted(name, in: panel.insetBy(dx: 5, dy: 4).size, field: "seller name")
+            text.draw(x: panel.midX, y: panel.midY, in: context)
+            return .zero
+        }
+        let strip = CGRect(x: onLeft ? panel.minX : panel.maxX - width, y: panel.minY,
+                           width: width, height: panel.height)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(strip)
+        context.saveGState()
+        context.translateBy(x: strip.midX, y: strip.midY)
+        context.rotate(by: -.pi / 2)
+        context.scaleBy(x: min(1, room.width / text.bounds.width), y: 1)
+        text.draw(x: 0, y: 0, in: context)
         context.restoreGState()
 
-        let priceArea = layout.priceArea
-        guard isBulk || !price.isEmpty else { return }
-        if isBulk {
-            let deal = width == 240 ? "2/$1" : "2 FOR $1"
-            let font = try priceFont(deal, maximum: width == 240 ? 44 : 32, minimum: 9, width: priceArea.width)
-            drawCentered(deal, font: font, rect: priceArea)
-        } else {
-            // Normal show prices remain large. Very long valid amounts shrink
-            // as a complete string, rather than clipping digits or currency.
-            let font = try priceFont(price, maximum: 64, minimum: 9, width: priceArea.width)
-            drawCentered(price, font: font, rect: priceArea)
+        let space = CGRect(x: onLeft ? strip.maxX : panel.minX, y: panel.minY,
+                           width: panel.width - width, height: panel.height).insetBy(dx: 4, dy: 6)
+        guard space.width >= 36, space.height >= 12 else { return .zero }
+        let wordmarkHeight = min(space.width * 0.34, space.height * 0.56)
+        let iconHeight = min(space.width * 0.8, space.height - wordmarkHeight)
+        guard iconHeight >= 29 else { return space }
+        let y = space.midY - (iconHeight + wordmarkHeight) / 2
+        context.translateBy(x: space.midX, y: y)
+        context.scaleBy(x: iconHeight / 43, y: iconHeight / 43)
+        drawDen(in: context)
+        return CGRect(x: space.minX, y: y + iconHeight, width: space.width, height: wordmarkHeight)
+    }
+
+    /// One-color PokéDen mark: house, hanging plant, boxes and overlapping cards.
+    /// All edges pass through the existing four-sample thermal rasterizer.
+    private static func drawDen(in c: CGContext) {
+        c.setLineJoin(.round)
+        c.saveGState()
+        c.scaleBy(x: 1.1, y: 1)
+        c.setLineWidth(3.4)
+        c.move(to: CGPoint(x: -22, y: 41))
+        c.addLine(to: CGPoint(x: -22, y: 19.3))
+        c.addQuadCurve(to: CGPoint(x: -18.9, y: 13.7), control: CGPoint(x: -22, y: 15.8))
+        c.addLine(to: CGPoint(x: -3.6, y: 3.7))
+        c.addQuadCurve(to: CGPoint(x: 3.6, y: 3.7), control: CGPoint(x: 0, y: 1.2))
+        c.addLine(to: CGPoint(x: 18.9, y: 13.7))
+        c.addQuadCurve(to: CGPoint(x: 22, y: 19.3), control: CGPoint(x: 22, y: 15.8))
+        c.addLine(to: CGPoint(x: 22, y: 41))
+        c.closePath()
+        c.strokePath()
+        c.restoreGState()
+
+        c.fill(CGRect(x: -9.95, y: 7.5, width: 2.5, height: 8.5))
+        c.move(to: CGPoint(x: -13.1, y: 15.5))
+        c.addLine(to: CGPoint(x: -4.4, y: 15.5))
+        c.addLine(to: CGPoint(x: -5.9, y: 21.4))
+        c.addLine(to: CGPoint(x: -11.7, y: 21.4))
+        c.fillPath()
+        c.move(to: CGPoint(x: -12.4, y: 17))
+        c.addQuadCurve(to: CGPoint(x: -17.7, y: 22.6), control: CGPoint(x: -17.7, y: 16.9))
+        c.addQuadCurve(to: CGPoint(x: -12.4, y: 17), control: CGPoint(x: -12, y: 21.9))
+        c.move(to: CGPoint(x: -12.3, y: 22))
+        c.addQuadCurve(to: CGPoint(x: -16, y: 29), control: CGPoint(x: -17.3, y: 24))
+        c.addQuadCurve(to: CGPoint(x: -12.3, y: 22), control: CGPoint(x: -10.7, y: 26.6))
+        c.move(to: CGPoint(x: -4.8, y: 16.4))
+        c.addQuadCurve(to: CGPoint(x: -0.2, y: 21.5), control: CGPoint(x: 0.2, y: 16.6))
+        c.addQuadCurve(to: CGPoint(x: -4.8, y: 16.4), control: CGPoint(x: -5.2, y: 21.4))
+        c.fillPath()
+        c.fill(CGRect(x: -16.8, y: 34, width: 16.8, height: 6))
+        c.fill(CGRect(x: -13, y: 30, width: 9, height: 4))
+        c.setFillColor(gray: 1, alpha: 1)
+        c.fill(CGRect(x: -10.5, y: 32.1, width: 4, height: 2))
+        c.fill(CGRect(x: -7.9, y: 36.1, width: 5.9, height: 3.5))
+
+        func card(_ rect: CGRect, radius: CGFloat, white: Bool) {
+            c.setFillColor(gray: white ? 1 : 0, alpha: 1)
+            c.addPath(UIBezierPath(roundedRect: rect, cornerRadius: radius).cgPath)
+            c.fillPath()
         }
+        c.saveGState()
+        c.translateBy(x: 14.5, y: 31)
+        c.rotate(by: 14 * .pi / 180)
+        card(CGRect(x: -5, y: -6.7, width: 10, height: 13.4), radius: 1.2, white: false)
+        c.restoreGState()
+        c.translateBy(x: 6.5, y: 29.8)
+        c.rotate(by: -12 * .pi / 180)
+        let face = CGRect(x: -6.5, y: -8.4, width: 13, height: 16.8)
+        card(face.insetBy(dx: -2, dy: -2), radius: 2.86, white: true)
+        card(face, radius: 1.56, white: false)
+        c.setFillColor(gray: 1, alpha: 1)
+        c.move(to: CGPoint(x: 0, y: -4.8))
+        c.addQuadCurve(to: CGPoint(x: 4.8, y: 0), control: CGPoint(x: 1, y: -1))
+        c.addQuadCurve(to: CGPoint(x: 0, y: 4.8), control: CGPoint(x: 1, y: 1))
+        c.addQuadCurve(to: CGPoint(x: -4.8, y: 0), control: CGPoint(x: -1, y: 1))
+        c.addQuadCurve(to: CGPoint(x: 0, y: -4.8), control: CGPoint(x: -1, y: -1))
+        c.fillPath()
     }
 
     /// The supplied reference lettering is bundled as outlined vector paths,

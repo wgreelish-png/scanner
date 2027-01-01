@@ -58,6 +58,8 @@ struct CustomPriceTagDraft: Equatable, Sendable {
     var promotionQuantity: Int? = nil
     var design: PriceTagDesign? = nil
     var fields = PriceTagContent(price: "")
+    var sellerName: String? = nil
+    var style: InventoryLabelStyle = .priceOnly
 
     var designContent: PriceTagContent {
         var value = fields
@@ -66,6 +68,10 @@ struct CustomPriceTagDraft: Equatable, Sendable {
     }
 
     var designedTitle: String? {
+        if design == nil, style == .cardDetails {
+            let title = [fields.name, fields.number, fields.condition].filter { !$0.isEmpty }.joined(separator: " · ")
+            return title.isEmpty ? nil : InventoryLabelDraft.singleLine(title, maximumCharacters: 500)
+        }
         guard let design else { return nil }
         let parts = [fields.name, fields.set, fields.number, fields.condition, fields.grade].filter { !$0.isEmpty }
         return parts.isEmpty ? design.name : InventoryLabelDraft.singleLine(parts.joined(separator: " · "), maximumCharacters: 500)
@@ -115,6 +121,11 @@ struct CustomPriceTagDraft: Equatable, Sendable {
     var promotionQuantity = "3"
     var promotionPrice = "5"
     var design: PriceTagDesign?
+    var sellerName: String?
+    var style: InventoryLabelStyle = .priceOnly
+    var builtInStyle: InventoryLabelStyle {
+        design == nil && kind == .individual && graded == nil ? style : .priceOnly
+    }
     var setName: String
     var number: String
     var condition = ""
@@ -190,7 +201,9 @@ struct CustomPriceTagDraft: Equatable, Sendable {
     }
 
     func uses(_ kind: PriceTagElement.Kind) -> Bool {
-        design?.elements.contains(where: { $0.kind == kind }) == true
+        if let design { return design.elements.contains(where: { $0.kind == kind }) }
+        if builtInStyle == .cardDetails { return kind == .name || kind == .number || kind == .condition }
+        return kind == .condition && self.kind == .individual && sellerName != nil
     }
 
     /// A failed load is different from a profile with no saved default.
@@ -199,6 +212,7 @@ struct CustomPriceTagDraft: Equatable, Sendable {
                        in store: PriceTagDesignStore) -> Bool {
         guard choice == .builtIn || store.error == nil else { return false }
         return design == choice.resolve(for: location, in: store)
+            && sellerName == store.sellerName && style == store.style
     }
 
     private func printedField(_ kind: PriceTagElement.Kind, _ text: String) -> String {
@@ -218,11 +232,16 @@ struct CustomPriceTagDraft: Equatable, Sendable {
         }
         guard let cents = amount else { return nil }
         let name = graded.flatMap { $0.name.isEmpty ? nil : $0.name } ?? cardDescription
+        let tagCondition = printedField(.condition, condition)
         let fields = PriceTagContent(price: "", name: printedField(.name, name), set: printedField(.set, setName),
-                                     number: printedField(.number, number), condition: printedField(.condition, condition),
+                                     number: printedField(.number, number),
+                                     condition: design == nil && !tagCondition.isEmpty
+                                         ? InventoryLabelDraft.shortCondition(tagCondition) : tagCondition,
                                      grade: printedField(.grade, grade))
         let draft = CustomPriceTagDraft(priceCents: cents, copies: 1, paperSize: paperSize, isBulk: isBulk,
-                                        pricePosition: pricePosition, promotionQuantity: quantity, design: design, fields: fields)
+                                        pricePosition: pricePosition, promotionQuantity: quantity, design: design, fields: fields,
+                                        sellerName: design == nil && builtInStyle == .priceOnly ? sellerName : nil,
+                                        style: builtInStyle)
         return (try? draft.validate()) != nil ? draft : nil
     }
 
@@ -291,7 +310,9 @@ struct CustomPriceTagDraft: Equatable, Sendable {
             let entries = try (1...draft.copies).map { copy in
                 let entry = try LabelQueueEntry(customPriceCents: draft.priceCents, raster: prepared.raster,
                     copyNumber: copy, paperSize: draft.paperSize, isBulk: draft.isBulk, gradedCardName: draft.gradedCardName,
-                    promotionQuantity: draft.promotionQuantity, designName: draft.design?.name, designedTitle: draft.designedTitle)
+                    promotionQuantity: draft.promotionQuantity,
+                    designName: draft.design?.name ?? (draft.style == .cardDetails ? draft.style.title : nil),
+                    designedTitle: draft.designedTitle)
                 if prepared.reused || copy > 1 { metrics.reusedRaster() }
                 return entry
             }

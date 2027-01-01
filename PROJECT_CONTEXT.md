@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 166.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 167.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -11,11 +11,11 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 | Goal | Current route and effect |
 | --- | --- |
 | Before a show | **Show → Ready for Show** checks saved files for the game chosen for new scans, camera permission, current show dates, working stock and resumable scans. Printer connection and a user-initiated sample price check are optional. |
-| First scan | Choose **Use Standalone**, pick a game and tap **Continue → Go to Scan**. Start on Wi-Fi to download the game. **Settings → Review Scanner Setup** reopens setup. |
+| First scan | Choose **Use Standalone**, pick a game and tap **Continue → Go to Scan**. Enter a price tag name or choose **Continue Without a Name** once per profile. Start on Wi-Fi to download the game. **Settings → Review Scanner Setup** reopens setup. |
 | Make a list | **Scan → Scan into List**. Set condition and destination for upcoming copies. Confirm each match or use Search. The first confirmation saves the list. **Finish List** opens that list in one tap. **Scan** inside the list appends to it. |
 | Review a page | **Photo Scan → Scan Binder Page**. Tap an outline or number, verify the edition, then add or skip that copy. **Search Manually** corrects one result. **Add Missed Card** inserts at a chosen position and returns to the current result. **Binder Pages** reopens the numbered grid from lists and finished scans. Checkmarks are private to the seller on this device. **Scan Order** follows the numbered positions. |
 | Review prices | **Lists** checks public market quotes using the same daily cache as Research. Pull down to refresh. [List market prices](CardShowScanner/ListMarketPrices.swift) keep display prices separate from the original card data and freeze the prices used in checkout. |
-| Design tags | **Settings → [Price Tag Designer](docs/PriceTagDesigner.md)** stores layouts, logos and location defaults in the active profile’s `price-tag-designs.plist`. Jobs resolve each copy’s layout before saving its final printer bits. **Show → Price Tags → Custom → Deal** prints a standalone offer without changing inventory or checkout. |
+| Design tags | **Settings → [Price Tag Designer](docs/PriceTagDesigner.md)** stores layouts, logos, the selected template, built-in style, seller name and location defaults in the active profile’s `price-tag-designs.plist`. Jobs resolve each copy’s layout before saving its final printer bits. **Show → Price Tags → Custom → Deal** prints a standalone offer without changing inventory or checkout. |
 | Print without adding stock | **Show → Price Tags → Lists** or **Cards → Print Price Tags** on a personal list. Search and use **Select Only Results**. Hidden selected copies block sending and saving. |
 | Print stock or count labels | Choose a location, source and game or start with a specific list or finished count. Review **Missing Tags** or **Changed Prices Only**, adjust copies and check the preview. **Save Batch** keeps a resumable queue. **Print** opens [Print Order](docs/LabelPrintOrder.md) after confirmation. |
 | Add owned cards | **Add to Inventory** honors each saved destination. **Add & Prepare Price Tags** commits stock first and prepares only newly added copies. Cancelling labels leaves stock intact. |

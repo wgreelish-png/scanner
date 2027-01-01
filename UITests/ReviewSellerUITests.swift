@@ -87,17 +87,16 @@ import XCTest
 
     func testPriceTagsWithoutPrinter() {
         let app = openTags()
-        XCTAssertTrue(app.images["labels.bitmapPreview"].firstMatch.waitForExistence(timeout: 15))
+        let sample = app.images["labels.bitmapPreview"].firstMatch
+        XCTAssertTrue(sample.waitForExistence(timeout: 15))
+        XCTAssertTrue((sample.value as? String ?? "").contains("Seller WILL"))
         XCTAssertTrue(app.buttons["savedListTags.continueReview"].isEnabled)
         XCTAssertFalse(app.buttons["savedListTags.print"].isEnabled)
         reviewCapture(app, "30-price-tags", "Price Tags without a connected printer")
 
-        // Tap the disclosure indicator, then wait for the picker to enter the
-        // hierarchy before trying to scroll. SwiftUI can expose it as a menu.
+        // Only the expansion button carries the layout identifier.
         let layout = app.buttons["savedListTags.layout"].firstMatch
-        UITestInteraction.reveal(layout, in: app, identifier: "savedListTags.layout")
-        XCTAssertTrue(layout.isEnabled)
-        layout.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        UITestInteraction.tap(layout, in: app, identifier: "savedListTags.layout")
         // The adjacent "Style" text can precede the picker in the hierarchy.
         let style = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ AND elementType != %@", "savedListTags.style",
@@ -105,6 +104,7 @@ import XCTest
         XCTAssertTrue(style.waitForExistence(timeout: 5), "Label layout must expand to show Style")
         UITestInteraction.reveal(style, in: app, identifier: "savedListTags.style")
         XCTAssertEqual(style.value as? String, "PokéDen price")
+        XCTAssertEqual(layout.value as? String, "Expanded")
         reviewCapture(app, "31-tag-layout", "Label layout and copies")
     }
 
@@ -134,12 +134,15 @@ import XCTest
         let sticker = app.images["labels.bitmapPreview"].firstMatch
         XCTAssertTrue(sticker.waitForExistence(timeout: 15))
         UITestInteraction.reveal(sticker, in: app)
+        XCTAssertTrue((sticker.value as? String ?? "").contains("Seller WILL"))
         reviewCapture(app, "33-tag-editor", "Individual price and label preview")
 
         UITestInteraction.tap(preview, in: app)
         XCTAssertTrue(app.navigationBars["Preview"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Trade 5"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.images["labels.bitmapPreview"].firstMatch.waitForExistence(timeout: 15))
+        let batchTag = app.images["labels.bitmapPreview"].firstMatch
+        XCTAssertTrue(batchTag.waitForExistence(timeout: 15))
+        XCTAssertTrue((batchTag.value as? String ?? "").contains("Seller WILL"))
         XCTAssertFalse(app.buttons["savedListTags.previewPrint"].isEnabled)
         reviewCapture(app, "34-tag-preview", "Batch preview in scan order")
     }
@@ -257,8 +260,9 @@ import XCTest
         return app
     }
 
-    private func openScannedList(simulatePrinter: Bool = false) -> XCUIApplication {
+    private func openScannedList(simulatePrinter: Bool = false, illustrated: Bool = false) -> XCUIApplication {
         var arguments = ["--show-offer-checkout-fixture"]
+        if illustrated { arguments.append("--uitest-illustrated-label") }
         if simulatePrinter { arguments.append("--label-print-progress-fixture=success") }
         let app = openShow(arguments)
         UITestInteraction.tap(app.buttons["showFixture.reviewOffer"], in: app)
@@ -268,7 +272,7 @@ import XCTest
     }
 
     private func openTags(simulatePrinter: Bool = false) -> XCUIApplication {
-        let app = openScannedList(simulatePrinter: simulatePrinter)
+        let app = openScannedList(simulatePrinter: simulatePrinter, illustrated: true)
         UITestInteraction.tap(app.buttons["list.printPriceTags"], in: app)
         XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         let count = app.staticTexts["savedListTags.count"]

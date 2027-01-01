@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor final class ReviewWorkflowUITests: XCTestCase {
     func testStandaloneSetupAndScanHome() {
-        let app = reviewLaunch(["-defaultGame", "Pokémon", "-scannerCaptureMode", "photo"])
+        let app = reviewLaunch(["-defaultGame", "Pokémon", "-scannerCaptureMode", "photo", "--uitest-price-tag-name"])
         XCTAssertTrue(app.buttons["betaSetup.standalone"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["betaSetup.connect"].exists)
         reviewCapture(app, "01-setup", "Choose how to use the app")
@@ -19,6 +19,13 @@ import XCTest
         reviewCapture(app, "03-setup-ready", "Review local inventories")
 
         UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
+        let name = app.textFields["priceTagName.field"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["priceTagName.save"].isEnabled)
+        UITestInteraction.tap(name, in: app)
+        name.typeText("Will")
+        XCTAssertTrue(app.buttons["priceTagName.save"].isEnabled)
+        UITestInteraction.tap(app.buttons["priceTagName.save"], in: app)
         XCTAssertTrue(app.buttons["home.scanInventory"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.tabBars.buttons["Scan"].isSelected)
         XCTAssertTrue(app.buttons["home.startNewScan"].exists)
