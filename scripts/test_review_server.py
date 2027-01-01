@@ -125,6 +125,48 @@ class DashboardTests(unittest.TestCase):
         body = json.dumps(dict(self.payload, **overrides))
         return json.loads(self.request("/api/control", status, self.headers, "POST", body))["message"]
 
+    def test_switch_is_scoped_to_this_live_multi_phone_review(self):
+        self.enable_controls()
+        self.manifest.write_text(json.dumps(dict(self.data, max_parallel=2)))
+
+        def controls():
+            return json.loads(self.request("/api/status"))["controls"]
+
+        self.assertIs(controls()["parallel"], True)
+        self.submit(409, action="serial", run="old")
+        self.submit(400, action="serial", target="standard")
+        self.assertFalse((self.run / "serial").exists())
+        self.assertIn("off", self.submit(action="serial"))
+        self.assertIs(controls()["parallel"], False)
+        self.assertTrue((self.run / "serial").is_file())
+        self.request(f"/run/{self.run.name}/serial", 404)
+        self.submit(409, action="serial")
+        self.assertEqual(set(controls()["jobs"].values()), {"ready"})
+        self.assertIn("on", self.submit(action="auto"))
+        self.assertIs(controls()["parallel"], True)
+        self.assertFalse((self.run / "serial").exists())
+        self.submit(409, action="auto")
+        # A single available phone can remain after simulator discovery.
+        (self.files / "scheduler.json").write_text('{"mode":"serial","limit":1,"active":["standard"]}')
+        self.assertNotIn("parallel", controls())
+        self.submit(409, action="serial")
+        # Accept a choice during preflight before any worker has started.
+        (self.files / "scheduler.json").unlink()
+        self.submit(action="serial")
+        self.submit(action="stop")
+        self.assertNotIn("parallel", controls())
+        self.submit(409, action="auto")
+
+    def test_older_worker_single_device_and_hard_cap_cannot_enable_parallel_jobs(self):
+        self.enable_controls()
+        for state in (self.data, dict(self.data, max_parallel=1),
+                      dict(self.data, devices=["standard"], max_parallel=3)):
+            self.manifest.write_text(json.dumps(state))
+            self.assertNotIn("parallel", json.loads(self.request("/api/status"))["controls"])
+            self.submit(409, action="auto")
+            self.submit(409, action="serial")
+            self.assertFalse((self.run / "serial").exists())
+
     def test_isolated_phone_and_whole_review_controls_and_escalation(self):
         self.enable_controls()
         self.submit(409, target="compact", action="kill")
@@ -239,7 +281,10 @@ class DashboardTests(unittest.TestCase):
             command = compile_app.call_args.args[0]
             self.assertEqual(command[0], "/usr/bin/osacompile")
             self.assertIn("quoted form of", command[-1])
-            self.assertIn("full --testers --ios 27.0", command[-1])
+            self.assertIn("Full review · One at a time", command[-1])
+            self.assertIn('set argumentsText to " full --testers --ios 27.0"', command[-1])
+            self.assertIn('set argumentsText to " full --testers --ios 27.0 --max-parallel 1"', command[-1])
+            self.assertIn('set argumentsText to " quick"', command[-1])
             self.assertIn("--dashboard", command[-1])
             self.assertIn("--stop", command[-1])
             self.assertIn("Kill current review", command[-1])

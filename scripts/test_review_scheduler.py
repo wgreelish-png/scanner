@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import review_mac
 from review_progress import progress
@@ -23,6 +23,98 @@ def reading(active, limit, high=False):
 
 
 class SchedulerTests(unittest.TestCase):
+    def drive_switch(self, devices, on_poll, capacity=reading):
+        """Advance one sampling interval at a time and release workers at explicit checkpoints."""
+        starts, done = [], set()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(scheduler, "time") as clock, \
+                patch.object(scheduler.review_capacity, "assess", side_effect=capacity), \
+                patch.object(scheduler.subprocess, "Popen") as spawn, contextlib.redirect_stdout(io.StringIO()):
+            folder = Path(tmp)
+            logs = folder / "logs"
+            logs.mkdir()
+            clock.monotonic.return_value = 0
+
+            def worker(command, **kwargs):
+                name, = command
+                starts.append(name)
+                return Mock(poll=lambda: 0 if name in done else None)
+
+            def step(_):
+                clock.monotonic.return_value += scheduler.SAMPLE_SECONDS
+                self.assertLess(clock.sleep.call_count, 40, "Scheduler stalled")
+                on_poll(folder, json.loads((logs / "scheduler.json").read_text()), done)
+
+            spawn.side_effect = worker
+            clock.sleep.side_effect = step
+            exits = scheduler.schedule(folder, folder, devices, len(devices), lambda name, extra: ([name], {}))
+            self.assertEqual(starts, devices)
+            self.assertEqual(exits, dict.fromkeys(devices, 0))
+            self.assertFalse(list(logs.glob("*.pause*")))
+
+    def test_disable_during_probe_blocks_admission_then_auto_needs_fresh_readings(self):
+        probes = held = 0
+        marker = None
+
+        def capacity(active, limit):
+            nonlocal probes
+            self.assertFalse(marker.exists(), "Manual serial mode should not probe capacity")
+            probes += 1
+            if probes == scheduler.ADMIT_SAMPLES and not held:
+                marker.touch()  # Switching off while top is sampling must beat a pending launch.
+            return reading(active, limit)
+
+        def step(folder, status, done):
+            nonlocal marker, probes, held
+            marker = folder / "serial"
+            if marker.exists():
+                self.assertEqual(status["active"], ["large"])
+                self.assertEqual(status["waiting"], ["compact"])
+                if status["mode"] == "serial":
+                    self.assertEqual(status["limit"], 1)
+                    held += 1
+                    if held == 5:
+                        marker.unlink()
+                        probes = 0
+            elif "compact" in status["active"]:
+                self.assertEqual(status["mode"], "auto")
+                self.assertEqual(held, 5)
+                self.assertGreaterEqual(probes, scheduler.ADMIT_SAMPLES)
+                done.update(status["active"])
+
+        self.drive_switch(["large", "compact"], step, capacity)
+
+    def test_live_serial_parks_extras_and_finishes_each_phone_once_in_order(self):
+        devices = ["large", "standard", "compact"]
+        held = 0
+
+        def step(folder, status, done):
+            nonlocal held
+            if status["mode"] == "auto":
+                if status["active"] == devices:
+                    (folder / "serial").touch()
+                return
+            self.assertEqual(status["limit"], 1)
+            if not done:
+                self.assertEqual(status["pausing"], devices[1:])
+                # The primary exits before the last worker reaches a checkpoint.
+                (folder / "logs/standard.paused").touch()
+                done.add("large")
+                return
+            if not (folder / "logs/compact.paused").exists():
+                self.assertEqual(status["paused"], ["standard"])
+                self.assertEqual(status["pausing"], ["compact"])
+                self.assertEqual(status["active"], ["compact"])
+                (folder / "logs/compact.paused").touch()
+                return
+            self.assertEqual(status["active"], [devices[len(done)]])
+            self.assertEqual(status["paused"], devices[len(done) + 1:])
+            held += 1
+            if held >= 5:  # Plenty of headroom cannot start a second phone while switched off.
+                done.update(status["active"])
+
+        self.drive_switch(devices, step)
+        self.assertEqual(held, 6)
+
     def test_debounce_and_hysteresis(self):
         policy = scheduler.Admission()
         def observe(active, high=False, pending=False):

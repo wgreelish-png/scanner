@@ -109,13 +109,20 @@ def controls(folder, state, scheduler):
                 jobs[name] = requested(name + ".")
         if len(jobs) == 1:  # All phone jobs finished. Leave packaging alone.
             return None
-    return dict(run=folder.name, jobs=jobs, token=CONTROL_TOKEN)
+    result = dict(run=folder.name, jobs=jobs, token=CONTROL_TOKEN)
+    # Only new workers watch this run's scheduling preference. An explicit
+    # --max-parallel 1 remains a hard ceiling, even after a dashboard refresh.
+    remaining = len(jobs) - 1 if scheduler else len(state["devices"])
+    if jobs["all"] == "ready" and state.get("max_parallel") in (2, 3) and remaining > 1:
+        result["parallel"] = not (folder / "serial").exists()
+    return result
 
 
 def request_control(root, run, target, action):
     # A delayed confirmation must never apply to the next review. Resolve the
     # path from the checkout, never from a browser-supplied path or process ID.
-    if target not in ("all", *PHONES) or action not in ("stop", "kill"):
+    if (target not in ("all", *PHONES) or action not in ("stop", "kill", "serial", "auto")
+            or (action in ("serial", "auto") and target != "all")):
         raise ValueError("Unknown job or action.")
     folder = latest(root)
     if run != folder.name or not active(root):
@@ -126,6 +133,18 @@ def request_control(root, run, target, action):
     current = available and available["jobs"].get(target)
     if current != "ready" and not (current == "stopping" and action == "kill"):
         raise RuntimeError("This job has already changed. Check the latest status.")
+    if action in ("serial", "auto"):
+        if "parallel" not in available:
+            raise RuntimeError("This review does not support changing parallel testing.")
+        preference = folder / "serial"
+        try:
+            if action == "serial":
+                preference.touch(exist_ok=False)
+                return "Parallel testing off for this review. Extra phones pause at the next checkpoint."
+            preference.unlink()
+            return "Parallel testing on for this review. Additional phones start when resources allow."
+        except (FileExistsError, FileNotFoundError):
+            raise RuntimeError("Parallel testing already changed. Check the latest setting.") from None
     if action == "kill" and scheduler and target in scheduler["waiting"]:
         raise RuntimeError("This phone is queued. Use Stop to remove it.")
     marker = action if target == "all" else f"{target}.{action}"
@@ -296,9 +315,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Don't reuse a read-only viewer from before job controls. An older
+    # Don't reuse a server from before the scheduling switch. An older
     # process can finish its idle timeout on its own port without being killed.
-    with (cache / "dashboard-v3.lock").open("a+") as lock:
+    with (cache / "dashboard-v4.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

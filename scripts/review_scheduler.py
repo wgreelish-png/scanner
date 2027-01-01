@@ -104,6 +104,8 @@ def schedule(root, folder, devices, ceiling, make_command):
     queue = list(devices)
     running, exits = {}, {}
     maximum = min(ceiling, len(queue))
+    serial_request = folder / "serial"
+    serial = maximum == 1
     policy = Admission()
     next_sample = 0
     state_path = folder / "logs/scheduler.json"
@@ -146,6 +148,15 @@ def schedule(root, folder, devices, ceiling, make_command):
         running[name] = phone
         phone.report(f"Starting the {name} iPhone review.")
 
+    def park_extras(reason):
+        changed = False
+        for phone in list(running.values())[1:]:
+            if phone.extra and not phone.cancelled and not phone.request.exists():
+                phone.request.touch()
+                phone.report(f"{reason} Pause requested at the next checkpoint.")
+                changed = True
+        return changed
+
     def publish():
         paused, pausing = [], []
         for name, phone in running.items():
@@ -156,10 +167,14 @@ def schedule(root, folder, devices, ceiling, make_command):
         if any(phone.cancelled for phone in running.values()):
             reason = "Cleaning up cancelled jobs. Other phones can keep running."
         elif pausing:
-            reason = "High load. Extra phones will pause after the current build or test."
+            trigger = "Parallel testing is off." if serial else (
+                "High load." if policy.backing_off else "Automatic scheduling is back on.")
+            reason = f"{trigger} Extra phones will pause after the current build or test."
+        elif serial and running:
+            reason = "Running one phone at a time. Remaining phones will continue in order."
         elif paused:
             reason = "Extra phones paused. " + message
-        data = dict(sample, mode="auto" if maximum > 1 else "serial", message=reason,
+        data = dict(sample, mode="serial" if serial else "auto", limit=1 if serial else sample["limit"], message=reason,
                     active=active, waiting=queue, paused=paused, pausing=pausing)
         stage = state_path.with_suffix(".tmp")
         stage.write_text(json.dumps(data) + "\n")
@@ -198,6 +213,13 @@ def schedule(root, folder, devices, ceiling, make_command):
 
             now = time.monotonic()
             check_stop()
+            requested = maximum == 1 or serial_request.exists()
+            if requested != serial:
+                serial = requested
+                changed = True
+                sample.update(limit=maximum)
+                print("Parallel testing off. Running one phone at a time." if serial else
+                      "Parallel testing on. Checking Mac capacity.", flush=True)
             if changed:
                 policy.good = policy.busy = 0
                 next_sample = now + SAMPLE_SECONDS
@@ -207,10 +229,12 @@ def schedule(root, folder, devices, ceiling, make_command):
                 start()
                 changed = True
                 next_sample = now + SAMPLE_SECONDS
-                message = ("Measuring capacity before starting another phone." if maximum > 1 and queue
+                message = ("Measuring capacity before starting another phone." if not serial and queue
                            else "Running one phone at a time.")
             if not running:
                 break
+            if serial and park_extras("Parallel testing off."):
+                changed = True
             # Never resume a cancelled worker or assign its build slot while
             # the cleanup trap still owns that phone.
             if any(p.cancelled for p in running.values()):
@@ -222,7 +246,10 @@ def schedule(root, folder, devices, ceiling, make_command):
             requests = [p for p in running.values() if p.request.exists()]
             # Always resume one if only parked workers remain. Never deadlock
             # waiting for the Mac to go idle or for a failed sensor to recover.
-            if len(requests) == len(running):
+            # In serial mode a later phone may still be finishing its current
+            # test. Let it reach a checkpoint before waking a parked phone.
+            if len(requests) == len(running) and (not serial or not requests[0].ack.exists()
+                                                  or all(p.ack.exists() for p in requests)):
                 requests[0].request.unlink(missing_ok=True)
                 requests[0].report("Continuing as the only active phone.")
                 changed = True
@@ -232,20 +259,19 @@ def schedule(root, folder, devices, ceiling, make_command):
             elif now >= next_sample:
                 next_sample = now + SAMPLE_SECONDS
                 changed = True
-                if maximum > 1 and (queue or len(running) > 1):
+                if not serial and (queue or len(running) > 1):
                     active_count = len(running) - len(requests)
                     sample = review_capacity.assess(active_count, maximum)
                     check_stop()
-                    # Reap exits before making decisions from the latest sample.
-                    if any(p.process.poll() is not None or cancellation(p.name) for p in running.values()):
+                    # A sample can take seconds. Never start or resume a phone
+                    # on a reading collected before the switch was turned off.
+                    if serial_request.exists() or any(
+                            p.process.poll() is not None or cancellation(p.name) for p in running.values()):
                         continue
                     action = policy.decide(sample, active_count, any(not p.ack.exists() for p in requests))
                     message = sample["message"]
                     if action == "park":
-                        for phone in list(running.values())[1:]:
-                            if phone.extra and not phone.request.exists():
-                                phone.request.touch()
-                                phone.report("High load. Pause requested at the next checkpoint.")
+                        park_extras("High load.")
                     elif action == "add" and active_count < min(maximum, sample["limit"]):
                         if requests:
                             requests[0].request.unlink(missing_ok=True)
@@ -257,7 +283,7 @@ def schedule(root, folder, devices, ceiling, make_command):
                     elif policy.good and (queue or requests):
                         message = "Waiting for sustained spare capacity."
                 else:
-                    message = "Running one phone at a time." if maximum == 1 else "Finishing the last phone."
+                    message = "Running one phone at a time." if serial else "Finishing the last phone."
 
             if changed or any(p.ack.exists() != (p.name in paused) for p in running.values() if p.request.exists()):
                 paused = publish()

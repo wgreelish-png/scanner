@@ -68,6 +68,16 @@ main { padding:30px 0 36px }
 #scheduler { padding:14px clamp(14px,2vw,24px); margin-bottom:18px; font-size:13px }
 #scheduler .between { flex-wrap:wrap; gap:5px 16px }
 #scheduler h2 { font-size:14px }
+#scheduler .heading { gap:5px 16px }
+#parallel { display:inline-flex; gap:7px; align-items:center; padding:6px 9px; border:1px solid var(--line); border-radius:8px; color:var(--ink); font-weight:550 }
+#parallel:hover { background:var(--faint); text-decoration:none }
+#parallel:disabled { opacity:.65; cursor:wait }
+#parallel .slider { width:32px; height:18px; border-radius:12px; background:var(--muted); padding:3px }
+#parallel .slider::after { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white }
+#parallel-state { min-width:20px; color:var(--muted) }
+#parallel[aria-checked=true] .slider { background:var(--blue) }
+#parallel[aria-checked=true] .slider::after { transform:translateX(14px) }
+#parallel[aria-checked=true] #parallel-state { color:var(--blue) }
 #schedule-count { color:var(--blue); font-weight:600 }
 #schedule-reason { margin-top:5px; overflow-wrap:anywhere }
 #schedule-resources { margin-top:4px }
@@ -252,7 +262,16 @@ main { padding:30px 0 36px }
     </section>
     <section class="panel" id="scheduler" aria-label="Simulator scheduling" hidden>
       <div id="schedule-info">
-        <div class="between"><h2 id="schedule-mode"></h2><span id="schedule-count"></span></div>
+        <div class="between">
+          <div class="heading">
+            <h2 id="schedule-mode"></h2>
+            <button id="parallel" type="button" role="switch" aria-checked="false" aria-describedby="parallel-help" hidden>
+              Parallel testing <span class="slider" aria-hidden="true"></span><span id="parallel-state" aria-hidden="true">Off</span>
+            </button>
+            <span id="parallel-help" hidden>Turn off to run one phone at a time for this review. Extra phones pause after their current build or test.</span>
+          </div>
+          <span id="schedule-count"></span>
+        </div>
         <p id="schedule-reason" role="status"></p>
         <p id="schedule-resources" class="small"></p>
       </div>
@@ -395,10 +414,13 @@ function dismiss() {
 }
 $("cancel-action").onclick = dismiss;
 $("confirm").oncancel = () => { choice = null; };
-$("proceed").onclick = async () => {
+$("proceed").onclick = () => {
   if (posting || !stillValid()) return;
-  const {run, token, target, action} = choice;
+  const request = choice;
   dismiss();
+  return postControl(request);
+};
+async function postControl({run, token, target, action}) {
   posting = true;
   controls();
   feedback("Sending request…");
@@ -419,9 +441,25 @@ $("proceed").onclick = async () => {
     posting = false;
     poll();
   }
-};
+}
+function parallelSwitch(c) {
+  const button = $("parallel");
+  button.hidden = typeof c?.parallel !== "boolean" || c.jobs.all !== "ready";
+  if (button.hidden) return;
+  const {run, token, parallel} = c;
+  button.disabled = posting;
+  button.setAttribute("aria-checked", String(parallel));
+  $("parallel-state").textContent = parallel ? "On" : "Off";
+  button.onclick = () => {
+    const current = liveControls();
+    if (posting || choice || current?.run !== run || current.token !== token ||
+        current.parallel !== parallel || current.jobs.all !== "ready") return;
+    return postControl({run, token, target:"all", action:parallel ? "serial" : "auto"});
+  };
+}
 function controls() {
   const c = liveControls();
+  parallelSwitch(c);
   if (choice && !stillValid()) {
     dismiss();
     feedback("The job changed. No request was sent.", true);
@@ -472,19 +510,23 @@ function phoneStatus(row) {
 }
 function schedule() {
   const s = state.scheduler;
-  $("schedule-info").hidden = !s || state.status !== "running";
+  $("schedule-info").hidden = (!s && $("parallel").hidden) || state.status !== "running";
   $("scheduler").hidden = $("schedule-info").hidden && $("phone-controls").hidden;
   if ($("schedule-info").hidden) return;
-  $("schedule-mode").textContent = (s.mode === "auto" ? "Automatic" : "Serial") +
-    " · Up to " + s.limit + (s.limit === 1 ? " phone" : " phones") + " at a time";
-  $("schedule-count").textContent = [
+  const requested = liveControls()?.parallel;
+  const changing = s && typeof requested === "boolean" && requested !== (s.mode === "auto");
+  $("schedule-mode").textContent = !s ? "Scheduling" : changing ?
+    (requested ? "Switching to automatic scheduling…" : "Switching to one phone at a time…") :
+    s.mode === "serial" ? "One phone at a time" :
+    "Automatic · Up to " + s.limit + (s.limit === 1 ? " phone" : " phones") + " at a time";
+  $("schedule-count").textContent = s ? [
     s.active.length + " active", s.paused.length + " paused", s.waiting.length + " waiting"
-  ].join(" · ");
-  note("schedule-reason", s.message);
+  ].join(" · ") : "";
+  note("schedule-reason", !s ? "Preparing the review…" : changing ? "" : s.message);
   const resources = [];
-  if (s.cpu_free != null) resources.push(Math.round(s.cpu_free) + "% CPU free");
-  if (s.cores != null) resources.push(s.cores + " logical cores");
-  if (s.memory_free_gib != null) resources.push(s.memory_free_gib.toFixed(1) +
+  if (s?.cpu_free != null) resources.push(Math.round(s.cpu_free) + "% CPU free");
+  if (s?.cores != null) resources.push(s.cores + " logical cores");
+  if (s?.memory_free_gib != null) resources.push(s.memory_free_gib.toFixed(1) +
     (s.memory_gib != null ? " of " + s.memory_gib : "") + " GiB estimated available");
   note("schedule-resources", resources.join(" · "));
 }
@@ -596,8 +638,11 @@ function details(r) {
   }
   $("phone").textContent = model(r).split(" · ")[0] + " · " + cap(r.appearance);
   const status = phoneStatus(r);
+  const serial = !(liveControls()?.parallel ?? (state.scheduler?.mode === "auto"));
   $("selected-status").replaceChildren(badge(status));
-  note("activity", status === "paused" ? "Paused at a checkpoint. This phone will resume when resources are available." :
+  note("activity", status === "paused" && serial ? "Paused at a checkpoint. This phone will resume when it’s next in line." :
+    status === "pausing" && serial ? "Finishing the current build or test before switching to one phone at a time." :
+    status === "paused" ? "Paused at a checkpoint. This phone will resume when resources are available." :
     status === "stopping" ? "Stop requested. Waiting for cleanup." :
     status === "killing" ? "Force quit requested. Waiting for the job to exit." :
     status === "pausing" ? "Finishing the current build or test before pausing." : r.stage);

@@ -79,17 +79,19 @@ def install_app(root, app_dir=None):
     launcher = str(root / "review.command").replace("\\", "\\\\").replace('"', '\\"')
     source = f'''
 set launcher to "/bin/bash " & quoted form of "{launcher}"
-set choices to {{"Full review · 3 iPhones · iOS 27.0", "Quick review · 1 iPhone", "Open dashboard", "Stop current review", "Kill current review"}}
+set choices to {{"Full review · Automatic · iOS 27.0", "Full review · One at a time · iOS 27.0", "Quick review · 1 iPhone", "Open dashboard", "Stop current review", "Kill current review"}}
 set selectedAction to choose from list choices with title "PokeDen Review" with prompt "Choose a simulator review or view the latest results." default items {{item 1 of choices}}
 if selectedAction is false then return
 set picked to item 1 of selectedAction
 if picked is item 1 of choices then
     set argumentsText to " full --testers --ios 27.0"
 else if picked is item 2 of choices then
-    set argumentsText to " quick"
+    set argumentsText to " full --testers --ios 27.0 --max-parallel 1"
 else if picked is item 3 of choices then
-    set argumentsText to " --dashboard"
+    set argumentsText to " quick"
 else if picked is item 4 of choices then
+    set argumentsText to " --dashboard"
+else if picked is item 5 of choices then
     display dialog "Stop this review and clean up its temporary simulators?" buttons {{"Cancel", "Stop"}} default button "Cancel"
     set argumentsText to " --stop"
 else
@@ -98,7 +100,7 @@ else
 end if
 try
     set responseText to do shell script (launcher & argumentsText)
-    if picked is item 4 of choices or picked is item 5 of choices or responseText contains "Open the dashboard address" then display dialog responseText buttons {{"OK"}} default button "OK"
+    if picked is item 5 of choices or picked is item 6 of choices or responseText contains "Open the dashboard address" then display dialog responseText buttons {{"OK"}} default button "OK"
 on error reason
     display alert "PokeDen Review" message reason
 end try
@@ -145,7 +147,7 @@ def control(root, args):
 def start(root, args, argv, lock):
     state = dict(scope=args.scope, devices=args.devices, appearances=args.appearances,
                  audit=args.audit, expected=sorted(screens(args.scope)), started=time.time(),
-                 status="running", exit_code=None, message="", control_version=1)
+                 status="running", exit_code=None, message="", control_version=1, max_parallel=args.max_parallel)
     folder = review_mac.new_directory(root, args)
     manifest = folder / "logs/run.json"
     atomic_text(manifest, json.dumps(state))

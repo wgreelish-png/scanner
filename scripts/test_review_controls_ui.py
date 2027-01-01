@@ -6,17 +6,24 @@ import subprocess
 import unittest
 
 
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for dashboard JavaScript")
 class ReviewControlsUI(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "Node.js is required for dashboard JavaScript")
-    def test_control_confirmation_scope_and_recovery(self):
+    def run_checks(self, checks):
         page = Path(__file__).with_name("review_dashboard.html").read_text()
         self.assertIn('id="cancel-action" autofocus', page)
+        self.assertIn('id="parallel" type="button" role="switch"', page)
         script = page.split("<script>")[1].split("</script>")[0].rstrip()
         self.assertTrue(script.endswith("poll();"))
-        run = subprocess.run(["node"], input=DOM + script.removesuffix("poll();") + CHECKS,
+        run = subprocess.run(["node"], input=DOM + script.removesuffix("poll();") + SETUP + checks + FINISH,
                              capture_output=True, text=True, timeout=15)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout.strip(), "done")
+
+    def test_control_confirmation_scope_and_recovery(self):
+        self.run_checks(CHECKS)
+
+    def test_parallel_switch_for_current_review_only(self):
+        self.run_checks(PARALLEL)
 
 
 DOM = r"""
@@ -44,7 +51,7 @@ const location = new URL("http://127.0.0.1:8765/");
 const setTimeout = () => {}, clearTimeout = () => {};
 """
 
-CHECKS = r"""
+SETUP = r"""
 (async () => {
   const jobs = {all:"ready", compact:"ready", standard:"ready", large:"ready"};
   const live = {run:"first", token:"secret", jobs};
@@ -66,6 +73,9 @@ CHECKS = r"""
     posts.push({url, options});
     return {status:result, json:async () => ({message:result === 202 ? "Requested" : "No longer active"})};
   };
+"""
+
+CHECKS = r"""
   render();
   assert.ok(all.hidden && phones.hidden); // Older runners.
   state.controls = live;
@@ -133,6 +143,76 @@ CHECKS = r"""
   state.status = "interrupted";
   render();
   assert.ok(all.hidden && phones.hidden);
+"""
+
+PARALLEL = r"""
+  const toggle = $("parallel");
+  state.controls = live;
+  render();
+  assert.ok(toggle.hidden); // Older runner or fixed serial limit.
+  const sample = state.scheduler;
+  state.scheduler = null;
+  state.controls = {...live, parallel:true};
+  render();
+  assert.ok(!toggle.hidden && !$("scheduler").hidden);
+  state.scheduler = sample;
+  render();
+  assert.equal(toggle["aria-checked"], "true");
+  assert.equal($("parallel-state").textContent, "On");
+  const stale = toggle.onclick;
+  state.controls = {...live, parallel:true, run:"next"};
+  render();
+  await stale();
+  assert.equal(posts.length, 0);
+  const sent = toggle.onclick();
+  assert.ok(!modal.open && toggle.disabled && stop(all).disabled);
+  state.controls.parallel = false;
+  await Promise.all([sent, toggle.onclick()]);
+  await new Promise(setImmediate);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/api/control");
+  assert.equal(posts[0].options.method, "POST");
+  assert.equal(posts[0].options.headers["X-Review-Token"], live.token);
+  assert.deepEqual(JSON.parse(posts[0].options.body), {run:"next", target:"all", action:"serial"});
+  assert.equal(toggle["aria-checked"], "false");
+  assert.equal($("parallel-state").textContent, "Off");
+  assert.match($("schedule-mode").textContent, /Switching to one phone/);
+  state.scheduler = {...sample, mode:"serial", limit:1};
+  render();
+  assert.equal($("schedule-mode").textContent, "One phone at a time");
+  details(state.rows[1]);
+  assert.match($("activity").textContent, /next in line/);
+  state.scheduler = {...state.scheduler, paused:[], pausing:["standard"]};
+  details(state.rows[1]);
+  assert.match($("activity").textContent, /one phone/);
+  result = 409;
+  await toggle.onclick();
+  await new Promise(setImmediate);
+  assert.equal($("control-note").textContent, "No longer active");
+  assert.ok(!toggle.disabled && toggle["aria-checked"] === "false");
+  result = 202;
+  const retry = toggle.onclick();
+  state.controls.parallel = true;
+  state.scheduler = sample;
+  await retry;
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(posts[2].options.body), {run:"next", target:"all", action:"auto"});
+  assert.equal(toggle["aria-checked"], "true");
+  assert.match($("schedule-mode").textContent, /Automatic/);
+  state.controls.jobs.all = "stopping";
+  render();
+  assert.ok(toggle.hidden);
+  state.controls.jobs.all = "ready";
+  state.status = "interrupted";
+  render();
+  assert.ok(toggle.hidden);
+  state.status = "running";
+  global.fetch = async () => { throw new Error("disconnected"); };
+  await poll();
+  assert.ok(toggle.hidden && $("scheduler").hidden);
+"""
+
+FINISH = r"""
   console.log("done");
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """

@@ -23,11 +23,23 @@ For a Finder application, run `./review.command --install-app` once. It tries yo
 ./review.command --install-app --app-dir .
 ```
 
-Open **PokeDen Review.app** at the printed location. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard, **Stop current review** or **Kill current review**. An existing launcher can open the updated dashboard without reinstalling. The new Kill menu item appears in newly installed launchers. The app uses this checkout, including local edits. If you move the checkout, move the old app aside and install the launcher again. The installer preserves existing apps and does not need administrator access. If the Mac blocks app creation, the background command above works independently of the Finder launcher.
+Open **PokeDen Review.app** at the printed location. Choose **Full review · Automatic** or **Full review · One at a time** to test all three phones on iOS 27.0. You can also run a quick review, open the dashboard, stop a review or force quit its jobs. An existing launcher can open the updated dashboard without reinstalling. New Finder menu options appear when you install a new copy. The app uses this checkout, including local edits. If you move the checkout, move the old app aside and install the launcher again. The installer preserves existing apps and does not need administrator access. If the Mac blocks app creation, the background command above works independently of the Finder launcher.
+
+### Run one phone at a time
+
+For an automatic review, switch **Parallel testing** off on the dashboard. The queue stays intact. The first phone keeps running and any extra phones pause after their current build or test. Once the active phone finishes, the next one continues from its checkpoint or starts for the first time. Turn the switch back on to let the Mac add phones as capacity allows.
+
+The switch applies only to the current review. It is available for multi-phone reviews started with the updated runner. Closing the page, reloading it or reopening the dashboard leaves the setting unchanged.
+
+To keep parallel testing off from start to finish, choose **Full review · One at a time** in Finder or run the following command. This sets a fixed limit of one, so the dashboard omits the switch. All three phones still get light and dark mode, accessibility audits and the same 240 planned captures.
+
+```bash
+./review.command full --testers --ios 27.0 --max-parallel 1
+```
 
 ### Automatic scheduling
 
-Full Review in Finder and multi-phone commands start one phone immediately. While work can overlap, the runner checks CPU, estimated available memory and macOS memory pressure about every ten seconds. It adds one phone after two healthy readings. Each phone runs light and dark mode in order.
+Automatic reviews start one phone immediately. While work can overlap, the runner checks CPU, estimated available memory and macOS memory pressure about every ten seconds. It adds one phone after two healthy readings. Each phone runs light and dark mode in order.
 
 | Mac resources | Maximum simultaneous phones |
 | --- | --- |
