@@ -448,6 +448,23 @@ struct ScannerBinderPage: Decodable {
     let w: BinderDisplayField<Double>?
     let h: BinderDisplayField<Double>?
 
+    /// The local edge fitter can extrapolate a corner just beyond a cropped
+    /// page. Losing even one outline collapses every empty slot on that page.
+    /// Bound only small sub-card overruns. Keep strict geometry validation
+    /// for hosted results, malformed input and quads that collapse at the edge.
+    private func localOutline(_ quad: [[Double]]?) -> BinderOutline? {
+        guard let w = w?.value, let h = h?.value, w.isFinite, h.isFinite, w > 0, h > 0,
+              let quad, quad.count == 4 else { return nil }
+        let dx = min(8, w * 0.02), dy = min(8, h * 0.02)
+        var clipped = [[Double]]()
+        for point in quad {
+            guard point.count == 2, point[0] >= -dx, point[0] <= w + dx,
+                  point[1] >= -dy, point[1] <= h + dy else { return nil }
+            clipped.append([max(0, min(w, point[0])), max(0, min(h, point[1]))])
+        }
+        return BinderOutline.parse(points: clipped, width: w, height: h)
+    }
+
     static func review(_ data: Data, nonce: String, game: String) throws -> ScanResult? {
         guard data.count <= 2_500_000 else { throw BridgeFailure.invalidPayload }
         let page = try JSONDecoder().decode(Self.self, from: data)
@@ -472,7 +489,7 @@ struct ScannerBinderPage: Decodable {
             else { throw BridgeFailure.invalidPayload }
             result.binderIndex = offset + 1
             result.binderCount = page.cards.count
-            result.binderOutline = BinderOutline.parse(points: card.quad?.value, width: page.w?.value, height: page.h?.value)
+            result.binderOutline = page.localOutline(card.quad?.value)
             return result
         }
         guard var first = reviews.first else { return nil }
@@ -1561,7 +1578,17 @@ enum ScannerResourceMode: String, Equatable {
                 }
                 continuation.yield(match)
             case "captureBinderPage":
-                finishBinderCapture(ScannerPhotoLayoutFixture.binderPage(game: game))
+                // Only a debug UI fixture can inject a saved, offline shutter reply.
+                if let replay = ProcessInfo.processInfo.environment["POKEDEN_BINDER_REPLAY"] {
+                    do {
+                        let page = try ScannerBinderPage.review(Data(replay.utf8), nonce: "binder-replay", game: game)
+                        finishBinderCapture(page)
+                    } catch {
+                        synchronizePhotoState(.failed)
+                    }
+                } else {
+                    finishBinderCapture(ScannerPhotoLayoutFixture.binderPage(game: game))
+                }
             case "retakePhoto": synchronizePhotoState(.framing)
             default: break
             }

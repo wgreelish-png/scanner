@@ -4,6 +4,7 @@ Selected milestones in the scanner repository, newest first. Build numbers descr
 
 | Build | Changes | Commit |
 | --- | --- | --- |
+| 168 | Preserved empty binder pockets when local detection extends just past the edge of the photo. Added offline image regression checks and optional simulator replays for five pages. | `codex/2027-01-01` |
 | 167 | Added a saved seller name and illustrated PokéDen price tags. New labels share the active profile’s style and template across inventory, lists and custom tags. [#84](https://github.com/wgreelish-png/scanner/issues/84) and [#85](https://github.com/wgreelish-png/scanner/issues/85) | `codex/2027-01-01` |
 | 166 | Added a verified rear camera retry and more specific camera guidance. Added the Seller and condition starter, inline template choices and clearer print order, quantity and hidden selection controls. | `codex/2027-01-01` |
 | 165 | Added the [Price Tag Designer](docs/PriceTagDesigner.md), per-profile and location defaults, imported logos, field placement and custom multi-buy labels. Saved batches keep their original artwork. | `codex/2026-12-30` |

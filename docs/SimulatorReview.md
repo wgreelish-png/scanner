@@ -82,6 +82,33 @@ The launcher checks local app edits for [missing simulator test updates](TestWor
 
 The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventory`, `transactions`, `research`, `picking`, `count`, `settings` and `feedback`. Choose `--device compact`, `standard`, `large` or `all`. Choose `--appearance light`, `dark` or `both`. Focused reviews default to one standard phone in dark mode. Add `--audit` for accessibility checks. Use `--no-open` to skip the browser.
 
+### Binder photo checks
+
+By default, `./review.command binder` uses a two-card example. To use the private photo pack, download **PokeDen-Binder-Photos.zip** and run these commands from the scanner checkout.
+
+```bash
+unzip -n ~/Downloads/PokeDen-Binder-Photos.zip -d Tests/Fixtures
+./review.command binder --device all --appearance both
+```
+
+The optional `Tests/Fixtures/BinderPhotos/` folder is ignored by Git and included only in test bundles. **The review screenshots and gallery will show the chosen page.** Keep the gallery private if the photos are private. Remove this folder from the checkout to return to the built-in example.
+
+| Page | What to check |
+| --- | --- |
+| `gaps` (default) | The six cards occupy slots 1, 2, 3, 4, 6 and 9 on the angled page. |
+| `duplicates` | Nine cards include several pairs and three copies of one card. Each copy has a separate position. |
+| `sleeves` | The six cards are in two columns with visible sleeve borders. |
+| `vintage` | Nine cards include cropped edges along the right side. |
+| `mixed` | Nine cards include foil and non-English artwork. |
+
+Choose another screenshot example with `./review.command binder --binder-page duplicates`. The two existing captures show the first pocket and the second after adding the first. The walkthrough checks the remaining positions while skipping to the end and verifies one saved card on returning to the camera.
+
+With Node 22.7 or newer and Python Pillow installed, every local review containing Binder Scan also checks all five full-page images once before the simulator jobs. Run only that check with `python3 scripts/check_binder_photos.py`. A mismatch fails the review but still allows the screenshots to run. Without those dependencies the log reports that the image check was skipped and the simulator replays the saved response.
+
+The offline image check uses the app’s bundled OpenCV and still-image scanner. It receives unmarked pages and a frozen 34-entry reference set. It compares each result against the expected pocket, card name and order, including repeated artwork, empty pockets and a blank control. The references came from the first copy of each name in these same photos. This measures repeatability on known artwork. It cannot establish full-catalog accuracy, edition or language identification, or live camera quality.
+
+The iOS walkthrough exercises the app’s actual binder response decoder, outlines and navigation with recorded card matches and test product IDs. The synthetic page and offline pattern checks remain available in public CI. The native `ScannerDiagnosticsTests` also read all five responses when the pack is present.
+
 ### Match the three tester phones
 
 Use `--testers` to review all three pairs and get one gallery. Start by checking the runtimes on your Mac. The check does not build the app or create simulators.

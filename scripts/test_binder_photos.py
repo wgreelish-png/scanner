@@ -1,0 +1,96 @@
+"""Portable checks for page detection, pocket scoring and the Mac review hook."""
+import base64
+import copy
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import check_binder_photos as binder
+import review_mac
+
+
+def grid():
+    pockets = []
+    for i, name in enumerate(("A", "A", "B", "B", None, "A")):
+        x, y = 16 + (i % 3) * 176, 24 + (i // 3) * 242
+        pockets.append(dict(name=name, quad=[[x, y], [x+150, y], [x+150, y+210], [x, y+210]]))
+    return dict(id="grid", width=542, height=520, columns=3, rows=2, pockets=pockets)
+
+
+class BinderPhotosTests(unittest.TestCase):
+    def test_detects_repeated_patterns_and_ignores_one_empty_slot(self):
+        if not shutil.which("node"):
+            self.skipTest("Node is needed to run the offline scanner")
+        # A public, deterministic target exercises the bundled engine even
+        # on a clean checkout without the optional private photos.
+        page = grid()
+        w, h = page["width"], page["height"]
+        pixels = bytearray([20, 20, 20, 255]) * (w*h)
+        for pocket in page["pockets"]:
+            if not pocket["name"]:
+                continue
+            x, y = pocket["quad"][0]
+            salt = 0 if pocket["name"] == "A" else 235
+            for b in range(210):
+                for a in range(150):
+                    value = ((a // 9 * 17) ^ (b // 12 * 31) ^ salt) % 210 + 15
+                    if min(a, b, 149-a, 209-b) < 10:
+                        value = 235
+                    offset = 4 * ((y+b)*w + x+a)
+                    pixels[offset:offset+3] = bytes([value]) * 3
+        frame = dict(width=w, height=h, rgba=base64.b64encode(pixels).decode())
+        request = json.dumps({"pages": [dict(page, **frame)]}).encode()
+        references = json.loads(subprocess.check_output(
+            ["node", str(binder.RUNNER), "--make-reference"], input=request, timeout=60))
+        self.assertEqual(len(references), 2)
+        blank = dict(width=w, height=h, rgba=base64.b64encode(bytes([255]) * (w*h*4)).decode())
+        hits, empty = binder.scan([frame, blank], list(reversed(references)))
+        self.assertEqual(binder.score(page, hits), (5, 1))
+        self.assertEqual(empty["cards"], [])
+
+    def test_rejects_missed_repeated_misidentified_out_of_order_and_empty_slots(self):
+        page = grid()
+        records = [dict(quad=p["quad"], ref=p["name"]) for p in page["pockets"] if p["name"]]
+        for change in ("missed", "repeated", "swapped copies", "wrong", "empty", "poor crop", "off page"):
+            with self.subTest(change=change):
+                cards = copy.deepcopy(records)
+                if change == "missed":
+                    cards.pop()
+                elif change == "repeated":
+                    cards.append(cards[-1])
+                elif change == "swapped copies":
+                    cards[0], cards[1] = cards[1], cards[0]
+                elif change == "wrong":
+                    cards[0]["ref"] = "B"
+                elif change == "empty":
+                    cards.insert(4, dict(quad=page["pockets"][4]["quad"], ref="A"))
+                elif change == "poor crop":
+                    cards[0]["quad"] = [[50, 60], [110, 60], [110, 150], [50, 150]]
+                else:
+                    cards[0]["quad"][0][0] = -12
+                with self.assertRaises(ValueError):
+                    binder.score(page, dict(w=542, h=520, cards=cards))
+
+    def test_review_forwards_only_explicit_local_replay_and_scores_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Tests/Fixtures/BinderPhotos"
+            folder.mkdir(parents=True)
+            args = review_mac.options(["binder", "--binder-page", "vintage", "--device", "all", "--no-open"])
+            _, env = review_mac.device_command({}, root, "large", args, False)
+            self.assertEqual(env["TEST_RUNNER_POKEDEN_BINDER_PAGE"], "vintage")
+            _, env = review_mac.device_command(env, root, "compact", review_mac.options(["tags"]), False)
+            self.assertNotIn("TEST_RUNNER_POKEDEN_BINDER_PAGE", env)
+            with patch.object(binder, "review_check") as check, patch.object(review_mac, "schedule",
+                    side_effect=InterruptedError("end after preflight")):
+                with self.assertRaises(InterruptedError):
+                    review_mac.review(root, args, {}, {"14-binder-page"})
+                check.assert_called_once_with(root)
+
+    @unittest.skipUnless(binder.SAMPLES.is_dir(), "No local binder photos installed")
+    def test_five_local_pages(self):
+        self.assertEqual(binder.check(), (39, 3))

@@ -1062,6 +1062,74 @@ import SwiftUI
         XCTAssertThrowsError(try NSPPhoto.prepared(payload(Data(repeating: 0xff, count: 600_001)), nonce: "page", binder: false))
     }
 
+    func testLocalBinderEdgeFitPreservesGapsButRejectsOutliers() throws {
+        let jpeg = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 24, height: 32))
+            .image { $0.fill(CGRect(x: 0, y: 0, width: 24, height: 32)) }.jpegData(compressionQuality: 0.8))
+        // A clipped lower-right card used to erase its outline. As a result
+        // the last two copies moved into empty spaces at slots 5 and 6.
+        let slots = [1, 2, 3, 4, 6, 9]
+        func reviews(right: Double, left: Double = 311) throws -> [ScanResult] {
+            var cards = [[String: Any]]()
+            for slot in slots {
+                let x = Double((slot - 1) % 3 * 148 + 15), y = Double((slot - 1) / 3 * 192 + 10)
+                let x0 = slot == 9 ? left : x
+                let x1 = slot == 9 ? right : x + 124
+                let points = [[x0, y], [x1, y], [x1, y + 170], [x0, y + 170]]
+                let candidate: [String: Any] = ["ref": "p:123", "name": "Repeat", "set": "Test", "number": "1",
+                    "printing": "Normal", "confidence": 97, "printings": [], "requiresPrintingSelection": false]
+                cards.append(["kind": "scan", "nonce": "edge", "confidence": 97, "same": false,
+                              "accepted": true, "quad": points, "candidates": [candidate],
+                              "capturedImageBase64": jpeg.base64EncodedString()])
+            }
+            let page: [String: Any] = ["kind": "binderPage", "nonce": "edge", "w": 444, "h": 593, "cards": cards]
+            let data = try JSONSerialization.data(withJSONObject: page)
+            let first = try XCTUnwrap(ScannerBinderPage.review(data, nonce: "edge", game: "tcgp:3"))
+            return [first] + first.binderRemainder
+        }
+        for right in [444.0, 447.24, 450.51, 452.0] {
+            let cards = try reviews(right: right)
+            XCTAssertEqual(BinderPosition.positions(for: cards).map(\.slot), slots)
+            XCTAssertEqual(Set(cards.map(\.id)).count, 6)
+            XCTAssertEqual(cards.last?.binderOutline?.points[1].x, 1)
+        }
+        for cards in [try reviews(right: 452.1), try reviews(right: 450, left: 445)] {
+            XCTAssertNil(cards.last?.binderOutline)
+            XCTAssertEqual(BinderPosition.positions(for: cards).map(\.slot), Array(1...6))
+        }
+    }
+
+    func testRecordedBinderPagesKeepTheirPhysicalOrderAndIndividualCrops() throws {
+        struct Expected: Decodable {
+            struct Pocket: Decodable { let name: String? }
+            let id: String
+            let columns: Int
+            let pockets: [Pocket]
+        }
+        let root = try XCTUnwrap(Bundle(for: Self.self).resourceURL)
+            .appendingPathComponent("Fixtures/BinderPhotos", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: root.path) else {
+            throw XCTSkip("Local binder photos are not installed.")
+        }
+        let data = try Data(contentsOf: root.appendingPathComponent("pages.json"))
+        let pages = try JSONDecoder().decode([Expected].self, from: data)
+        XCTAssertEqual(pages.map(\.id), ["duplicates", "sleeves", "gaps", "vintage", "mixed"])
+        for page in pages {
+            let recorded = try Data(contentsOf: root.appendingPathComponent(page.id + ".replay.json"))
+            let first = try XCTUnwrap(ScannerBinderPage.review(recorded, nonce: "binder-replay", game: "tcgp:3"))
+            let cards = [first] + first.binderRemainder
+            let slots = page.pockets.indices.filter { page.pockets[$0].name != nil }.map { $0 + 1 }
+            let positions = BinderPosition.positions(for: cards)
+            XCTAssertEqual(positions.map(\.slot), slots, page.id)
+            XCTAssertTrue(positions.allSatisfy { $0.columns == page.columns }, page.id)
+            XCTAssertEqual(Set(cards.map(\.id)).count, slots.count, page.id)
+            XCTAssertEqual(cards.compactMap { $0.candidates.first?.name }, page.pockets.compactMap(\.name), page.id)
+            XCTAssertTrue(cards.allSatisfy { $0.capturedImageData != nil }, page.id)
+            let navigator = BinderReviewPage(reviews: cards, preview: first.binderPreview)
+            XCTAssertNotNil(navigator.image, page.id)
+            XCTAssertTrue(navigator.pockets.allSatisfy { $0.outline != nil }, page.id)
+        }
+    }
+
     func testBinderPageRequiresCurrentDocumentValidCropsAndSeparateReviews() throws {
         let jpeg = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 20, height: 28))
             .image { $0.fill(CGRect(x: 0, y: 0, width: 20, height: 28)) }.jpegData(compressionQuality: 0.8))

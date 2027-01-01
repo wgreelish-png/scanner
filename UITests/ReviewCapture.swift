@@ -14,7 +14,7 @@ private struct ReviewScreen: Encodable {
 extension XCTestCase {
     /// Each route starts in a synthetic test fixture. Never log in or send a report.
     @MainActor
-    func reviewLaunch(_ arguments: [String]) -> XCUIApplication {
+    func reviewLaunch(_ arguments: [String], binderReplay: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
@@ -22,6 +22,7 @@ extension XCTestCase {
         }
         // Isolate profile preferences and queues even when both appearances share one simulator.
         app.launchEnvironment["SCANNER_SETUP_TEST_PROFILE"] = UUID().uuidString
+        app.launchEnvironment["POKEDEN_BINDER_REPLAY"] = binderReplay
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO",
                                "--uitest-beta-setup", "--uitest-disable-printer-auto-connect"] + arguments
         app.launch()

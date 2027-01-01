@@ -31,6 +31,8 @@ def options(argv=None):
         epilog="Examples: ./review.command tags   |   ./review.command --testers --check   |   ./review.command full --testers")
     parser.add_argument("scope", choices=SCOPES, nargs="?", default="quick",
                         help="Quick visits every screen on one phone. Full reviews all sizes and both appearances with audits.")
+    parser.add_argument("--binder-page", choices=("duplicates", "sleeves", "gaps", "vintage", "mixed"),
+                        help="Select the saved page for binder screenshots from the local photo pack.")
     parser.add_argument("--device", choices=(*DEVICES, "all"), help="Default is standard, or all for full.")
     parser.add_argument("--max-parallel", type=int, choices=(1, 2, 3), default=3,
                         help="Cap simultaneous phones. The Mac adjusts automatically. Use 1 for serial reviews.")
@@ -58,6 +60,8 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.app_dir is not None and not args.install_app:
         parser.error("--app-dir requires --install-app")
+    if args.binder_page and args.scope not in ("binder", "scanner", "quick", "full"):
+        parser.error("--binder-page needs a review that includes Binder Scan")
     if args.allow_patch_fallback and not args.testers:
         parser.error("--allow-patch-fallback requires --testers")
     if args.ios and not args.testers:
@@ -120,6 +124,9 @@ def device_command(env, directory, device, args, extra):
     env.pop("SCANNER_REVIEW_TESTERS", None)
     env.pop("SCANNER_REVIEW_IOS", None)
     env.pop("SCANNER_REVIEW_EXTRA", None)
+    env.pop("TEST_RUNNER_POKEDEN_BINDER_PAGE", None)
+    if args.binder_page:
+        env["TEST_RUNNER_POKEDEN_BINDER_PAGE"] = args.binder_page
     if extra:
         env["SCANNER_REVIEW_EXTRA"] = "1"
     if args.tester_mode:
@@ -142,10 +149,14 @@ def review_key(args):
     profile = f"testers-{args.tester_mode}-{args.device}" if args.testers else args.device
     if args.ios:
         profile = f"testers-ios{ios_version(args.ios)}-{args.device}"
+    if args.binder_page:
+        profile += "-" + args.binder_page
     return f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
 
 
 def new_directory(root, args):
+    if args.scope in ("binder", "scanner", "quick", "full") and (root / "Tests/Fixtures/BinderPhotos").is_dir():
+        args.binder_page = args.binder_page or "gaps"
     outputs = root / "ReviewGallery"
     outputs.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -165,9 +176,24 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     print(f"Saving this review in {directory}")
     env["GITHUB_SHA"] = revision(root)
     available = [d for d in args.devices if d not in unavailable]
+    failures = []
+    if "14-binder-page" in expected:
+        photos = root / "Tests/Fixtures/BinderPhotos"
+        if photos.is_dir():
+            from check_binder_photos import review_check
+            # Run recognition once for the whole matrix. A mismatch should
+            # leave the UI gallery available for inspection and fail the run.
+            try:
+                review_check(root)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                print(f"Binder recognition failed — {error}", file=sys.stderr)
+                failures.append("Binder photo recognition")
+        elif args.binder_page:
+            raise RuntimeError("Install the local binder photo pack in Tests/Fixtures/BinderPhotos first.")
+        else:
+            print("Binder Scan uses the built-in two-card example. No local photo pack detected.")
     results = schedule(root, directory, available, args.max_parallel,
                        lambda device, extra: device_command(env, directory, device, args, extra))
-    failures = []
     cancelled = []
     for device in args.devices:
         if device in unavailable:
@@ -240,6 +266,9 @@ def execute(args, directory=None):
         except (OSError, subprocess.SubprocessError, UnicodeError) as error:
             print(f"Could not check local simulator test edits. {error}", file=sys.stderr)
     expected = screens(args.scope)
+    if "14-binder-page" in expected and (ROOT / "Tests/Fixtures/BinderPhotos").is_dir():
+        args.binder_page = args.binder_page or "gaps"
+        print(f"Binder screenshots use the {args.binder_page} replay. They will contain the local photo.")
     total = len(expected) * len(args.devices) * len(args.appearances)
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "
                f"{total} screenshots · audits {'on' if args.audit else 'off'}")

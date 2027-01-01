@@ -1,10 +1,12 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (167) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (168) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
 
 Double-click **review.command** on a Mac for a [local simulator review](docs/SimulatorReview.md#run-on-your-mac). Run `./review.command tags` for just the label workflow or `./review.command full` for 40 screens on three iPhone sizes in light and dark mode.
+
+Build 168 keeps binder pocket numbers in place when an edge card extends a few pixels beyond the photo. [Binder photo checks](docs/SimulatorReview.md#binder-photo-checks) can test the bundled image scanner and replay a saved page on the simulator.
 
 Build 167 asks for a seller name once per profile. **Settings → Price Tag Name** shows a sample tag and lets you change or remove the name. The built-in PokéDen price layout places the seller beside the illustrated wordmark and the condition below the price. [Label settings](docs/PriceTagDesigner.md) carry across inventory, saved lists and individual custom tags. Saved print batches keep their original artwork.
 

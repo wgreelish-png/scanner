@@ -52,21 +52,62 @@ import XCTest
     }
 
     func testBinderPageAndSkip() {
-        let app = launchPhotoScanner()
+        guard let page = binderFixture(), let last = page.slots.last else { return }
+        let app = launchPhotoScanner(binderReplay: page.json)
         tapOverlay("photoScan.captureBinderPage", in: app)
         let progress = app.staticTexts["scanReview.binderProgress"]
-        expectLabel("Card 1 of 2", on: progress)
+        expectLabel("Card 1 of \(last)", on: progress)
         XCTAssertTrue(app.images["scanReview.binderCapturedCard"].waitForExistence(timeout: 5))
+        let first = app.buttons["scanReview.pocket.1"]
+        XCTAssertTrue(first.isSelected)
+        XCTAssertTrue(first.label.contains(", \(page.name),"))
         XCTAssertTrue(app.buttons["scanReview.pocket.2"].exists)
+        if last == 9 && page.slots.count == 6 {
+            for slot in [5, 7, 8] { XCTAssertFalse(app.buttons["scanReview.pocket.\(slot)"].exists) }
+            for slot in [6, 9] { XCTAssertTrue(app.buttons["scanReview.pocket.\(slot)"].exists) }
+        }
         reviewCapture(app, "14-binder-page", "Check the first pocket on a binder page")
 
-        tapRow("scanReview.add.p:88001", above: app.buttons["scanReview.manualSearch"], in: app)
-        expectLabel("Card 2 of 2", on: progress)
+        tapRow("scanReview.add." + page.ref, above: app.buttons["scanReview.manualSearch"], in: app)
+        expectLabel("Card 2 of \(last)", on: progress)
         XCTAssertTrue(app.buttons["scanReview.pocket.2"].isSelected)
         XCTAssertTrue(app.buttons["scanReview.pocket.1"].label.contains("Added"))
         reviewCapture(app, "15-binder-next", "Advance to the second pocket")
-        tapOverlay("scanReview.binderSkip", in: app)
+        for slot in page.slots.dropFirst() {
+            expectLabel("Card \(slot) of \(last)", on: progress)
+            tapOverlay("scanReview.binderSkip", in: app)
+        }
         expectOneCardAndCamera(in: app)
+    }
+
+    // A missing optional pack keeps the original smoke test. Never mask a bad installation.
+    private func binderFixture() -> (json: String?, slots: [Int], ref: String, name: String)? {
+        let requested = ProcessInfo.processInfo.environment["POKEDEN_BINDER_PAGE"]
+        let folder = Bundle(for: ReviewWorkflowUITests.self).resourceURL?.appendingPathComponent("Fixtures/BinderPhotos")
+        guard let folder, FileManager.default.fileExists(atPath: folder.path) else {
+            if requested != nil { XCTFail("Requested binder photo pack is missing"); return nil }
+            return (nil, [1, 2], "p:88001", "Binder card 1")
+        }
+        let id = requested ?? "gaps"
+        let slots: [Int]
+        switch id {
+        case "gaps": slots = [1, 2, 3, 4, 6, 9]
+        case "sleeves": slots = Array(1...6)
+        case "duplicates", "vintage", "mixed": slots = Array(1...9)
+        default: XCTFail("Unknown POKEDEN_BINDER_PAGE"); return nil
+        }
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(id + ".replay.json")),
+              data.count <= 95_000, let json = String(data: data, encoding: .utf8),
+              let page = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              page["kind"] as? String == "binderPage",
+              let cards = page["cards"] as? [[String: Any]], cards.count == slots.count,
+              let candidates = cards.first?["candidates"] as? [[String: Any]],
+              let ref = candidates.first?["ref"] as? String, !ref.isEmpty,
+              let name = candidates.first?["name"] as? String, !name.isEmpty else {
+            XCTFail("Missing or invalid binder replay for \(id)")
+            return nil
+        }
+        return (json, slots, ref, name)
     }
 
     func testReviewSavedPostShowCount() {
@@ -230,10 +271,10 @@ import XCTest
         return app
     }
 
-    private func launchPhotoScanner() -> XCUIApplication {
+    private func launchPhotoScanner(binderReplay: String? = nil) -> XCUIApplication {
         let app = reviewLaunch(["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
                                 "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
-                                "-scannerTextRecognitionEnabled", "NO"])
+                                "-scannerTextRecognitionEnabled", "NO"], binderReplay: binderReplay)
         expectEnabled(app.buttons["photoScan.capture"])
         return app
     }
