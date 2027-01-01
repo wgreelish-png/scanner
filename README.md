@@ -6,7 +6,7 @@ For development, start with [Project context](PROJECT_CONTEXT.md) and [Working i
 
 Double-click **review.command** on a Mac for a [local simulator review](docs/SimulatorReview.md#run-on-your-mac). Run `./review.command tags` for just the label workflow or `./review.command full` for 40 screens on three iPhone sizes in light and dark mode.
 
-Build 168 keeps binder pocket numbers in place when an edge card extends a few pixels beyond the photo. [Binder photo checks](docs/SimulatorReview.md#binder-photo-checks) can test the bundled image scanner and replay a saved page on the simulator.
+Build 168 keeps binder pocket numbers in place when an edge card extends a few pixels beyond the photo. [Binder photo checks](docs/SimulatorReview.md#binder-photo-checks) include five pages in the repository. Run `./review.command binder` to review the angled page or select another with `--binder-page`.
 
 Build 167 asks for a seller name once per profile. **Settings → Price Tag Name** shows a sample tag and lets you change or remove the name. The built-in PokéDen price layout places the seller beside the illustrated wordmark and the condition below the price. [Label settings](docs/PriceTagDesigner.md) carry across inventory, saved lists and individual custom tags. Saved print batches keep their original artwork.
 

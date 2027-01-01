@@ -1,4 +1,4 @@
-"""Run the bundled scanner offline on the local binder regression set."""
+"""Run the bundled scanner offline on the repository’s binder photos."""
 
 from __future__ import annotations
 
@@ -117,9 +117,11 @@ def check(directory=SAMPLES):
 def review_check(root):
     """The screenshot walkthrough can replay the saved response on Macs without Node."""
     directory = root / "Tests/Fixtures/BinderPhotos"
-    if not directory.is_dir():
-        return
-    print("Binder photos installed. Screenshots replay recorded results locally.", flush=True)
+    required = ["pages.json", "reference.json"]
+    required.extend(page + suffix for page in PAGES for suffix in (".png", ".replay.json"))
+    missing = [name for name in required if not (directory / name).is_file()]
+    if missing:
+        raise FileNotFoundError("Missing files in Tests/Fixtures/BinderPhotos — " + ", ".join(missing))
     try:
         import PIL
         version = subprocess.check_output(["node", "--version"], text=True, timeout=5)

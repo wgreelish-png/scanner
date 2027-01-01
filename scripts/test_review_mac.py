@@ -31,7 +31,13 @@ class MacReviewTests(unittest.TestCase):
         self.cache = self.root / ".build/SimulatorReview"
         self.cache.mkdir(parents=True)
         self.runs = self.root / "ReviewGallery"
-        for filename in ["check_simulator_coverage.py", "prepare_ui_simulator.py", "process_budget.py", "ui_review_capture.py",
+        # This temporary checkout simulates the Apple toolchain only. The
+        # binder suite runs the full recognition check against the real photos.
+        recognition = patch("check_binder_photos.review_check")
+        self.binder_check = recognition.start()
+        self.addCleanup(recognition.stop)
+        for filename in ["check_binder_photos.py", "check_simulator_coverage.py", "prepare_ui_simulator.py",
+                         "process_budget.py", "ui_review_capture.py",
                          "review_mac.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
                          "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
@@ -208,6 +214,16 @@ class MacReviewTests(unittest.TestCase):
                              ["-only-testing:" + target for target in review_targets("tags")])
         self.assertEqual([c["args"][-1] for c in calls if c["args"][:2] == ["simctl", "ui"]], ["dark"] * 2)
         self.assertEqual(sum(c["args"][:2] == ["simctl", "delete"] for c in calls), 2)
+
+    def test_recognition_failure_keeps_screenshots_but_rejects_the_baseline(self):
+        self.env["REVIEW_FAKE_SCREENS"] = " ".join(screens("binder"))
+        self.binder_check.side_effect = ValueError("wrong pocket")
+        folder = self.invoke("binder", expected_status=1)
+        self.binder_check.assert_called_once_with(self.root)
+        summary = json.loads((folder / "gallery/summary.json").read_text())
+        self.assertEqual(summary["captures"], 2)
+        self.assertIn("Binder photo recognition", str(summary["warnings"]))
+        self.assertFalse((folder / "complete").exists())
 
     def test_partial_audited_gallery_survives_failed_tests_and_cannot_become_a_baseline(self):
         self.env.update(SCANNER_FAIL_ACTION="test-without-building", REVIEW_FAKE_SCREENS="14-binder-page",

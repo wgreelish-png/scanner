@@ -1107,13 +1107,12 @@ import SwiftUI
         }
         let root = try XCTUnwrap(Bundle(for: Self.self).resourceURL)
             .appendingPathComponent("Fixtures/BinderPhotos", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: root.path) else {
-            throw XCTSkip("Local binder photos are not installed.")
-        }
         let data = try Data(contentsOf: root.appendingPathComponent("pages.json"))
         let pages = try JSONDecoder().decode([Expected].self, from: data)
         XCTAssertEqual(pages.map(\.id), ["duplicates", "sleeves", "gaps", "vintage", "mixed"])
         for page in pages {
+            let photo = root.appendingPathComponent(page.id + ".png")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path), "Missing binder photo for \(page.id)")
             let recorded = try Data(contentsOf: root.appendingPathComponent(page.id + ".replay.json"))
             let first = try XCTUnwrap(ScannerBinderPage.review(recorded, nonce: "binder-replay", game: "tcgp:3"))
             let cards = [first] + first.binderRemainder

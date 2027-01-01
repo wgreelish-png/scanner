@@ -84,14 +84,9 @@ The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventor
 
 ### Binder photo checks
 
-By default, `./review.command binder` uses a two-card example. To use the private photo pack, download **PokeDen-Binder-Photos.zip** and run these commands from the scanner checkout.
+The [five binder photos](../Tests/Fixtures/BinderPhotos) and their expected results come with the checkout. They are resources for the native and UI test targets only. The app distributed to customers contains none of these test photos.
 
-```bash
-unzip -n ~/Downloads/PokeDen-Binder-Photos.zip -d Tests/Fixtures
-./review.command binder --device all --appearance both
-```
-
-The optional `Tests/Fixtures/BinderPhotos/` folder is ignored by Git and included only in test bundles. **The review screenshots and gallery will show the chosen page.** Keep the gallery private if the photos are private. Remove this folder from the checkout to return to the built-in example.
+Run a binder walkthrough on all three phone sizes in both appearances with `./review.command binder --device all --appearance both`. Each phone shows the same selected page for comparison.
 
 | Page | What to check |
 | --- | --- |
@@ -107,7 +102,7 @@ With Node 22.7 or newer and Python Pillow installed, every local review containi
 
 The offline image check uses the app’s bundled OpenCV and still-image scanner. It receives unmarked pages and a frozen 34-entry reference set. It compares each result against the expected pocket, card name and order, including repeated artwork, empty pockets and a blank control. The references came from the first copy of each name in these same photos. This measures repeatability on known artwork. It cannot establish full-catalog accuracy, edition or language identification, or live camera quality.
 
-The iOS walkthrough exercises the app’s actual binder response decoder, outlines and navigation with recorded card matches and test product IDs. The synthetic page and offline pattern checks remain available in public CI. The native `ScannerDiagnosticsTests` also read all five responses when the pack is present.
+GitHub’s tooling job scans all five PNGs. The native `ScannerDiagnosticsTests` decode all five recorded responses and verify the card crops, names and pocket positions. Missing fixtures fail these checks. The simulator walkthrough replays the selected response with test product IDs to exercise review and navigation. The two-card synthetic UI test still runs separately.
 
 ### Match the three tester phones
 

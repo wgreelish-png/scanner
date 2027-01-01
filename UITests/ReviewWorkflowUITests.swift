@@ -80,15 +80,12 @@ import XCTest
         expectOneCardAndCamera(in: app)
     }
 
-    // A missing optional pack keeps the original smoke test. Never mask a bad installation.
-    private func binderFixture() -> (json: String?, slots: [Int], ref: String, name: String)? {
-        let requested = ProcessInfo.processInfo.environment["POKEDEN_BINDER_PAGE"]
-        let folder = Bundle(for: ReviewWorkflowUITests.self).resourceURL?.appendingPathComponent("Fixtures/BinderPhotos")
-        guard let folder, FileManager.default.fileExists(atPath: folder.path) else {
-            if requested != nil { XCTFail("Requested binder photo pack is missing"); return nil }
-            return (nil, [1, 2], "p:88001", "Binder card 1")
+    private func binderFixture() -> (json: String, slots: [Int], ref: String, name: String)? {
+        guard let folder = Bundle(for: ReviewWorkflowUITests.self).resourceURL?.appendingPathComponent("Fixtures/BinderPhotos") else {
+            XCTFail("Missing UI test resources")
+            return nil
         }
-        let id = requested ?? "gaps"
+        let id = ProcessInfo.processInfo.environment["POKEDEN_BINDER_PAGE"] ?? "gaps"
         let slots: [Int]
         switch id {
         case "gaps": slots = [1, 2, 3, 4, 6, 9]

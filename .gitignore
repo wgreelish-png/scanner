@@ -16,6 +16,3 @@ ReviewCaptures-*/
 ReviewGallery/
 /PokeDen Review.app/
 /.pokeden-install-*/
-
-# Local binder photos, reference hashes and simulator replay frames
-/Tests/Fixtures/BinderPhotos/

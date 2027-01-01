@@ -25,8 +25,7 @@ class BinderPhotosTests(unittest.TestCase):
     def test_detects_repeated_patterns_and_ignores_one_empty_slot(self):
         if not shutil.which("node"):
             self.skipTest("Node is needed to run the offline scanner")
-        # A public, deterministic target exercises the bundled engine even
-        # on a clean checkout without the optional private photos.
+        # Synthetic patterns exercise the engine independently of the photos.
         page = grid()
         w, h = page["width"], page["height"]
         pixels = bytearray([20, 20, 20, 255]) * (w*h)
@@ -75,11 +74,9 @@ class BinderPhotosTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     binder.score(page, dict(w=542, h=520, cards=cards))
 
-    def test_review_forwards_only_explicit_local_replay_and_scores_once(self):
+    def test_review_forwards_selected_replay_and_scores_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            folder = root / "Tests/Fixtures/BinderPhotos"
-            folder.mkdir(parents=True)
             args = review_mac.options(["binder", "--binder-page", "vintage", "--device", "all", "--no-open"])
             _, env = review_mac.device_command({}, root, "large", args, False)
             self.assertEqual(env["TEST_RUNNER_POKEDEN_BINDER_PAGE"], "vintage")
@@ -91,6 +88,27 @@ class BinderPhotosTests(unittest.TestCase):
                     review_mac.review(root, args, {}, {"14-binder-page"})
                 check.assert_called_once_with(root)
 
-    @unittest.skipUnless(binder.SAMPLES.is_dir(), "No local binder photos installed")
-    def test_five_local_pages(self):
+    def test_review_uses_gaps_for_every_scope_with_binder(self):
+        for scope in ("binder", "quick", "scanner", "full"):
+            with self.subTest(scope=scope):
+                args = review_mac.options([scope])
+                self.assertEqual(args.binder_page, "gaps")
+                self.assertEqual(review_mac.review_key(args),
+                                 review_mac.review_key(review_mac.options([scope, "--binder-page", "gaps"])))
+
+    def test_missing_photo_or_replay_fails_even_without_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Tests/Fixtures/BinderPhotos"
+            shutil.copytree(binder.SAMPLES, folder)
+            with patch.object(subprocess, "check_output", side_effect=FileNotFoundError("node")):
+                binder.review_check(root)
+                for name in ("gaps.png", "mixed.replay.json", "pages.json", "reference.json"):
+                    with self.subTest(missing=name):
+                        (folder / name).unlink()
+                        with self.assertRaisesRegex(FileNotFoundError, name):
+                            binder.review_check(root)
+                        shutil.copyfile(binder.SAMPLES / name, folder / name)
+
+    def test_five_repository_pages(self):
         self.assertEqual(binder.check(), (39, 3))
