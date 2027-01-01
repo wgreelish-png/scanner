@@ -269,6 +269,7 @@ const icons = {passed:"check", running:"loading", failed:"cancel", interrupted:"
                skipped:"minus", timeout:"alert", queued:"clock"};
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 const inProgress = r => ["running","queued"].includes(r.status);
+const unexported = r => r.missing.filter(s => r.saved.includes(s));
 const key = r => r.device + "/" + r.appearance;
 const model = r => state.devices[r.device] || cap(r.device);
 const clock = s => [Math.floor(s/3600), Math.floor(s/60)%60, Math.floor(s)%60]
@@ -333,7 +334,9 @@ function summary() {
     " unsuccessful" + (skipped ? " · " + skipped + " skipped" : "");
   $("captures").replaceChildren(String(checked), element("span", "", " / " + total));
   const pending = rows.reduce((n,r) => n + (r.confirmed == null && inProgress(r) ? r.saved.length : 0), 0);
-  $("capture-summary").textContent = pending ? pending + " awaiting export" : state.expected.length + " planned per run";
+  const lost = rows.reduce((n,r) => n + unexported(r).length, 0);
+  $("capture-summary").textContent = [pending && pending + " awaiting export", lost && lost + " saved but missing"]
+    .filter(Boolean).join(" · ") || state.expected.length + " planned per run";
   $("tests").textContent = tests.filter(t => t.status === "passed").length;
   const testCount = element("span", "", failed + " failed");
   if (failed) testCount.id = "bad-count";
@@ -399,7 +402,10 @@ function testItem(test) {
 }
 function details(r) {
   const changed = key(r) !== selected;
-  const issues = r.errors.length + r.tests.filter(t => t.status === "failed").length + (r.missing.length ? 1 : 0);
+  const lost = unexported(r);
+  const missing = r.missing.filter(s => !r.saved.includes(s));
+  const issues = r.errors.length + r.tests.filter(t => t.status === "failed").length +
+    Number(lost.length > 0) + Number(missing.length > 0);
   if (changed) {
     selected = key(r);
     tab = issues && !inProgress(r) ? "issues" : (r.tests.length || inProgress(r) ? "tests" : "screens");
@@ -411,7 +417,7 @@ function details(r) {
   link($("device-log"), state.logs[r.device]);
   $("detail-summary").textContent = r.confirmed == null ?
     (r.saved.length ? r.saved.length + " saved · Unverified" : "No verified captures yet") :
-    r.confirmed + " verified · " + r.missing.length + " missing";
+    r.confirmed + " verified · " + missing.length + " missing" + (lost.length ? " · " + lost.length + " saved but unavailable" : "");
   const counts = {tests:r.tests.length, screens:state.expected.length, issues};
   document.querySelectorAll(".tab").forEach(btn => {
     btn.setAttribute("aria-pressed", btn.dataset.tab === tab);
@@ -434,14 +440,15 @@ function details(r) {
   } else if (tab === "screens") {
     for (const slug of state.expected) {
       const url = r.images[slug];
-      const label = url ? "View" : r.missing.includes(slug) ? "Missing" : r.saved.includes(slug) ?
+      const label = url ? "View" : lost.includes(slug) ? "Saved · Missing" : missing.includes(slug) ? "Missing" : r.saved.includes(slug) ?
         "Saved · Unverified" : inProgress(r) ? "Pending" : "Unavailable";
       list.push(entry(slug, null, label, "", url));
     }
   } else {
     for (const error of r.errors) list.push(entry(error, null, ""));
     for (const t of r.tests.filter(t => t.status === "failed")) list.push(testItem(t));
-    if (r.missing.length) list.push(entry("Missing or incomplete screenshots", null, "", r.missing.join("\n")));
+    if (lost.length) list.push(entry("Saved by XCTest but missing from the gallery", null, "", lost.join("\n")));
+    if (missing.length) list.push(entry("Missing screens without a save record", null, "", missing.join("\n")));
     if (!list.length) list.push(element("p","empty","No run errors or missing screenshots reported."));
   }
   items.replaceChildren(...list);

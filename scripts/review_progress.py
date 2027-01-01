@@ -134,6 +134,10 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
                 row["idle"] = int(idle[1])
         elif failure := FAILURE.match(line):
             row["errors"].append(failure[1])
+            if failure[1].startswith("Exporting ") and row["confirmed"] is None:
+                # The runner skips verification after a failed xcresult export.
+                # Keep the XCTest attachment list separate from the gallery count.
+                row.update(confirmed=0, missing=sorted(expected))
             if failure[1].startswith(("Reviewing ", "Building ")):
                 row["elapsed"] = int(failure[3])
             if failure[4] in ("129", "130", "143"):

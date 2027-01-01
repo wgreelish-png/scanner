@@ -168,17 +168,28 @@ import XCTest
         let viewport = contentViewport(in: app)
         let containers = app.collectionViews.allElementsBoundByIndex +
             app.tables.allElementsBoundByIndex + app.scrollViews.allElementsBoundByIndex
-        let visible = containers.filter {
-            $0.exists && $0.isHittable && $0.frame.intersection(viewport).width > 100 &&
-                $0.frame.intersection(viewport).height > 100
+        var candidates: [(element: XCUIElement, frame: CGRect, hittable: Bool)] = []
+        var diagnostics: [String] = []
+        for container in containers where container.exists {
+            let bounds = container.frame
+            let clipped = bounds.intersection(viewport)
+            let hittable = container.isHittable
+            diagnostics.append("type=\(container.elementType.rawValue) frame=\(bounds) hittable=\(hittable)")
+            guard !clipped.isNull, clipped.width > 100, clipped.height > 100 else { continue }
+            candidates.append((container, clipped, hittable))
         }
-        guard let container = visible.max(by: {
-            area($0.frame.intersection(viewport)) < area($1.frame.intersection(viewport))
-        }) else {
-            XCTFail("No visible foreground scroll container; viewport=\(viewport)", file: file, line: line)
+        var selected = candidates.filter { $0.hittable }.max { area($0.frame) < area($1.frame) }
+        // A SwiftUI List can expose touchable rows while its collection view
+        // itself has no hit point. Never guess between overlapping containers.
+        if selected == nil, candidates.count == 1, let only = candidates.first,
+           hasTouchableRow(in: only.element, clippedTo: only.frame) {
+            selected = only
+        }
+        guard let frame = selected?.frame else {
+            XCTFail("No visible foreground scroll container; viewport=\(viewport) containers=\(diagnostics.prefix(4))",
+                    file: file, line: line)
             return false
         }
-        let frame = container.frame.intersection(viewport)
         let x = frame.minX + frame.width * 0.97
         let upper = frame.minY + frame.height * 0.24
         let lower = frame.minY + frame.height * 0.77
@@ -187,6 +198,19 @@ import XCTest
         let end = origin.withOffset(CGVector(dx: x, dy: towardTop ? lower : upper))
         start.press(forDuration: 0.05, thenDragTo: end)
         return true
+    }
+
+    private static func hasTouchableRow(in container: XCUIElement, clippedTo frame: CGRect) -> Bool {
+        // Bound AX work on long lists. A covered or offscreen row is not evidence.
+        for query in [container.cells, container.buttons] {
+            for child in query.allElementsBoundByIndex.prefix(8) where child.exists {
+                let rect = child.frame
+                if !rect.isEmpty, frame.contains(CGPoint(x: rect.midX, y: rect.midY)), child.isHittable {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private static func waitUntilTouchable(_ element: XCUIElement, in app: XCUIApplication,
@@ -264,6 +288,9 @@ import XCTest
         var top = bounds.minY, bottom = bounds.maxY
         for bar in bars ?? fixedBars(in: app) {
             let frame = bar.frame
+            // A sheet can expose a window-sized toolbar wrapper. It has no
+            // usable edge to clip against and can otherwise erase the viewport.
+            if bar.elementType == .toolbar, frame.minY <= top, frame.maxY >= bottom { continue }
             if frame.midY < window.frame.midY { top = max(top, frame.maxY) }
             else { bottom = min(bottom, frame.minY) }
         }

@@ -98,7 +98,10 @@ import XCTest
         UITestInteraction.reveal(layout, in: app, identifier: "savedListTags.layout")
         XCTAssertTrue(layout.isEnabled)
         layout.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        let style = menu("savedListTags.style", label: "Style", in: app)
+        // The adjacent "Style" text can precede the picker in the hierarchy.
+        let style = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND elementType != %@", "savedListTags.style",
+            NSNumber(value: XCUIElement.ElementType.staticText.rawValue))).firstMatch
         XCTAssertTrue(style.waitForExistence(timeout: 5), "Label layout must expand to show Style")
         UITestInteraction.reveal(style, in: app, identifier: "savedListTags.style")
         XCTAssertEqual(style.value as? String, "PokéDen price")
@@ -109,26 +112,17 @@ import XCTest
         let app = openTags()
         let preview = app.buttons["savedListTags.continueReview"]
         let count = app.staticTexts["savedListTags.count"]
-        UITestInteraction.tap(app.buttons["savedListTags.clearSelection"], in: app)
-        XCTAssertEqual(count.label, "0 labels")
-        XCTAssertFalse(preview.isEnabled)
-        UITestInteraction.tap(app.buttons["savedListTags.selectResults"], in: app)
-        XCTAssertEqual(count.label, "1 label")
+        guard tapTagRow(app.buttons["savedListTags.clearSelection"], above: preview, in: app) else { return }
+        assertTagSelection(count, equals: "0 labels", preview: preview, enabled: false)
+        guard tapTagRow(app.buttons["savedListTags.selectResults"], above: preview, in: app) else { return }
+        assertTagSelection(count, equals: "1 label", preview: preview, enabled: true)
         let edit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedListTags.editor.")).firstMatch
         UITestInteraction.reveal(edit, in: app, identifier: "savedListTags.editor")
         XCTAssertEqual(edit.label, "Edit & Preview")
         reviewCapture(app, "32-tag-selection", "Select cards for labels")
 
-        // The audit can scroll the list, and the pinned preview footer can
-        // cover the editor even while XCUITest reports it as hittable.
-        UITestInteraction.reveal(edit, in: app, identifier: "savedListTags.editor")
-        if edit.frame.maxY >= preview.frame.minY {
-            UITestInteraction.scrollContent(in: app, towardTop: false)
-            UITestInteraction.reveal(edit, in: app, identifier: "savedListTags.editor")
-        }
-        XCTAssertLessThan(edit.frame.midY, preview.frame.minY)
-        XCTAssertTrue(edit.isEnabled)
-        edit.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // Recheck the editor after the audit, which can scroll the list.
+        guard tapTagRow(edit, above: preview, in: app) else { return }
         // A bitmap is also visible before expanding the row. Check the
         // actual editor and its rounded value before capturing the preview.
         let prompt = "Whole-dollar price or blank"
@@ -203,6 +197,38 @@ import XCTest
         XCTAssertEqual(cart.value as? String, "2 selected")
         XCTAssertFalse(app.buttons["showTransaction.record"].isEnabled)
         reviewCapture(app, "43-sale", "Confirm a sale before entering cash")
+    }
+
+    private func tapTagRow(_ button: XCUIElement, above preview: XCUIElement, in app: XCUIApplication,
+                           file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard preview.waitForExistence(timeout: 5) else {
+            XCTFail("Price Tags preview footer is missing", file: file, line: line)
+            return false
+        }
+        guard UITestInteraction.reveal(button, in: app, file: file, line: line) else { return false }
+        // A hittable row can sit behind the footer. Its top padding is 8 points.
+        if button.frame.maxY >= preview.frame.minY - 8 {
+            guard UITestInteraction.scrollContent(in: app, towardTop: false, file: file, line: line),
+                  UITestInteraction.reveal(button, in: app, file: file, line: line) else { return false }
+        }
+        guard button.isEnabled, button.frame.midY < preview.frame.minY - 8 else {
+            XCTFail("Cannot tap \(button.identifier) at \(button.frame) above Preview \(preview.frame)",
+                    file: file, line: line)
+            return false
+        }
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        return true
+    }
+
+    private func assertTagSelection(_ count: XCUIElement, equals expected: String, preview: XCUIElement,
+                                    enabled: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let countReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND label == %@", expected), object: count)
+        let previewReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == %@", NSNumber(value: enabled)), object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [countReady, previewReady], timeout: 5), .completed,
+                       "Expected \(expected) with Preview enabled=\(enabled), got \(count.label) enabled=\(preview.isEnabled)",
+                       file: file, line: line)
     }
 
     private func menu(_ identifier: String, label: String, in app: XCUIApplication) -> XCUIElement {

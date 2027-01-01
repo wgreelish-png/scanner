@@ -61,6 +61,7 @@ Test Case '-[App.ReviewSellerUITests testTags]' passed (6.001 seconds)."""
         runner = """Reviewing large in light mode
 Xcode · 900s of 1500s · 182,549 log bytes · 584s since log growth · Test Suite"""
         details = """--- Reviewing large in light mode ---
+PokeDen review 01-setup saved
 Test Suite 'Selected tests' failed at 12:00:07."""
         light, _ = self.replay(runner, details)
         self.assertIn("waiting for Xcode", light["stage"])
@@ -75,6 +76,10 @@ Reviewing large in dark mode"""
         light, dark = self.replay(runner, details)
         self.assertEqual((light["status"], dark["status"]), ("timeout", "running"))
         self.assertEqual((light["idle"], light["elapsed"]), (600, 916))
+        self.assertEqual(light["confirmed"], 0)
+        self.assertEqual(light["saved"], ["01-setup"])
+        self.assertEqual(light["missing"], ["01-setup", "10-scan-home"])
+        self.assertIsNone(dark["confirmed"])
         self.assertIn("Info.plist", " ".join(light["errors"]))
         self.assertIn("exit 124", " ".join(light["errors"]))
         self.assertIn("exit 64", " ".join(light["errors"]))

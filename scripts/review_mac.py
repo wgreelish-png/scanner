@@ -75,6 +75,9 @@ def mac_environment():
     # Keep the helper scripts on the launcher's interpreter.
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     env.setdefault("SCANNER_TEST_TIMEOUT_SECONDS", "1500")
+    # Xcode can be silent for 600s while gathering simulator diagnostics.
+    # Give it time to close the result bundle before the local idle watchdog.
+    env.setdefault("SCANNER_UI_IDLE_TIMEOUT_SECONDS", "660")
     version = subprocess.run(["xcodebuild", "-version"], env=env, capture_output=True, text=True, timeout=60)
     match = re.search(r"Xcode (\d+)", version.stdout)
     if version.returncode or not match or int(match[1]) < 16:

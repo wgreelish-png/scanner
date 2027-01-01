@@ -224,8 +224,14 @@ class MacReviewTests(unittest.TestCase):
         with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, SCANNER_REVIEW_DIAGNOSTICS="0"), \
              patch("subprocess.run", side_effect=[version, help_text, version,
                                                    subprocess.CompletedProcess([], 0, b""), version]):
-            self.assertEqual(review_mac.mac_environment()["SCANNER_SKIP_VERBOSE_DIAGNOSTICS"], "1")
-            self.assertNotIn("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", review_mac.mac_environment())
+            os.environ.pop("SCANNER_UI_IDLE_TIMEOUT_SECONDS", None)
+            local = review_mac.mac_environment()
+            self.assertEqual(local["SCANNER_SKIP_VERBOSE_DIAGNOSTICS"], "1")
+            self.assertGreater(int(local["SCANNER_UI_IDLE_TIMEOUT_SECONDS"]), 600)
+            os.environ["SCANNER_UI_IDLE_TIMEOUT_SECONDS"] = "210"
+            older = review_mac.mac_environment()
+            self.assertNotIn("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", older)
+            self.assertEqual(older["SCANNER_UI_IDLE_TIMEOUT_SECONDS"], "210")
             os.environ["SCANNER_REVIEW_DIAGNOSTICS"] = "1"
             self.assertNotIn("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", review_mac.mac_environment())
         self.env["SCANNER_SKIP_VERBOSE_DIAGNOSTICS"] = "1"

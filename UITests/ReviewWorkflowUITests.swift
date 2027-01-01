@@ -72,10 +72,8 @@ import XCTest
         tapRow("postShow.reviewSaved", above: app.buttons["postShow.resume"], in: app)
         // Review Count opens a sheet over the resumed full-screen scanner.
         XCTAssertTrue(app.navigationBars["Review Count"].waitForExistence(timeout: 12))
-        let add = app.buttons["postShow.add"]
-        let replace = app.buttons["postShow.apply"]
-        expectEnabled(add)
-        expectEnabled(replace)
+        guard let add = countAction("postShow.add", label: "Add to Inventory", in: app),
+              let replace = countAction("postShow.apply", label: "Replace Inventory", in: app) else { return }
         // Three existing copies and one newly counted copy. Leave both actions uncommitted.
         XCTAssertEqual(add.value as? String, "4 total in Toploaders")
         XCTAssertEqual(replace.value as? String, "1 total in Toploaders")
@@ -109,7 +107,20 @@ import XCTest
         expectLabel("5 copies selected in 2 stock rows", on: selection)
         tapOverlay("showPickList.builder.reviewSelection", in: app)
         UITestInteraction.tap(app.buttons["showPickList.builder.destination"], in: app)
-        UITestInteraction.tap(app.buttons["showPickList.builder.chooseDestination.8404"], in: app)
+        // The scroll helper can report a zero-height viewport while this sheet is open.
+        // Wait for the row in the presented picker without dragging the list underneath.
+        let picker = app.navigationBars["Choose Show Destination"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        let destination = app.buttons["showPickList.builder.chooseDestination.8404"]
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == true AND hittable == true"), object: destination)
+        guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed, picker.exists,
+              app.windows.firstMatch.frame.contains(destination.frame) else {
+            XCTFail("Show destination #8404 must be visible and enabled in the destination picker")
+            return
+        }
+        destination.tap()
+        expectClosed(picker)
         let create = app.buttons["showPickList.builder.create"]
         expectEnabled(create)
         expectLabel("5 copies to pick", on: app.staticTexts["showPickList.builder.confirmQuantity"])
@@ -142,7 +153,8 @@ import XCTest
         let psa8 = app.buttons["PSA 8"]
         XCTAssertTrue(psa8.waitForExistence(timeout: 5))
         psa8.tap()
-        UITestInteraction.scrollToTop(in: app)
+        guard UITestInteraction.reveal(price, in: app, towardTopWhenMissing: true),
+              UITestInteraction.reveal(source, in: app, towardTopWhenMissing: true) else { return }
         expectLabel("$9.50", on: price)
         XCTAssertEqual(source.label, "Guide estimate")
         reviewCapture(app, "82-research-guide", "PSA 8 with only a guide estimate")
@@ -173,6 +185,35 @@ import XCTest
         UITestInteraction.tapToolbar(app.buttons["quickFeedback.cancel"], in: app)
         expectClosed(context)
         expectEnabled(app.buttons["photoScan.capture"])
+    }
+
+    private func countAction(_ identifier: String, label: String, in app: XCUIApplication,
+                             file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
+        let identified = app.buttons.matching(identifier: identifier)
+        let labeled = app.buttons.matching(NSPredicate(format: "label == %@", label))
+        if !identified.firstMatch.waitForExistence(timeout: 2) {
+            _ = labeled.firstMatch.waitForExistence(timeout: 8)
+        }
+        // Prefer the identifier even if its button is disabled. A label must be unique.
+        let useLabel = identified.count == 0
+        let matches = useLabel ? labeled : identified
+        guard matches.count == 1 else {
+            let buttons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ OR label == %@", "postShow.", label))
+            let states = buttons.allElementsBoundByIndex.map { "\($0.identifier) enabled=\($0.isEnabled)" }
+            XCTFail("Review Count expected one \(identifier) button. ID matches=\(identified.count), " +
+                    "exact '\(label)' matches=\(labeled.count), buttons=\(states)", file: file, line: line)
+            return nil
+        }
+        let button = matches.element
+        if useLabel { print("Review Count matched \(identifier) by '\(label)' with id='\(button.identifier)'") }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                               object: button)
+        guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+            let state = button.exists ? "id='\(button.identifier)' enabled=\(button.isEnabled)" : "missing"
+            XCTFail("Review Count expected \(identifier) to be enabled, found \(state)", file: file, line: line)
+            return nil
+        }
+        return button
     }
 
     private func launchShow(_ fixture: [String]) -> XCUIApplication {

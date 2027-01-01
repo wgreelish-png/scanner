@@ -30,11 +30,12 @@ Open **PokeDen Review.app** at the printed location. Choose a full review on iOS
 The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The viewer is read-only and stops after the review ends and an hour passes without requests. Local processes and users on the same Mac can read the page and logs while it runs.
 
 - The dashboard refreshes every two seconds. Select any device and appearance for test results, failed assertions, exported screenshots and missing screens. Choose **Follow active run** to resume following the runner.
-- **Saved** means XCTest recorded an attachment. **Verified captures** counts exported screenshots with metadata. After each appearance exports, open its images while the remaining tests run. The full gallery and download appear after packaging.
+- **Saved** means XCTest recorded an attachment. **Verified captures** counts exported screenshots with metadata. The Issues tab separates saved attachments missing from the gallery from screens with no save record. After each appearance exports, open its images while the remaining tests run. The full gallery and download appear after packaging.
 - **Pause tail** freezes the visible log. **Full log** and **Xcode log** open the underlying files. A quiet Xcode phase shows the time since the log last grew.
 - Use `./review.command --stop` to request cleanup. The per-run logs and any completed exports stay on disk. Only one review may use this checkout’s build cache at a time.
 - For a synchronous run with live Terminal output and a final test exit code, add `--foreground`. Use Control-C to stop that mode. Background commands return a launch status. The final result is in the dashboard and `logs/run.json`. Planning and runtime checks always stay in the foreground.
 - On supported Xcode versions, local reviews skip verbose simulator diagnostics to avoid a long wait on failed tests. Assertion messages, screenshots and audits remain enabled. For deeper investigation use `SCANNER_REVIEW_DIAGNOSTICS=1 ./review.command tags`.
+- Local reviews allow 660 seconds of silence so Xcode can finish its 600-second diagnostics wait and close the result bundle. An explicit `SCANNER_UI_IDLE_TIMEOUT_SECONDS` overrides this default. The overall time limit still applies.
 
 ### Choose a review
 
