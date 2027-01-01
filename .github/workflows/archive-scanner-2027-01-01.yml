@@ -1,0 +1,94 @@
+name: Archive integrated scanner branches on January 1
+on:
+  push:
+    branches: ['codex/2027-01-01']
+    paths: ['.github/workflows/archive-scanner-2027-01-01.yml']
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  archive:
+    if: github.repository == 'wgreelish-png/scanner' && github.event.before == 'd783596ae9568736895999296921bde4948144e7' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify ancestry and atomically exchange exact branch tips for archive tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import json, os, subprocess
+
+          expected = dict(line.split() for line in """\
+          codex/app-code-cleanup 416c1f093fe7e5a0c7dc74d16877a5e604ced58c
+          codex/authoritative-inventory-refresh 2400634f174b513694592b189add4b83ae8a0aa7
+          codex/market-evidence-visualizations 18f56eed8e760e56d3d02f85e58982145b8c0226
+          codex/ui-reliability 3d7700d7b606334e11fb37f3643ca1d4b0382a9b
+          codex/2026-11-05 3cda93787025f2a78c7c41248bbcccc287e4425d
+          codex/2026-11-06 5466730d49835e665f78836a75553a18efb87d83
+          codex/2026-11-10 08c77828903ae547063ff3767ccef7ea769b6b1c
+          codex/2026-11-11 27aa8833d990636f180f073c106a8d4029d4949c
+          codex/2026-11-12 6d043af00ca4e8e04eca5e4af4b25630196f97c8
+          codex/2026-11-13 2f1f494dfa512fcdae0fcf0a32d001bbf17dc106
+          codex/2026-11-28 776b043bbf6cecb9f3b5fbb3c8dad58b549f5345
+          codex/2026-12-01 bd6e23b6264065c7b7be86186ca69198f0946b9b
+          codex/2026-12-02 fb8664ac34fbd378de17eacc781a2dd7e07a5201
+          codex/2026-12-03 8beb678a819232cd0de0a82ea2a3c4568e3fef00
+          codex/2026-12-07 ccb4ba6946537814f16862d3fd35448a4606ec6e
+          codex/2026-12-08 3265596033d111c4aed992a73f9060d9b81f8217
+          codex/2026-12-10 0948c70659ecef87dbaea93b91ec21f0ccc7977a
+          codex/2026-12-14 0b73e7f27fdcd4b333db9b616cb2fbb020f33407
+          codex/2026-12-15 788d02c40d86451fc9b2100fd3865613939906c8
+          codex/2026-12-17 4cce6d995bd6a95d572bbf91b514d57334cde009
+          codex/2026-12-25 3c64c22f8a1f980bc08042fcb77fc76f57f1fb1b
+          codex/2026-12-26 8d3043a78605931e8e736bda939bf9c438b2a58c
+          codex/2026-12-27 731a142b788f63bcb6aa10f22aab0669434091bf
+          codex/2026-12-28 6d9cb4901b817524121abe073932c6bc74b28390
+          codex/2026-12-29 24e1c21629dfd7d18d588b9939456adbbc074f26
+          codex/2026-12-30 802b893bbc331b045587f7a48e7fb6698f7e0863
+          experiment/niimbot-d110m-write-without-response f11c57cbe7428d7a4c22c394e32442545e83284c
+          """.splitlines())
+
+          def output(*cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+
+          def check(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+
+          def refs():
+              return {ref: sha for sha, ref in (line.split() for line in
+                      output("git", "ls-remote", "--refs", "origin").splitlines())}
+
+          repo = "wgreelish-png/scanner"
+          current = "codex/2027-01-01"
+          before = "d783596ae9568736895999296921bde4948144e7"
+          check(len(expected) == 27, "Unexpected branch list")
+          check(output("git", "rev-parse", "HEAD^") == before, "Base changed")
+          check(output("git", "rev-parse", "HEAD") == os.environ["GITHUB_SHA"], "HEAD changed")
+          check(output("gh", "api", "repos/" + repo, "--jq", ".default_branch") == "main", "Default changed")
+          check(output("gh", "api", "repos/" + repo + "/pulls?state=open&per_page=1", "--jq", "length") == "0", "PR open")
+          branches = json.loads(output("gh", "api", "repos/" + repo + "/branches?per_page=100"))
+          eligible = {b["name"]: b["commit"]["sha"] for b in branches if b["protected"] is False}
+          remote = refs()
+          check(remote.get("refs/heads/" + current) == os.environ["GITHUB_SHA"], "Daily branch changed")
+          leases, updates = [], []
+          for name, sha in expected.items():
+              head, tag = "refs/heads/" + name, "refs/tags/archive/" + name
+              check(name not in ("main", current) and eligible.get(name) == sha, "Ineligible branch " + name)
+              check(remote.get(head) == sha and tag not in remote, "Ref mismatch " + name)
+              subprocess.run(["git", "merge-base", "--is-ancestor", sha, before], check=True)
+              leases.extend(["--force-with-lease=" + head + ":" + sha, "--force-with-lease=" + tag + ":"])
+              updates.extend([sha + ":" + tag, ":" + head])
+
+          # Create every recovery tag and remove only its exact old branch tip in one transaction.
+          # Servers that cannot perform both together reject the entire push.
+          subprocess.run(["git", "push", "--atomic", *leases, "origin", *updates], check=True)
+          after = refs()
+          for name, sha in expected.items():
+              check(after.get("refs/tags/archive/" + name) == sha, "Check archive " + name)
+              check("refs/heads/" + name not in after, "Branch still present " + name)
+          print("Verified all 27 archive tags and removed branch references.")
