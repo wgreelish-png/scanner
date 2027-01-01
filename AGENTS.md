@@ -21,11 +21,13 @@ See [integrations](INTEGRATIONS.md) for service boundaries and setup links.
 - Track assigned features and bugs on the [scanner board](https://github.com/users/wgreelish-png/projects/1).
   Match cards by repository and issue number. Read the current Status options
   and any instructions on the board before moving cards.
-- Move a Planned card into the active work column when implementation starts.
-  Move it to the matching review or testing column when the change is ready for
-  that step. If there is no matching column, keep it active until verified.
-- Move a card to Done once its acceptance checks pass or the owner confirms
-  completion. Respect manual moves and closures. Keep unrelated cards intact.
+- Leave new reports in New until triage. Move selected cards from Planned to
+  In Progress when implementation starts. Keep them open during development.
+- Move to Ready to Test when a build containing the change is available to
+  testers. A source commit or a queued check alone is insufficient.
+- Move to Fixed when the acceptance checks pass or the owner confirms resolution.
+  The board closes issues moved to Fixed and sends closed items to Fixed.
+  Respect manual moves and closures. Keep unrelated cards intact.
 - Verify each status change on the board. If access is unavailable, report the
   pending moves. Do not substitute issue labels or close issues to move cards.
 
