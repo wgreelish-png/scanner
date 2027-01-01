@@ -7,6 +7,7 @@ import errno
 import fcntl
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -104,6 +105,53 @@ class DashboardTests(unittest.TestCase):
             self.request(f"/run/{self.run.name}/{suffix}", 404)
         (self.cache / "latest").write_text("../")
         self.request("/api/status", 404)
+
+    def test_interleaved_dashboard_shows_live_capacity_and_partial_exports_only_while_running(self):
+        self.data.update(devices=["standard", "compact", "large"], expected=["30-price-tags", "31-tag-layout"])
+        self.manifest.write_text(json.dumps(self.data))
+        self.log.write_text("[standard] Starting the standard iPhone review.\n[compact] Starting the compact iPhone review.\n"
+                            "[standard] Dedicated UI simulator: iPhone 14 Pro · iOS 27.0\n"
+                            "[compact] Dedicated UI simulator: iPhone 13 mini · iOS 26.2\n"
+                            "[compact] Reviewing compact in dark mode\n[standard] Reviewing standard in dark mode\n"
+                            "[standard] Checkpoint dark · 1/2 captures\n[standard] Paused after checkpoint\n")
+        png = self.run / "captures/standard/dark/30-price-tags.png"
+        png.parent.mkdir(parents=True)
+        png.write_bytes(b"capture")
+        sample = dict(mode="auto", limit=2, active=["compact"], paused=["standard"], pausing=[],
+                      waiting=["large"], message="Waiting for more CPU", cpu_free=18.5,
+                      cores=8, memory_free_gib=6.3, memory_gib=16)
+        scheduler = self.files / "scheduler.json"
+        scheduler.write_text(json.dumps(sample))
+        with (self.cache / "review.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(self.request("/api/status"))
+            self.assertEqual(state["scheduler"], sample)
+            self.assertEqual(state["devices"]["standard"], "iPhone 14 Pro · iOS 27.0")
+            self.assertEqual(state["devices"]["compact"], "iPhone 13 mini · iOS 26.2")
+            self.assertEqual([row["status"] for row in state["rows"]], ["running", "running", "queued"])
+            self.assertEqual(self.request(state["rows"][0]["images"]["30-price-tags"]), b"capture")
+            self.assertEqual(state["rows"][1]["images"], {})
+            self.request(f"/run/{self.run.name}/logs/scheduler.json", 404)
+            self.manifest.write_text(json.dumps(dict(self.data, status="interrupted", finished=time.time())))
+            self.assertIsNone(json.loads(self.request("/api/status"))["scheduler"])
+        self.manifest.write_text(json.dumps(self.data))
+        self.assertIsNone(json.loads(self.request("/api/status"))["scheduler"])
+
+    def test_missing_malformed_stale_or_cancelled_scheduler_keeps_dashboard_available(self):
+        scheduler = self.files / "scheduler.json"
+        with (self.cache / "review.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for value in ("", "{", "[]", '{"mode":"auto","limit":2,"active":null}'):
+                scheduler.write_text(value)
+                self.assertIsNone(json.loads(self.request("/api/status"))["scheduler"])
+            scheduler.write_text('{"mode":"serial","limit":1,"active":["standard"]}')
+            prior = time.time() - review_server.SCHEDULER_MAX_AGE - 1
+            os.utime(scheduler, (prior, prior))
+            self.assertIsNone(json.loads(self.request("/api/status"))["scheduler"])
+            scheduler.touch()
+            self.assertEqual(json.loads(self.request("/api/status"))["scheduler"]["active"], ["standard"])
+            (self.run / "stop").touch()
+            self.assertIsNone(json.loads(self.request("/api/status"))["scheduler"])
 
     @staticmethod
     def fake_compile(command, **kwargs):

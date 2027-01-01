@@ -32,7 +32,8 @@ class MacReviewTests(unittest.TestCase):
         self.cache.mkdir(parents=True)
         self.runs = self.root / "ReviewGallery"
         for filename in ["check_simulator_coverage.py", "prepare_ui_simulator.py", "process_budget.py", "ui_review_capture.py",
-                         "review_mac.py", "ui_review_gallery.py", "run_ios_tests.sh"]:
+                         "review_mac.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
+                         "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
         for suite in ("ReviewSellerUITests.swift", "ReviewWorkflowUITests.swift"):
             shutil.copyfile(review_mac.ROOT / "UITests" / suite, self.root / "UITests" / suite)

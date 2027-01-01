@@ -13,8 +13,19 @@ SCREEN = re.compile(r"\bPokeDen review (\d\d-[a-z0-9-]+) (capture|audit|saved)\b
 METHOD = re.compile(r"\b(Review(?:Workflow|Seller)UITests)[ ./](test\w+)")
 RESULT = re.compile(r"\b(started|passed|failed|skipped)\b(?:.*?\((\d+(?:\.\d+)?) seconds?\))?")
 FAILURE = re.compile(r"::error title=Scanner test runner::(.*? (failed|timed out) after (\d+)s \(exit (\d+)\)\.)")
+DEVICE_LINE = re.compile(r"\[(large|compact|standard)\]\s*(.*)")
+DEVICE_EXIT = re.compile(r"Device finished \(exit (-?\d+)\)\.")
+CHECKPOINT = re.compile(r"Checkpoint (light|dark) · (\d+)/(\d+) captures")
+STEP = re.compile(r"Testing CardShowScannerUITests/(\w+)/(test\w+) · (\d+)s used")
 PREPARATION = {"Creating dedicated UI simulator", "Starting dedicated UI simulator",
                "Checking simulator runtime", "Building UI tests", "Waiting for UI simulator readiness"}
+
+
+def runner_line(raw):
+    """Older recordings have one unprefixed stream. New streams interleave by phone."""
+    line = raw.strip()
+    match = DEVICE_LINE.fullmatch(line)
+    return match.groups() if match else (None, line)
 
 
 def _details(rows, device, log, expected):
@@ -70,6 +81,8 @@ def _close(row, total):
         return
     if row["errors"] or row["missing"] or any(t["status"] == "failed" for t in row["tests"]):
         row.update(status="failed", stage="Review failed")
+    elif row.get("checkpoint"):
+        row.update(status="interrupted", stage="Stopped before final verification")
     elif row["confirmed"] == total:
         row.update(status="passed", stage="Screenshots verified")
     elif row["confirmed"] is not None:
@@ -96,14 +109,37 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
         phases[f"Starting the {device} iPhone review."] = rows[device, appearances[0]]
         _details(rows, device, logs.get(device, ""), expected)
 
-    current = None
+    streams = {}
     for raw in lines:
-        line = raw.strip()
+        device, line = runner_line(raw)
+        current = streams.get(device)
+        if device is None and line.startswith(("Preparing the gallery", "Review stopped.")):
+            for active in streams.values():
+                _close(active, len(expected))
+            streams.clear()
+            finished = True
+            continue
+        if device and (exit_code := DEVICE_EXIT.fullmatch(line)):
+            code = int(exit_code[1])
+            planned = [row for row in rows.values() if row["device"] == device]
+            # A worker can exit before Bash prints a phase failure. Preserve
+            # any earlier failure when the other appearance ran successfully.
+            if current and current["status"] == "running" and code:
+                current["errors"].append(line)
+                if code < 0 or code in (129, 130, 143):
+                    current.update(status="interrupted", stage="Interrupted")
+            _close(streams.pop(device, None), len(expected))
+            for row in planned:
+                if row["status"] == "queued":
+                    row.update(status="skipped", stage="Not run")
+            continue
         if line in phases:
             row = phases[line]
+            if device and row["device"] != device:
+                continue
             if row is not current:
                 _close(current, len(expected))
-                current = row
+                streams[device] = row
             if row["status"] == "queued":
                 row["status"] = "running"
             if row["status"] == "running":
@@ -114,13 +150,16 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
         if not current:
             continue
         row = current
-        if line.startswith(("Dedicated UI simulator shutdown", "Preparing the gallery", "Check ", "Review stopped.")):
+        if line.startswith(("Dedicated UI simulator shutdown", "Check ")):
             _close(row, len(expected))
-            current = None
+            streams.pop(device)
         elif line in PREPARATION:
             row["stage"] = line
+        elif step := STEP.fullmatch(line):
+            row.update(_used=int(step[3]), elapsed=int(step[3]), idle=0,
+                       stage=f"{step[1]}.{step[2]}")
         elif beat := HEARTBEAT.fullmatch(line):
-            row.update(elapsed=int(beat[1]), idle=int(beat[2]))
+            row.update(elapsed=row.get("_used", 0) + int(beat[1]), idle=int(beat[2]))
             if beat[3]:
                 row["stage"] = beat[3]
                 slug, _, action = beat[3].partition(" ")
@@ -152,16 +191,24 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
                         other.update(status="skipped", stage="Device preparation failed")
         elif "Info.plist" in line and line.startswith("Error: Failed to create a new result bundle reader"):
             row["errors"].append("Xcode result bundle is missing Info.plist")
+        elif checkpoint := CHECKPOINT.fullmatch(line):
+            # A checkpoint makes the exported images available while other
+            # methods of this appearance are still queued or paused.
+            if (checkpoint[1] == row["appearance"] and int(checkpoint[3]) == len(expected)
+                    and int(checkpoint[2]) <= len(expected) and row["status"] == "running"):
+                row.update(confirmed=int(checkpoint[2]), checkpoint=True)
         elif captures := re.search(r" · (light|dark) · (\d+)/(\d+) captures$", line):
             if captures[1] == row["appearance"] and int(captures[3]) == len(expected):
+                row.pop("checkpoint", None)
                 row["confirmed"] = int(captures[2])
                 _close(row, len(expected))
         elif line.startswith("Missing or incomplete captures: "):
             row["missing"] = [slug for slug in line.split(": ", 1)[1].split(", ") if slug in expected]
 
-    if finished:
-        _close(current, len(expected))
     for row in rows.values():
+        row.pop("_used", None)
+        if finished:
+            _close(row, len(expected))
         latest = row.pop("_latest", "")
         if latest and row["status"] == "running":
             if not row["stage"].startswith(("Checking ", "Exporting ")):

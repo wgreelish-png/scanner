@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -13,12 +14,13 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from review_progress import progress
+from review_progress import progress, runner_line
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 8765
 CACHE = Path(".build/SimulatorReview")
 VIEWER_IDLE = 3600
+SCHEDULER_MAX_AGE = 90
 LOG_NAME = r"logs/(?:review|compact|standard|large)\.log"
 SCREEN = r"(?:compact|standard|large)/(?:light|dark)/[0-9]{2}-[a-z0-9-]+\.png"
 ARTIFACT = re.compile(rf"{LOG_NAME}|captures/{SCREEN}|gallery/(?:index\.html|(?:comparison/)?{SCREEN})|PokeDen-UI-Review\.zip")
@@ -52,6 +54,33 @@ def regular(folder, relative):
     return path.is_file() and path.resolve() == path
 
 
+def scheduler_snapshot(folder, devices):
+    """Capacity data is optional. Never let an old or invalid sample hide test results."""
+    path = folder / "logs/scheduler.json"
+    try:
+        if (folder / "stop").exists() or not regular(folder, "logs/scheduler.json"):
+            return None
+        if time.time() - path.stat().st_mtime > SCHEDULER_MAX_AGE:
+            return None
+        sample = json.loads(path.read_text())
+        if not isinstance(sample, dict) or sample.get("mode") not in ("auto", "serial"):
+            return None
+        if type(sample.get("limit")) is not int or sample["limit"] < 1:
+            return None
+        result = dict(mode=sample["mode"], limit=sample["limit"], message=str(sample.get("message", ""))[:400])
+        for key in ("active", "waiting", "paused", "pausing"):
+            values = sample.get(key, [])
+            if not isinstance(values, list):
+                return None
+            result[key] = [device for device in devices if device in values]
+        for key in ("cpu_free", "memory_free_gib", "memory_gib", "cores"):
+            value = sample.get(key)
+            result[key] = value if type(value) in (int, float) and math.isfinite(value) else None
+        return result
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
 def snapshot(root):
     folder = latest(root)
     if not regular(folder, "logs/run.json"):
@@ -73,17 +102,19 @@ def snapshot(root):
     lines = logs.pop("review", "").splitlines()
     current = None
     unavailable = []
-    for line in lines:
+    for raw in lines:
+        device, line = runner_line(raw)
         if line.startswith("Unavailable simulators: "):
             unavailable = line.split(": ", 1)[1].split(", ")
-        elif line.startswith("Starting the "):
+        elif device is None and line.startswith("Starting the "):
             current = line.split(" ")[2]
-        elif current in devices and line.startswith("Dedicated UI simulator: "):
-            devices[current] = line.split(": ", 1)[1]
+        elif (device or current) in devices and line.startswith("Dedicated UI simulator: "):
+            devices[device or current] = line.split(": ", 1)[1]
         elif match := re.match(r"(?:Target )?(large|compact|standard) · (iPhone .+? · iOS [\d.]+)", line):
             if match[1] in devices:
                 devices[match[1]] = match[2]
     rows = progress(devices, state["appearances"], state["expected"], lines, logs, finished, unavailable)
+    state["scheduler"] = None if finished or state["status"] != "running" else scheduler_snapshot(folder, devices)
     published = finished and regular(folder, "gallery/index.html")
     for row in rows:
         side = f"{row['device']}/{row['appearance']}"
@@ -173,8 +204,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Publish one listener per checkout. A second launch can safely reuse it.
-    with (cache / "dashboard.lock").open("a+") as lock:
+    # Don't reuse a viewer from before the multi-phone log format. An older
+    # process can finish its idle timeout on its own port without being killed.
+    with (cache / "dashboard-v2.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

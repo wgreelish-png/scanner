@@ -95,3 +95,39 @@ def mac_environment():
         actions = [json.loads(line)["args"][:2] for line in self.events.read_text().splitlines()]
         self.assertEqual(actions[-2:], [["simctl", "shutdown"], ["simctl", "delete"]])
         self.assertIn("No active background review", self.launch("--stop", expected=1).stderr)
+
+
+    def test_stop_cleans_up_running_and_parked_simulators(self):
+        # The first phone stays inside xcodebuild. The second reaches the
+        # checkpoint immediately after building and stays parked until Stop.
+        with (self.root / "scripts/review_mac.py").open("a") as stub:
+            stub.write("""
+import review_scheduler as scheduler
+scheduler.SAMPLE_SECONDS = .04
+scheduler.POLL_SECONDS = .01
+def simulated_load(active, limit):
+    return dict(allow=active == 1, overloaded=active > 1, recovered=False, limit=2,
+                cpu_free=3, memory_free_gib=1, memory_gib=16, cores=8, message="Busy")
+scheduler.review_capacity.assess = simulated_load
+""")
+        self.env.update(SCANNER_HANG_ACTION="test-without-building", SCANNER_TEST_TIMEOUT_SECONDS="30")
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(
+            test_review_mac.MacReviewTests().fixture_runtimes("27.0")[:1]), REVIEW_FAKE_SDK="27.0")
+        self.launch("tags", "--testers", "--ios", "27.0", "--max-parallel", "2", "--no-open")
+        folder = review_server.latest(self.root)
+        def parked():
+            sample = review_server.snapshot(self.root)["scheduler"]
+            return sample and len(sample["paused"]) == 1
+        self.wait_for(parked)
+        sample = review_server.snapshot(self.root)["scheduler"]
+        self.assertEqual(len(sample["active"]), 1)
+        self.assertEqual(len(sample["waiting"]), 1)
+        self.launch("--stop")
+        self.wait_for(lambda: not review_server.active(self.root))
+        state = review_server.snapshot(self.root)
+        self.assertEqual((state["status"], state["exit_code"]), ("interrupted", 130))
+        self.assertIsNone(state["scheduler"])
+        self.assertFalse(list((folder / "logs").glob("*.pause*")))
+        actions = [json.loads(line)["args"][:2] for line in self.events.read_text().splitlines()]
+        self.assertEqual(actions.count(["simctl", "delete"]), 2)
+        self.assertEqual(actions.count(["simctl", "create"]), 2)

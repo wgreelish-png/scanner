@@ -19,6 +19,7 @@ import zipfile
 from check_simulator_coverage import missing_tests
 from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_tester_ios,
                                   select_device, simulator_inventory)
+from review_scheduler import schedule
 from ui_review_capture import SCOPES, screens
 from ui_review_gallery import APPEARANCES, DEVICES, build_gallery
 
@@ -31,6 +32,8 @@ def options(argv=None):
     parser.add_argument("scope", choices=SCOPES, nargs="?", default="quick",
                         help="Quick visits every screen on one phone. Full reviews all sizes and both appearances with audits.")
     parser.add_argument("--device", choices=(*DEVICES, "all"), help="Default is standard, or all for full.")
+    parser.add_argument("--max-parallel", type=int, choices=(1, 2, 3), default=3,
+                        help="Cap simultaneous phones. The Mac adjusts automatically. Use 1 for serial reviews.")
     parser.add_argument("--testers", action="store_true",
                         help="Use the three tester models and iOS versions. Add --device for one.")
     runtime = parser.add_mutually_exclusive_group()
@@ -109,24 +112,20 @@ def revision(root):
         return "local"
 
 
-def run_device(root, env, directory, device, args):
+def device_command(env, directory, device, args, extra):
     command = ["/bin/bash", "scripts/run_ios_tests.sh", "review-" + device, "--local",
                args.scope, args.appearance, "audit" if args.audit else "skip", str(directory)]
     env = env.copy()
     env.pop("SCANNER_REVIEW_TESTERS", None)
     env.pop("SCANNER_REVIEW_IOS", None)
+    env.pop("SCANNER_REVIEW_EXTRA", None)
+    if extra:
+        env["SCANNER_REVIEW_EXTRA"] = "1"
     if args.tester_mode:
         env["SCANNER_REVIEW_TESTERS"] = args.tester_mode
     if args.ios:
         env["SCANNER_REVIEW_IOS"] = ios_version(args.ios)
-    process = subprocess.Popen(command, cwd=root, env=env)
-    try:
-        return process.wait()
-    except KeyboardInterrupt:
-        # Let the runner's trap stop its own processes and remove its temporary phone.
-        process.terminate()
-        process.wait()
-        raise
+    return command, env
 
 
 def save_archive(gallery, archive):
@@ -164,18 +163,18 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     captures.mkdir()
     print(f"Saving this review in {directory}")
     env["GITHUB_SHA"] = revision(root)
+    available = [d for d in args.devices if d not in unavailable]
+    results = schedule(root, directory, available, args.max_parallel,
+                       lambda device, extra: device_command(env, directory, device, args, extra))
     failures = []
     for device in args.devices:
         if device in unavailable:
             failures.append(f"{device} (runtime unavailable)")
             continue
-        print(f"\nStarting the {device} iPhone review.")
-        status = run_device(root, env, directory, device, args)
+        status = results[device]
         if status:
             failures.append(f"{device} (exit {status})")
             print(f"Check {directory / 'logs' / (device + '.log')} for Xcode details.", file=sys.stderr)
-            if status in (129, 130, 143) or status < 0:
-                raise KeyboardInterrupt
     print("\nPreparing the gallery…")
     report = build_gallery(captures, gallery, previous, expected, devices=args.devices,
                            appearances=args.appearances, audited=args.audit, local=True,
@@ -235,6 +234,10 @@ def execute(args, directory=None):
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "
                f"{total} screenshots · audits {'on' if args.audit else 'off'}")
     print(heading)
+    if len(args.devices) > 1:
+        print("One phone at a time." if args.max_parallel == 1 else
+              f"Automatic scheduling · up to {min(len(args.devices), args.max_parallel)} phones · "
+              "extra phones pause between tests under sustained load.")
     if args.testers:
         for size in args.devices:
             model, version = TESTER_TARGETS[size]

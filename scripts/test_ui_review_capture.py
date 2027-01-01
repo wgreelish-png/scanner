@@ -11,7 +11,7 @@ from PIL import Image
 
 from prepare_ui_simulator import select_device
 from ui_review_capture import (APPEARANCES, FOCUSED, REVIEW_MODELS, attachments, coverage,
-                               export, main, review_targets, screens)
+                               export, main, method_screens, review_methods, review_targets, screens)
 from ui_review_gallery import build_gallery
 
 
@@ -114,6 +114,87 @@ class ReviewCaptureTests(unittest.TestCase):
             self.manifest([(name, "pokeden-01-setup.json") for name in names])
             with self.assertRaises(ValueError):
                 attachments(self.source, {"01-setup"})
+
+    def test_method_selection_is_an_exact_partition_of_every_scope(self):
+        full = review_methods("full")
+        self.assertEqual(len(full), 16)
+        self.assertEqual(review_methods("quick"), full)
+        self.assertEqual(set(full), {target for scope in FOCUSED for target in review_targets(scope)})
+        for scope in ("full", "quick", *FOCUSED):
+            with self.subTest(scope=scope):
+                plan = method_screens(scope)
+                if scope in FOCUSED:
+                    self.assertEqual(list(plan), review_targets(scope))
+                self.assertCountEqual([slug for group in plan.values() for slug in group], screens(scope))
+                with patch("sys.argv", ["capture", "methods", scope]), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main(), 0)
+                self.assertEqual(out.getvalue().splitlines(), list(plan))
+        with patch("ui_review_capture.screens", return_value={"99-unassigned"}):
+            with self.assertRaisesRegex(ValueError, "do not cover"):
+                review_methods("full")
+
+    def prepared_scanner(self):
+        selection = self.root / "selection.json"
+        selection.write_text(json.dumps(dict(device="compact", model="iPhone 13 mini", os="27.0")))
+        files = []
+        for slug in screens("scanner"):
+            Image.new("RGB", (2, 3), "blue").save(self.source / (slug + ".png"))
+            (self.source / (slug + ".json")).write_text(json.dumps(dict(slug=slug, title=slug, issues=[])))
+            files.extend((slug + ext, "pokeden-" + slug + ext) for ext in (".png", ".json"))
+        self.manifest(files)
+        return [str(selection), "light", str(self.captures), "--scope", "scanner"]
+
+    def run_capture(self, *options):
+        with patch("sys.argv", ["capture", *options]), contextlib.redirect_stdout(io.StringIO()) as out, \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main()
+        return code, out.getvalue().strip(), err.getvalue().strip()
+
+    def test_incremental_export_keeps_completed_tests_and_verifies_cumulative_results(self):
+        args = self.prepared_scanner()
+        photo, binder = review_methods("scanner")
+        command = ["export", str(self.source), *args, "--method"]
+        folder = self.captures / "compact/light"
+        self.assertEqual(self.run_capture(*command, photo), (0, "Checkpoint light · 3/5 captures", ""))
+        self.assertFalse((folder / "14-binder-page.png").exists())
+        self.assertEqual(self.run_capture("finish", *args),
+                         (1, "iPhone 13 mini · iOS 27.0 · light · 3/5 captures",
+                          "Missing or incomplete captures: 14-binder-page, 15-binder-next"))
+        original = (folder / "11-camera.png").read_bytes()
+        with self.assertRaises(FileExistsError):
+            self.run_capture(*command, photo)
+        self.assertEqual(self.run_capture(*command, binder), (0, "Checkpoint light · 5/5 captures", ""))
+        self.assertEqual((folder / "11-camera.png").read_bytes(), original)
+        self.assertEqual(self.run_capture("finish", *args), (0, "iPhone 13 mini · iOS 27.0 · light · 5/5 captures", ""))
+        (folder / "11-camera.png").write_bytes(b"truncated")
+        (folder / "12-confirm-match.json").write_text("[]")
+        (folder / "14-binder-page.png").unlink()
+        (folder / "14-binder-page.png").symlink_to(self.source / "14-binder-page.png")
+        code, summary, reason = self.run_capture("finish", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("2/5 captures", summary)
+        self.assertEqual(reason, "Missing or incomplete captures: 11-camera, 12-confirm-match, 14-binder-page")
+
+    def test_checkpoint_rejects_foreign_targets_symlinks_and_partial_results(self):
+        args = self.prepared_scanner()
+        photo, binder = review_methods("scanner")
+        command = ["export", str(self.source), *args, "--method"]
+        for name in ("../bad", review_methods("count")[0], review_targets("full")[0]):
+            with self.assertRaisesRegex(ValueError, "not in the selected review scope"):
+                self.run_capture(*command, name)
+        self.captures.mkdir()
+        link = self.captures / "compact"
+        link.symlink_to(self.source)
+        with self.assertRaisesRegex(ValueError, "Invalid capture destination"):
+            self.run_capture(*command, photo)
+        link.unlink()
+        (self.source / "11-camera.json").write_text("{}")
+        code, summary, error = self.run_capture(*command, photo)
+        self.assertEqual((code, summary), (1, "Checkpoint light · 2/5 captures"))
+        self.assertIn("11-camera", error)
+        self.assertNotIn("Missing or incomplete captures:", error)
+        self.assertEqual(self.run_capture(*command, binder), (0, "Checkpoint light · 4/5 captures", ""))
+        self.assertEqual(self.run_capture("finish", *args)[2], "Missing or incomplete captures: 11-camera")
 
     def test_all_six_variants_required_even_when_other_screens_are_present(self):
         self.assertEqual(len(screens()), 40)

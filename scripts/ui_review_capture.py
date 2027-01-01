@@ -48,6 +48,13 @@ def review_targets(scope: str) -> list[str]:
     return ["CardShowScannerUITests/" + item for item in FOCUSED.get(scope, SUITES)]
 
 
+def capture_names(source: str, target: str) -> list[str]:
+    found = re.findall(r'reviewCapture\(\s*app,\s*"(' + SLUG + r')"\s*,', source)
+    if not found or len(found) != source.count("reviewCapture("):
+        raise ValueError(f"Expected literal review identifiers in {target}")
+    return found
+
+
 def screens(scope: str = "full") -> set[str]:
     # Keep the Swift capture sites as the inventory of expected review screens.
     names = []
@@ -64,13 +71,41 @@ def screens(scope: str = "full") -> set[str]:
             if not match:
                 raise ValueError(f"Missing review method {target}")
             source = match[2]
-        found = re.findall(r'reviewCapture\(\s*app,\s*"(' + SLUG + r')"\s*,', source)
-        if not found or len(found) != source.count("reviewCapture("):
-            raise ValueError(f"Expected literal review identifiers in {target}")
-        names.extend(found)
+        names.extend(capture_names(source, target))
     if len(set(names)) != len(names):
         raise ValueError("Duplicate review screen identifier")
     return set(names)
+
+
+def method_screens(scope: str) -> dict[str, set[str]]:
+    """Expand each suite into independent XCTest invocations without dropping a screen."""
+    targets = review_targets(scope)
+    methods = {}
+    pattern = r"^([ \t]+)func\s+(test\w+)\(\)[^{]*\{(.*?)^\1\}"
+    for suite in SUITES:
+        prefix = "CardShowScannerUITests/" + suite
+        if not any(t == prefix or t.startswith(prefix + "/") for t in targets):
+            continue
+        source = (Path(__file__).resolve().parents[1] / "UITests" / (suite + ".swift")).read_text()
+        matches = re.findall(pattern, source, re.MULTILINE | re.DOTALL)
+        if prefix in targets and len(matches) != len(re.findall(r"\bfunc\s+test\w+\s*\(", source)):
+            raise ValueError(f"Could not split every review method in {suite}")
+        for _, name, body in matches:
+            target = prefix + "/" + name
+            if prefix not in targets and target not in targets:
+                continue
+            if target in methods:
+                raise ValueError(f"Duplicate review method {target}")
+            methods[target] = set(capture_names(body, target))
+    if set().union(*methods.values()) != screens(scope):
+        raise ValueError(f"Checkpoint methods do not cover {scope}")
+    if scope in FOCUSED:
+        return {target: methods[target] for target in targets}
+    return methods
+
+
+def review_methods(scope: str) -> list[str]:
+    return list(method_screens(scope))
 
 
 def attachments(exports: Path, expected: set[str]) -> dict:
@@ -97,13 +132,58 @@ def attachments(exports: Path, expected: set[str]) -> dict:
     return pairs
 
 
-def export(exports: Path, output: Path, device: dict, appearance: str, commit: str,
-           scope: str = "full") -> list[str]:
-    if device["model"] not in REVIEW_MODELS[device["device"]] or appearance not in APPEARANCES:
+def capture_folder(output: Path, device: dict, appearance: str) -> Path:
+    if device["model"] not in REVIEW_MODELS.get(device["device"], ()) or appearance not in APPEARANCES:
         raise ValueError("Unknown review configuration")
-    expected = screens() if scope == "full" else screens(scope)
     destination = output / device["device"] / appearance
-    destination.mkdir(parents=True, exist_ok=False)
+    if any(p.is_symlink() for p in (output, destination.parent, destination)):
+        raise ValueError("Invalid capture destination")
+    return destination
+
+
+def missing_pairs(folder: Path, device: dict, appearance: str, commit: str, expected: set[str]) -> list[str]:
+    """Recheck checkpoints from disk, including their device and revision, on resume."""
+    def valid(slug):
+        png, meta = folder / (slug + ".png"), folder / (slug + ".json")
+        try:
+            if any(p.is_symlink() or not p.is_file() for p in (png, meta)):
+                return False
+            if png.stat().st_size > 32 * 1024 * 1024 or meta.stat().st_size > 256 * 1024:
+                return False
+            with png.open("rb") as image:
+                if image.read(len(PNG)) != PNG:
+                    return False
+            row = json.loads(meta.read_bytes())
+            return (row["slug"] == slug and isinstance(row["issues"], list) and isinstance(row["title"], str)
+                    and row["commit"] == commit and row["appearance"] == appearance
+                    and all(row[k] == device[k] for k in ("device", "model", "os")))
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+
+    return sorted(slug for slug in expected if not valid(slug))
+
+
+def report(device: dict, appearance: str, total: int, missing: list[str]) -> list[str]:
+    print(f"{device['model']} · iOS {device['os']} · {appearance} · {total - len(missing)}/{total} captures")
+    if missing:
+        print("Missing or incomplete captures: " + ", ".join(missing), file=sys.stderr)
+    return missing
+
+
+def export(exports: Path, output: Path, device: dict, appearance: str, commit: str,
+           scope: str = "full", method: str | None = None) -> list[str]:
+    destination = capture_folder(output, device, appearance)
+    if method is None:
+        expected = screens() if scope == "full" else screens(scope)
+    else:
+        methods = method_screens(scope)
+        if method not in methods:
+            raise ValueError(f"Method is not in the selected review scope: {method}")
+        expected = methods[method]
+        for slug in expected:
+            if any(os.path.lexists(destination / (slug + ext)) for ext in (".json", ".png")):
+                raise FileExistsError(f"Capture already exists for {slug}")
+    destination.mkdir(parents=True, exist_ok=method is not None)
     pairs = attachments(exports, expected)
     missing = []
     for slug in sorted(expected):
@@ -120,11 +200,18 @@ def export(exports: Path, output: Path, device: dict, appearance: str, commit: s
         except (ValueError, TypeError, KeyError):
             missing.append(slug)
             continue
-        (destination / (slug + ".json")).write_text(json.dumps(row) + "\n")
-        (destination / (slug + ".png")).write_bytes(pair["png"])
-    print(f"{device['model']} · iOS {device['os']} · {appearance} · {len(expected) - len(missing)}/{len(expected)} captures")
+        with (destination / (slug + ".json")).open("x") as metadata:
+            metadata.write(json.dumps(row) + "\n")
+        with (destination / (slug + ".png")).open("xb") as image:
+            image.write(pair["png"])
+    if method is None:
+        return report(device, appearance, len(expected), missing)
+    planned = set().union(*methods.values())
+    absent = missing_pairs(destination, device, appearance, commit, planned)
+    print(f"Checkpoint {appearance} · {len(planned) - len(absent)}/{len(planned)} captures")
+    missing = sorted(expected.intersection(absent))
     if missing:
-        print("Missing or incomplete captures: " + ", ".join(missing), file=sys.stderr)
+        print(f"Incomplete checkpoint for {method}: " + ", ".join(missing), file=sys.stderr)
     return missing
 
 
@@ -161,21 +248,33 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     capture = commands.add_parser("export")
     capture.add_argument("exports", type=Path)
-    capture.add_argument("selection", type=Path)
-    capture.add_argument("appearance", choices=APPEARANCES)
-    capture.add_argument("output", type=Path)
-    capture.add_argument("--scope", choices=SCOPES, default="full")
+    capture.add_argument("--method", help="Export one selected XCTest method and report cumulative progress.")
+    for action in (capture, commands.add_parser("finish")):
+        action.add_argument("selection", type=Path)
+        action.add_argument("appearance", choices=APPEARANCES)
+        action.add_argument("output", type=Path)
+        action.add_argument("--scope", choices=SCOPES, default="full")
     commands.add_parser("targets").add_argument("scope", choices=SCOPES)
+    commands.add_parser("methods").add_argument("scope", choices=SCOPES)
     commands.add_parser("coverage").add_argument("gallery", type=Path)
     args = parser.parse_args()
     if args.command == "targets":
         print(*review_targets(args.scope), sep="\n")
         return 0
+    if args.command == "methods":
+        print(*review_methods(args.scope), sep="\n")
+        return 0
     if args.command == "coverage":
         return int(not coverage(args.gallery))
     device = json.loads(args.selection.read_text())
-    return int(bool(export(args.exports, args.output, device, args.appearance,
-                           os.environ.get("GITHUB_SHA") or "local", scope=args.scope)))
+    commit = os.environ.get("GITHUB_SHA") or "local"
+    if args.command == "finish":
+        folder = capture_folder(args.output, device, args.appearance)
+        expected = screens(args.scope)
+        missing = missing_pairs(folder, device, args.appearance, commit, expected)
+        return int(bool(report(device, args.appearance, len(expected), missing)))
+    return int(bool(export(args.exports, args.output, device, args.appearance, commit,
+                           scope=args.scope, method=args.method)))
 
 
 if __name__ == "__main__":

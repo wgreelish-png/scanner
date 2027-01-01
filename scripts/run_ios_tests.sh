@@ -314,6 +314,11 @@ fi
 SCANNER_BUILD_ROOT="$SCANNER_WORK_DIR"
 if [ -n "$SCANNER_REVIEW_LOCAL" ]; then
   SCANNER_BUILD_ROOT="$PWD/.build/SimulatorReview"
+  if [ "${SCANNER_REVIEW_EXTRA:-}" = 1 ]; then
+    # Parallel builds must not share DerivedData or entitlements.
+    SCANNER_BUILD_ROOT="$SCANNER_BUILD_ROOT/$SCANNER_REVIEW_SIZE"
+    mkdir -p "$SCANNER_BUILD_ROOT"
+  fi
 fi
 SCANNER_SIMULATOR_ENTITLEMENTS="$SCANNER_BUILD_ROOT/ScannerSimulatorTests.entitlements"
 python3 - "$SCANNER_SIMULATOR_ENTITLEMENTS" <<'PY'
@@ -383,6 +388,16 @@ if [ "$SCANNER_UI_RUN" = true ]; then
       result="$SCANNER_WORK_DIR/$appearance.xcresult"
       exports="$SCANNER_WORK_DIR/$appearance"
       printf '\n--- %s ---\n' "$SCANNER_PHASE" >> "$SCANNER_LOG"
+      if [ -n "$SCANNER_REVIEW_LOCAL" ] && [ "${SCANNER_REVIEW_EXTRA:-}" = 1 ]; then
+        # Only extra phones need an interruption point between independent routes.
+        scanner_command python3 -u scripts/review_steps.py "$SCANNER_WORK_DIR" "$SCANNER_REVIEW_LOCAL" \
+          "$SCANNER_REVIEW_SIZE" "$SCANNER_REVIEW_SCOPE" "$DEVICE_ID" "$appearance" \
+          "${SCANNER_UI_BUILD_OPTIONS[@]}" || scanner_review_failure "$?"
+        scanner_phase "Checking $SCANNER_REVIEW_SIZE $appearance screenshots"
+        scanner_command python3 scripts/ui_review_capture.py finish "$SCANNER_WORK_DIR/selection.json" \
+          "$appearance" "$SCANNER_REVIEW_OUTPUT" --scope "$SCANNER_REVIEW_SCOPE" || scanner_review_failure "$?"
+        continue
+      fi
       scanner_test_pass "$result" || scanner_review_failure "$?"
       scanner_phase "Exporting $SCANNER_REVIEW_SIZE $appearance attachments"
       if scanner_command python3 scripts/process_budget.py --seconds 180 -- xcrun xcresulttool export attachments \

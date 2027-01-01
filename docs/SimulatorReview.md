@@ -25,11 +25,27 @@ For a Finder application, run `./review.command --install-app` once. It tries yo
 
 Open **PokeDen Review.app** at the printed location. Choose a full review on iOS 27.0, a quick review on one phone, the latest dashboard or a graceful stop. The app uses this checkout, including local edits. If you move the checkout, move the old app aside and install the launcher again. The installer preserves existing apps and does not need administrator access. If the Mac blocks app creation, the background command above works independently of the Finder launcher.
 
+### Automatic scheduling
+
+Full Review in Finder and multi-phone commands start one phone immediately. While work can overlap, the runner checks CPU, estimated available memory and macOS memory pressure about every ten seconds. It adds one phone after two healthy readings. Each phone runs light and dark mode in order.
+
+| Mac resources | Maximum simultaneous phones |
+| --- | --- |
+| At least 12 logical cores and 24 GiB of memory | 3 |
+| At least 8 logical cores and 16 GiB of memory | 2 |
+| Smaller Mac or unavailable readings | 1 |
+
+An additional phone needs at least 35% idle CPU, 6 GiB of estimated available memory and normal memory pressure. Use `--max-parallel 2` to lower the ceiling or `--max-parallel 1` to stay serial. The ceiling never forces the Mac to start extra work.
+
+If idle CPU falls to 5% or less, available memory falls to 1.5 GiB or less, or memory pressure rises, two consecutive readings trigger a return to one phone. The dashboard shows **Pausing** while an extra phone finishes its current build or test and saves the results. **Paused** means the next test is on hold. The runner shuts down that temporary simulator to free memory when possible. After three healthy readings it resumes one phone at its next test. If the only running phone finishes first, another continues even on a busy Mac.
+
+Extra phones use separate build folders and run one XCTest method per invocation. The extra launches take time but preserve completed checkpoints. Only Xcode execution counts against their per-appearance test budget. **Stop current review** ends the entire run and cleans up active and paused simulators. It does not resume the review later.
+
 ### Follow the tests
 
 The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The viewer is read-only and stops after the review ends and an hour passes without requests. Local processes and users on the same Mac can read the page and logs while it runs.
 
-- The dashboard refreshes every two seconds. Select any device and appearance for test results, failed assertions, exported screenshots and missing screens. Choose **Follow active run** to resume following the runner.
+- The dashboard refreshes every two seconds. The scheduling panel shows active, paused and waiting phones, the latest resource estimates and the reason for waiting. Select any device and appearance for test results, failed assertions, exported screenshots and missing screens. Choose **Follow active run** to resume following the runner.
 - **Saved** means XCTest recorded an attachment. **Verified captures** counts exported screenshots with metadata. The Issues tab separates saved attachments missing from the gallery from screens with no save record. After each appearance exports, open its images while the remaining tests run. The full gallery and download appear after packaging.
 - **Pause tail** freezes the visible log. **Full log** and **Xcode log** open the underlying files. A quiet Xcode phase shows the time since the log last grew.
 - Use `./review.command --stop` to request cleanup. The per-run logs and any completed exports stay on disk. Only one review may use this checkout’s build cache at a time.
@@ -58,7 +74,7 @@ The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventor
 
 ### Match the three tester phones
 
-Use `--testers` to run all three pairs in sequence and get one gallery. Start by checking the runtimes on your Mac. The check does not build the app or create simulators.
+Use `--testers` to review all three pairs and get one gallery. Start by checking the runtimes on your Mac. The check does not build the app or create simulators.
 
 ```bash
 ./review.command --testers --check

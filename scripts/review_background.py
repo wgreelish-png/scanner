@@ -90,7 +90,7 @@ else if picked is item 2 of choices then
 else if picked is item 3 of choices then
     set argumentsText to " --dashboard"
 else
-    display dialog "Stop this review and clean up its temporary simulator?" buttons {{"Cancel", "Stop"}} default button "Cancel"
+    display dialog "Stop this review and clean up its temporary simulators?" buttons {{"Cancel", "Stop"}} default button "Cancel"
     set argumentsText to " --stop"
 end if
 try
@@ -127,7 +127,7 @@ def control(root, args):
             raise RuntimeError("No active background review.")
         # Only this run watches this file. Never signal a PID left by a previous run.
         (folder / "stop").touch()
-        print("Stop requested. The runner will clean up its temporary simulator.")
+        print("Stop requested. The runner will clean up its temporary simulators.")
     else:
         print(f"Log  {folder / 'logs/review.log'}")
         show_dashboard(root, args.no_open)

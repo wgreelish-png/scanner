@@ -100,3 +100,69 @@ Reviewing large in dark mode"""
                  "Starting the compact iPhone review."]
         rows = progress(["large", "compact"], ["light", "dark"], ["01-setup"], lines, {}, False)
         self.assertEqual([row["status"] for row in rows], ["failed", "skipped", "running", "queued"])
+
+    def test_interleaved_phases_captures_timeout_and_device_exit_are_isolated(self):
+        lines = """[large] Starting the large iPhone review.
+[compact] Starting the compact iPhone review.
+[large] Reviewing large in light mode
+[compact] Building UI tests
+[large] Xcode · 75s of 1500s · 1,233 log bytes · 6s since log growth · 01-setup saved
+[compact] Xcode · 30s of 1800s · 12,345 log bytes · 0s since log growth
+[large] Checking large light screenshots
+[large] iPhone · iOS 27.0 · light · 1/1 captures
+[compact] Reviewing compact in light mode
+[large] Reviewing large in dark mode
+[compact] ::error title=Scanner test runner::Reviewing compact in light mode timed out after 122s (exit 124).
+[large] Xcode · 45s of 1500s · 2,323 log bytes · 17s since log growth
+[compact] ::error title=Scanner test runner::Exporting compact light attachments failed after 0s (exit 64).
+[compact] Device finished (exit 124).""".splitlines()
+        rows = progress(["large", "compact", "standard"], ["light", "dark"], ["01-setup"], lines, {}, False)
+        self.assertEqual([r["status"] for r in rows], ["passed", "running", "timeout", "skipped", "queued", "queued"])
+        self.assertEqual([r["elapsed"] for r in rows], [75, 45, 122, 0, 0, 0])
+        self.assertEqual(rows[1]["idle"], 17)
+        self.assertEqual(rows[1]["errors"], [])
+        self.assertEqual(len(rows[2]["errors"]), 2)
+        self.assertEqual(rows[2]["missing"], ["01-setup"])
+        self.assertEqual(rows[0]["saved"], ["01-setup"])
+
+    def test_checkpoints_publish_images_without_completing_or_inventing_missing_screens(self):
+        runner = """[large] Reviewing large in light mode
+[large] Checkpoint light · 1/2 captures
+[large] Paused after checkpoint"""
+        details = """--- Reviewing large in light mode ---
+PokeDen review 01-setup saved
+Test Suite 'Selected tests' passed at 12:00:07."""
+        light, dark = self.replay(runner, details)
+        self.assertEqual((light["status"], light["confirmed"], light["missing"]), ("running", 1, []))
+        self.assertIsNone(dark["confirmed"])
+        self.assertEqual(self.replay(runner, details, True)[0]["status"], "interrupted")
+        runner += """
+[large] Resuming at checkpoint
+[large] Checkpoint dark · 0/2 captures
+[large] Checkpoint light · 2/2 captures"""
+        self.assertEqual(self.replay(runner)[0]["status"], "running")
+        runner += """
+[large] Checking large light screenshots
+[large] iPhone · iOS 27.0 · light · 2/2 captures
+[large] Reviewing large in dark mode"""
+        light, dark = self.replay(runner)
+        self.assertEqual((light["status"], dark["status"]), ("passed", "running"))
+        self.assertNotIn("checkpoint", light)
+
+    def test_unexpected_exit_and_global_stop_close_each_running_phone(self):
+        lines = ["[large] Starting the large iPhone review.", "[standard] Starting the standard iPhone review.",
+                 "[large] Device finished (exit 1).", "[compact] Reviewing compact in light mode",
+                 "Review stopped."]
+        rows = progress(["large", "standard", "compact"], ["light", "dark"], ["01-setup"], lines, {}, False)
+        self.assertEqual([r["status"] for r in rows],
+                         ["failed", "skipped", "interrupted", "skipped", "interrupted", "skipped"])
+        self.assertEqual(rows[0]["errors"], ["Device finished (exit 1)."])
+
+    def test_extra_phone_heartbeat_carries_time_across_checkpoints(self):
+        light, _ = self.replay("""[large] Reviewing large in light mode
+[large] Checkpoint light · 1/2 captures
+[large] Testing CardShowScannerUITests/ReviewWorkflowUITests/testNext · 31s used
+[large] Xcode · 15s of 1469s · 12,345 log bytes · 0s since log growth""")
+        self.assertEqual(light["elapsed"], 46)
+        self.assertEqual(light["confirmed"], 1)
+        self.assertEqual(light["stage"], "ReviewWorkflowUITests.testNext")
