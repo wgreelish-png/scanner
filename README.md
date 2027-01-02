@@ -1,10 +1,12 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (168) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (169) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
 
 Double-click **review.command** on a Mac for a [local simulator review](docs/SimulatorReview.md#run-on-your-mac). Run `./review.command tags` for just the label workflow or `./review.command full` for 150 checkpoints on three iPhone sizes in light and dark mode (900 screenshots). Filter the gallery by feature, phone, appearance or findings. Use `./review.command photo` to review single-card photos, missed scans and the simulated NSP exchange.
+
+Build 169 updates the seller workflow from setup through checkout. In Photo Scan, center one card and keep its four corners visible. The open guides leave room for the controls. Recognition still uses the whole image. [Print Order](docs/LabelPrintOrder.md) separates printed and applied totals and highlights the next sticker. Quick Feedback can save a private draft on the phone before you decide whether to send it.
 
 Build 168 keeps binder pocket numbers in place when an edge card extends a few pixels beyond the photo. [Binder photo checks](docs/SimulatorReview.md#binder-photo-checks) include five pages in the repository. Run `./review.command binder` to review the angled page or select another with `--binder-page`.
 
@@ -54,7 +56,7 @@ Build 146 added a [manual checklist](docs/InventoryCheck.md#manual-checklist-for
 
 Build 145 shows [Print Order](docs/LabelPrintOrder.md) after printing inventory or saved-list tags. Follow the numbered stickers, check off each card and reopen the checklist in **Price Tags → Last Print Order**.
 
-On a new iPhone choose **Use Standalone** for local inventory or **Connect TCGTracking** for website locations, imports and pick lists. You can reopen either path in **Settings → Review Scanner Setup**. Skipping setup remains available. Each installation stores its own inventory and transactions. Installing on another phone does not copy the first phone’s records.
+On a new iPhone choose **Use this iPhone** for local inventory or **Connect TCGTracking** for website locations, imports and pick lists. You can reopen either path in **Settings → Review Scanner Setup**. Skipping setup remains available. Each installation stores its own inventory and transactions. Installing on another phone does not copy the first phone’s records.
 
 Choose **Scan → Destination** to select a location. New profiles start with **Unassigned**. Tap **Scan into Inventory**, confirm the matches and check the quantity on the **Add** button before tapping it. For a list you want to review first, use **Scan into List → Finish List**. You can choose **Add to Inventory** later. See the [show-day checklist](docs/TestFlight.md#before-the-show) for an offline rehearsal.
 

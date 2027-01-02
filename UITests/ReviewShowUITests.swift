@@ -121,7 +121,7 @@ import XCTest
     func testCombinedInventoryAndExport() {
         let app = launchShow(["--show-working-inventory-export-fixture"])
         tap("show.inventory", in: app)
-        expectLabel("13 cards available", on: app.staticTexts["showInventory.quantity"])
+        expectLabel("13 copies available", on: app.staticTexts["showInventory.quantity"])
         let shared = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH %@", "showInventory.combined.group.104.")).firstMatch
         XCTAssertTrue(UITestInteraction.reveal(shared, in: app))
@@ -153,7 +153,7 @@ import XCTest
         let app = launchShow(["--show-working-inventory-export-fixture"])
         tap("show.inventory", in: app)
         chooseInventory("website:9003", named: "Vintage", in: app)
-        expectLabel("0 cards available", on: app.staticTexts["showInventory.quantity"])
+        expectLabel("0 copies available", on: app.staticTexts["showInventory.quantity"])
         UITestInteraction.openInventoryAction("showInventory.fromList", in: app)
         XCTAssertTrue(app.navigationBars["Source from List"].waitForExistence(timeout: 5))
         let trade = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
@@ -327,7 +327,7 @@ import XCTest
         tap("Yu-Gi-Oh!", in: app)
         UITestInteraction.closeInventorySettings(in: app)
         let stock = app.staticTexts["showInventory.quantity"]
-        expectLabel("2 cards available", on: stock)
+        expectLabel("2 copies available", on: stock)
         tap("showInventory.select", in: app)
         let row = stockRow("YGO Stock", prefix: "showInventory.item.", in: app)
         UITestInteraction.tap(row, in: app)
@@ -343,7 +343,7 @@ import XCTest
         reviewCapture(app, "176-show-dates", "Review show dates without losing the selected inventory")
         UITestInteraction.tapToolbar(dates.buttons["Cancel"], in: app)
         expectClosed(dates)
-        expectLabel("2 cards available", on: stock)
+        expectLabel("2 copies available", on: stock)
         XCTAssertTrue(row.isSelected)
         XCTAssertFalse(checkout.isEnabled)
     }
@@ -357,7 +357,7 @@ import XCTest
         XCTAssertTrue(app.buttons["showInventory.combined.browseLocation"].isEnabled)
         reviewCapture(app, "177-inventory-lot", "Inspect the binder copy of a lot split across locations")
         tap("showInventory.combined.browseLocation", in: app)
-        expectLabel("1 card available", on: app.staticTexts["showInventory.quantity"])
+        expectLabel("1 copy available", on: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(app.buttons["showInventory.item." + lotID].waitForExistence(timeout: 5))
     }
 
@@ -366,7 +366,7 @@ import XCTest
         tap("show.inventory", in: app)
         chooseInventory("topLoaders", named: "Toploaders", in: app)
         let stock = app.staticTexts["showInventory.quantity"]
-        expectLabel("3 cards available", on: stock)
+        expectLabel("3 copies available", on: stock)
         let lot = stockRow("Stock A", prefix: "showInventory.item.", in: app)
         expect("Qty 2", on: lot)
         UITestInteraction.openInventoryAction("showInventory.moveCards", in: app)
@@ -382,7 +382,7 @@ import XCTest
         reviewCapture(app, "178-move-copies", "Choose a destination and quantity for a partial lot move")
         UITestInteraction.tapToolbar(move.buttons["Cancel"], in: app)
         expectClosed(move)
-        expectLabel("3 cards available", on: stock)
+        expectLabel("3 copies available", on: stock)
         expect("Qty 2", on: lot)
     }
 
@@ -396,7 +396,9 @@ import XCTest
             XCTAssertTrue(copy.isSelected)
         }
         let selected = app.staticTexts["showInventory.selectedQuantity"]
-        expectLabel("2 selected", on: selected)
+        expectLabel("2 copies selected", on: selected)
+        XCTAssertFalse(app.buttons["showInventory.deleteSelected"].exists)
+        tap("showInventory.selectionActions", in: app)
         tap("showInventory.deleteSelected", in: app)
         let deletion = app.navigationBars["Delete Copies"]
         XCTAssertTrue(deletion.waitForExistence(timeout: 5))
@@ -406,15 +408,15 @@ import XCTest
         reviewCapture(app, "179-delete-copies", "Check which copies would be removed from each location")
         UITestInteraction.tapToolbar(cancel, in: app)
         expectClosed(deletion)
-        expectLabel("3 cards available", on: app.staticTexts["showInventory.quantity"])
-        expectLabel("2 selected", on: selected)
+        expectLabel("3 copies available", on: app.staticTexts["showInventory.quantity"])
+        expectLabel("2 copies selected", on: selected)
     }
 
     // Stock A starts with one copy in Toploaders and one in the Binder.
     private func openSplitInventory() -> (XCUIApplication, String) {
         let app = launchShow(["--show-split-checkout-fixture"])
         tap("show.inventory", in: app)
-        expectLabel("3 cards available", on: app.staticTexts["showInventory.quantity"])
+        expectLabel("3 copies available", on: app.staticTexts["showInventory.quantity"])
         let prefix = "showInventory.combined.lot."
         let lot = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
         XCTAssertTrue(UITestInteraction.reveal(lot, in: app))

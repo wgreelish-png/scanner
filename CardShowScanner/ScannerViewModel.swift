@@ -171,6 +171,9 @@ struct ScannerManualSearchPromptPolicy {
     private var pendingBinderCards: [ScanResult] = []
     private(set) var binderPage: BinderReviewPage?
     var hasMoreBinderCards: Bool { !pendingBinderCards.isEmpty }
+    // Use the very same queue as advanceBinderReview(). A page can contain
+    // gaps and a seller can review the last pocket before the first one.
+    var nextBinderPocket: Int? { pendingBinderCards.first?.binderIndex }
     private struct PocketEdits {
         let selected: CardCandidate
         let printings: [String: [String]]

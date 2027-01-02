@@ -251,7 +251,8 @@ import XCTest
     private static func fixedBars(in app: XCUIApplication,
                                   containing target: (center: CGPoint, identifier: String)? = nil) -> [XCUIElement] {
         let pinned = app.otherElements.matching(NSPredicate(format: "identifier IN %@", [
-            "showTransaction.checkoutBar", "showTransaction.receiptActions"
+            "showTransaction.checkoutBar", "showTransaction.receiptActions",
+            "showInventory.selectionBar", "postShow.actions", "showPickList.builder.actions"
         ])).allElementsBoundByIndex
         return (app.navigationBars.allElementsBoundByIndex + app.tabBars.allElementsBoundByIndex +
          app.toolbars.allElementsBoundByIndex + pinned).filter { bar in

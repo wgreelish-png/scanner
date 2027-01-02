@@ -3,7 +3,7 @@ import SwiftUI
 /// Camera controls sit over a dark panel in both appearances. Pair each fill
 /// with its own foreground so a toolbar tint cannot hide the button label.
 struct ScannerControlStyle: ButtonStyle {
-    enum Kind { case capture, finish, secondary, quickAction }
+    enum Kind { case capture, finish, secondary, quickAction, finishLink }
     let kind: Kind
     @Environment(\.isEnabled) private var isEnabled
 
@@ -13,6 +13,7 @@ struct ScannerControlStyle: ButtonStyle {
         switch kind {
         case .capture: Color(red: 0.04, green: 0.34, blue: 0.77)
         case .finish: .white
+        case .finishLink: .clear
         case .secondary, .quickAction: .white.opacity(0.14)
         }
     }
@@ -22,12 +23,48 @@ struct ScannerControlStyle: ButtonStyle {
             .font(.subheadline.weight(.semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 6)
-            .frame(minWidth: 44, maxWidth: kind == .quickAction ? nil : .infinity,
+            .frame(minWidth: 44, maxWidth: kind == .quickAction || kind == .finishLink ? nil : .infinity,
                    minHeight: kind == .capture ? 48 : 44)
             .foregroundStyle(kind == .finish ? Color.black : Color.white)
             .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(Rectangle())
             .opacity(!isEnabled ? 0.55 : (configuration.isPressed ? 0.75 : 1))
+    }
+}
+
+/// The bridge scans the full still. Open corners mark the clear part of the
+/// preview only. They neither crop the photograph nor require a particular
+/// card size. Avoid drawing a tiny target when the scan drawer is expanded.
+struct ScannerFramingGuide: View {
+    @ObservedObject var provider: TCGTrackingScannerProvider
+
+    nonisolated static func bounds(in size: CGSize) -> CGRect? {
+        guard size.width >= 160, size.height >= 160 else { return nil }
+        return CGRect(origin: .zero, size: size).insetBy(dx: 14, dy: 10)
+    }
+
+    var body: some View {
+        if provider.photoState == .framing {
+            GeometryReader { proxy in
+                if let bounds = Self.bounds(in: proxy.size) {
+                    Path { path in
+                        for corner in [CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
+                                       CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY)] {
+                            let dx: CGFloat = corner.x < bounds.midX ? 1 : -1
+                            let dy: CGFloat = corner.y < bounds.midY ? 1 : -1
+                            path.move(to: CGPoint(x: corner.x + 24 * dx, y: corner.y))
+                            path.addLine(to: CGPoint(x: corner.x + 12 * dx, y: corner.y))
+                            path.addQuadCurve(to: CGPoint(x: corner.x, y: corner.y + 12 * dy), control: corner)
+                            path.addLine(to: CGPoint(x: corner.x, y: corner.y + 24 * dy))
+                        }
+                    }
+                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .shadow(color: .black.opacity(0.8), radius: 2)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 }
 
@@ -127,7 +164,9 @@ struct ScannerCaptureModeMenu: View {
     let game: String
     let enabled: Bool
     let isReadingTags: Bool
+    let searchEnabled: Bool
     let onRetry: () -> Void
+    let onSearch: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview: NSPPhotoRequest?
     @State private var handoff: (request: NSPPhotoRequest, matches: [NSPDetection])?
@@ -151,7 +190,9 @@ struct ScannerCaptureModeMenu: View {
                 canCaptureBinderPage: !isReadingTags && provider.canCaptureBinderPage,
                 onCaptureBinderPage: provider.supportsBinderPage ? { capture(binder: true) } : nil,
                 cloudPreview: cloud, skipsPageTags: provider.allowsPageWithoutTags,
-                psaGame: provider.lastPhotoWasBinder || provider.preparingHostedPhoto || preview != nil ? nil : game)
+                psaGame: provider.lastPhotoWasBinder || provider.preparingHostedPhoto || preview != nil ? nil : game,
+                onSearch: onSearch, canSearch: searchEnabled && !isReadingTags && !provider.textRecognitionBusy &&
+                    !provider.preparingHostedPhoto && preview == nil)
             if provider.photoState == .noMatch, pack != nil, account.mode == .hybrid {
                 Button("Check with NSP", systemImage: "icloud") {
                     provider.prepareHostedPhoto(binder: provider.lastPhotoWasBinder, reuseStill: true)
@@ -240,6 +281,8 @@ struct PhotoScanActionPanel: View {
     var cloudPreview = false
     var skipsPageTags = false
     var psaGame: String? = nil
+    var onSearch: (() -> Void)? = nil
+    var canSearch = false
 
     private var isRetake: Bool { state == .ready || state == .noMatch || state == .failed }
     private var needsRetry: Bool { state == .failed && !canRetake && onRetry != nil }
@@ -276,19 +319,8 @@ struct PhotoScanActionPanel: View {
             if state == .processing {
                 ProgressView().tint(.white).accessibilityLabel("Scanning photo")
                     .accessibilityIdentifier("photoScan.processing")
-            } else if state == .framing, let onCaptureBinderPage {
-                actionLayout {
-                    photoButton
-                    Button(action: onCaptureBinderPage) {
-                        ViewThatFits(in: .horizontal) {
-                            Label("Scan Binder Page", systemImage: "rectangle.grid.3x2").fixedSize()
-                            Text("Scan Binder Page")
-                        }
-                    }.buttonStyle(ScannerControlStyle(.capture))
-                        .disabled(!enabled || !canCaptureBinderPage)
-                        .accessibilityLabel("Scan Binder Page")
-                        .accessibilityIdentifier("photoScan.captureBinderPage")
-                }
+            } else if state == .framing {
+                framingControls
             } else if state == .noMatch, psaGame != nil {
                 actionLayout {
                     photoButton
@@ -299,6 +331,9 @@ struct PhotoScanActionPanel: View {
                 }
             } else {
                 photoButton
+            }
+            if state != .framing, state != .processing, let onSearch {
+                searchButton(onSearch)
             }
         }
         // A push would stop the scanner. Keep the unmatched still available
@@ -314,6 +349,75 @@ struct PhotoScanActionPanel: View {
                     }
             }
         }
+    }
+
+    private var framingControls: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                Group {
+                    if let onCaptureBinderPage {
+                        Button(action: onCaptureBinderPage) {
+                            sideLabel("Binder page", icon: "rectangle.grid.3x2")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!enabled || !canCaptureBinderPage)
+                        .accessibilityLabel("Scan Binder Page")
+                        .accessibilityHint("Keep the whole page visible.")
+                        .accessibilityIdentifier("photoScan.captureBinderPage")
+                    } else {
+                        Color.clear.frame(height: 44).accessibilityHidden(true)
+                    }
+                }.frame(maxWidth: .infinity)
+                Button(action: onCapture) {
+                    ZStack {
+                        Circle().strokeBorder(.white, lineWidth: 3)
+                        Circle().fill(.white).padding(6)
+                        Image(systemName: "camera.fill").font(.title2).foregroundStyle(.black)
+                    }
+                    .frame(width: 70, height: 70).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled || !canCapture)
+                .accessibilityLabel("Take Photo")
+                .accessibilityHint("Center one card with all four corners visible.")
+                .accessibilityIdentifier("photoScan.capture")
+                Group {
+                    if let onSearch {
+                        searchButton(onSearch)
+                    } else {
+                        Color.clear.frame(height: 44).accessibilityHidden(true)
+                    }
+                }.frame(maxWidth: .infinity)
+            }
+            if onSearch != nil && !dynamicTypeSize.isAccessibilitySize {
+                Text("Keep all four corners visible")
+                    .font(.caption).foregroundStyle(.white.opacity(0.92))
+                    .accessibilityIdentifier("photoScan.framingHint")
+            }
+        }
+        .padding(.vertical, 2)
+        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func searchButton(_ search: @escaping () -> Void) -> some View {
+        Button(action: search) {
+            sideLabel("Search", icon: "magnifyingglass")
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSearch)
+        .accessibilityLabel("Search Manually")
+        .accessibilityIdentifier("scanner.manualSearch")
+    }
+
+    private func sideLabel(_ text: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.title2)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Text(text).font(.caption.weight(.medium)).multilineTextAlignment(.center)
+            }
+        }
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 54)
+        .foregroundStyle(.white).contentShape(Rectangle())
     }
 
     private var photoButton: some View {

@@ -7,11 +7,18 @@ import XCTest
         let app = openLists()
         XCTAssertEqual(app.staticTexts["savedLists.count"].label, "1")
         XCTAssertEqual(app.staticTexts["savedLists.market"].label, "$25.00")
+        XCTAssertFalse(app.staticTexts["No status"].exists)
+        XCTAssertTrue(app.staticTexts["Saved market value"].exists)
         reviewCapture(app, "20-my-lists", "My Lists")
 
         openSavedList(in: app)
         XCTAssertTrue(app.staticTexts["$25.00 market"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.segmentedControls["list.section"].buttons["Cards"].isSelected)
+        XCTAssertEqual(app.staticTexts["list.quantity"].label, "1 card")
+        XCTAssertTrue(app.navigationBars["Navigation Test List"].exists)
+        XCTAssertTrue(app.buttons["list.continueScanning"].isHittable)
+        XCTAssertTrue(app.buttons["list.recordTransaction"].isHittable)
+        XCTAssertTrue(app.buttons["list.printPriceTags"].isHittable)
         reviewCapture(app, "21-saved-list", "Saved cards and market total")
     }
 
@@ -35,7 +42,7 @@ import XCTest
         UITestInteraction.tap(saved, in: app)
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["list.quantity"].label, "0 cards")
-        XCTAssertEqual(app.staticTexts["list.outcomeValue"].label, "No status")
+        XCTAssertFalse(app.staticTexts["list.outcomeValue"].exists)
         XCTAssertTrue(app.buttons["list.searchAndAdd"].isEnabled)
         reviewCapture(app, "101-empty-list", "Add the first card to a new list")
     }
@@ -69,7 +76,7 @@ import XCTest
         let app = openLists()
         openSavedList(in: app)
         let status = app.staticTexts["list.outcomeValue"]
-        XCTAssertEqual(status.label, "No status")
+        XCTAssertFalse(status.exists)
         UITestInteraction.tap(app.segmentedControls["list.section"].buttons["Offer"], in: app)
         UITestInteraction.tap(app.buttons["list.nothingHappened"], in: app)
         let recorded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Nothing Happened"),
@@ -173,6 +180,8 @@ import XCTest
         let sections = app.segmentedControls["list.section"]
         UITestInteraction.tap(sections.buttons["Offer"], in: app)
         let price = app.textFields["My Card Price"]
+        XCTAssertFalse(price.exists)
+        UITestInteraction.tap(app.buttons["Trade + Cash"], in: app)
         UITestInteraction.tap(price, in: app)
         price.typeText("20")
         UITestInteraction.tap(app.buttons["offer.keyboardDone"], in: app)
@@ -203,16 +212,28 @@ import XCTest
         UITestInteraction.tap(app.buttons["showFixture.reviewOffer"], in: app)
         XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["list.quantity"].label.contains("80 cards"))
+        XCTAssertEqual(app.staticTexts["list.name"].label, "Trade 5")
+        let quantities = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "list.cardQuantity."))
+        XCTAssertGreaterThanOrEqual(quantities.allElementsBoundByIndex.filter { $0.isHittable }.count, 3)
+        XCTAssertTrue(app.buttons["list.addOwnedInventory"].isHittable)
         reviewCapture(app, "25-long-list", "Long scanned list with pinned actions")
 
         UITestInteraction.tap(app.buttons["list.recordTransaction"], in: app)
         let cash = app.buttons["showTransaction.editOfferCashAmount"]
         XCTAssertTrue(cash.waitForExistence(timeout: 5))
         let record = app.buttons["showTransaction.record"]
-        reviewCapture(app, "52-long-checkout", "Checkout with 80 cards")
         XCTAssertTrue(cash.isHittable)
         XCTAssertTrue(record.isHittable)
         XCTAssertFalse(record.isEnabled)
+        XCTAssertEqual(cash.value as? String, "Not entered")
+        XCTAssertTrue(app.buttons["showTransaction.useCalculatedOffer"].isHittable)
+        let summary = app.descendants(matching: .any)["showTransaction.incomingSummary"].firstMatch
+        let count = [summary.label, summary.value as? String ?? ""] + summary.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(count.contains { $0.contains("80 cards") })
+        let market = app.descendants(matching: .any)["showTransaction.preview.incomingMarket"].firstMatch
+        let prices = [market.label, market.value as? String ?? ""] + market.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(prices.contains { $0.contains("$6.25") })
+        reviewCapture(app, "52-long-checkout", "Checkout with 80 cards")
     }
 
     func testOfferAndPurchaseReceipt() {
@@ -221,6 +242,16 @@ import XCTest
         UITestInteraction.tap(offer, in: app)
         XCTAssertTrue(offer.isSelected)
         XCTAssertFalse(app.textFields["list.search"].exists)
+        XCTAssertFalse(app.textFields["My Card Price"].exists)
+        let calculated = app.staticTexts["offer.calculatedCash"]
+        let rounded = app.staticTexts["offer.roundedCash"]
+        XCTAssertEqual(calculated.label, "$4.38")
+        XCTAssertEqual(rounded.label, "$4.00")
+        XCTAssertTrue(rounded.isHittable)
+        XCTAssertLessThan(rounded.frame.maxY, app.buttons["list.recordTransaction"].frame.minY)
+        for title in ["Cash Only", "Trade + Cash", "Trade Credit Only"] {
+            XCTAssertTrue(app.buttons[title].isHittable)
+        }
         reviewCapture(app, "22-offer", "Cash offer for a scanned list")
 
         let transaction = app.buttons["list.recordTransaction"]
@@ -234,6 +265,8 @@ import XCTest
         UITestInteraction.tap(app.buttons["showTransaction.useCalculatedOffer"], in: app)
         XCTAssertEqual(cash.value as? String, "4")
         XCTAssertTrue(record.isEnabled)
+        XCTAssertTrue(record.label.contains("$4.00"))
+        XCTAssertTrue(app.descendants(matching: .any)["showTransaction.offerApplied"].firstMatch.exists)
         reviewCapture(app, "50-confirm-purchase", "Confirm a purchase at the rounded cash offer")
 
         UITestInteraction.tap(record, in: app)
@@ -246,6 +279,10 @@ import XCTest
         UITestInteraction.reveal(paid, in: app)
         let amounts = [paid.label, paid.value as? String ?? ""] + paid.staticTexts.allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(amounts.contains { $0.contains("$4.00") })
+        XCTAssertTrue(app.buttons["showTransaction.done"].isHittable)
+        let location = app.descendants(matching: .any)["showTransaction.receipt.inventoryLocation"].firstMatch
+        let labels = [location.label, location.value as? String ?? ""] + location.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(labels.contains { $0.contains("Toploaders") })
         reviewCapture(app, "51-purchase-receipt", "Purchase receipt and cash paid")
     }
 
@@ -256,6 +293,14 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Card Research"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.segmentedControls["cardResearch.section"].buttons["Market"].isSelected)
         XCTAssertEqual(app.staticTexts["cardResearch.name"].label, "Navigation Draft Card")
+        let retry = app.buttons["cardResearch.retryPrice"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["marketDetails.marketPrice"].label, "Price unavailable")
+        let saved = app.staticTexts["cardResearch.savedPrice"]
+        XCTAssertEqual(saved.label, "$25.00")
+        UITestInteraction.tap(retry, in: app)
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertEqual(saved.label, "$25.00")
         reviewCapture(app, "23-card-research", "Card Research from a saved list")
 
         let options = app.descendants(matching: .any).matching(identifier: "cardResearch.options").firstMatch
@@ -265,11 +310,14 @@ import XCTest
         let price = app.staticTexts["cardEditor.marketPrice"]
         XCTAssertTrue(price.waitForExistence(timeout: 5))
         XCTAssertEqual(price.label, "$25.00")
+        XCTAssertTrue(app.buttons["cardEditor.adjustPrice"].isHittable)
+        XCTAssertTrue(app.buttons["cardEditor.cancel"].isHittable)
+        XCTAssertTrue(app.buttons["cardEditor.save"].isHittable)
         reviewCapture(app, "24-card-details", "Edit a saved card")
 
         let quantity = app.steppers["cardEditor.quantity"]
         UITestInteraction.tap(quantity.buttons["cardEditor.quantity-Increment"], in: app)
-        let adjustment = app.buttons.matching(NSPredicate(format: "label == %@", "Edit saved price")).firstMatch
+        let adjustment = app.buttons["cardEditor.adjustPrice"]
         XCTAssertTrue(UITestInteraction.reveal(adjustment, in: app, towardTopWhenMissing: true))
         UITestInteraction.tap(adjustment, in: app)
         let amount = app.textFields["cardEditor.manualPrice"]
@@ -285,6 +333,8 @@ import XCTest
         reviewCapture(app, "109-price-quantity", "Edit the saved price and copy count")
         UITestInteraction.tapToolbar(app.buttons["cardEditor.cancel"], in: app)
         XCTAssertTrue(app.navigationBars["Card Research"].waitForExistence(timeout: 5))
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertEqual(saved.label, "$25.00", "Cancel leaves the saved card unchanged")
     }
 
     func testPriceTagsWithoutPrinter() {
@@ -292,8 +342,12 @@ import XCTest
         let sample = app.images["labels.bitmapPreview"].firstMatch
         XCTAssertTrue(sample.waitForExistence(timeout: 15))
         XCTAssertTrue((sample.value as? String ?? "").contains("Seller WILL"))
+        XCTAssertTrue((sample.value as? String ?? "").contains("$25"))
+        XCTAssertTrue((sample.value as? String ?? "").contains("NM"))
         XCTAssertTrue(app.buttons["savedListTags.continueReview"].isEnabled)
-        XCTAssertFalse(app.buttons["savedListTags.print"].isEnabled)
+        XCTAssertTrue(app.buttons["savedListTags.prepare"].isEnabled)
+        XCTAssertTrue(app.buttons["savedListTags.connectPrinter"].isHittable)
+        XCTAssertFalse(app.buttons["savedListTags.print"].exists)
         reviewCapture(app, "30-price-tags", "Price Tags without a connected printer")
 
         // Only the expansion button carries the layout identifier.
@@ -330,9 +384,9 @@ import XCTest
         let prompt = "Whole-dollar price or blank"
         let price = app.textFields.matching(NSPredicate(
             format: "placeholderValue == %@ OR label == %@", prompt, prompt)).firstMatch
-        XCTAssertTrue(price.waitForExistence(timeout: 5), "Trade 5 must open its inline price editor")
+        XCTAssertTrue(price.waitForExistence(timeout: 5), "The selected card must open its inline price editor")
         XCTAssertEqual(edit.label, "Hide Details")
-        XCTAssertEqual(price.value as? String, "6.00")
+        XCTAssertEqual(price.value as? String, "25.00")
         let sticker = app.images["labels.bitmapPreview"].firstMatch
         XCTAssertTrue(sticker.waitForExistence(timeout: 15))
         UITestInteraction.reveal(sticker, in: app)
@@ -341,11 +395,12 @@ import XCTest
 
         UITestInteraction.tap(preview, in: app)
         XCTAssertTrue(app.navigationBars["Preview"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Trade 5"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Navigation Draft Card"].waitForExistence(timeout: 5))
         let batchTag = app.images["labels.bitmapPreview"].firstMatch
         XCTAssertTrue(batchTag.waitForExistence(timeout: 15))
         XCTAssertTrue((batchTag.value as? String ?? "").contains("Seller WILL"))
-        XCTAssertFalse(app.buttons["savedListTags.previewPrint"].isEnabled)
+        XCTAssertTrue(app.buttons["savedListTags.previewConnect"].isEnabled)
+        XCTAssertFalse(app.buttons["savedListTags.previewPrint"].exists)
         reviewCapture(app, "34-tag-preview", "Batch preview in scan order")
     }
 
@@ -357,9 +412,18 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Print Order"].waitForExistence(timeout: 5))
         let first = app.buttons["labelReceipt.row.1"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertTrue(first.label.contains("Trade 5") && first.label.contains("$6.00"))
+        XCTAssertTrue(first.label.contains("Navigation Draft Card") && first.label.contains("$25.00") && first.label.contains("NM"))
         XCTAssertFalse(app.buttons["labelReceipt.row.2"].exists)
+        let printed = app.descendants(matching: .any)["labelProgress.count"].firstMatch
+        let applied = app.descendants(matching: .any)["labelReceipt.applied"].firstMatch
+        XCTAssertEqual(printed.label, "Printed: 1 of 1")
+        XCTAssertEqual(applied.label, "Applied: 0 of 1")
         reviewCapture(app, "35-print-order", "Print Order after a simulated print")
+        UITestInteraction.tap(first, in: app)
+        XCTAssertEqual(applied.label, "Applied: 1 of 1")
+        UITestInteraction.tap(first, in: app)
+        XCTAssertEqual(applied.label, "Applied: 0 of 1")
+        XCTAssertEqual(printed.label, "Printed: 1 of 1")
     }
 
     func testPriceTagsHubAndCustomDeal() {
@@ -380,7 +444,8 @@ import XCTest
         waitForEnabled(prepare)
         XCTAssertEqual(price.value as? String, "25")
         XCTAssertEqual(app.textFields["customLabels.copies"].value as? String, "1")
-        XCTAssertFalse(app.buttons["customLabels.print"].isEnabled)
+        XCTAssertFalse(app.buttons["customLabels.print"].exists)
+        XCTAssertTrue(app.buttons["customLabels.connectPrinter"].isEnabled)
         reviewCapture(app, "111-custom-price", "Create an individual $25 label without inventory")
 
         let deal = app.segmentedControls["customLabels.tag"].buttons["Deal"]
@@ -472,7 +537,8 @@ import XCTest
         let preview = app.buttons["labels.continueReview"]
         waitForEnabled(preview)
         XCTAssertTrue(app.staticTexts["labels.totalCount"].label.contains("3 labels"))
-        XCTAssertFalse(app.buttons["labels.print"].isEnabled)
+        XCTAssertFalse(app.buttons["labels.print"].exists)
+        XCTAssertTrue(app.buttons["labels.connectPrinter"].isEnabled)
         reviewCapture(app, "118-label-stock-selection", "Prepare labels for all copies in inventory")
 
         UITestInteraction.tap(preview, in: app)
@@ -505,7 +571,8 @@ import XCTest
         let description = preview.value as? String ?? ""
         XCTAssertTrue(description.contains("2 for $1") && description.contains("30 × 15 mm"))
         waitForEnabled(app.buttons["customLabels.prepare"])
-        XCTAssertFalse(app.buttons["customLabels.print"].isEnabled)
+        XCTAssertFalse(app.buttons["customLabels.print"].exists)
+        XCTAssertTrue(app.buttons["customLabels.connectPrinter"].isEnabled)
         reviewCapture(app, "124-bulk-tag", "Preview three bulk stickers on 30 × 15 mm paper")
     }
 
@@ -546,7 +613,8 @@ import XCTest
         XCTAssertTrue(hidden.label.contains("2 selected copies hidden"))
         XCTAssertFalse(prepare.isEnabled)
         XCTAssertFalse(app.buttons["labels.continueReview"].isEnabled)
-        XCTAssertFalse(app.buttons["labels.print"].isEnabled)
+        XCTAssertFalse(app.buttons["labels.print"].exists)
+        XCTAssertTrue(app.buttons["labels.connectPrinter"].isEnabled)
         reviewCapture(app, "127-hidden-selection", "Block a batch while filtering hides selected copies")
 
         UITestInteraction.tap(app.buttons["labels.selectAll"], in: app)
@@ -638,7 +706,8 @@ import XCTest
         let artwork = setup.images["labels.bitmapPreview"].firstMatch
         XCTAssertTrue(artwork.waitForExistence(timeout: 15))
         XCTAssertTrue((artwork.value as? String ?? "").contains("$5"))
-        XCTAssertFalse(app.buttons["labels.print"].isEnabled)
+        XCTAssertFalse(app.buttons["labels.print"].exists)
+        XCTAssertTrue(app.buttons["labels.connectPrinter"].isEnabled)
         reviewCapture(app, "182-replacement-labels", "Preview the single $5 replacement sticker")
     }
 
@@ -692,6 +761,9 @@ import XCTest
     func testShowInventoryAndSale() {
         let app = openShow()
         XCTAssertTrue(app.buttons["show.inventory"].waitForExistence(timeout: 5))
+        let record = app.buttons["show.recordTransaction"]
+        XCTAssertTrue(record.isHittable)
+        XCTAssertLessThan(record.frame.midY, app.buttons["show.inventory"].frame.midY)
         reviewCapture(app, "40-show", "Show dashboard")
 
         UITestInteraction.tap(app.buttons["show.inventory"], in: app)
@@ -709,7 +781,8 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, "Scope must switch to Toploaders")
         let quantity = app.staticTexts["showInventory.quantity"]
         XCTAssertTrue(quantity.waitForExistence(timeout: 5))
-        XCTAssertTrue(quantity.label.contains("3 cards available"))
+        XCTAssertTrue(quantity.label.contains("3 copies available"))
+        XCTAssertTrue(app.buttons["showInventory.select"].isHittable)
         reviewCapture(app, "41-inventory", "Toploaders inventory")
 
         UITestInteraction.tap(app.buttons["showInventory.select"], in: app)
@@ -719,7 +792,10 @@ import XCTest
             UITestInteraction.tap(row, in: app)
             XCTAssertTrue(row.isSelected)
         }
-        XCTAssertTrue(app.staticTexts["showInventory.selectedQuantity"].label.contains("2 selected"))
+        XCTAssertTrue(app.staticTexts["showInventory.selectedQuantity"].label.contains("2 copies selected"))
+        XCTAssertTrue(app.staticTexts["showInventory.selectedMarket"].label.contains("$40.00"))
+        XCTAssertTrue(app.buttons["showInventory.recordTransaction"].isHittable)
+        XCTAssertFalse(app.buttons["showInventory.deleteSelected"].exists)
         reviewCapture(app, "42-inventory-selection", "Inventory selection for a sale")
 
         UITestInteraction.tap(app.buttons["showInventory.recordTransaction"], in: app)
@@ -728,6 +804,11 @@ import XCTest
         UITestInteraction.reveal(cart, in: app)
         XCTAssertEqual(cart.value as? String, "2 selected")
         XCTAssertFalse(app.buttons["showTransaction.record"].isEnabled)
+        let cash = app.buttons["showTransaction.editSaleAmount"]
+        XCTAssertTrue(cash.isHittable)
+        XCTAssertEqual(cash.value as? String, "Not entered")
+        XCTAssertLessThan(cash.frame.midY, cart.frame.midY)
+        XCTAssertEqual(app.staticTexts["showTransaction.nextStep"].label, "Enter cash received")
         reviewCapture(app, "43-sale", "Confirm a sale before entering cash")
     }
 
@@ -809,7 +890,7 @@ import XCTest
         let app = openShow(arguments)
         UITestInteraction.tap(app.buttons["showFixture.reviewOffer"], in: app)
         XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["$6.25 market"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts[illustrated ? "$25.00 market" : "$6.25 market"].waitForExistence(timeout: 5))
         return app
     }
 

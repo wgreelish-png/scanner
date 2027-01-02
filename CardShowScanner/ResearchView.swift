@@ -19,37 +19,19 @@ struct ResearchView: View {
 struct GradedResearchContent: View {
     @Bindable var model: ResearchModel
     var body: some View {
-        Section("Grade") {
+        Section {
             if model.loading { ProgressView("Loading research…").accessibilityIdentifier("research.status") }
             if let message = model.message {
                 Text(message).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("research.status")
                 Button("Retry Research") { model.refresh() }.disabled(model.loading).accessibilityIdentifier("research.retry")
             }
             if model.details != nil {
-                Picker("Grader / grade", selection: Binding(get: { selectedGrade }, set: {
-                    model.selectGrade(grader: $0.grader, grade: $0.grade)
-                })) {
-                    if !choices.contains(selectedGrade) {
-                        Text(selectedGrade.grade.isEmpty ? "Choose grade" : selectedGrade.label + " • unavailable").tag(selectedGrade)
-                    }
-                    ForEach(choices) { choice in Text(choice.label).tag(choice) }
-                }.pickerStyle(.menu).disabled(model.selectedVariant == nil).accessibilityIdentifier("research.grade")
                 if let message = model.selectionMessage {
                     Text(message).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("research.selectionStatus")
                 }
                 if model.selectedGrader == "RAW" {
                     Text("Raw research combines conditions.").font(.caption).foregroundStyle(.secondary)
                 }
-            }
-            if model.selectedGrader != "RAW", !model.loading {
-                NavigationLink {
-                    CustomPriceTagView(graded: GradedTagContext(research: model))
-                } label: {
-                    Label(model.selectedGrade?.preferredValuation == nil ? "Create a Manual Graded Tag" : "Create Graded Price Tag",
-                          systemImage: "tag")
-                }
-                .accessibilityIdentifier("research.gradedTag")
-                .accessibilityHint("Review sold listings or edit the price before printing. Inventory stays unchanged.")
             }
         }
         if let grade = model.selectedGrade {
@@ -118,13 +100,31 @@ struct GradedResearchContent: View {
         }
     }
 
+    private func count(_ value: Int?) -> String { value.map { $0.formatted() } ?? "Unavailable" }
+}
+
+/// Shares the selected grade with the valuation, history and tag action.
+struct ResearchGradePicker: View {
+    let model: ResearchModel
+
+    var body: some View {
+        Picker("Grader / grade", selection: Binding(get: { selectedGrade }, set: {
+            model.selectGrade(grader: $0.grader, grade: $0.grade)
+        })) {
+            if !choices.contains(selectedGrade) {
+                Text(selectedGrade.grade.isEmpty ? "Choose grade" : selectedGrade.label + " • unavailable").tag(selectedGrade)
+            }
+            ForEach(choices) { choice in Text(choice.label).tag(choice) }
+        }.pickerStyle(.menu).labelsHidden().disabled(model.selectedVariant == nil)
+            .frame(minHeight: 44).accessibilityIdentifier("research.grade")
+    }
+
     private var selectedGrade: ResearchGradeChoice { .init(grader: model.selectedGrader, grade: model.selectedGradeLabel) }
     private var choices: [ResearchGradeChoice] {
         Array(Set(model.availableGrades.map { ResearchGradeChoice(grader: $0.grader, grade: $0.grade) })).sorted {
             $0.grader == $1.grader ? $0.grade.localizedStandardCompare($1.grade) == .orderedAscending : $0.grader < $1.grader
         }
     }
-    private func count(_ value: Int?) -> String { value.map { $0.formatted() } ?? "Unavailable" }
 }
 
 private struct ResearchGradeChoice: Hashable, Identifiable {

@@ -39,6 +39,9 @@ struct LabelPrintReceipt: Codable, Equatable, Identifiable {
     let uncertain: [Row]
     var applied: Set<UUID> = []
 
+    // Gaps and reversals change the next sticker, never the recorded roll order.
+    var nextUnappliedID: UUID? { confirmed.first { !applied.contains($0.id) }?.id }
+
     init?(id: UUID, entries: [LabelQueueEntry], requestedIDs: Set<UUID>, finishedAt: Date = Date()) {
         // Pending entries were sent in queue order. Earlier runs may have
         // completed copies interleaved with this run after a retry or sort.

@@ -326,17 +326,29 @@ enum ShowInventorySourceEntry {
                     Image(systemName: "chevron.up.chevron.down").font(.caption)
                 }
             }.accessibilityIdentifier("postShow.location")
-            LabeledContent("In inventory", value: localStockQuantity.formatted())
             if let pendingList {
-                LabeledContent(pendingList.mode == .replace ? "Counted so far" : "Waiting to add",
-                               value: pendingList.newQuantity.formatted())
-                    .accessibilityIdentifier("postShow.counted")
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        countMetric(pendingList.mode == .replace ? "Counted so far" : "Waiting to add",
+                                    count: pendingList.newQuantity, id: "postShow.counted").fixedSize()
+                        Spacer(minLength: 8)
+                        countMetric("In inventory", count: localStockQuantity, id: "postShow.inStock").fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        countMetric(pendingList.mode == .replace ? "Counted so far" : "Waiting to add",
+                                    count: pendingList.newQuantity, id: "postShow.counted")
+                        countMetric("In inventory", count: localStockQuantity, id: "postShow.inStock")
+                    }
+                }
+            } else {
+                LabeledContent("In inventory", value: localStockQuantity.formatted())
+                    .accessibilityIdentifier("postShow.inStock")
             }
         } footer: {
             if pendingList?.mode == .add {
                 Text("You have an unfinished inventory addition here. Finish it or discard that scan before starting a post-show count.")
             } else if pendingList?.stockChanged != true {
-                Text("For a full count, scan every game in this location. To add extra cards, scan just those. Review your count before choosing Add or Replace.")
+                Text("Scan every game here for a full count, or just the extra cards to add. Review changes before you add or replace stock.")
                     .accessibilityIdentifier("postShow.instructions")
             }
         }
@@ -345,16 +357,20 @@ enum ShowInventorySourceEntry {
         }
         if hasPendingScan {
             Section {
-                if let pendingList, pendingList.mode == .replace, !pendingList.stockChanged {
-                    Button("Review Count", systemImage: "list.clipboard") {
-                        openScan(mode: .replace, expectedDraftID: pendingList.draftID, reviewFirst: true)
-                    }.disabled(!canRescan).accessibilityIdentifier("postShow.reviewSaved")
-                }
                 Button(pendingList?.mode == .replace ? "Start Over" : "Discard Unfinished Scan",
                        role: .destructive) { confirmingDiscard = true }
                     .accessibilityIdentifier("cardShowInventory.discardScan")
             }
         }
+    }
+
+    private func countMetric(_ label: String, count: Int, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+            Text(count.formatted()).font(.title.bold()).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
     }
 
     private var countOptions: some View {
@@ -576,6 +592,7 @@ enum ShowInventorySourceEntry {
                 refreshPendingScan()
             }
             Button("Keep Saved Scan", role: .cancel) {}
+                .accessibilityIdentifier("postShow.keepSaved")
         } message: { Text("This deletes the unfinished scan in \(locationName). Cards already in inventory are kept.") }
         .failureAlert($actionError)
         .sheet(item: Binding(get: { model.preview }, set: { value in
@@ -671,6 +688,17 @@ enum ShowInventorySourceEntry {
                     .buttonStyle(.borderedProminent)
                     .disabled(!canRescan)
                     .accessibilityIdentifier(entry == .postShow && replacing ? "postShow.resume" : "cardShowInventory.continueScan")
+                    if entry == .postShow && replacing {
+                        Button {
+                            openScan(mode: .replace, expectedDraftID: pendingList.draftID, reviewFirst: true)
+                        } label: {
+                            Label("Review Count", systemImage: "list.clipboard")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!canRescan)
+                        .accessibilityIdentifier("postShow.reviewSaved")
+                    }
                 } else if entry == .postShow && !hasPendingScan {
                     Button { openScan(mode: .replace) } label: {
                         Label("Start Scanning", systemImage: "viewfinder")
@@ -691,6 +719,8 @@ enum ShowInventorySourceEntry {
                 }.disabled(model.isRefreshing || model.destination == nil).accessibilityIdentifier("cardShowInventory.retryWorkingSync")
             }
         }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(entry == .postShow ? "postShow.actions" : "cardShowInventory.importActions")
     }
 
     private func refreshPendingScan() {

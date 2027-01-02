@@ -334,6 +334,19 @@ struct InventoryLabelDraft: Codable, Equatable, Identifiable, Sendable {
     }
     var priceText: String? { isBlankPrice ? "" : tag?.displayText }
     var priceDescription: String { isBlankPrice ? Self.blankPriceDescription : (priceText ?? "Needs input") }
+    var previewDescription: String {
+        var fields = [styleTitle, priceDescription, paperSize.title]
+        if usesPricePosition {
+            fields.append(pricePosition.title)
+            if let seller = sellerName?.trimmingCharacters(in: .whitespacesAndNewlines), !seller.isEmpty {
+                fields.append("Seller " + seller)
+                if !isBulk && !isBlankPrice && !condition.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    fields.append(Self.shortCondition(condition))
+                }
+            }
+        }
+        return fields.joined(separator: ", ")
+    }
     var pricing: TagPriceEvaluation { TagPricing.evaluate(market: marketValue, inputs: profitInputs) }
     var pricingWarnings: [String] {
         if isBulk { return pricing.reasons.map(\.message) }

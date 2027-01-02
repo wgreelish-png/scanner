@@ -37,6 +37,7 @@ struct CardResearchView: View {
     @State private var model: CardResearchModel
     @State private var visible = false
     @State private var showingInfo = false
+    @State private var showingFeedback = false
     @State private var showingConnection = false
     @State private var showingCardDetails = false
     private let inputCard: CardCandidate
@@ -62,23 +63,39 @@ struct CardResearchView: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     if textSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 8) { artwork; price }
+                        VStack(alignment: .leading, spacing: 8) { artwork; identity }
                     } else {
-                        HStack(alignment: .center, spacing: 18) { artwork; price }
+                        HStack(spacing: 12) { artwork; identity }
                     }
-                    identity
-                    ResearchOptionButtons(title: "Printing", options: model.printings,
+                    Divider()
+                    price
+                }
+                .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+                if model.section == .graded, model.graded.selectedGrader != "RAW", !model.graded.loading {
+                    NavigationLink {
+                        CustomPriceTagView(graded: GradedTagContext(research: model.graded))
+                    } label: {
+                        Label(model.graded.selectedGrade?.preferredValuation == nil ? "Create a Manual Graded Tag" : "Create Graded Price Tag",
+                              systemImage: "tag")
+                    }
+                    .accessibilityIdentifier("research.gradedTag")
+                    .accessibilityHint("Review sold listings or edit the price before printing. Inventory stays unchanged.")
+                }
+            }
+            Section {
+                VStack(alignment: .leading, spacing: 2) {
+                    ResearchOptionRow(title: "Printing", options: model.printings,
                         selection: model.card.requiresPrintingSelection == true ? "" : model.card.identity.printing,
                         accessibilityPrefix: "cardResearch.printing", onSelect: {
                             DiagnosticLog.shared.activity(.action, screen: .cardResearch, action: .changePrinting)
                             model.selectPrinting($0)
                         })
                     if !model.languages.isEmpty {
-                        ResearchOptionButtons(title: "Language", options: model.languages,
+                        ResearchOptionRow(title: "Language", options: model.languages,
                             selection: model.card.identity.language,
-                            accessibilityPrefix: "cardResearch.language", compactLanguageLabels: true,
+                            accessibilityPrefix: "cardResearch.language",
                             onSelect: {
                                 DiagnosticLog.shared.activity(.action, screen: .cardResearch, action: .changeLanguage)
                                 model.selectLanguage($0)
@@ -103,16 +120,14 @@ struct CardResearchView: View {
                             Label("View Card on TCGplayer", systemImage: "arrow.up.right.square")
                                 .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 8).padding(.vertical, 6)
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                                .foregroundStyle(Color.white)
-                                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(.indigo)
                         }.buttonStyle(.plain).accessibilityIdentifier("cardResearch.tcgplayer")
                             .accessibilityHint("Opens raw-card listings and sales history. Choose the matching printing and condition on TCGplayer.")
                     }
                 }
-                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-            }.listRowBackground(Color.indigo.opacity(0.07))
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+            }
             if model.section == .market {
                 MarketInsightsContent(model: model.market, window: $model.marketWindow, onConnection: openConnection)
             } else {
@@ -121,7 +136,7 @@ struct CardResearchView: View {
         }
         .listSectionSpacing(8)
         .navigationTitle("Card Research").navigationBarTitleDisplayMode(.inline)
-        .quickFeedback(.prices, screen: "Card Research")
+        .sheet(isPresented: $showingFeedback) { QuickFeedbackSheet(area: .prices, screen: "Card Research") }
         .toolbar(.visible, for: .tabBar)
         .safeAreaInset(edge: .top) {
             VStack(spacing: 7) {
@@ -131,9 +146,6 @@ struct CardResearchView: View {
                 })) {
                     ForEach(CardResearchSection.allCases) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).accessibilityIdentifier("cardResearch.section")
-                if model.section == .graded, let status = compactStatus {
-                    Text(status).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("cardResearch.updated")
-                }
             }.padding(.horizontal).padding(.vertical, 6).background(.regularMaterial)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -149,8 +161,8 @@ struct CardResearchView: View {
                 } label: { Image(systemName: "arrow.clockwise") }
                     .accessibilityLabel(model.section == .market ? "Refresh market details" : "Refresh graded research")
                     .accessibilityIdentifier("cardResearch.refresh")
-                if let cardContext {
-                    Menu {
+                Menu {
+                    if let cardContext {
                         Button {
                             DiagnosticLog.shared.activity(.action, screen: .cardResearch, action: .openCard)
                             showingCardDetails = true
@@ -158,16 +170,15 @@ struct CardResearchView: View {
                             Label(cardContext.detailsTitle, systemImage: cardContext.detailsSymbol)
                         }.accessibilityIdentifier(cardContext.detailsIdentifier)
                         Divider()
-                        Button("Research Data Information", systemImage: "info.circle") { showingInfo = true }
-                            .accessibilityIdentifier("cardResearch.info")
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .accessibilityLabel("Card actions").accessibilityIdentifier("cardResearch.options")
-                } else {
-                    Button { showingInfo = true } label: { Image(systemName: "info.circle") }
-                        .accessibilityLabel("Research data information").accessibilityIdentifier("cardResearch.info")
-                }
-                Button(action: openConnection) { Image(systemName: "gearshape") }
-                    .accessibilityLabel("TCGTracking API Connection").accessibilityIdentifier("cardResearch.connection")
+                    }
+                    Button("Research Data Information", systemImage: "info.circle") { showingInfo = true }
+                        .accessibilityIdentifier("cardResearch.info")
+                    Button("TCGTracking API Connection", systemImage: "gearshape", action: openConnection)
+                        .accessibilityIdentifier("cardResearch.connection")
+                    Button("Quick feedback", systemImage: "ladybug") { showingFeedback = true }
+                        .accessibilityIdentifier("quickFeedback.open")
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .accessibilityLabel("Card actions").accessibilityIdentifier("cardResearch.options")
             }
         }
         .navigationDestination(isPresented: $showingConnection) { ResearchConnectionView() }
@@ -218,7 +229,7 @@ struct CardResearchView: View {
                 RoundedRectangle(cornerRadius: 8).fill(.quaternary)
                     .overlay { Image(systemName: "rectangle.portrait").font(.largeTitle).foregroundStyle(.secondary) }
             }
-        }.frame(width: 86, height: 120).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+        }.frame(width: 60, height: 84).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
     }
     private var identity: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -228,76 +239,99 @@ struct CardResearchView: View {
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+    private var priceLayout: AnyLayout {
+        textSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+    }
+
     @ViewBuilder private var price: some View {
         if model.section == .market {
-            MarketPriceSummary(model: model.market)
+            priceLayout {
+                MarketPriceSummary(model: model.market)
+                Text(model.card.identity.condition).font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityIdentifier("cardResearch.quoteCondition")
+            }
+            if case .savedCard(let item)? = cardContext, model.market.publicDetails?.quote?.marketPrice == nil {
+                if let saved = model.savedReference(for: item.snapshot) {
+                    priceLayout {
+                        Text("Saved on this list").frame(maxWidth: .infinity, alignment: .leading)
+                        Text(saved.money).fontWeight(.semibold).monospacedDigit()
+                            .accessibilityIdentifier("cardResearch.savedPrice")
+                    }.font(.subheadline)
+                }
+                if !model.market.publicLoading {
+                    Button { model.market.refreshPublic() } label: {
+                        Label("Retry pricing", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.bordered).accessibilityIdentifier("cardResearch.retryPrice")
+                }
+            }
         } else {
             let valuation = model.graded.selectedGrade?.preferredValuation
-            VStack(alignment: .leading, spacing: 4) {
-                Text(valuation?.title ?? "Graded valuation")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("research.gradePriceSource")
-                if model.graded.loading { ProgressView("Checking price…") }
-                else {
-                    Text(valuation?.amount.money ?? "Price unavailable")
-                        .font(valuation == nil ? .headline : .largeTitle.bold())
-                        .monospacedDigit().fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("research.gradePrice")
+            priceLayout {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(valuation?.title ?? "Graded valuation")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("research.gradePriceSource")
+                    if model.graded.loading { ProgressView("Checking price…") }
+                    else {
+                        Text(valuation?.amount.money ?? "Price unavailable")
+                            .font(valuation == nil ? .headline : .largeTitle.bold())
+                            .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("research.gradePrice")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if model.graded.details != nil {
+                    ResearchGradePicker(model: model.graded).layoutPriority(1)
                 }
-                Text("USD per card · Experimental").font(.caption).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text(compactStatus).font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("cardResearch.updated")
         }
     }
-    private var compactStatus: String? {
-        if let date = model.graded.details?.meta.generatedAt { return "Experimental · Generated " + ResearchDateLabel.compact(date) }
-        return "Graded Research · Experimental"
+
+    private var compactStatus: String {
+        if let date = model.graded.details?.meta.generatedAt {
+            return "Experimental · " + ResearchDateLabel.compact(date)
+        }
+        return "Graded research · Experimental"
     }
 }
 
-/// Matches the condition control while giving longer option names room to wrap.
-private struct ResearchOptionButtons: View {
+/// Keep a single available value readable. Only show a picker when the
+/// seller needs to choose a different variant or resolve an unknown one.
+private struct ResearchOptionRow: View {
     let title: String
     let options: [String]
     let selection: String
     let accessibilityPrefix: String
-    var compactLanguageLabels = false
     let onSelect: (String) -> Void
-    @Environment(\.dynamicTypeSize) private var textSize
     private var visibleOptions: [String] { options.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
-    private var columns: Int {
-        if textSize.isAccessibilitySize { return compactLanguageLabels ? 2 : 1 }
-        return min(compactLanguageLabels ? 5 : 2, max(1, visibleOptions.count))
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(compactLanguageLabels && visibleOptions.contains(selection) ? title + " · " + selection : title)
-                .font(.caption).foregroundStyle(.secondary)
-            if selection.isEmpty { Text("Choose \(title.lowercased())").font(.caption).foregroundStyle(.secondary) }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 8) {
+        let identifier = selection.isEmpty ? accessibilityPrefix : accessibilityPrefix + "." + selection
+        if visibleOptions.count == 1 && visibleOptions.first == selection {
+            LabeledContent(title, value: selection).frame(minHeight: 44)
+                .accessibilityElement(children: .combine).accessibilityIdentifier(identifier)
+        } else if !visibleOptions.isEmpty {
+            Menu {
                 ForEach(visibleOptions, id: \.self) { option in
                     Button { onSelect(option) } label: {
-                        Text(displayLabel(option)).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 8).padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(selection == option ? Color.white : Color.primary)
-                            .background(selection == option ? Color.indigo : Color.indigo.opacity(0.09),
-                                        in: RoundedRectangle(cornerRadius: 10))
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel("\(title): \(option)")
-                        .accessibilityAddTraits(selection == option ? .isSelected : [])
-                        .accessibilityIdentifier(accessibilityPrefix + "." + option)
+                        if selection == option { Label(option, systemImage: "checkmark") }
+                        else { Text(option) }
+                    }.accessibilityIdentifier(accessibilityPrefix + "." + option)
                 }
-            }
-        }.accessibilityIdentifier(accessibilityPrefix)
-    }
-
-    private func displayLabel(_ value: String) -> String {
-        guard compactLanguageLabels else { return value }
-        return ["English": "EN", "Japanese": "JP", "French": "FR", "German": "DE", "Italian": "IT",
-                "Spanish": "ES", "Portuguese": "PT", "Russian": "RU", "Korean": "KO",
-                "Simplified Chinese": "CS", "Traditional Chinese": "CT"][value] ?? value
+            } label: {
+                LabeledContent(title) {
+                    HStack(spacing: 5) {
+                        Text(selection.isEmpty ? "Choose" : selection).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }.foregroundStyle(.indigo)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier(identifier)
+        }
     }
 }
 

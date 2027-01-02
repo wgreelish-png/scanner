@@ -126,6 +126,13 @@ struct ShowTransactionOfferContext: Equatable {
     let makeEven: Bool
     var listMarket: ListMarketSnapshot? = nil
 
+    static func roundedPurchaseSuggestion(for totals: OfferTotals) -> Decimal? {
+        guard totals.quantity > 0,
+              let checkout = try? make(totals: totals, input: .init(mode: .cashOnly)),
+              let cents = checkout.cashSuggestionCents else { return nil }
+        return ShowBudgetMoney.decimal(cents)
+    }
+
     static func make(totals: OfferTotals, input: TradeTransactionInput) throws -> Self {
         // Credit-only estimates can be viewed before selecting a selling price,
         // but recording a card trade requires that price to be explicit.

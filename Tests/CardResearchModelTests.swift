@@ -9,6 +9,37 @@ import SwiftData
             publicPricing: service, opportunities: service, research: service)
     }
 
+    func testSavedReferenceFollowsTheOriginalVariantAndNeverBecomesALiveQuote() async throws {
+        let original = CombinedResearchFixtures.card
+        let page = model(CombinedResearchService(unpricedPublic: true))
+        page.start()
+        try await idle(page)
+        XCTAssertNil(page.market.publicDetails?.quote?.marketPrice)
+        XCTAssertEqual(page.savedReference(for: original), 7)
+        page.market.refreshPublic()
+        try await idle(page)
+        XCTAssertEqual(page.savedReference(for: original), 7)
+        page.selectCondition("Lightly Played")
+        XCTAssertNil(page.savedReference(for: original))
+        page.selectCondition("Near Mint")
+        try await idle(page)
+        XCTAssertEqual(page.savedReference(for: original), 7)
+        var saved = original
+        saved.marketPrice = 0
+        XCTAssertEqual(page.savedReference(for: saved), 0)
+        saved.marketPrice = nil
+        XCTAssertNil(page.savedReference(for: saved))
+        page.selectSection(.graded)
+        XCTAssertNil(page.savedReference(for: original))
+        page.stop()
+
+        let priced = model(CombinedResearchService())
+        priced.start()
+        try await idle(priced)
+        XCTAssertNil(priced.savedReference(for: original))
+        priced.stop()
+    }
+
     func testOnlyVisibleModeLoadsAndCompletedModesAreReused() async throws {
         let service = CombinedResearchService()
         let research = model(service)

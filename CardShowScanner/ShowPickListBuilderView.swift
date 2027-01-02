@@ -221,19 +221,33 @@ import UIKit
     }
 
     var body: some View {
-        List {
-            websiteSection
-            if !stockChanges.isEmpty { StockChangesSection(changes: stockChanges) }
-            if let stock, stock.rowCount > 0 {
-                filtersSection(stock)
-                if let matches = currentMatches { matchSections(matches) }
+        ScrollViewReader { scroll in
+            List {
+                websiteSection
+                if !stockChanges.isEmpty { StockChangesSection(changes: stockChanges) }
+                if let stock, stock.rowCount > 0 {
+                    filtersSection(stock)
+                    if let matches = currentMatches { matchSections(matches) }
+                }
+            }
+            .onChange(of: currentMatches?.request) { _, request in
+                if request != nil { scroll.scrollTo("pickListMatches", anchor: .top) }
             }
         }
         .navigationTitle(edit == nil ? "New Pick List" : "Edit Pick List")
         .quickFeedback(.inventory, screen: "Pick list builder")
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) { reviewActions }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if let stock, stock.rowCount > 0, currentMatches == nil {
+                    previewAction
+                }
+                reviewActions
+            }.background(.bar)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("showPickList.builder.actions")
+        }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }.disabled(isCreating)
@@ -333,26 +347,21 @@ import UIKit
                 if loadID != nil { Button("Stop Loading") { cancelLoad() } }
             }
         } header: {
-            Text("TCGTracking account stock")
+            Label("TCGTracking inventory", systemImage: "link")
         } footer: {
-            Text("Counts catalog cards from every active website location, including locations outside Show Inventory. Website access is read-only. The checklist is saved on this iPhone.")
+            Text("Read-only access to all active locations. Your pick list stays on this iPhone.")
         }
     }
 
     private func filtersSection(_ stock: WebsiteStock) -> some View {
         Group {
-            Section("Pick list name (optional)") {
-                TextField("Name", text: $name, prompt: Text(defaultName))
-                    .focused($focusedField, equals: .name)
-                    .textInputAutocapitalization(.words)
-                    .accessibilityIdentifier("showPickList.builder.name")
-            }
             Section {
                 Picker("Game", selection: gameSelection) {
                     Text("Any Game").tag(nil as String?)
                     ForEach(stock.games, id: \.self) { game in Text(game).tag(Optional(game)) }
                 }.pickerStyle(.menu)
                     .accessibilityIdentifier("showPickList.builder.game")
+                priceRange
                 Button {
                     focusedField = nil
                     showingSets = true
@@ -364,16 +373,6 @@ import UIKit
                     ForEach(stock.conditions, id: \.self) { condition in Text(condition).tag(Optional(condition)) }
                 }.pickerStyle(.menu)
                     .accessibilityIdentifier("showPickList.builder.condition")
-                LabeledContent("Minimum USD") {
-                    TextField("No minimum", text: $filters.minimumPrice)
-                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($focusedField, equals: .minimumPrice)
-                        .accessibilityIdentifier("showPickList.builder.minimumPrice")
-                }
-                LabeledContent("Maximum USD") {
-                    TextField("No maximum", text: $filters.maximumPrice)
-                        .keyboardType(.decimalPad).multilineTextAlignment(.trailing).focused($focusedField, equals: .maximumPrice)
-                        .accessibilityIdentifier("showPickList.builder.maximumPrice")
-                }
                 Picker("Sort results", selection: $sort) {
                     Text("By Location").tag(ShowPickListSort.location)
                         .accessibilityIdentifier("showPickList.builder.sort.location")
@@ -383,24 +382,61 @@ import UIKit
                         .accessibilityIdentifier("showPickList.builder.sort.priceDescending")
                 }.pickerStyle(.menu)
                     .accessibilityIdentifier("showPickList.builder.sort")
-                Button("Review Matches", systemImage: "list.bullet.rectangle") {
-                    focusedField = nil
-                    filterError = nil
-                    requestedReview = currentRequest
-                }.disabled(requestedReview == currentRequest)
-                    .accessibilityIdentifier("showPickList.builder.preview")
-                if let filterError {
-                    Text(filterError).foregroundStyle(.red)
-                        .accessibilityIdentifier("showPickList.builder.filterError")
-                } else if requestedReview == currentRequest, currentMatches == nil {
-                    ProgressView("Finding matches…")
-                }
             } header: {
                 Text("Filters")
             } footer: {
                 Text("Price bounds use USD market value per copy. Cards without a market quote appear when both price fields are blank.")
             }
+            Section("Pick list name (optional)") {
+                TextField("Name", text: $name, prompt: Text(defaultName))
+                    .focused($focusedField, equals: .name)
+                    .textInputAutocapitalization(.words)
+                    .accessibilityIdentifier("showPickList.builder.name")
+            }
         }.disabled(selectAllTask != nil)
+    }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var priceRange: some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Text("Price per copy").font(.subheadline)
+            TextField("Min $", text: $filters.minimumPrice)
+                .focused($focusedField, equals: .minimumPrice).frame(minHeight: 44)
+                .accessibilityLabel("Minimum USD").accessibilityIdentifier("showPickList.builder.minimumPrice")
+            TextField("Max $", text: $filters.maximumPrice)
+                .focused($focusedField, equals: .maximumPrice).frame(minHeight: 44)
+                .accessibilityLabel("Maximum USD").accessibilityIdentifier("showPickList.builder.maximumPrice")
+        }
+        .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
+    }
+
+    private var previewAction: some View {
+        VStack(spacing: 8) {
+            if let filterError {
+                Text(filterError).font(.subheadline).foregroundStyle(.red)
+                    .accessibilityIdentifier("showPickList.builder.filterError")
+            }
+            Button {
+                focusedField = nil
+                filterError = nil
+                requestedReview = currentRequest
+            } label: {
+                HStack {
+                    if requestedReview == currentRequest && filterError == nil {
+                        ProgressView()
+                        Text("Finding matches…")
+                    } else {
+                        Label("Review Matches", systemImage: "list.bullet.rectangle")
+                    }
+                }.frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.borderedProminent).tint(.indigo)
+                .disabled(requestedReview == currentRequest || selectAllTask != nil)
+                .accessibilityIdentifier("showPickList.builder.preview")
+        }.padding(.horizontal, 16).padding(.vertical, 8)
     }
 
     private var defaultName: String {
@@ -428,6 +464,7 @@ import UIKit
         Section("Matching cards") {
             Text("\(copies(matches.copyCount)) in \(stockRows(matches.rowIDs.count)) across \(locations(matches.locationCount))")
                 .accessibilityIdentifier("showPickList.builder.matches")
+                .id("pickListMatches")
             if matches.rowIDs.isEmpty {
                 Text("No cards match these filters.").foregroundStyle(.secondary)
             } else if selectAllTask != nil {
@@ -519,8 +556,8 @@ import UIKit
                         finalReviewID = UUID()
                         showingFinalReview = true
                     } label: {
-                        Text("Review Pick List").frame(maxWidth: .infinity, minHeight: 32)
-                    }.buttonStyle(.borderedProminent)
+                        Text("Review Pick List").frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.borderedProminent).tint(.indigo)
                         .disabled(selectAllTask != nil || selection.rowCount == 0)
                         .accessibilityIdentifier("showPickList.builder.reviewSelection")
                 }

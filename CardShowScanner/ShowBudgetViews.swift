@@ -15,48 +15,48 @@ import SwiftUI
 
     private var summary: some View {
         NavigationLink { ShowBudgetView(store: store) } label: {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Label("Show Budget", systemImage: "wallet.bifold").font(.headline)
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: 10) {
                 if let show = store.activeShow, let totals = try? show.totals() {
                     let layout = dynamicTypeSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
-                        : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                        : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
                     layout {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(budgetBalanceTitle(show, store: store)).font(.caption).foregroundStyle(.secondary)
-                            Text(budgetMoney(totals.availableCents)).font(.title2.bold())
-                                .foregroundStyle(totals.availableCents < 0 ? Color.orange : Color.primary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Saved for you").font(.caption).foregroundStyle(.secondary)
-                            Text(budgetMoney(totals.savedCents)).font(.headline).foregroundStyle(.indigo)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Text(budgetBalanceTitle(show, store: store)).font(.subheadline.weight(.semibold))
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                        Text(show.name).font(.subheadline)
                     }
-                    HStack {
-                        Text("Cash on hand").foregroundStyle(.secondary)
-                        Spacer()
-                        Text(budgetMoney(totals.cashOnHandCents)).fontWeight(.semibold).monospacedDigit()
-                            .foregroundStyle(totals.cashOnHandCents < 0 ? Color.orange : Color.primary)
-                            .accessibilityIdentifier("budget.summaryCashOnHand")
-                    }.font(.subheadline)
-                    Text(show.name).font(.caption).foregroundStyle(.secondary)
-                    Text(show.scheduleStatus(on: store.currentDate, calendar: store.calendar).title)
-                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("budget.summaryStatus")
-                    if let dates = budgetShowDateLabel(show) {
-                        Text(dates).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("budget.summaryDates")
+                    Text(budgetMoney(totals.availableCents)).font(.largeTitle.bold()).monospacedDigit()
+                        .foregroundStyle(totals.availableCents < 0 ? Color.yellow : Color.white)
+                    Divider().overlay(.white.opacity(0.4))
+                    layout {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Cash on hand").font(.subheadline)
+                            Text(budgetMoney(totals.cashOnHandCents)).font(.headline).monospacedDigit()
+                                .foregroundStyle(totals.cashOnHandCents < 0 ? Color.yellow : Color.white)
+                                .accessibilityIdentifier("budget.summaryCashOnHand")
+                        }
+                        if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                        VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 3) {
+                            Text("Saved for you").font(.subheadline)
+                            Text(budgetMoney(totals.savedCents)).font(.headline).monospacedDigit()
+                        }
                     }
+                    layout {
+                        Text(show.scheduleStatus(on: store.currentDate, calendar: store.calendar).title)
+                            .accessibilityIdentifier("budget.summaryStatus")
+                        if let dates = budgetShowDateLabel(show) {
+                            Text(dates).accessibilityIdentifier("budget.summaryDates")
+                        }
+                    }.font(.caption.weight(.medium))
                 } else {
+                    Label("Show Budget", systemImage: "wallet.bifold").font(.headline)
                     Text(store.isLoaded ? "Enter the cash you bring to the show and keep 35% of gross sales for you." : "Your budget needs attention. Open it to retry loading.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline)
                 }
             }
             .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-            .foregroundStyle(.primary)
+            .background(Color(red: 0.25, green: 0.19, blue: 0.67), in: RoundedRectangle(cornerRadius: 20))
+            .foregroundStyle(.white)
         }.buttonStyle(.plain).accessibilityIdentifier("budget.summary")
             .accessibilityHint("Opens your show budget and transaction history.")
     }

@@ -60,6 +60,9 @@ struct BinderReviewPage {
         let outline: BinderOutline?
         var check: Bool
         var state = State.pending
+        // Existing local recognition crops only. Hosted results share one page
+        // photo and must never display that entire page as each pocket.
+        var thumbnail: Data? = nil
     }
     let image: UIImage?
     private(set) var pockets: [Pocket]
@@ -72,7 +75,8 @@ struct BinderReviewPage {
                 aspect.map { outline.fits(aspectRatio: $0) } == true ? outline : nil
             }
             return Pocket(id: card.id, index: card.binderPosition?.slot ?? (offset + 1), name: card.candidates.first?.name ?? "Card",
-                          outline: outline, check: card.needsVariantReview || !card.accepted)
+                          outline: outline, check: card.needsVariantReview || !card.accepted,
+                          thumbnail: card.hostedBinderPageImage ? nil : card.capturedImageData)
         }
     }
 
@@ -129,14 +133,25 @@ private struct PocketShape: Shape {
 struct BinderPageNavigator: View {
     let page: BinderReviewPage
     let active: UUID
+    var compact = false
     let select: (UUID) -> Void
+    @State private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let image = page.image {
+            if compact, page.image != nil {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Label(expanded ? "Hide full page" : "Show full page", systemImage: "rectangle.grid.3x2")
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("scanReview.fullPage")
+            }
+            if let image = page.image, !compact || expanded {
                 Image(uiImage: image).resizable().scaledToFit()
                     .accessibilityLabel("Captured binder card page")
-                    .accessibilityIdentifier("scanReview.binderCapturedCard")
+                    .accessibilityIdentifier(compact ? "scanReview.binderFullPage" : "scanReview.binderCapturedCard")
                     .overlay {
                         GeometryReader { proxy in
                             ForEach(page.pockets) { pocket in
@@ -154,8 +169,11 @@ struct BinderPageNavigator: View {
                     HStack(spacing: 4) {
                         ForEach(page.pockets) { pocket in
                             Button { select(pocket.id) } label: {
-                                badge(pocket).frame(minWidth: 42, minHeight: 44)
-                                    .contentShape(Rectangle())
+                                if compact {
+                                    pocketTile(pocket)
+                                } else {
+                                    badge(pocket).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                }
                             }.buttonStyle(.plain)
                                 .disabled(pocket.state != .pending || active == pocket.id)
                                 .accessibilityLabel(label(pocket))
@@ -168,6 +186,30 @@ struct BinderPageNavigator: View {
                 .onChange(of: active, initial: true) { _, id in proxy.scrollTo(id, anchor: .center) }
             }
         }
+    }
+
+    private func pocketTile(_ pocket: BinderReviewPage.Pocket) -> some View {
+        let selected = pocket.id == active
+        let status = switch pocket.state {
+        case .added: "Added"
+        case .skipped: "Skipped"
+        case .pending: selected ? "Selected" : (pocket.check ? "Check" : "To review")
+        }
+        return VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                if let crop = pocket.thumbnail, let image = UIImage(data: crop) {
+                    Image(uiImage: image).resizable().scaledToFit().frame(width: 27, height: 38)
+                        .clipShape(RoundedRectangle(cornerRadius: 3)).accessibilityHidden(true)
+                }
+                badge(pocket)
+            }
+            Text(status).font(.caption.weight(.semibold)).fixedSize()
+        }
+        .padding(6).frame(minWidth: 74, minHeight: 60)
+        .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12))
+        .overlay { if selected { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 2) } }
+        .contentShape(Rectangle())
     }
 
     private func label(_ pocket: BinderReviewPage.Pocket) -> String {

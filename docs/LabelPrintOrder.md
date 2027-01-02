@@ -5,7 +5,7 @@
 1. Open **Show → Price Tags**. Choose a location, source and game for stock. **Lists** also finds personal lists outside inventory and lists with available stock. A stock list stays scoped to the selected location and source. A personal list prints without adding stock.
 2. Choose **Missing Tags** for copies without a recorded sticker price or **Changed Prices Only** for existing prices that need replacement. **New & Changed Prices** combines first prices and replacements. Unreadable tags from a scan need separate review under **Missing Tags**. **All Cards** includes reprints. **Choose Cards** starts an inventory selection manually.
 3. Search by name, set, number or condition. **Select Only Results** replaces the selection with the visible results. If a filter hides selected copies, use that button or **Show All** before submitting. Verify the number of labels, including duplicates.
-4. Edit prices or copies as needed. Check the layout, paper and **Preview**. **Print** sends the batch to the connected printer. **Save Batch** stores it on this device for later. Up to 100 copies per entry and 250 labels fit in one batch.
+4. Edit prices or copies as needed. Check the layout, paper and **Preview**. **Connect printer** opens printer search when disconnected. Connecting leaves the batch unsent. Tap **Print** to send it to the connected printer. **Save Batch** stores it on this device for later. Up to 100 copies per entry and 250 labels fit in one batch.
 
 You can also start with selected inventory copies, an individual list or a finished post-show count. **Add to Inventory → Add & Prepare Price Tags** commits the stock first and prepares only newly added copies. Cancelling labels leaves the stock in place. **PokéDen price** includes the logo. **Card details** uses a text layout.
 
@@ -23,7 +23,7 @@ For supported PSA cards, choose **Scan or Look Up a PSA Slab**. You can also sta
 
 ## Match the strip to the cards
 
-**Print Order** opens after printing inventory, saved-list or graded tags. Start with the first sticker that came out of the printer. Each confirmed label has its own numbered row, with the printed image and available card details. Tap the row to check it off or undo the checkmark. Tap **Done** to return.
+**Print Order** opens after printing inventory, saved-list or graded tags. Start with the first sticker that came out of the printer. Each confirmed label has its own numbered row, with the printed image and available card details. **Printed** counts confirmed stickers against the requested total. **Applied** counts checked rows against the confirmed stickers. The next unmarked row shows a larger image when saved artwork is available. Tap a row to mark it applied or undo the checkmark without reprinting it. Tap **Done** to return.
 
 Reopen **Price Tags → Last Print Order** and use the clock menu to switch between the five most recent card jobs on this device. Clearing the queue leaves these checklists intact. Checkmarks have no effect on stock, prices or reprint eligibility. Older jobs may only have text details. Generic custom and bulk tags without card identities leave the last card checklist available.
 

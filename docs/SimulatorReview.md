@@ -31,7 +31,7 @@ For an automatic review, switch **Parallel testing** off on the dashboard. The q
 
 The switch applies only to the current review. It is available for multi-phone reviews started with the updated runner. Closing the page, reloading it or reopening the dashboard leaves the setting unchanged.
 
-To keep parallel testing off from start to finish, choose **Full review · One at a time** in Finder or run the following command. This sets a fixed limit of one, so the dashboard omits the switch. All three phones still get light and dark mode, accessibility audits and the same 240 planned captures.
+To keep parallel testing off from start to finish, choose **Full review · One at a time** in Finder or run the following command. This sets a fixed limit of one, so the dashboard omits the switch. All three phones still get light and dark mode, accessibility audits and the same 900 planned captures.
 
 ```bash
 ./review.command full --testers --ios 27.0 --max-parallel 1
@@ -139,7 +139,7 @@ Use `--testers` to review all three pairs and get one gallery. Start by checking
 | `standard` | iPhone 14 Pro | 27.2.1 |
 | `compact` | iPhone 13 mini | 26.2 |
 
-The default tester run captures 150 screens on each phone in dark mode. Run `./review.command scanner --testers` for the five scanner and binder screens on each phone, or `./review.command full --testers` for both appearances and accessibility audits. To isolate one phone, use `./review.command scanner --testers --device compact`. Add `--plan` to see the targets and screens without Xcode.
+The default tester run captures 150 screens on each phone in dark mode. Run `./review.command scanner --testers` for the focused scanner and binder walkthroughs on each phone, or `./review.command full --testers` for both appearances and accessibility audits. To isolate one phone, use `./review.command scanner --testers --device compact`. Add `--plan` to see the targets and screens without Xcode.
 
 If a pair is unavailable, check **Xcode → Settings → Components** for the requested iOS Simulator runtimes. Select **+** for older versions. Use an Xcode installation that supports the requested runtimes. The exact software version on a physical phone may be missing from the list. The launcher keeps the exact model and OS by default. If any are missing, the review still attempts the other phones and reports an incomplete run.
 
@@ -154,7 +154,7 @@ If your Mac only has iOS 27.0, use an explicit version to review the layouts on 
 ./review.command full --testers --ios 27.0
 ```
 
-This requests 2150 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
+This requests 900 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
 
 Each tester run checks simulator availability before compiling. If no pairs are available, the runner records the error and skips the build and gallery. If some are available, it runs those phones and keeps the partial results.
 
@@ -216,6 +216,16 @@ The gallery groups checkpoints by feature. The commands below select entire test
 | Research | 11 | Card, graded value, guide estimates, PSA lookup, market history and missing sales volume | `research` |
 | Settings | 15 | Profiles, pricing, feature access, API and scanner settings, printer, website locations, diagnostics and privacy | `settings` |
 | Feedback | 4 | Quick feedback, full form, preview and history | `feedback` |
+
+### Build 169 layout checks
+
+Compare the compact, standard and Pro Max captures in both appearances. The walkthroughs check the control state and fixture data before the affected captures. Also inspect clipping, contrast and reading order in the gallery.
+
+- **01–03 and 90–92**. Check the local and connected choices, offline guidance for the chosen game, actual starting destination, image quality explanation and access requirements. Quick Feedback should offer a local save separately from sending. Check the stacked attachment targets and return to the scanner without sending.
+- **10–15**. Center one card in Photo Scan. Compare the shutter and recent cards before and after a match. The prompt reads “Keep all four corners visible”. Open marks indicate the clear preview between the controls. They can disappear when the drawer leaves too little space. The full still goes to recognition. Check on a real phone that the card can fill the available area without hiding its edges under the controls. Recheck binder pages separately.
+- **20–25 and 80–81**. Compare list totals, unpriced copies, offer values and the distinction between market prices and estimates. Check search, retry and next actions on a narrow display.
+- **30 and 35**. The illustrated fixture uses WILL, $25 and NM. Check the actual sticker image, paper size, disconnected printer action and separate printed and applied counts. Reversing a checkmark must leave the printed total unchanged. The independent list rounding fixture still starts at $6.25.
+- **40–43, 50–52, 70 and 75**. Verify inventory scope and copy counts before destructive changes. Compare sale, purchase and trade amounts, checkout readiness and receipt actions. Check recovery of saved counts and picking plans.
 
 ### Coverage limits
 

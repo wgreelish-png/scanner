@@ -19,7 +19,7 @@ struct MarketPriceSummary: View {
     let model: MarketInsightsModel
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Card price").font(.caption).foregroundStyle(.secondary)
+            Text("Current market price").font(.subheadline).foregroundStyle(.secondary)
             if model.publicLoading {
                 ProgressView("Checking price…").accessibilityIdentifier("marketDetails.publicLoading")
             } else {

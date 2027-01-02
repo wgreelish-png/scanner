@@ -27,6 +27,12 @@ import XCTest
         let originalHaptics = hapticsValue(in: app)
         for choice in choices {
             choose(choice, in: quality, app: app)
+            let detail = app.staticTexts["settings.imageDetail"]
+            XCTAssertTrue(detail.label.hasPrefix(String(choice.prefix { $0 != " " })))
+            UITestInteraction.tap(app.buttons["settings.compareImages"], in: app)
+            XCTAssertTrue(app.staticTexts["Low uses 200 px images in lists and card details."].waitForExistence(timeout: 5))
+            UITestInteraction.tap(app.buttons["settings.compareImages"], in: app)
+            XCTAssertTrue(detail.waitForExistence(timeout: 5))
             app.terminate()
             app.launch()
             quality = openImageQuality(in: app)

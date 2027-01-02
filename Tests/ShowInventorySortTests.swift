@@ -11,6 +11,29 @@ final class ShowInventorySortTests: XCTestCase {
             card: card, quantity: quantity, acquiredAt: Date(timeIntervalSince1970: date))
     }
 
+    func testSelectionMarketUsesCopiesAcrossLocationsAndSkipsUnusableQuotes() {
+        var split = item(1, price: 35, quantity: 3)
+        split.setAllocation([.topLoaders: 2, .binder: 1])
+        let top = ShowInventorySelectionKey(lotID: split.id, location: .topLoaders)
+        let binder = ShowInventorySelectionKey(lotID: split.id, location: .binder)
+        let other = item(2, price: 5)
+        let second = ShowInventorySelectionKey(lotID: other.id, location: .topLoaders)
+        let inventory = [split, other]
+        XCTAssertEqual(ShowInventorySelection.marketValue([top: 1, second: 1], inventory: inventory), 40)
+        XCTAssertEqual(ShowInventorySelection.marketValue([top: 2, binder: 1], inventory: inventory), 105)
+        XCTAssertNil(ShowInventorySelection.marketValue([top: 3], inventory: inventory))
+        XCTAssertNil(ShowInventorySelection.marketValue([second: 1], inventory: [split]))
+        XCTAssertNil(ShowInventorySelection.marketValue([top: 1, second: 1], inventory: [split, item(2, price: nil)]))
+        XCTAssertEqual(ShowInventorySelection.marketValue([second: 1], inventory: [item(2, price: 0)]), 0)
+        XCTAssertNil(ShowInventorySelection.marketValue([:], inventory: inventory))
+    }
+
+    func testInventoryCopyLabels() {
+        XCTAssertEqual(ShowInventorySelection.copyCount(0), "0 copies")
+        XCTAssertEqual(ShowInventorySelection.copyCount(1), "1 copy")
+        XCTAssertEqual(ShowInventorySelection.copyCount(2), "2 copies")
+    }
+
     func testMarketSortUsesPerCardDecimalPriceAndKeepsUnknownLastInBothDirections() {
         let missing = item(1, price: nil), zero = item(2, price: 0, quantity: 100)
         let high = item(3, price: Decimal(string: "10.000002"))

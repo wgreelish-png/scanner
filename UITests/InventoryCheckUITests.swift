@@ -24,11 +24,11 @@ import XCTest
         expect("3 of 3 checked", in: app.staticTexts["inventoryCheck.progress"])
         tap("inventoryCheck.close", in: app)
         returnToInventory(in: app)
-        expect("3 cards available", in: app.staticTexts["showInventory.quantity"])
+        expect("3 copies available", in: app.staticTexts["showInventory.quantity"])
 
         app.terminate()
         app.launch()
-        expect("3 cards in local stock", in: app.buttons["show.inventory"])
+        expect("3 copies in local stock", in: app.buttons["show.inventory"])
         openManualCheck(in: app)
         tap("inventoryCheck.resume", in: app)
         tap("inventoryCheck.review", in: app)
@@ -139,7 +139,7 @@ import XCTest
         tap("inventoryCheck.apply", in: app)
         answerConfirmation("Confirm Changes", in: app)
         returnToInventory(in: app)
-        expect("2 cards available", in: app.staticTexts["showInventory.quantity"])
+        expect("2 copies available", in: app.staticTexts["showInventory.quantity"])
     }
 
     private func answerConfirmation(_ response: String, in app: XCUIApplication) {
@@ -151,7 +151,7 @@ import XCTest
     private func verifyRelaunch(_ app: XCUIApplication, available: String, saved: String) {
         app.terminate()
         app.launch()
-        expect("2 cards in local stock", in: app.buttons["show.inventory"])
+        expect("2 copies in local stock", in: app.buttons["show.inventory"])
         tap("budget.summary", in: app)
         expect(available, in: app.staticTexts["budget.available"])
         expect(saved, in: app.staticTexts["budget.saved"])

@@ -48,7 +48,8 @@ import SwiftData
     let container: ModelContainer
     let store: ShowBudgetStore
     var offerList: CardList? {
-        (try? container.mainContext.fetch(FetchDescriptor<CardList>()))?.first { $0.name == "Trade 5" }
+        let name = ProcessInfo.processInfo.arguments.contains("--uitest-illustrated-label") ? "Navigation Test List" : "Trade 5"
+        return (try? container.mainContext.fetch(FetchDescriptor<CardList>()))?.first { $0.name == name }
     }
     init() {
         let argument = ProcessInfo.processInfo.arguments.first { $0.hasPrefix("--show-transactions-fixture-id=") }
@@ -128,6 +129,19 @@ import SwiftData
                         context.insert(extra); list.cards.append(extra)
                     }
                 }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--uitest-illustrated-label") {
+                // Use the same card as the $25 label proof. Other flows keep Trade 5 and its rounding test.
+                let list = CardList(name: "Navigation Test List")
+                let session = ScanSession(listName: list.name)
+                session.listID = list.id
+                session.game = "Pokémon"
+                session.setRates(OfferRates(cash: 70, trade: 80, maximum: 75))
+                let row = try! InventoryCard(card: Self.card("Navigation Draft Card", price: 25))
+                context.insert(list)
+                context.insert(session)
+                context.insert(row)
+                list.cards.append(row)
             }
             if ProcessInfo.processInfo.arguments.contains("--show-cost-profit-ui-fixture") {
                 let list = CardList(name: "Profit Example"), session = ScanSession(listName: "Profit Example")

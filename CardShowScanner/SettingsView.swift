@@ -30,6 +30,7 @@ enum DiagnosticFileClipboard {
     @AppStorage("sound") private var sound = false
     @AppStorage("haptics") private var haptics = true
     @AppStorage(CardImageQuality.defaultsKey) private var imageQuality = CardImageQuality.defaultValue.rawValue
+    @State private var comparingImages = false
     @State private var showingConnection = false
     @State private var returningFromConnection = false
 
@@ -55,10 +56,31 @@ enum DiagnosticFileClipboard {
                         Text(quality.settingTitle).tag(quality)
                     }
                 }.pickerStyle(.segmented).accessibilityIdentifier("settings.cardImageQuality")
+                Button {
+                    comparingImages.toggle()
+                } label: {
+                    HStack {
+                        Text("Compare options")
+                        Spacer()
+                        Image(systemName: comparingImages ? "chevron.up" : "chevron.down").accessibilityHidden(true)
+                    }.frame(minHeight: 44)
+                }
+                .accessibilityValue(comparingImages ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("settings.compareImages")
+                if comparingImages {
+                    ForEach(CardImageQuality.allCases) { quality in
+                        Text(quality.settingDetail).font(.subheadline)
+                    }
+                    Text("Low saves data and storage. This choice never changes recognition or print quality.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             } header: {
                 Text("Card images")
             } footer: {
-                Text("Automatic uses smaller list images and detailed images when a card is opened. Low saves data and storage; High shows more detail throughout. Your choice is remembered. Scanning and label print quality stay the same.")
+                if !comparingImages {
+                    Text((CardImageQuality(rawValue: imageQuality) ?? .defaultValue).settingDetail)
+                        .accessibilityIdentifier("settings.imageDetail")
+                }
             }
             Section {
                 MarketPricingInfo()
@@ -87,7 +109,7 @@ enum DiagnosticFileClipboard {
                 Button {
                     showingSetup = true
                 } label: {
-                    SettingsDestinationLabel("Review Scanner Setup", subtitle: "Use Standalone or connect TCGTracking",
+                    SettingsDestinationLabel("Review Scanner Setup", subtitle: "Use this iPhone or connect TCGTracking",
                                              symbol: "list.bullet.clipboard", tint: .indigo)
                 }.accessibilityIdentifier("settings.setup")
             }

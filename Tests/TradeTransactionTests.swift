@@ -6,6 +6,23 @@ import SwiftData
     private let standard = OfferTotals(quantity: 1, market: 20, cash: 15, trade: 16, maximum: 15)
     private func amount(_ text: String) -> Decimal { Decimal(string: text)! }
 
+    func testRoundedCashPreviewMatchesCheckoutAndSuppressesPartialOrEmptySuggestions() throws {
+        let totals = OfferCalculator.calculate([OfferLine(price: amount("6.25"), quantity: 1)], rates: OfferRates())
+        XCTAssertEqual(totals.cash, amount("4.38"))
+        XCTAssertEqual(OfferValuePresentation.marketCaption(totals), "1 card • known market value")
+        XCTAssertEqual(OfferValuePresentation.marketCaption(.init(quantity: 1, unpricedQuantity: 1)),
+                       "1 card • price unavailable")
+        let preview = ShowTransactionOfferContext.roundedPurchaseSuggestion(for: totals)
+        XCTAssertEqual(preview, 4)
+        let checkout = try ShowTransactionOfferContext.make(totals: totals, input: .init())
+        XCTAssertEqual(preview, checkout.cashSuggestionCents.map(ShowBudgetMoney.decimal))
+        var partial = totals
+        partial.quantity = 2
+        partial.unpricedQuantity = 1
+        XCTAssertNil(ShowTransactionOfferContext.roundedPurchaseSuggestion(for: partial))
+        XCTAssertNil(ShowTransactionOfferContext.roundedPurchaseSuggestion(for: .init()))
+    }
+
     func testOfferCheckoutKeepsProportionalCashPayoutSeparateFromCardValues() throws {
         let input = TradeTransactionInput(mode: .tradeAndCash, myCardPrice: 10)
         let estimate = try TradeTransactionCalculator.calculate(totals: standard, input: input)

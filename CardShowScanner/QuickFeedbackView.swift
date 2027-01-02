@@ -46,7 +46,6 @@ private struct QuickFeedbackPresenter: ViewModifier {
     let area: BetaFeedbackArea
     let screen: String
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var kind: FeedbackKind = .bug
     @State private var note = ""
     @State private var selectedImage: PhotosPickerItem?
@@ -88,8 +87,9 @@ private struct QuickFeedbackPresenter: ViewModifier {
                     if submittedID != nil {
                         Button("Done") { dismiss() }
                     } else {
-                        Button(onlineDelivery ? "Send" : "Save") { commit() }
-                            .disabled(!ready).accessibilityIdentifier("quickFeedback.submit")
+                        NavigationLink { FeedbackHistoryView() } label: {
+                            Label("My Feedback", systemImage: "clock")
+                        }.accessibilityIdentifier("quickFeedback.history")
                     }
                 }
             }
@@ -100,7 +100,8 @@ private struct QuickFeedbackPresenter: ViewModifier {
             .failureAlert($error)
             .sheet(item: $sharing) { submission in FeedbackShareSheet(submission: submission) }
         }
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDetents([.large])
+        .presentationBackground(Color(uiColor: .systemBackground))
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(submittedID == nil && hasDraft)
         .task(id: selectedImage) {
@@ -133,14 +134,8 @@ private struct QuickFeedbackPresenter: ViewModifier {
     private var composer: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text(screen).font(.subheadline.weight(.semibold))
-                        .accessibilityIdentifier("quickFeedback.context")
-                    Spacer()
-                    NavigationLink { FeedbackHistoryView() } label: {
-                        Label("My Feedback", systemImage: "clock")
-                    }.font(.subheadline)
-                }
+                Text(screen).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("quickFeedback.context")
                 Picker("Feedback type", selection: $kind) {
                     ForEach(FeedbackKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
@@ -152,24 +147,40 @@ private struct QuickFeedbackPresenter: ViewModifier {
                     .accessibilityIdentifier("quickFeedback.note")
                 attachments
                 Text(onlineDelivery
-                    ? "Send your note, screen name, app build, iOS version and chosen attachments to the developer’s private GitHub inbox. Offline reports retry when the app is active."
-                    : "Save keeps this report on your iPhone. Use Share to send it to the developer.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if !onlineDelivery {
+                    ? "Save keeps the report on this iPhone. Send shares the note, screen, build, iOS version and chosen attachments with the developer’s private GitHub inbox. Offline sends retry while the app is active."
+                    : "Save keeps this report on your iPhone. Share sends it only to the recipient you choose.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }.padding(.horizontal, 20).padding(.vertical, 12)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 4) {
+                Button { commit(send: false) } label: {
+                    Text("Save on iPhone").frame(maxWidth: .infinity)
+                }
+                .controlSize(.large).buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("quickFeedback.submit")
+                if onlineDelivery {
+                    Button("Send to developer", systemImage: "paperplane") { commit(send: true) }
+                        .frame(minHeight: 44).accessibilityIdentifier("quickFeedback.send")
+                } else {
                     Button("Share Report", systemImage: "square.and.arrow.up") {
                         editing = false
                         sharing = prepare()
-                    }.disabled(!ready)
+                    }.frame(minHeight: 44).accessibilityIdentifier("quickFeedback.share")
                 }
-            }.padding(.horizontal, 20).padding(.vertical, 12)
-        }.scrollDismissesKeyboard(.interactively)
+            }
+            .disabled(!ready)
+            .padding(.horizontal, 20).padding(.top, 10)
+            .background(Color(uiColor: .systemBackground))
+        }
     }
 
     @ViewBuilder private var attachments: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { attachmentButtons }
-            VStack(alignment: .leading) { attachmentButtons }
-        }.font(.subheadline)
+        VStack(spacing: 0) {
+            attachmentButtons
+        }
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         if log == nil, area == .scan || area == .prices, DiagnosticLog.shared.hasRecentCameraDetails {
             Button("Add camera details", systemImage: "camera") {
                 editing = false
@@ -180,7 +191,7 @@ private struct QuickFeedbackPresenter: ViewModifier {
                 cameraDetailSession = InventoryProfiles.shared.resources.generation
                 log = details
             }
-            .font(.subheadline)
+            .frame(minHeight: 44)
             .accessibilityIdentifier("quickFeedback.cameraDetails")
             .accessibilityHint("Include camera direction, focus requests, retries and failure categories from the last 10 minutes in this profile.")
         }
@@ -204,16 +215,25 @@ private struct QuickFeedbackPresenter: ViewModifier {
         }
     }
 
+    private func attachmentRow(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .padding(.horizontal, 14)
+            .contentShape(Rectangle())
+    }
+
     @ViewBuilder private var attachmentButtons: some View {
         if screenshot == nil {
             PhotosPicker(selection: $selectedImage, matching: .images) {
-                Label("Screenshot", systemImage: "photo.badge.plus")
-            }.disabled(selectedImage != nil)
+                attachmentRow("Add screenshot", symbol: "photo.badge.plus")
+            }.disabled(selectedImage != nil).accessibilityIdentifier("quickFeedback.screenshot")
         } else {
-            Button("Remove image", systemImage: "xmark.circle") { screenshot = nil }
+            Button { screenshot = nil } label: {
+                attachmentRow("Remove image", symbol: "xmark.circle")
+            }.accessibilityIdentifier("quickFeedback.removeImage")
         }
-        Button(log == nil ? "Add diagnostics" : "Remove diagnostics",
-               systemImage: log == nil ? "doc.badge.plus" : "xmark.circle") {
+        Divider().padding(.leading, 14)
+        Button {
             editing = false
             if log != nil { log = nil; cameraDetailSession = nil; return }
             do {
@@ -226,7 +246,10 @@ private struct QuickFeedbackPresenter: ViewModifier {
                 guard !lines.isEmpty else { throw FeedbackTransportError.unavailable }
                 log = String(decoding: lines, as: UTF8.self)
             } catch { self.error = "Couldn’t attach recent diagnostics." }
-        }
+        } label: {
+            attachmentRow(log == nil ? "Add diagnostics" : "Remove diagnostics",
+                          symbol: log == nil ? "doc.badge.plus" : "xmark.circle")
+        }.accessibilityIdentifier("quickFeedback.diagnostics")
     }
 
     private func prepare() -> FeedbackSubmission? {
@@ -251,11 +274,11 @@ private struct QuickFeedbackPresenter: ViewModifier {
         } catch { self.error = "Enter a short note before continuing."; return nil }
     }
 
-    private func commit() {
+    private func commit(send: Bool) {
         guard submittedID == nil, ready, let submission = prepare() else { return }
         editing = false
         do {
-            try outbox.add(submission, send: onlineDelivery)
+            try outbox.add(submission, send: send)
             submittedID = submission.id
         } catch { self.error = "Couldn’t save your report. Your draft is still here." }
     }

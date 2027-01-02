@@ -26,7 +26,7 @@ import XCTest
             tapFixedControl(finish, in: app)
             XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 8))
             XCTAssertTrue(app.buttons["list.card." + rowID].waitForExistence(timeout: 5))
-            XCTAssertEqual(app.staticTexts["list.quantity"].label, "1 cards")
+            XCTAssertEqual(app.staticTexts["list.quantity"].label, "1 card")
             XCTAssertTrue(app.segmentedControls["list.section"].buttons["Cards"].isSelected)
             XCTAssertTrue(listsTab.isSelected)
             XCTAssertFalse(app.buttons["scanner.pause"].exists)
@@ -217,7 +217,7 @@ import XCTest
         app.terminate(); app.launch()
         let open = app.tabBars.buttons["Lists"]
         XCTAssertTrue(open.waitForExistence(timeout: 10)); open.tap()
-        let saved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1 cards • ")).firstMatch
+        let saved = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "1 card • ")).firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 5), "The confirmed one-card inventory must survive relaunch")
         saved.tap()
         XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))

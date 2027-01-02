@@ -182,6 +182,43 @@ private struct TradeTransactionSummary: View {
     }
 }
 
+/// Use the same offer context as checkout. The rounded amount is a suggestion,
+/// never an entered payment or a replacement for the per-card prices.
+struct CashOfferPreview: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let totals: OfferTotals
+    let rates: OfferRates
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Cash offer to customer").font(.subheadline.weight(.semibold))
+            Text(totals.quantity == 0 ? "No cards" : OfferValuePresentation.text(totals.cash, totals: totals))
+                .font(.largeTitle.bold()).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("offer.calculatedCash")
+            if totals.unpricedQuantity > 0 {
+                Label(OfferValuePresentation.marketCaption(totals), systemImage: "exclamationmark.triangle")
+                    .font(.subheadline.weight(.medium))
+            } else if totals.quantity > 0 {
+                Text("\(CSVExportService.number(rates.cash))% base rate · \(totals.market.money) market")
+                    .font(.subheadline)
+            }
+            if let rounded = ShowTransactionOfferContext.roundedPurchaseSuggestion(for: totals) {
+                Divider().overlay(Color.white.opacity(0.6))
+                let layout = dynamicTypeSize >= .xxLarge
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    Text("Rounded offer").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(rounded.money).font(.title3.bold()).monospacedDigit()
+                        .accessibilityIdentifier("offer.roundedCash")
+                }
+            }
+        }.foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(Color(red: 0.29, green: 0.22, blue: 0.75), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
 struct SessionReviewHeader: View {
     let session: ScanSession
     let list: CardList
@@ -211,29 +248,36 @@ struct SessionReviewHeader: View {
         return try? TradeTransactionCalculator.calculate(totals: totals, input: transactionInput, customCashOffer: nil)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(list.name).font(.headline)
-                Text("\(session.isActive ? "Active" : "Completed") • \(session.game ?? "")").font(.caption).foregroundStyle(.secondary)
-                Text(session.startedAt, format: .dateTime).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            if transactionMode == .cashOnly {
+                CashOfferPreview(totals: totals, rates: session.rates)
             }
             transactionControls
-            if let transaction { TradeTransactionSummary(transaction: transaction, totals: totals, rates: session.rates, customCashOffer: nil) }
-            else {
-                Text(invalidMyCardPrice
-                     ? "Enter a valid amount to calculate the transaction."
-                     : "Enter My Card Price to calculate the trade, or choose Cash Only.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+            if transactionMode != .cashOnly {
+                if let transaction {
+                    TradeTransactionSummary(transaction: transaction, totals: totals, rates: session.rates)
+                }
+                if totals.trade == 0 && totals.market > 0 {
+                    Text("No trade credit is available. Choose Cash Only to make a cash offer for these cards.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             }
-            if transactionMode != .cashOnly && totals.trade == 0 && totals.market > 0 {
-                Text("No trade credit is available. Choose Cash Only to make a cash offer for these cards.")
-                    .font(.caption).foregroundStyle(.orange)
+            DisclosureGroup("Offer calculation") {
+                OfferBreakdownView(totals: totals, rates: session.rates, transactionMode: transactionMode,
+                    cashValuation: transaction?.resolvedCashValuation(totals: totals, customCashOffer: nil))
+                    .padding(.top, 8)
+            }.accessibilityIdentifier("offer.calculation")
+            DisclosureGroup("Session details") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(list.name).font(.headline)
+                    Text("\(session.isActive ? "Active" : "Completed") • \(session.game ?? "")")
+                    Text(session.startedAt, format: .dateTime)
+                }.font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            OfferBreakdownView(totals: totals, rates: session.rates, customCashOffer: nil, transactionMode: transactionMode,
-                               cashValuation: transaction?.resolvedCashValuation(totals: totals, customCashOffer: nil))
+            Text("Confirm the actual payment at checkout.").font(.subheadline).foregroundStyle(.secondary)
             if let outcomeActions { outcomeActions(totals, transaction) }
             offerActions
-        }.padding(.vertical, 8).buttonStyle(.borderless)
+        }.padding(.vertical, 4).buttonStyle(.borderless)
             .toolbar {
                 if editingMoney != nil {
                     ToolbarItemGroup(placement: .keyboard) {
@@ -245,12 +289,8 @@ struct SessionReviewHeader: View {
                 }
             }
             .onAppear { openingScanner = false; restoreOfferInputs() }
-            .onChange(of: myCardPriceText) { _, _ in
-                if hasMyCardInput && transactionMode == .cashOnly { transactionMode = .tradeAndCash }
-                else if !hasMyCardInput && transactionMode == .tradeAndCash { transactionMode = .cashOnly }
-            }
             .onChange(of: transactionMode) { _, mode in
-                if mode == .cashOnly { myCardPriceText = "" }
+                if mode == .cashOnly { editingMoney = nil; myCardPriceText = "" }
             }
             .confirmationDialog("Continue this list?", isPresented: $confirmResume) {
                 Button("Continue Scanning") {
@@ -266,16 +306,16 @@ struct SessionReviewHeader: View {
             .failureAlert($error)
     }
     private var transactionControls: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Group {
-                if dynamicTypeSize >= .xxLarge { VStack(spacing: 8) { offerModeButtons } }
-                else { HStack(spacing: 8) { offerModeButtons } }
-            }
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Offer type").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            if dynamicTypeSize >= .xxLarge { VStack(spacing: 6) { offerModeButtons } }
+            else { HStack(spacing: 4) { offerModeButtons } }
+
+            if transactionMode != .cashOnly {
                 Text("My Card Price").font(.headline)
                 HStack {
                     Text("$").foregroundStyle(.secondary)
-                    TextField(transactionMode == .tradeCreditOnly ? "Optional card price" : "Leave blank for cash only", text: $myCardPriceText)
+                    TextField(transactionMode == .tradeCreditOnly ? "Optional card price" : "Selling price", text: $myCardPriceText)
                         .keyboardType(.decimalPad).textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                         .focused($editingMoney, equals: .myCard).accessibilityLabel("My Card Price")
                 }
@@ -283,23 +323,29 @@ struct SessionReviewHeader: View {
                     Text("Enter a price from $0 to $999,999,999.99 with at most two decimal places.").font(.caption).foregroundStyle(.orange)
                 } else {
                     Text(transactionMode == .tradeCreditOnly
-                         ? "Leave blank to show all unused credit. Credit is not paid out or stored for future use."
-                         : "Enter your selling price to apply trade credit. Leave blank for a cash-only buy.")
-                        .font(.caption).foregroundStyle(.secondary)
+                         ? "Leave blank to see unused credit. Enter a selling price to review the trade."
+                         : "Enter your selling price to apply trade credit.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-        }.padding(16).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 18))
+        }
     }
     @ViewBuilder private var offerModeButtons: some View {
         ForEach(TradeTransactionMode.allCases) { mode in
+            let selected = transactionMode == mode
             Button {
                 editingMoney = nil; transactionMode = mode
             } label: {
-                Text(mode.title).font(.subheadline.weight(transactionMode == mode ? .semibold : .regular))
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.bordered)
-                .tint(transactionMode == mode ? Color.indigo : Color.secondary)
-                .accessibilityAddTraits(transactionMode == mode ? .isSelected : [])
+                Text(mode == .tradeCreditOnly ? "Credit only" : mode.title)
+                    .font(.subheadline.weight(selected ? .bold : .regular))
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(selected ? Color.indigo : Color.secondary.opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 10))
+            }.buttonStyle(.plain)
+                .accessibilityLabel(mode.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
     private var offerActions: some View {
@@ -318,8 +364,6 @@ struct SessionReviewHeader: View {
                 .buttonStyle(.bordered).disabled(openingScanner)
             }
             if session.isActive { FinishSessionButton(session: session, onFinish: onFinish) }
-            Text("These are offer estimates. Record Transaction selects the actual inventory cards and agreed values, then updates stock and cash together.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
     private func restoreOfferInputs() {

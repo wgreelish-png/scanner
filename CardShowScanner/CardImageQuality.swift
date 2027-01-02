@@ -29,6 +29,13 @@ enum CardImageQuality: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    var settingDetail: String {
+        let list = pixelWidth(for: .thumbnail), detail = pixelWidth(for: .detail)
+        return list == detail
+            ? "\(title) uses \(detail) px images in lists and card details."
+            : "\(title) uses \(list) px in lists and \(detail) px in card details."
+    }
+
     func pixelWidth(for context: CardImageContext) -> Int {
         switch self {
         case .automatic: context == .thumbnail ? 200 : 400

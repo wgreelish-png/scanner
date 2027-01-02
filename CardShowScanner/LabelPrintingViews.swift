@@ -135,15 +135,44 @@ import Observation
     @ViewBuilder var body: some View {
         if !printer.isConnected && !controller.usesFixturePrinter {
             Section("Printer") {
-                Label("Connect a printer to print", systemImage: "printer")
-                Text(printer.status).font(.footnote).foregroundStyle(.secondary)
-                ForEach(printer.devices) { device in
-                    Button(device.name) { printer.connect(device.id) }
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No printer connected")
+                        Text(printer.isScanning ? "Searching for D110 or D110-M…" : printer.status)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "printer")
                 }
-                if printer.isScanning { ProgressView("Searching for printer…") }
-                else { Button("Search for Printer") { printer.startSearch() } }
             }
         }
+    }
+}
+
+/// Connection is independent of queue preparation. Always require a fresh Print tap.
+@MainActor struct ConnectLabelPrinterButton: View {
+    let identifier: String
+    @State private var showing = false
+    private var printer: NiimbotPrinter { .shared }
+
+    var body: some View {
+        Button("Connect printer", systemImage: "link") { showing = true }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier(identifier)
+            .sheet(isPresented: $showing) {
+                NavigationStack {
+                    Form { LabelPrinterConnectionSection(printer: printer) }
+                        .navigationTitle("Connect printer")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showing = false }
+                                    .accessibilityIdentifier("labelPrinter.closeConnection")
+                            }
+                        }
+                }
+                .onAppear { printer.startPriceTagsConnection() }
+            }
     }
 }
 
@@ -1082,7 +1111,8 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                     .font(.footnote).foregroundStyle(.orange)
             }
             LabelBatchFooter(identifier: "labels", count: labelCount,
-                canPrepare: valid && canPrepareNewQueue, printerReady: printing.printerReady(printer),
+                canPrepare: valid && canPrepareNewQueue,
+                printerConnected: printer.isConnected || printing.usesFixturePrinter, printerReady: printing.printerReady(printer),
                 preparing: preparing, preview: {
                     guard validation == nil, selectionSummary.canSubmit else { return }
                     endEditing()
@@ -1316,6 +1346,14 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
             .accessibilityIdentifier("labels.prepare")
     }
 
+    @ViewBuilder private var reviewPrintAction: some View {
+        if !printer.isConnected && !printing.usesFixturePrinter && labelCount > 0 {
+            ConnectLabelPrinterButton(identifier: "labels.connectPrinter").controlSize(.large)
+        } else {
+            printButton
+        }
+    }
+
     private var printButton: some View {
         Button(labelCount == 1 ? "Print 1 Label" : "Print \(labelCount.formatted()) Labels") {
             requestPreparation(direct: true)
@@ -1391,7 +1429,10 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             LabelActionBar {
                 Text("\(labelCount.formatted()) labels · \(paper.title)").font(.caption)
-                HStack(spacing: 12) { prepareButton; printButton }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { prepareButton.fixedSize(); reviewPrintAction.fixedSize() }
+                    VStack { prepareButton; reviewPrintAction }
+                }
             }
         }
     }
@@ -1743,7 +1784,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
                        previewDraft.paperSize == edited.paperSize,
                        previewDraft.pricePosition == edited.pricePosition {
                         LabelBitmapImage(image: bitmap.previewImage,
-                            description: previewDescription)
+                            description: (previewDraft ?? edited).previewDescription)
                     }
                     else { Text(previewError ?? "Update the preview to see this label.").foregroundStyle(.secondary) }
                     Button("Update Preview") {
@@ -1822,12 +1863,6 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
         DiagnosticLog.shared.activity(.state, screen: .labelEditor,
             state: activityState)
     }
-    private var previewDescription: String {
-        let shown = previewDraft ?? edited
-        let amount = shown.priceDescription
-        return "\(shown.styleTitle), \(amount), \(shown.paperSize.title)"
-            + (shown.usesPricePosition ? ", \(shown.pricePosition.title)" : "")
-    }
 }
 
 @MainActor struct InventoryLabelPreview: View {
@@ -1839,10 +1874,7 @@ private struct LabelSelectionButtonStyle: ButtonStyle {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let image, renderedDraft == draft {
-                LabelBitmapImage(image: image,
-                    description: "\(draft.styleTitle), \(draft.priceDescription), \(draft.paperSize.title)"
-                        + (draft.usesPricePosition ? ", \(draft.pricePosition.title)" : "")
-                        + (draft.sellerName.map { ", Seller " + $0 } ?? ""))
+                LabelBitmapImage(image: image, description: draft.previewDescription)
             }
             else {
                 Text(renderedDraft == draft ? (error ?? "Preparing preview…") : "Preparing preview…")
@@ -2397,6 +2429,7 @@ private struct LabelActionBar<Content: View>: View {
     var showsHistory = false
     let onClose: () -> Void
     @State private var selectedID: UUID?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var stickers: [UUID: LabelPrintReceipt.Artwork] = [:]
 
     private var receipt: LabelPrintReceipt {
@@ -2408,11 +2441,19 @@ private struct LabelActionBar<Content: View>: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Confirmed printed: \(current.confirmed.count.formatted()) of \(current.total.formatted())")
-                        .font(.headline.monospacedDigit())
-                        .accessibilityIdentifier("labelProgress.count")
-                    if !current.confirmed.isEmpty {
-                        Text("Start with the first sticker off the roll. Tap each card as you apply its tag.")
+                    let counts = current.confirmed.count
+                    let applied = current.applied.count
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                    layout {
+                        progressCount("Printed", counts, of: current.total, id: "labelProgress.count")
+                        progressCount("Applied", applied, of: counts, id: "labelReceipt.applied")
+                    }
+                    if counts > 0 {
+                        ProgressView(value: Double(applied), total: Double(counts))
+                            .accessibilityHidden(true).padding(.vertical, 5)
+                        Text("Tap a row to mark its sticker applied. Tap again to undo without reprinting.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     if let issue {
@@ -2428,9 +2469,10 @@ private struct LabelActionBar<Content: View>: View {
                 Text(current.finishedAt.formatted(date: .abbreviated, time: .standard))
             }
             if !current.confirmed.isEmpty {
-                Section("\(current.applied.count) of \(current.confirmed.count) applied") {
+                let next = current.nextUnappliedID
+                Section(next == nil ? "All confirmed labels applied" : "In roll order") {
                     ForEach(Array(current.confirmed.enumerated()), id: \.element.id) { index, row in
-                        confirmedRow(row, position: index + 1, in: current)
+                        confirmedRow(row, position: index + 1, isNext: row.id == next, in: current)
                     }
                 }
             }
@@ -2486,7 +2528,18 @@ private struct LabelActionBar<Content: View>: View {
         }
     }
 
-    private func confirmedRow(_ row: LabelPrintReceipt.Row, position: Int, in job: LabelPrintReceipt) -> some View {
+    private func progressCount(_ title: String, _ value: Int, of total: Int, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
+            Text("\(value.formatted()) of \(total.formatted())").font(.title3.bold().monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title): \(value.formatted()) of \(total.formatted())")
+        .accessibilityIdentifier(id)
+    }
+
+    private func confirmedRow(_ row: LabelPrintReceipt.Row, position: Int, isNext: Bool, in job: LabelPrintReceipt) -> some View {
         let applied = job.applied.contains(row.id)
         let fields: [String?] = ["Label \(position)", row.cardName, row.priceText, "Copy \(row.copyNumber)",
                                  row.cardDetails?.game, row.cardDetails?.summary, row.location]
@@ -2494,21 +2547,31 @@ private struct LabelActionBar<Content: View>: View {
         return Button {
             queue.toggleApplied(entryID: row.id, receiptID: job.id)
         } label: {
-            HStack(spacing: 10) {
-                Text(position.formatted()).font(.headline.monospacedDigit())
-                    .foregroundStyle(.tint).frame(minWidth: 26)
-                if row.cardDetails?.imageURL != nil {
-                    LabelInventoryThumbnail(url: row.cardDetails?.imageURL)
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    cardInfo(row)
-                    if let artwork = stickers[row.id] {
-                        PrintedSticker(artwork: artwork)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(position.formatted()).font(.headline.monospacedDigit())
+                        .foregroundStyle(.indigo).frame(minWidth: 28, minHeight: 28)
+                        .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    if row.cardDetails?.imageURL != nil && !typeSize.isAccessibilitySize {
+                        LabelInventoryThumbnail(url: row.cardDetails?.imageURL)
                     }
+                    cardInfo(row)
+                    Image(systemName: applied ? "checkmark.circle.fill" : "circle")
+                        .font(.title2).foregroundStyle(applied ? Color.green : Color.secondary)
                 }
-                Image(systemName: applied ? "checkmark.circle.fill" : "circle")
-                    .font(.title2).foregroundStyle(applied ? Color.green : Color.secondary)
-            }.contentShape(Rectangle())
+                if let artwork = stickers[row.id] {
+                    PrintedSticker(artwork: artwork)
+                        .frame(maxWidth: .infinity, maxHeight: isNext || job.confirmed.count == 1 ? 144 : 78)
+                }
+                if isNext || applied {
+                    Label(applied ? "Applied · Undo" : "Mark as applied", systemImage: applied ? "arrow.uturn.backward" : "checkmark")
+                        .font(.headline)
+                        .foregroundStyle(.tint)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .padding(.vertical, 5).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(description)
@@ -2553,8 +2616,10 @@ private struct LabelActionBar<Content: View>: View {
                 Color.clear
             }
         }
-        .frame(maxWidth: 144, maxHeight: 54, alignment: .leading)
         .aspectRatio(CGFloat(artwork.raster.height) / CGFloat(artwork.raster.width), contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .padding(8)
+        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 14))
         .accessibilityHidden(true)
         .onAppear {
             if image == nil {

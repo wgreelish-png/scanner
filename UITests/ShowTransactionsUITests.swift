@@ -15,7 +15,7 @@ import UIKit
         assertRevealedContains("Market pricing", identifier: "showReady.pricing", app: app)
         tap(app.buttons["showReady.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
     }
 
     func testChooseShowAndReviewDatesFromInventoryPreservesGameFilter() {
@@ -35,7 +35,7 @@ import UIKit
         tap(app.buttons["Yu-Gi-Oh!"], app: app)
         UITestInteraction.closeInventorySettings(in: app)
         let stock = app.staticTexts["showInventory.quantity"]
-        assertContains("2 cards available", element: stock)
+        assertContains("2 copies available", element: stock)
 
         tap(app.buttons["showInventory.select"], app: app)
         tap(inventory("YGO Stock", app: app), app: app)
@@ -55,7 +55,7 @@ import UIKit
         tap(review, app: app)
         tap(app.switches["budget.hasDates"], app: app)
         tap(app.buttons["showRecording.saveDates"], app: app)
-        assertContains("2 cards available", element: stock)
+        assertContains("2 copies available", element: stock)
         XCTAssertTrue(record.isEnabled)
         tap(app.buttons["showInventory.cancelSelection"], app: app)
         returnToShow(app: app)
@@ -112,7 +112,7 @@ import UIKit
         tap(app.buttons["showInventory.move.confirm"], app: app)
         selectInventoryScope("binder", in: app)
         assertContains("Qty 1", element: app.buttons[twoID])
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         selectInventoryScope("topLoaders", in: app)
         assertContains("Qty 1", element: app.buttons[twoID])
 
@@ -137,8 +137,8 @@ import UIKit
         tap(app.buttons["showTransaction.cancel"], app: app)
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
         assertContains("All Inventory", element: app.buttons["showInventory.chooseLocation"])
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
-        assertContains("2 selected", element: app.staticTexts["showInventory.selectedQuantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 copies selected", element: app.staticTexts["showInventory.selectedQuantity"])
         XCTAssertTrue(checkout.isEnabled, "Both picks must still be actionable after cancellation")
         tap(app.buttons["showInventory.cancelSelection"], app: app)
         selectInventoryScope("topLoaders", in: app)
@@ -155,10 +155,10 @@ import UIKit
         continueAfterFailure = false
         let app = launch()
         defer { app.terminate() }
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         let firstLot = inventory("Stock A", app: app)
         reveal(firstLot, app: app)
         let firstID = firstLot.identifier
@@ -170,7 +170,7 @@ import UIKit
         XCTAssertEqual(quantity.value as? String, "1")
         tap(app.buttons["showInventory.move.confirm"], app: app)
         selectInventoryScope("binder", in: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(app.buttons[firstID].waitForExistence(timeout: 5))
         XCTAssertFalse(inventory("Stock B", app: app).exists)
 
@@ -186,18 +186,18 @@ import UIKit
         XCTAssertTrue(app.navigationBars["Inventory Lot"].waitForExistence(timeout: 5))
         assertRevealedContains("Binder", identifier: "showInventory.combined.detailLocation", app: app)
         tap(app.buttons["showInventory.combined.browseLocation"], app: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
 
         app.terminate()
         app.launch()
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         assertBalances(available: "$300.00", saved: "$0.00", app: app)
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("binder", in: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(app.buttons[firstID].waitForExistence(timeout: 5))
         selectInventoryScope("topLoaders", in: app)
-        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 copies available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(app.buttons[firstID].waitForExistence(timeout: 5))
         XCTAssertTrue(inventory("Stock B", app: app).waitForExistence(timeout: 5))
     }
@@ -222,7 +222,7 @@ import UIKit
         let transaction = app.buttons["showInventory.recordTransaction"]
         let tags = app.buttons["showInventory.printSelected"]
         let delete = app.buttons["showInventory.deleteSelected"]
-        assertContains("3 cards available", element: quantity)
+        assertContains("3 copies available", element: quantity)
         for hiddenID in ["recordTransaction", "printSelected", "deleteSelected", "clearInventory", "importSnapshot",
                          "fromWebsite", "fromList", "moveCards", "scanMore", "addCards", "exportLocation"] {
             XCTAssertFalse(app.buttons["showInventory." + hiddenID].exists, hiddenID)
@@ -234,7 +234,7 @@ import UIKit
         tap(top, app: app)
         tap(binder, app: app)
         let selected = app.staticTexts["showInventory.selectedQuantity"]
-        assertContains("2 selected", element: selected)
+        assertContains("2 copies selected", element: selected)
         tap(transaction, app: app)
         XCTAssertTrue(app.navigationBars["Confirm Transaction"].waitForExistence(timeout: 5))
         for location in ["topLoaders", "binder"] {
@@ -242,7 +242,7 @@ import UIKit
         }
         XCTAssertFalse(app.buttons["showTransaction.kind.purchase"].exists)
         XCTAssertTrue(UITestInteraction.tapToolbar(app.buttons["showTransaction.cancel"], in: app))
-        assertContains("2 selected", element: selected)
+        assertContains("2 copies selected", element: selected)
 
         tap(tags, app: app)
         XCTAssertTrue(app.collectionViews["labels.configuration"].waitForExistence(timeout: 5))
@@ -255,22 +255,25 @@ import UIKit
         assertRevealedContains("2", identifier: "labels.reviewCount", app: app)
         assertRevealedContains("2", identifier: "labels.review.copies." + lotID, app: app)
         XCTAssertTrue(UITestInteraction.tapToolbar(app.buttons["labels.close"], in: app))
-        assertContains("2 selected", element: selected)
+        assertContains("2 copies selected", element: selected)
 
+        XCTAssertFalse(delete.exists)
+        tap(app.buttons["showInventory.selectionActions"], app: app)
         tap(delete, app: app)
         XCTAssertTrue(app.navigationBars["Delete Copies"].waitForExistence(timeout: 5))
         assertContains("Delete 2 Copies", element: app.buttons["showInventory.confirmDeleteSelected"])
         tap(app.buttons["showInventory.cancelDeleteSelected"], app: app)
-        assertContains("3 cards available", element: quantity)
-        assertContains("2 selected", element: selected)
+        assertContains("3 copies available", element: quantity)
+        assertContains("2 copies selected", element: selected)
+        tap(app.buttons["showInventory.selectionActions"], app: app)
         tap(delete, app: app)
         tap(app.buttons["showInventory.confirmDeleteSelected"], app: app)
-        assertContains("1 card available", element: quantity)
+        assertContains("1 copy available", element: quantity)
         selectInventoryScope("topLoaders", in: app)
         XCTAssertTrue(inventory("Stock B", app: app).waitForExistence(timeout: 5))
         XCTAssertFalse(lot.exists)
         selectInventoryScope("binder", in: app)
-        assertContains("0 cards available", element: quantity)
+        assertContains("0 copies available", element: quantity)
         returnToShow(app: app)
         assertBalances(available: "$300.00", saved: "$0.00", app: app)
     }
@@ -284,7 +287,7 @@ import UIKit
         let scope = app.buttons["showInventory.chooseLocation"]
         let quantity = app.staticTexts["showInventory.quantity"]
         assertContains("All Inventory", element: scope)
-        assertContains("13 cards available", element: quantity)
+        assertContains("13 copies available", element: quantity)
         XCTAssertFalse(app.buttons["showInventory.recordTransaction"].exists)
 
         let shared = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
@@ -309,7 +312,7 @@ import UIKit
         XCTAssertTrue(UITestInteraction.tapToolbar(destination.buttons["Cancel"], in: app))
         UITestInteraction.closeInventorySettings(in: app)
         assertContains("All Inventory", element: scope)
-        assertContains("13 cards available", element: quantity)
+        assertContains("13 copies available", element: quantity)
 
         openInventoryAction("showInventory.exportLocation", in: app)
         tap(app.buttons["showInventory.location.website:9002"], app: app)
@@ -322,13 +325,13 @@ import UIKit
         assertContains("All Inventory", element: scope)
 
         chooseWebsiteLocation(9001, in: app)
-        assertContains("7 cards available", element: quantity)
+        assertContains("7 copies available", element: quantity)
         returnToShow(app: app)
         tap(app.buttons["show.inventory"], app: app)
         assertContains("Display case", element: scope)
-        assertContains("7 cards available", element: quantity)
+        assertContains("7 copies available", element: quantity)
         selectInventoryScope("all", in: app)
-        assertContains("13 cards available", element: quantity)
+        assertContains("13 copies available", element: quantity)
     }
 
     func testInventorySearchCountsCopiesByLocationAndRetainsHiddenSelections() {
@@ -341,10 +344,10 @@ import UIKit
         let scope = app.buttons["showInventory.chooseLocation"]
 
         assertContains("All Inventory", element: scope)
-        assertContains("13 cards available", element: count)
+        assertContains("13 copies available", element: count)
         tap(search, app: app)
         search.typeText("104")
-        assertContains("8 of 13 cards", element: count)
+        assertContains("8 of 13 copies", element: count)
         XCTAssertTrue(UITestInteraction.submitSearch(in: app, doneIdentifier: "showInventory.keyboardDone"))
         let shared = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
                                                        "showInventory.combined.group.104.")).firstMatch
@@ -355,10 +358,10 @@ import UIKit
         chooseWebsiteLocation(9002, in: app)
         assertContains("Trade box", element: scope)
         XCTAssertEqual(search.value as? String, "104")
-        assertContains("5 of 6 cards", element: count)
+        assertContains("5 of 6 copies", element: count)
         chooseWebsiteLocation(9001, in: app)
         assertContains("Display case", element: scope)
-        assertContains("3 of 7 cards", element: count)
+        assertContains("3 of 7 copies", element: count)
         let displayLot = inventory("Local Show Addition", app: app)
         XCTAssertTrue(displayLot.waitForExistence(timeout: 5))
         let lotID = displayLot.identifier
@@ -367,19 +370,19 @@ import UIKit
         tap(choice, app: app)
         XCTAssertTrue(choice.isSelected)
         let selected = app.staticTexts["showInventory.selectedQuantity"]
-        assertContains("1 selected", element: selected)
+        assertContains("1 copy selected", element: selected)
 
         tap(app.buttons["showInventory.clearSearch"], app: app)
         search.typeText("Binder Only")
-        assertContains("0 of 7 cards", element: count)
+        assertContains("0 of 7 copies", element: count)
         XCTAssertTrue(UITestInteraction.submitSearch(in: app, doneIdentifier: "showInventory.keyboardDone"))
         XCTAssertFalse(choice.exists)
-        assertContains("1 selected", element: selected)
+        assertContains("1 copy selected", element: selected)
         tap(app.buttons["showInventory.clearSearch"], app: app)
-        assertContains("7 cards available", element: count)
+        assertContains("7 copies available", element: count)
         search.typeText("104")
         XCTAssertTrue(UITestInteraction.submitSearch(in: app, doneIdentifier: "showInventory.keyboardDone"))
-        assertContains("3 of 7 cards", element: count)
+        assertContains("3 of 7 copies", element: count)
         XCTAssertTrue(choice.waitForExistence(timeout: 5))
         XCTAssertTrue(choice.isSelected)
     }
@@ -397,7 +400,7 @@ import UIKit
         tap(lot, app: app)
         XCTAssertTrue(lot.isSelected)
         let selected = app.staticTexts["showInventory.selectedQuantity"]
-        assertContains("1 selected", element: selected)
+        assertContains("1 copy selected", element: selected)
 
         let menu = app.buttons["showInventory.selectionActions"]
         assertContains("Selection actions", element: menu)
@@ -408,10 +411,10 @@ import UIKit
             XCTAssertTrue(option.isEnabled, action)
         }
         app.buttons["showInventory.clearSelection"].tap()
-        assertContains("0 selected", element: selected)
+        assertContains("0 copies selected", element: selected)
         XCTAssertFalse(lot.isSelected)
         assertContains("Qty 2", element: lot)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
     }
 
     func testWorkingInventoryExportUsesAllGamesAndSeparatesImportModes() {
@@ -426,7 +429,7 @@ import UIKit
         tap(app.buttons["Yu-Gi-Oh!"], app: app)
         UITestInteraction.closeInventorySettings(in: app)
         let stock = app.staticTexts["showInventory.quantity"]
-        assertContains("2 cards available", element: stock)
+        assertContains("2 copies available", element: stock)
 
         openInventoryAction("showInventory.exportLocation", in: app)
         let physicalExport = app.navigationBars["Export Display case"]
@@ -436,7 +439,7 @@ import UIKit
         XCTAssertFalse(app.buttons["showExport.additionsOnly"].exists)
         XCTAssertTrue(UITestInteraction.tapToolbar(physicalExport.buttons.element(boundBy: 0), in: app))
         UITestInteraction.closeInventorySettings(in: app)
-        assertContains("2 cards available", element: stock)
+        assertContains("2 copies available", element: stock)
 
         openInventoryAction("showInventory.exportTCGTracking", in: app)
         let export = app.navigationBars["Export for TCGTracking"]
@@ -496,12 +499,12 @@ import UIKit
 
         XCTAssertTrue(UITestInteraction.tapToolbar(export.buttons.element(boundBy: 0), in: app))
         UITestInteraction.closeInventorySettings(in: app)
-        assertContains("2 cards available", element: stock)
+        assertContains("2 copies available", element: stock)
         UITestInteraction.openInventorySettings(in: app)
         tap(app.buttons["showInventory.game"], app: app)
         tap(app.buttons["All Games"], app: app)
         UITestInteraction.closeInventorySettings(in: app)
-        assertContains("7 cards available", element: stock)
+        assertContains("7 copies available", element: stock)
         openInventoryAction("showInventory.exportTCGTracking", in: app)
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         assertExportTotals(available: 7, copies: 3, skus: 1, app: app)
@@ -514,7 +517,7 @@ import UIKit
 
         tap(app.buttons["show.inventory"], app: app)
         chooseWebsiteLocation(9002, in: app, search: "Trade box")
-        assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("6 copies available", element: app.staticTexts["showInventory.quantity"])
         openInventoryAction("showInventory.exportTCGTracking", in: app)
         let export = app.navigationBars["Export for TCGTracking"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
@@ -589,7 +592,7 @@ import UIKit
         tap(app.buttons["show.inventory"], app: app)
         chooseWebsiteLocation(9001, in: app, search: "East Display")
         let stock = app.staticTexts["showInventory.quantity"]
-        assertContains("7 cards available", element: stock)
+        assertContains("7 copies available", element: stock)
         openInventoryAction("showInventory.fromWebsite", in: app)
         let source = app.navigationBars["Source from TCGTracking"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
@@ -620,9 +623,9 @@ import UIKit
         XCTAssertTrue(UITestInteraction.tapToolbar(source.buttons.element(boundBy: 0), in: app))
         UITestInteraction.closeInventorySettings(in: app)
         assertContains("Show_West_Trade box", element: app.buttons["showInventory.chooseLocation"])
-        assertContains("9 cards available", element: stock)
+        assertContains("9 copies available", element: stock)
         chooseWebsiteLocation(9001, in: app, search: "East Display")
-        assertContains("7 cards available", element: stock)
+        assertContains("7 copies available", element: stock)
     }
 
     func testSourceFromSavedListAndClearAThirdWebsiteInventoryKeepsOtherLocations() {
@@ -633,7 +636,7 @@ import UIKit
         chooseWebsiteLocation(9003, in: app)
         let stock = app.staticTexts["showInventory.quantity"]
         func expectStock(_ count: Int, file: StaticString = #filePath, line: UInt = #line) {
-            let matches = NSPredicate(format: "exists == true AND label MATCHES %@", String(count) + " cards? available")
+            let matches = NSPredicate(format: "exists == true AND label MATCHES %@", String(count) + " cop(y|ies) available")
             let updated = XCTNSPredicateExpectation(predicate: matches, object: stock)
             XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, file: file, line: line)
         }
@@ -724,7 +727,7 @@ import UIKit
 
         app.launch()
         tap(app.buttons["show.inventory"], app: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         UITestInteraction.openInventorySettings(in: app)
         assertContains("Continue Scanning", element: scan)
         tap(scan, app: app)
@@ -739,7 +742,7 @@ import UIKit
 
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         openInventoryAction("showInventory.pendingList", in: app)
         let first = scanSourceRow("Staged Show Card", app: app)
         assertContains("Tag read $2", element: first)
@@ -765,7 +768,7 @@ import UIKit
         app.terminate()
         app.launch()
         tap(app.buttons["show.inventory"], app: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         openInventorySource(app)
         tap(app.buttons["cardShowInventory.pendingList"], app: app)
         assertContains("Tag read $2", element: first)
@@ -809,7 +812,7 @@ import UIKit
         XCTAssertTrue(UITestInteraction.tapToolbar(app.navigationBars["Scan Lists"].buttons.element(boundBy: 0),
                                                     in: app, identifier: "navigation.back"))
         UITestInteraction.closeInventorySettings(in: app)
-        assertContains("6 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("6 copies available", element: app.staticTexts["showInventory.quantity"])
     }
 
     func testClearAndRescanUsesTheOnlySavedCondition() {
@@ -857,7 +860,7 @@ import UIKit
         applyCount(in: app)
         closeFinishedScanSummary(copies: 1, app: app)
         leavePostShowCount(in: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         assertContains("Lightly Played", element: app.buttons[originalLot])
     }
 
@@ -866,7 +869,7 @@ import UIKit
         let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
                                      "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
         defer { app.terminate() }
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         XCTAssertFalse(app.buttons["show.leftoverStock"].exists)
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.resume"], app: app)
@@ -876,7 +879,7 @@ import UIKit
 
         app.terminate()
         app.launch()
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.reviewSaved"], app: app)
         assertCountReview(missing: 3, added: 2, app: app)
@@ -891,10 +894,10 @@ import UIKit
         XCTAssertTrue(app.buttons["postShow.start"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["postShow.resume"].exists)
         leavePostShowCount(in: app)
-        assertContains("2 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("2 copies in local stock", element: app.buttons["show.inventory"])
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 copies available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(inventory("Staged Show Card", app: app).waitForExistence(timeout: 5))
         XCTAssertTrue(inventory("Appended Show Card", app: app).waitForExistence(timeout: 5))
         UITestInteraction.openInventorySettings(in: app)
@@ -913,7 +916,7 @@ import UIKit
         applyCount(.add, in: app)
         closeFinishedScanSummary(copies: 1, app: app)
         leavePostShowCount(in: app)
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
     }
 
     func testPostShowMissingChoiceSurvivesReviewAndReplacement() {
@@ -922,6 +925,10 @@ import UIKit
                                      "-defaultGame", "Pokémon"])
         defer { app.terminate() }
         openPostShowCount(fromShow: true, in: app)
+        tap(app.buttons["cardShowInventory.discardScan"], app: app)
+        let keepSaved = app.buttons["postShow.keepSaved"]
+        tap(keepSaved.waitForExistence(timeout: 1) ? keepSaved : app.buttons["Keep Saved Scan"], app: app)
+        XCTAssertTrue(app.buttons["postShow.resume"].waitForExistence(timeout: 5))
         tap(app.buttons["postShow.reviewSaved"], app: app)
         assertCountReview(missing: 3, added: 1, app: app)
         tap(app.buttons["postShow.differences"], app: app)
@@ -940,7 +947,7 @@ import UIKit
         XCTAssertTrue(app.buttons["postShow.reviewSaved"].waitForExistence(timeout: 5))
         app.terminate()
         app.launch()
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.reviewSaved"], app: app)
         assertContains("\(kept) still owned", element: status)
@@ -955,7 +962,7 @@ import UIKit
         let app = launch(arguments: ["--show-inventory-source-price-fixture", "--show-inventory-replacement-summary-fixture",
                                      "-defaultGame", "Pokémon", "-scannerDetailsCollapsed", "NO"])
         defer { app.terminate() }
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.resume"], app: app)
         confirmFixtureScan("Appended Show Card", expectedTotal: "2 cards counted", app: app)
@@ -968,7 +975,7 @@ import UIKit
 
         app.terminate()
         app.launch()
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         openPostShowCount(fromShow: true, in: app)
         tap(app.buttons["postShow.reviewSaved"], app: app)
         assertCountReview(missing: 3, added: 2, app: app)
@@ -982,10 +989,10 @@ import UIKit
 
         app.terminate()
         app.launch()
-        assertContains("5 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("5 copies in local stock", element: app.buttons["show.inventory"])
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("5 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("5 copies available", element: app.staticTexts["showInventory.quantity"])
         assertContains("Qty 2", element: inventory("Stock A", app: app))
         for name in ["Stock B", "Staged Show Card", "Appended Show Card"] {
             assertContains("Qty 1", element: inventory(name, app: app))
@@ -1022,7 +1029,7 @@ import UIKit
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("binder", in: app)
         let stock = app.staticTexts["showInventory.quantity"]
-        assertContains("0 cards available", element: stock)
+        assertContains("0 copies available", element: stock)
         tap(app.buttons["showInventory.check"], app: app)
         assertContains("Binder", element: app.buttons["postShow.location"])
         let checkTags = app.switches["cardShowInventory.checkPriceTags"].firstMatch
@@ -1077,8 +1084,8 @@ import UIKit
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
             XCTAssertGreaterThanOrEqual(button.frame.width, 44)
         }
-        XCTAssertLessThanOrEqual(finish.frame.maxX, search.frame.minX, "Review Count should be on the left of Search")
-        XCTAssertEqual(finish.frame.midY, search.frame.midY, accuracy: 2)
+        XCTAssertLessThanOrEqual(finish.frame.maxY, search.frame.minY, "Review Count stays above the capture row")
+        XCTAssertLessThanOrEqual(single.frame.maxX, search.frame.minX, "Search stays on the right of the shutter")
         tap(app.buttons["scanner.binderPages"], app: app)
         let pocket = app.buttons["binder.slot.1"]
         XCTAssertTrue(pocket.waitForExistence(timeout: 5))
@@ -1098,11 +1105,11 @@ import UIKit
         XCTAssertTrue(UITestInteraction.reveal(checkTags, in: app))
         XCTAssertEqual(checkTags.value as? String, "1")
         leavePostShowCount(in: app)
-        assertContains("1 card available", element: stock)
+        assertContains("1 copy available", element: stock)
         assertContains("Qty 1", element: inventory("Binder card 1", app: app))
         XCTAssertFalse(inventory("Binder card 2", app: app).exists)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: stock)
+        assertContains("3 copies available", element: stock)
         XCTAssertFalse(inventory("Binder card 1", app: app).exists)
     }
 
@@ -1139,7 +1146,7 @@ import UIKit
 
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         if replacing {
             openPostShowCount(in: app)
             tap(app.buttons["postShow.resume"], app: app)
@@ -1174,7 +1181,7 @@ import UIKit
         }
         assertContains("2 pending", element: app.buttons["showInventory.pendingList"])
         UITestInteraction.closeInventorySettings(in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         selectInventoryScope("binder", in: app)
         XCTAssertTrue(inventory("Appended Show Card", app: app).waitForExistence(timeout: 5))
         UITestInteraction.openInventorySettings(in: app)
@@ -1276,7 +1283,7 @@ import UIKit
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("topLoaders", in: app)
         let stock = app.staticTexts["showInventory.quantity"]
-        assertContains("3 cards available", element: stock)
+        assertContains("3 copies available", element: stock)
         openInventorySource(app)
         UITestInteraction.tapToolbar(app.navigationBars["Scan Lists"].buttons.element(boundBy: 0), in: app)
         UITestInteraction.closeInventorySettings(in: app)
@@ -1321,7 +1328,7 @@ import UIKit
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: checkTags)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         leavePostShowCount(in: app)
-        assertContains("3 cards available", element: stock)
+        assertContains("3 copies available", element: stock)
     }
 
     func testOwnedScannedListEntersInventoryOnceWithoutChangingShowCash() {
@@ -1340,12 +1347,12 @@ import UIKit
         tap(app.buttons["list.addOwnedInventory"], app: app)
         tap(app.buttons["list.confirmAddOwnedInventory"], app: app)
         assertContains("1 card added to Unassigned", element: app.staticTexts["list.inventoryAdded"])
-        assertContains("1 cards", element: app.staticTexts["list.quantity"])
+        assertContains("1 card", element: app.staticTexts["list.quantity"])
         assertContains("Added to Inventory", element: app.staticTexts["list.outcomeValue"])
         XCTAssertFalse(app.buttons["list.addOwnedInventory"].exists)
         assertContains("View Inventory", element: app.buttons["list.recordTransaction"])
         tap(app.buttons["list.recordTransaction"], app: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertEqual(app.buttons["showInventory.chooseLocation"].value as? String, "Unassigned")
         UITestInteraction.openInventorySettings(in: app)
         XCTAssertTrue(app.buttons["showInventory.game"].label.contains("All Games") ||
@@ -1356,10 +1363,10 @@ import UIKit
         assertRevealedContains("Cost unknown", identifier: "inventory.cost", app: app)
         app.terminate(); app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
-        assertContains("7 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("7 copies in local stock", element: app.buttons["show.inventory"])
         assertBalances(available: "$300.00", saved: "$0.00", app: app)
         tap(app.buttons["show.inventory"], app: app)
-        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 copies available", element: app.staticTexts["showInventory.quantity"])
         UITestInteraction.openInventorySettings(in: app)
         XCTAssertTrue(app.buttons["showInventory.game"].label.contains("Yu-Gi-Oh!") ||
                       (app.buttons["showInventory.game"].value as? String)?.contains("Yu-Gi-Oh!") == true,
@@ -1368,7 +1375,7 @@ import UIKit
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         XCTAssertFalse(app.buttons["list.addOwnedInventory"].exists)
         assertContains("View Inventory", element: app.buttons["list.recordTransaction"])
-        assertContains("1 cards", element: app.staticTexts["list.quantity"])
+        assertContains("1 card", element: app.staticTexts["list.quantity"])
     }
 
     func testPurchasedCostAcquisitionReceiptPersistsAcrossRelaunch() {
@@ -1647,7 +1654,7 @@ import UIKit
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
         tap(app.buttons["showTransaction.recentReceipt"], app: app)
         assertRevealedContains("$60.00", identifier: "showTransaction.receipt.received", app: app)
-        tap(app.navigationBars.buttons["Done"], app: app)
+        tap(app.buttons["showTransaction.done"], app: app)
         tap(app.buttons["showTransaction.recentUndo"], app: app)
         tap(app.navigationBars["Undo Transaction?"].buttons["Cancel"], app: app)
         assertBalances(available: "$339.00", saved: "$21.00", app: app)
@@ -1658,7 +1665,7 @@ import UIKit
         app.terminate(); app.launch()
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 10))
         tap(app.buttons["show.inventory"], app: app)
-        for (location, total) in [("binder", "1 card available"), ("topLoaders", "2 cards available")] {
+        for (location, total) in [("binder", "1 copy available"), ("topLoaders", "2 copies available")] {
             selectInventoryScope(location, in: app)
             assertContains(total, element: app.staticTexts["showInventory.quantity"])
             assertContains("Qty 1", element: app.buttons["showInventory.item." + id])
@@ -1689,10 +1696,10 @@ import UIKit
         XCTAssertFalse(inventory("Stock B", app: app).exists)
         undoRecentTransaction(returningTo: "Show Inventory", app: app)
         selectInventoryScope("topLoaders", in: app)
-        assertContains("2 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("2 copies available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(inventory("Stock B", app: app).waitForExistence(timeout: 5))
         selectInventoryScope("binder", in: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(inventory("Stock A", app: app).waitForExistence(timeout: 5))
         returnToShow(app: app)
         assertBalances(available: "$300.00", saved: "$0.00", app: app)
@@ -1728,14 +1735,14 @@ import UIKit
         assertBalances(available: "$286.00", saved: "$0.00", app: app)
         tap(app.buttons["show.inventory"], app: app)
         selectInventoryScope("binder", in: app)
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertTrue(inventory("Buy 14", app: app).waitForExistence(timeout: 5))
         selectInventoryScope("topLoaders", in: app)
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         returnToShow(app: app)
         undoRecentTransaction(returningTo: "Show", app: app)
         assertBalances(available: "$300.00", saved: "$0.00", app: app)
-        assertContains("3 cards in local stock", element: app.buttons["show.inventory"])
+        assertContains("3 copies in local stock", element: app.buttons["show.inventory"])
         tap(app.buttons["show.recordTransaction"], app: app)
         tap(app.buttons["showTransaction.kind.purchase"], app: app)
         chooseIncomingList("Buy 14", app: app)
@@ -1979,6 +1986,33 @@ import UIKit
         assertStock("3", app: app)
     }
 
+    func testSaleUsesEnteredCashRatherThanSelectedMarketTotal() {
+        continueAfterFailure = false
+        let app = launch()
+        defer { app.terminate() }
+        tap(app.buttons["show.inventory"], app: app)
+        selectInventoryScope("topLoaders", in: app)
+        tap(app.buttons["showInventory.select"], app: app)
+        tap(inventory("Stock A", app: app), app: app)
+        tap(inventory("Stock B", app: app), app: app)
+        assertContains("$40.00", element: app.staticTexts["showInventory.selectedMarket"])
+        tap(app.buttons["showInventory.recordTransaction"], app: app)
+        assertSaleAmount("Not entered", app: app)
+        let record = app.buttons["showTransaction.record"]
+        XCTAssertFalse(record.isEnabled)
+        tap(app.buttons["showTransaction.editSaleAmount"], app: app)
+        enterSaleAmount("35", app: app)
+        closeCashEditor(.done, app: app)
+        assertRevealedContains("$40.00", identifier: "showTransaction.preview.outgoingMarket", app: app)
+        assertRevealedContains("$35", identifier: "showTransaction.preview.cash", app: app)
+        tap(record, app: app)
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("Qty 1", element: inventory("Stock A", app: app))
+        XCTAssertFalse(inventory("Stock B", app: app).exists)
+        returnToShow(app: app)
+        assertBalances(available: "$322.75", saved: "$12.25", app: app)
+    }
+
     func testInventorySelectionAndConfirmationCartKeepStockUntilTheSaleIsRecorded() {
         continueAfterFailure = false
         let app = launch()
@@ -2001,9 +2035,12 @@ import UIKit
         let increment = quantity.buttons[quantityID + "-Increment"]
         guard UITestInteraction.reveal(increment, in: app,
             identifier: quantityID + "-Increment", towardTopWhenMissing: true) else { return }
+        XCTAssertEqual(quantity.value as? String, "1 of 2 selected")
         tap(increment, app: app)
-        assertContains("3 selected", element: app.staticTexts["showInventory.selectedQuantity"])
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
+        XCTAssertEqual(quantity.value as? String, "2 of 2 selected")
+        assertContains("$75.00", element: app.staticTexts["showInventory.selectedMarket"])
+        assertContains("3 copies selected", element: app.staticTexts["showInventory.selectedQuantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
         tap(action, app: app)
         XCTAssertTrue(app.navigationBars["Confirm Transaction"].waitForExistence(timeout: 5))
         for kind in ["sale", "trade"] {
@@ -2015,16 +2052,19 @@ import UIKit
         assertCheckoutQuantity(1, app: app)
         _ = UITestInteraction.tapToolbar(app.buttons["showTransaction.cancel"], in: app)
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
-        assertContains("3 cards available", element: app.staticTexts["showInventory.quantity"])
-        assertContains("1 selected", element: app.staticTexts["showInventory.selectedQuantity"])
+        assertContains("3 copies available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy selected", element: app.staticTexts["showInventory.selectedQuantity"])
         XCTAssertFalse(first.isSelected); XCTAssertTrue(second.isSelected)
         XCTAssertTrue(action.isEnabled)
 
         tap(first, app: app)
         guard UITestInteraction.reveal(increment, in: app,
             identifier: quantityID + "-Increment", towardTopWhenMissing: true) else { return }
+        XCTAssertEqual(quantity.value as? String, "1 of 2 selected")
         tap(increment, app: app)
-        assertContains("3 selected", element: app.staticTexts["showInventory.selectedQuantity"])
+        XCTAssertEqual(quantity.value as? String, "2 of 2 selected")
+        assertContains("$75.00", element: app.staticTexts["showInventory.selectedMarket"])
+        assertContains("3 copies selected", element: app.staticTexts["showInventory.selectedQuantity"])
         tap(action, app: app)
         assertCheckoutQuantity(3, app: app)
         tap(app.buttons["showTransaction.editSaleAmount"], app: app)
@@ -2053,7 +2093,7 @@ import UIKit
         }
         tap(app.buttons["showTransaction.record"], app: app)
         XCTAssertTrue(app.navigationBars["Show Inventory"].waitForExistence(timeout: 5))
-        assertContains("1 card available", element: app.staticTexts["showInventory.quantity"])
+        assertContains("1 copy available", element: app.staticTexts["showInventory.quantity"])
         XCTAssertFalse(action.exists)
         XCTAssertFalse(app.staticTexts["showInventory.selectedQuantity"].exists)
         XCTAssertFalse(app.buttons["showInventory.item." + secondID].exists)
@@ -2073,7 +2113,7 @@ import UIKit
         defer { app.terminate() }
         tap(app.buttons["showFixture.reviewOffer"], app: app)
         XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
-        assertContains("1 cards", element: app.staticTexts["list.quantity"])
+        assertContains("1 card", element: app.staticTexts["list.quantity"])
         XCTAssertTrue(app.staticTexts["$6.25 market"].exists)
         tap(app.segmentedControls["list.section"].buttons["Offer"], app: app)
         tap(app.buttons["list.recordTransaction"], app: app)
@@ -2092,7 +2132,7 @@ import UIKit
         XCTAssertEqual(amount.value as? String, "Not entered")
         XCTAssertFalse(app.buttons["showTransaction.record"].isEnabled)
         let calculated = app.buttons["showTransaction.useCalculatedOffer"]
-        assertContains("Use calculated cash offer", element: calculated)
+        assertContains("Use rounded offer", element: calculated)
         assertContains("$4", element: calculated)
         XCTAssertFalse(calculated.label.contains(".00"), "The suggested cash offer displays whole dollars")
         let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "showTransaction.incomingCard.")).firstMatch
@@ -2108,6 +2148,8 @@ import UIKit
         enter("5", field: app.textFields["showTransaction.amount.offerCash"], app: app)
         tap(app.buttons["showTransaction.offerCashEditor.done"], app: app)
         XCTAssertEqual(amount.value as? String, "5")
+        assertContains("$5.00", element: app.buttons["showTransaction.record"])
+        assertRevealedContains("$6.25", identifier: "showTransaction.preview.incomingMarket", app: app)
         reveal(card, app: app)
         assertContains("Acquisition cost", element: card)
         assertContains("$5.00", element: card)
@@ -2116,11 +2158,15 @@ import UIKit
         tap(app.buttons["showTransaction.record"], app: app)
         XCTAssertTrue(app.navigationBars["Review & Offer"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["list.recordTransaction"].label, "View Transaction")
-        assertContains("1 cards", element: app.staticTexts["list.quantity"])
+        assertContains("1 card", element: app.staticTexts["list.quantity"])
         XCTAssertTrue(app.staticTexts["$6.25 market"].exists, "Recording keeps the original list quantities and market reference")
         tap(app.buttons["list.recordTransaction"], app: app)
         assertRevealedContains("$5.00", identifier: "showTransaction.receipt.paid", app: app)
-        _ = UITestInteraction.tapToolbar(app.buttons["Done"], in: app)
+        assertRevealedContains("Toploaders", identifier: "showTransaction.receipt.inventoryLocation", app: app)
+        tap(app.buttons["showTransaction.undo"], app: app)
+        tap(app.navigationBars["Undo Transaction?"].buttons["Cancel"], app: app)
+        assertRevealedContains("$5.00", identifier: "showTransaction.receipt.paid", app: app)
+        tap(app.buttons["showTransaction.done"], app: app)
         returnToShow(app: app)
         assertStock("4", app: app)
         assertBalances(available: "$295.00", saved: "$0.00", app: app)
@@ -2160,6 +2206,13 @@ import UIKit
         tap(calculated, app: app)
         XCTAssertEqual(cash.value as? String, "4")
         XCTAssertTrue(record.isEnabled)
+        assertContains("$4.00", element: record)
+        assertRevealedContains("$6.25", identifier: "showTransaction.preview.incomingMarket", app: app)
+        let disclosure = app.descendants(matching: .any)["showTransaction.reviewIncoming"].firstMatch
+        tap(disclosure, app: app)
+        let firstCard = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "showTransaction.incomingCard.")).firstMatch
+        reveal(firstCard, app: app)
         let recordY = record.frame.midY
         for _ in 0..<5 {
             _ = UITestInteraction.scrollContent(in: app, towardTop: false)
@@ -2217,7 +2270,7 @@ import UIKit
         XCTAssertTrue(app.navigationBars["Show"].waitForExistence(timeout: 5))
         tap(app.buttons["show.inventory"], app: app)
         let quantity = app.staticTexts["showInventory.quantity"]
-        assertContains("83 cards available", element: quantity)
+        assertContains("83 copies available", element: quantity)
         let settings = app.buttons["showInventory.settings"]
         let select = app.buttons["showInventory.select"]
         for _ in 0..<3 {
@@ -2314,7 +2367,7 @@ import UIKit
     }
     private func assertStock(_ count: String, app: XCUIApplication) {
         tap(app.buttons["show.inventory"], app: app)
-        assertContains(count + (count == "1" ? " card" : " cards") + " available", element: app.staticTexts["showInventory.quantity"])
+        assertContains(count + (count == "1" ? " copy" : " copies") + " available", element: app.staticTexts["showInventory.quantity"])
         _ = UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
     }
     private func assertSaleAmount(_ value: String, app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {

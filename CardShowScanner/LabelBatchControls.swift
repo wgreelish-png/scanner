@@ -75,6 +75,7 @@ struct LabelBatchFooter: View {
     let identifier: String
     let count: Int
     let canPrepare: Bool
+    let printerConnected: Bool
     let printerReady: Bool
     let preparing: Bool
     let preview: () -> Void
@@ -91,7 +92,7 @@ struct LabelBatchFooter: View {
                     .accessibilityIdentifier(identifier + (identifier == "labels" ? ".totalCount" : ".count"))
                 if preparing { ProgressView() }
                 Spacer()
-                Button("Preview", action: preview)
+                Button(action: preview) { Label("Preview", systemImage: "magnifyingglass").frame(minHeight: 44) }
                     .accessibilityIdentifier(identifier + ".continueReview")
                     .disabled(preparing || !(canPreview ?? canPrepare))
             }.font(.subheadline.weight(.semibold))
@@ -111,10 +112,15 @@ struct LabelBatchFooter: View {
             .accessibilityIdentifier(identifier + ".prepare")
     }
 
-    private var printButton: some View {
-        Button(count == 1 ? "Print 1 Label" : "Print \(count.formatted()) Labels", action: printNow)
-            .buttonStyle(.borderedProminent)
-            .disabled(!canPrepare || !printerReady || preparing || count == 0)
-            .accessibilityIdentifier(identifier + ".print")
+    @ViewBuilder private var printButton: some View {
+        if !printerConnected && !saveChoicesOnly {
+            ConnectLabelPrinterButton(identifier: identifier + ".connectPrinter")
+                .disabled(preparing)
+        } else if !saveChoicesOnly {
+            Button(count == 1 ? "Print 1 Label" : "Print \(count.formatted()) Labels", action: printNow)
+                .buttonStyle(.borderedProminent)
+                .disabled(!canPrepare || !printerReady || preparing || count == 0)
+                .accessibilityIdentifier(identifier + ".print")
+        }
     }
 }

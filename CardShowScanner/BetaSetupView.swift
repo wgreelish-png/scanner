@@ -96,14 +96,27 @@ enum BetaSetupCredentialStatus: Equatable {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    if flow.path != nil {
+                VStack(alignment: .leading, spacing: 14) {
+                    if flow.path == nil {
+                        Image("PokeDenBadge")
+                            .resizable().scaledToFit().frame(width: 88, height: 88)
+                            .clipShape(Circle()).accessibilityLabel("PokéDen Collectibles")
+                            .accessibilityIdentifier("betaSetup.badge")
+                    } else {
+                        Text("Step \(flow.position + 1) of \(flow.steps.count)")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                         ProgressView(value: Double(flow.position + 1), total: Double(flow.steps.count))
-                            .accessibilityLabel("Setup progress")
-                            .accessibilityValue("Step \(flow.position + 1) of \(flow.steps.count)")
+                            .accessibilityHidden(true)
                     }
-                    Text(flow.step.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(flow.step.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    if flow.path == nil {
+                        Text("Choose where to manage your inventory. You can connect an account later in Settings.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
                 switch flow.step {
                 case .welcome: welcome
                 case .account: account
@@ -114,7 +127,7 @@ enum BetaSetupCredentialStatus: Equatable {
                 }
             }
             .id(flow.step)
-            .navigationTitle(flow.step == .welcome ? AppIdentity.displayName : "Scanner Setup")
+            .navigationTitle(flow.step == .welcome ? "" : "Scanner Setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if flow.path != nil {
@@ -145,6 +158,7 @@ enum BetaSetupCredentialStatus: Equatable {
                 TCGTrackingConnectionView(continueTitle: "Return to Setup") { signingIn = false }
             }
         }
+        .tint(.indigo)
     }
 
     private func finish(_ path: BetaSetupPath?) {
@@ -156,17 +170,21 @@ enum BetaSetupCredentialStatus: Equatable {
     private var welcome: some View {
         Group {
             Section {
-                choice(.standalone, title: "Use Standalone", icon: "iphone", id: "betaSetup.standalone",
-                       detail: "Keep inventory on this iPhone. Scan cards, print labels and record sales without an account.")
-                choice(.tcgTracking, title: "Connect TCGTracking", icon: "shippingbox", id: "betaSetup.connect",
-                       detail: "Use your own account to import website inventory, choose locations and build pick lists.")
-            } footer: {
-                Text("You can connect later in Settings. Each iPhone keeps its own cards and transactions. Connecting does not upload your local inventory.")
+                choice(.standalone, title: "Use this iPhone", icon: "iphone", id: "betaSetup.standalone",
+                       detail: "Scan, print labels and record sales without an account.")
+                choice(.tcgTracking, title: "Connect TCGTracking", icon: "link", id: "betaSetup.connect",
+                       detail: "Import website inventory and build pick lists.")
             }
             Section {
-                LabeledContent("Local profile", value: accountStatus)
+                LabeledContent {
+                    Text(accountStatus)
+                } label: {
+                    Label("Local profile", systemImage: "person")
+                }
+            } header: {
+                Text("On this iPhone")
             } footer: {
-                Text("For a different seller on this iPhone, create a separate profile in Settings → Inventory Profiles before signing in.")
+                Text("Connecting won’t upload local inventory. Create a separate profile for each seller in Settings → Inventory Profiles.")
             }
         }
     }
@@ -176,8 +194,10 @@ enum BetaSetupCredentialStatus: Equatable {
             flow.choose(path)
         } label: {
             HStack(spacing: 14) {
-                Image(systemName: icon).font(.title2).frame(width: 32)
-                    .foregroundStyle(.indigo).accessibilityHidden(true)
+                let color: Color = path == .standalone ? .indigo : .teal
+                Image(systemName: icon).font(.title3.weight(.medium)).frame(width: 44, height: 44)
+                    .foregroundStyle(color).background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title).font(.headline).foregroundStyle(.primary)
                     Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -217,7 +237,7 @@ enum BetaSetupCredentialStatus: Equatable {
         }
     }
 
-    private var scanner: some View {
+    @ViewBuilder private var scanner: some View {
         Section {
             Picker("Default game", selection: $game) {
                 ForEach(CatalogOptions.games(including: game), id: \.self) { Text($0).tag($0) }
@@ -227,8 +247,14 @@ enum BetaSetupCredentialStatus: Equatable {
                 BetaSetupLinkLabel("Scanner Database", subtitle: "Check saved games and available updates.", symbol: "arrow.down.circle")
             }
             .accessibilityIdentifier("betaSetup.downloads")
-        } footer: {
-            Text("Start a scan on Wi-Fi before the show and finish downloading your game. A saved game supports offline recognition. New market prices need internet access.")
+        }
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Scanning offline", systemImage: "arrow.down.circle.fill")
+                    .font(.headline).foregroundStyle(.teal)
+                Text("Download \(game) on Wi-Fi before the show. You can then recognize cards offline. Fresh prices still need internet access.")
+                    .accessibilityIdentifier("betaSetup.offline")
+            }.padding(.vertical, 6)
         }
     }
 
@@ -236,24 +262,31 @@ enum BetaSetupCredentialStatus: Equatable {
         Section {
             LabeledContent("Local profile", value: accountStatus)
             LabeledContent("Default game", value: game)
+            let registry = ShowWebsiteLocations.shared
+            let saved = InventoryProfile.current.defaults.string(forKey: ScannerViewModel.scanInventoryLocationDefaultsKey)
+            let start = ScannerViewModel.preferredLocation(saved, in: registry.availableLocations)
+            LabeledContent("Starting location", value: registry.scannerTitle(for: start))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Starting location")
+                .accessibilityValue(registry.scannerTitle(for: start))
+                .accessibilityIdentifier("betaSetup.localInventories")
             if flow.path == .tcgTracking {
                 LabeledContent("Website locations", value: locationSummary)
                 NavigationLink { BetaAccessReviewView(accountStatus: accountStatus) } label: {
                     Label("Review Feature Access", systemImage: "checklist")
                 }
                 .accessibilityIdentifier("betaSetup.accessReview")
-            } else if ShowWebsiteLocations.shared.hasConfiguredWebsiteLocations {
-                Text("Your saved inventories and website settings will stay in place. Manage sign-in separately in Settings → Inventory Profiles.")
+            }
+        } footer: {
+            if ShowWebsiteLocations.shared.hasConfiguredWebsiteLocations {
+                Text("You can switch destinations while scanning. Your saved inventories and website settings stay in place.")
             } else {
-                Label("Toploaders, Binder and Unassigned", systemImage: "shippingbox")
-                    .accessibilityIdentifier("betaSetup.localInventories")
-                Text("Scans start in Unassigned. Choose a destination while scanning or add local locations in Inventory Settings.")
+                Text("Choose Toploaders, Binder or another destination while you scan.")
             }
         }
         Section("At the show") {
-            Label("Finish a scan list, then tap Add to Inventory to confirm the cards you own.", systemImage: "checklist")
-            Label("For direct stock entry, open Show → Inventory → Inventory Settings → Scan Cards.", systemImage: "viewfinder")
-            Label("Before recording a sale, open Show → Choose Show and check the dates.", systemImage: "calendar")
+            BetaSetupLinkLabel("Buying a collection", subtitle: "Scan to a list, review the offer, then confirm which cards you own.", symbol: "list.bullet")
+            BetaSetupLinkLabel("Adding your own stock", subtitle: "Choose a destination and scan directly into inventory.", symbol: "shippingbox")
         }
     }
 
@@ -271,19 +304,20 @@ enum BetaSetupCredentialStatus: Equatable {
         Form {
             Section {
                 LabeledContent("Local profile", value: accountStatus)
-                Label("On-device recognition and local lists", systemImage: "iphone")
-                Label("Inventory, price tags and transactions", systemImage: "shippingbox")
-                Label("Public market prices", systemImage: "tag")
-            } header: { Text("No account required") } footer: {
-                Text("Download each game before using it offline. Fresh prices require internet access.")
+            }
+            Section("No account needed") {
+                BetaSetupLinkLabel("Scan offline", subtitle: "Download each game first.", symbol: "iphone")
+                BetaSetupLinkLabel("Lists, inventory and sales", subtitle: "Includes price tags and transactions.", symbol: "shippingbox")
+                BetaSetupLinkLabel("Public market prices", subtitle: "Fresh prices need internet access.", symbol: "tag")
             }
             Section {
-                Button("Open TCGTracking Sign-In") { signingIn = true }
+                Button("Sign in to TCGTracking", systemImage: "link") { signingIn = true }
+                    .accessibilityIdentifier("featureAccess.signIn")
                 NavigationLink { WebsiteLocationSettingsView() } label: {
                     Label("Choose Website Locations", systemImage: "shippingbox")
                 }
-            } header: { Text("Optional website inventory") } footer: {
-                Text("Sign in for website imports and pick lists. Create a separate profile in Settings before connecting a different account.")
+            } header: { Text("Website inventory") } footer: {
+                Text("Sign in for imports and pick lists. Create a separate profile before connecting a different account.")
             }
             BetaSetupServices()
         }
@@ -302,20 +336,16 @@ enum BetaSetupCredentialStatus: Equatable {
     var body: some View {
         Group {
             Section {
-                LabeledContent("Direct TCGTracking", value: direct.label)
-                    .task(id: scenePhase) {
-                        guard scenePhase == .active else { return }
-                        let store = ResearchConnectionStore()
-                        direct = .read { try store.loadDirect() != nil }
-                        server = .read { try store.load() != nil }
-                    }
-                LabeledContent("My Server", value: server.label)
-                NavigationLink { ResearchConnectionView() } label: {
-                    Label("Set Up or Test API Access", systemImage: "network")
-                }
-                .accessibilityIdentifier("betaSetup.research")
+                connection(.direct, status: direct, id: "betaSetup.research")
+                connection(.server, status: server, id: "betaSetup.server")
             } header: { Text("Market activity & graded research") } footer: {
-                Text("Use your own Beta shipper ID and key for Direct. For My Server, the operator can issue each authorized tester a device token and HTTPS address. Automatic PSA lookup also requires the server’s authorized PSA adapter. Test access in API Connection.")
+                Text("Direct uses your Beta shipper ID and key. My Server uses an HTTPS address and device token. Automatic PSA lookup needs a server with PSA access.")
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                let store = ResearchConnectionStore()
+                direct = .read { try store.loadDirect() != nil }
+                server = .read { try store.load() != nil }
             }
 
             Section {
@@ -339,6 +369,13 @@ enum BetaSetupCredentialStatus: Equatable {
                 Text("Connect a NIIMBOT D110 or D110-M to print price tags.")
             }
         }
+    }
+
+    private func connection(_ method: ResearchAccessMethod, status: BetaSetupCredentialStatus, id: String) -> some View {
+        NavigationLink { ResearchConnectionView(initialMethod: method) } label: {
+            BetaSetupLinkLabel(method.label, subtitle: status == .notConfigured ? "Set up" : status.label,
+                               symbol: method == .direct ? "link" : "server.rack")
+        }.accessibilityIdentifier(id)
     }
 
     private var nspStatus: BetaSetupCredentialStatus {

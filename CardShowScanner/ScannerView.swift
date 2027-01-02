@@ -329,6 +329,12 @@ struct StockCountPricing: MarketPricing {
                     .padding(.horizontal, 12).padding(.top, 6)
                 }
                 Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity)
+                    .overlay {
+                        if captureMode == .photo, !model.paused, let live = model.liveProvider {
+                            ScannerFramingGuide(provider: live)
+                        }
+                    }
                 cameraFooter
                     .padding(.horizontal, 12).padding(.bottom, 8)
                     .alert(comparisonOffer == nil ? "Search for this card manually?" : "Compare possible matches?",
@@ -622,7 +628,7 @@ struct StockCountPricing: MarketPricing {
             Button(action: closeScanner) {
                 if hasProgress {
                     ViewThatFits(in: .horizontal) {
-                        Text("Save & Close").font(.caption.weight(.semibold)).fixedSize().padding(.horizontal, 4)
+                        Text("Save & Close").font(.subheadline.weight(.semibold)).fixedSize().padding(.horizontal, 4)
                         Image(systemName: "square.and.arrow.down")
                     }
                     .frame(minWidth: 44, minHeight: 44)
@@ -647,7 +653,7 @@ struct StockCountPricing: MarketPricing {
                         ScannerCompactCameraStatus(provider: live)
                     }
                 }.foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
 
             Button {
                 DiagnosticLog.shared.activity(.action, screen: .scanner,
@@ -663,7 +669,8 @@ struct StockCountPricing: MarketPricing {
             cameraFeedbackButton
         }.foregroundStyle(.primary).tint(.primary)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(.regularMaterial, ignoresSafeAreaEdges: .top)
+            .background(Color(red: 0.06, green: 0.08, blue: 0.12), ignoresSafeAreaEdges: .top)
+            .environment(\.colorScheme, .dark)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("scanner.header")
     }
@@ -772,11 +779,13 @@ struct StockCountPricing: MarketPricing {
             .disabled(model.liveProvider == nil || model.paused || model.selectionInProgress || model.saving)
     }
 
+    private var photoControlsVisible: Bool { captureMode == .photo && model.liveProvider != nil }
+
     private var cameraFooter: some View {
         let latestAddition = model.lastAddedItem
-        return VStack(spacing: 8) {
-            scannerSummary(last: latestAddition)
-            lastScanStatus(last: latestAddition)
+        return VStack(spacing: 5) {
+            scannerSummary
+            latestCardRow(last: latestAddition)
             binderPhotoShortcut
             if let leftoverStockWebsiteLocation {
                 Text("Counting \(leftoverStockWebsiteLocation.name)")
@@ -797,39 +806,38 @@ struct StockCountPricing: MarketPricing {
             if captureMode == .photo, let live = model.liveProvider {
                 ScannerPhotoCaptureControls(provider: live, model: model, game: session.game ?? game,
                     enabled: session.isActive && !model.paused && model.selected == nil && !model.saving && !model.selectionInProgress,
-                    isReadingTags: rescanTagCheck?.isReadingTags == true,
+                    isReadingTags: rescanTagCheck?.isReadingTags == true, searchEnabled: canEditScan,
                     onRetry: {
                         model.stop(); live.preparePhotoRetry(); model.paused = false; startIfReady()
-                    })
+                    }, onSearch: openManualSearch)
+            } else {
+                footerNavigationActions
             }
-            footerNavigationActions
         }
         .foregroundStyle(.white)
-        .padding(12)
-        .background(.black.opacity(reduceTransparency ? 1 : 0.80), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Color(red: 0.06, green: 0.08, blue: 0.12).opacity(reduceTransparency ? 1 : 0.96),
+                    in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private func scannerSummary(last: InventoryCard?) -> some View {
+    private var scannerSummary: some View {
         let totals = purpose == .standard ? ListMarketPrices.shared.offers(for: list, rates: session.rates) : nil
-        let layout = dynamicTypeSize.isAccessibilitySize && last != nil
-            ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+        let layout = dynamicTypeSize >= .xxLarge || !previousSourceRows.isEmpty
+            ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         return layout {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(scannerTotal(totals))
-                    .font(.subheadline.bold()).monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("scanner.totals")
-                if let totals, totals.unpricedQuantity > 0 && totals.unpricedQuantity < totals.quantity {
-                    Text("\(totals.unpricedQuantity) unpriced")
-                        .font(.caption).foregroundStyle(.orange)
-                        .accessibilityIdentifier("scanner.unpriced")
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(scannerTotal(totals))
+                        .font(photoControlsVisible ? .footnote.bold() : .subheadline.bold()).monospacedDigit()
+                        .minimumScaleFactor(0.9).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("scanner.totals")
+                    if let totals, totals.unpricedQuantity > 0 && totals.unpricedQuantity < totals.quantity {
+                        Text("\(totals.unpricedQuantity) unpriced")
+                            .font(.caption).foregroundStyle(.orange)
+                            .accessibilityIdentifier("scanner.unpriced")
+                    }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 4) {
-                if let last {
-                    captureActions { scannerQuickActions(for: last.snapshot).disabled(!canEditScan) }
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { detailsCollapsed.toggle() }
                 } label: {
@@ -842,6 +850,39 @@ struct StockCountPricing: MarketPricing {
                     .accessibilityHint("Card totals and scan actions stay visible.")
                     .accessibilityIdentifier("scanner.detailsToggle")
             }
+            if photoControlsVisible {
+                captureActions {
+                    HStack(spacing: 4) {
+                        navigationShortcut
+                        finishButton
+                    }.disabled(!canEditScan)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func latestCardRow(last: InventoryCard?) -> some View {
+        // Reserve the very same row on an empty collapsed photo scan. Adding,
+        // copying or undoing a card must not move the framing corners or shutter.
+        let reserved = photoControlsVisible && detailsCollapsed && purpose == .standard
+        if let last {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                lastScanStatus(last: last)
+                captureActions { scannerQuickActions(for: last.snapshot).disabled(!canEditScan) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+        } else if reserved {
+            if list.cards.isEmpty {
+                Label("No cards added yet", systemImage: "rectangle.stack")
+                    .font(.subheadline).foregroundStyle(.white.opacity(0.84))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            } else {
+                lastScanStatus(last: nil).frame(minHeight: 44)
+            }
+        } else {
+            lastScanStatus(last: nil)
         }
     }
 
@@ -1007,7 +1048,7 @@ struct StockCountPricing: MarketPricing {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint).accessibilityHidden(true)
                     Text(card.name).lineLimit(1).truncationMode(.tail)
                     Text(grade).layoutPriority(1)
-                    if purpose == .standard, let price = ListMarketPrices.shared.value(for: card).price {
+                    if purpose == .standard, last == nil, let price = ListMarketPrices.shared.value(for: card).price {
                         Text(price.money).layoutPriority(1)
                     }
                 }
@@ -1061,29 +1102,35 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
+    @ViewBuilder private var navigationShortcut: some View {
+        if purpose.updatesShowInventory && hasSavedBinderPages {
+            Button(action: openBinderPages) {
+                if photoControlsVisible { Image(systemName: "square.grid.3x3") }
+                else { navigationLabel("Pages", icon: "square.grid.3x3") }
+            }
+            .buttonStyle(ScannerControlStyle(.secondary))
+            .frame(width: photoControlsVisible ? 44 : navigationButtonWidth)
+            .accessibilityLabel("Binder Pages")
+            .accessibilityIdentifier("scanner.binderPages")
+            .disabled(model.paused)
+        } else if !purpose.updatesShowInventory {
+            Button(action: openListReview) {
+                if photoControlsVisible { Image(systemName: "list.bullet") }
+                else { navigationLabel(purpose == .leftoverStock ? "Cards" : "List", icon: "list.bullet") }
+            }
+            .buttonStyle(ScannerControlStyle(.secondary))
+            .frame(width: photoControlsVisible ? 44 : navigationButtonWidth)
+            .accessibilityLabel(purpose == .leftoverStock ? "Review counted cards" : "View List")
+            .accessibilityIdentifier("scanner.viewList")
+            .disabled(draft?.isCommitted == false)
+        }
+    }
+
     private var footerNavigationActions: some View {
         captureActions {
             HStack(spacing: 8) {
                 finishButton
-                if purpose.updatesShowInventory && hasSavedBinderPages {
-                    Button(action: openBinderPages) {
-                        navigationLabel("Pages", icon: "square.grid.3x3")
-                    }
-                    .buttonStyle(ScannerControlStyle(.secondary))
-                    .frame(width: navigationButtonWidth)
-                    .accessibilityLabel("Binder Pages")
-                    .accessibilityIdentifier("scanner.binderPages")
-                    .disabled(model.paused)
-                } else if !purpose.updatesShowInventory {
-                    Button(action: openListReview) {
-                        navigationLabel(purpose == .leftoverStock ? "Cards" : "List", icon: "list.bullet")
-                    }
-                    .buttonStyle(ScannerControlStyle(.secondary))
-                    .frame(width: navigationButtonWidth)
-                    .accessibilityLabel(purpose == .leftoverStock ? "Review counted cards" : "View List")
-                    .accessibilityIdentifier("scanner.viewList")
-                    .disabled(draft?.isCommitted == false)
-                }
+                navigationShortcut
                 Button(action: openManualSearch) {
                     navigationLabel("Search", icon: "magnifyingglass")
                 }
@@ -1130,7 +1177,8 @@ struct StockCountPricing: MarketPricing {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .buttonStyle(ScannerControlStyle(.finish))
+        .buttonStyle(ScannerControlStyle(photoControlsVisible ? .finishLink : .finish))
+        .layoutPriority(1)
         .accessibilityLabel(action.title)
         .accessibilityValue(reading ? "Reading price tags" : "")
         .accessibilityHint(action.hint(location: scanLocationLabel))
@@ -1168,7 +1216,8 @@ struct StockCountPricing: MarketPricing {
                 DiagnosticLog.shared.activity(.action, screen: .scanner, action: .undoAdd, state: activityState)
                 model.undoLastAdd(list: list, context: context)
             } label: {
-                Image(systemName: "arrow.uturn.backward")
+                if !dynamicTypeSize.isAccessibilitySize { Text("Undo") }
+                else { Image(systemName: "arrow.uturn.backward") }
             }
             .accessibilityLabel("Undo Last Add")
             .accessibilityIdentifier("scanner.undoLastAdd")
@@ -1221,7 +1270,7 @@ struct StockCountPricing: MarketPricing {
                 VStack(alignment: .leading) { binderProgress(index, count); insertMissedCard }
             }
             if let page = model.binderPage, let review = model.result {
-                BinderPageNavigator(page: page, active: review.id) { id in
+                BinderPageNavigator(page: page, active: review.id, compact: !review.hostedBinderPageImage) { id in
                     model.selectBinderPocket(id, from: review.id)
                 }
                 .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
@@ -1229,14 +1278,10 @@ struct StockCountPricing: MarketPricing {
                 if !located && review.hostedBinderPageImage {
                     Text("Position unavailable. Check the full photo before adding this match.")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Tap a number to review it. Labels follow page order.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if model.binderPage?.image == nil || (model.result?.hostedBinderPageImage != true &&
-                model.binderPage?.pockets.first(where: { $0.index == index })?.outline == nil),
-               let data = model.result?.capturedImageData, let image = UIImage(data: data) {
+            let showSeparateImage = model.result?.hostedBinderPageImage == true ? model.binderPage?.image == nil : !hasSingleMatch
+            if showSeparateImage, let data = model.result?.capturedImageData, let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFit().frame(height: 148)
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel("Captured binder card")
@@ -1245,23 +1290,13 @@ struct StockCountPricing: MarketPricing {
         }
     }
 
-    private func binderReviewActions(id: UUID, hasMoreCards: Bool) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 16))
-        return layout {
-            Button("Skip This Card") {
-                guard model.result?.id == id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
-                model.skipBinderCard()
-            }.frame(minHeight: 44)
-                .accessibilityIdentifier("scanReview.binderSkip")
-            if hasMoreCards {
-                Button("End Binder Scan", role: .destructive) {
-                    guard model.result?.id == id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
-                    endingBinderReview = id
-                }.frame(minHeight: 44)
-                    .accessibilityIdentifier("scanReview.binderEnd")
-            }
-        }.disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+    private func binderSkip(id: UUID) -> some View {
+        Button("Skip This Card") {
+            guard model.result?.id == id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
+            model.skipBinderCard()
+        }.frame(minHeight: 44)
+            .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+            .accessibilityIdentifier("scanReview.binderSkip")
     }
 
     @ViewBuilder private var hostedReviewControls: some View {
@@ -1336,7 +1371,7 @@ struct StockCountPricing: MarketPricing {
                 .font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("scanReview.inheritedCondition")
         } else if options.count > 1 {
-            Text("Multiple conditions remaining. Tap the match to choose this copy.")
+            Text("Multiple conditions remain. Choose this copy’s condition before adding it.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             Text(model.rescanConditions == nil ? "Applies to this card only. New scans start at \(model.scanCondition)."
@@ -1368,11 +1403,182 @@ struct StockCountPricing: MarketPricing {
         .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
     }
 
+    private var hasSingleMatch: Bool {
+        model.result?.candidates.count == 1 && model.patternVersions.isEmpty
+    }
+
+    private func reviewSettings(_ card: CardCandidate) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            conditionControl(card)
+            if hasSingleMatch {
+                printingChoice(for: card, draft: card)
+                    .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+            }
+            if let leftoverStockWebsiteLocation {
+                LabeledContent("Website location", value: leftoverStockWebsiteLocation.name)
+                    .font(.subheadline).accessibilityIdentifier("scanReview.leftoverStockLocation")
+            } else if purpose != .leftoverStock {
+                LabeledContent("Inventory destination", value: scanLocationLabel)
+                    .font(.subheadline).accessibilityIdentifier("scanReview.inventoryLocation")
+            }
+        }
+    }
+
+    @ViewBuilder private func printingChoice(for candidate: CardCandidate, draft: CardCandidate) -> some View {
+        let options = model.printings(for: candidate)
+        let productID = candidate.identity.productID
+        let missingFinish = draft.identity.printing.isEmpty
+        if missingFinish && options.isEmpty {
+            if model.loadingHostedPrintings || model.priceLoading {
+                ProgressView("Looking up printing…").font(.caption)
+            } else {
+                Button("Find Printing", systemImage: "magnifyingglass") {
+                    manualQuery = candidate.name.components(separatedBy: " - ").first ?? candidate.name
+                    openManualSearchFromReview()
+                }.font(.subheadline).frame(minHeight: 44)
+                    .accessibilityIdentifier("scanReview.findPrinting." + productID)
+            }
+        } else {
+            ScanReviewDropdown(title: "Type / printing", value: missingFinish ? "Choose printing" : draft.identity.printing,
+            options: options,
+            accessibilityID: "scanReview.printing." + productID,
+            accessibilityContext: candidate.name,
+            onChange: {
+                DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .changePrinting, state: activityState)
+                model.changePrinting($0, for: candidate)
+            })
+        }
+    }
+
+    private func confirmMatch(_ candidate: CardCandidate, draft: CardCandidate, reviewID: UUID?) {
+        guard let reviewID, reviewID == model.result?.id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
+        if model.result?.needsVariantReview == true {
+            if model.selected?.identity.productID != candidate.identity.productID { model.choose(candidate) }
+            editionCheck = EditionCheck(reviewID: reviewID, card: draft)
+        } else {
+            DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
+            model.selectAndAdd(candidate, list: list, context: context, reviewID: reviewID)
+        }
+    }
+
+    private func singleMatch(_ card: CardCandidate) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 14))
+        let binder = binderPosition != nil
+        let captured = model.result?.hostedBinderPageImage == true ? nil :
+            model.result?.capturedImageData.flatMap { UIImage(data: $0) }
+        let source = model.result?.source
+        return VStack(alignment: .leading, spacing: 12) {
+            layout {
+                if let captured {
+                    Image(uiImage: captured).resizable().scaledToFit().frame(width: 88, height: 124)
+                        .accessibilityLabel(binder ? "Captured binder card" : "Captured card")
+                        .accessibilityIdentifier(binder ? "scanReview.binderCapturedCard" : "Captured card")
+                } else {
+                    ScannerMatchArtworkView(card: card, cache: model.matchArtwork ?? .shared)
+                        .frame(width: 88, height: 124).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(source == .hosted ? "NSP match" : source == .text ? "Text match" : "Closest match")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(card.name).font(.title3.bold()).accessibilityIdentifier("scanReview.matchName")
+                    Text([card.set, card.number].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if !model.priceLoading, !card.identity.printing.isEmpty, model.conditionOptions(for: card).count <= 1 {
+                        if let price = card.marketPrice {
+                            Text(price.money).font(.title2.bold()).monospacedDigit()
+                            Text("Market value").font(.caption).foregroundStyle(.secondary)
+                        } else if purpose == .standard {
+                            Text("Price unavailable").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if captured != nil, ScannerMatchArtworkRequest(card: card, quality: .defaultValue) != nil {
+                DisclosureGroup("Compare with catalog image") {
+                    ScannerMatchArtworkView(card: card, cache: model.matchArtwork ?? .shared)
+                        .frame(maxWidth: .infinity, maxHeight: 210)
+                        .accessibilityLabel("Catalog image of " + card.name)
+                }.font(.subheadline).frame(minHeight: 44)
+            }
+            Divider()
+            reviewSettings(card)
+        }
+        .padding(12).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func addTitle(_ card: CardCandidate) -> String {
+        if card.identity.printing.isEmpty { return "Printing required" }
+        if model.result?.needsVariantReview == true { return "Review edition" }
+        if model.conditionOptions(for: card).count > 1 { return "Choose condition" }
+        if binderPosition != nil {
+            if let next = model.nextBinderPocket { return "Add and go to pocket \(next)" }
+            return "Add and finish page"
+        }
+        if let price = card.marketPrice, !model.priceLoading { return "Add card · \(price.money)" }
+        return "Add card"
+    }
+
+    private func addMatchButton(_ card: CardCandidate, reviewID: UUID) -> some View {
+        let title = addTitle(card)
+        return Button {
+            confirmMatch(card, draft: card, reviewID: reviewID)
+        } label: {
+            Label(title, systemImage: "plus")
+                .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(reviewActionsBlocked || model.quickActionCoolingDown || card.identity.printing.isEmpty)
+        .accessibilityLabel([title, card.name, card.set, card.number, card.identity.printing, card.identity.condition]
+            .filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityIdentifier("scanReview.add." + card.identity.productID)
+    }
+
+    private var reviewFooter: some View {
+        let binder = binderPosition
+        let layout = dynamicTypeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 14))
+        return VStack(spacing: 4) {
+            if model.selectionInProgress { ProgressView("Adding your card…") }
+            if hasSingleMatch, let card = model.selected, let id = model.result?.id {
+                addMatchButton(card, reviewID: id)
+            }
+            layout {
+                Button("Search Manually", systemImage: "magnifyingglass") { openManualSearchFromReview() }
+                    .frame(minHeight: 44)
+                    .disabled(reviewActionsBlocked || (binder != nil && model.quickActionCoolingDown))
+                    .accessibilityIdentifier("scanReview.manualSearch")
+                if let binder {
+                    if model.hasMoreBinderCards {
+                        Button("End Binder Scan", role: .destructive) {
+                            guard model.result?.id == binder.id, !reviewActionsBlocked, !model.quickActionCoolingDown else { return }
+                            endingBinderReview = binder.id
+                        }.frame(minHeight: 44)
+                            .disabled(reviewActionsBlocked || model.quickActionCoolingDown)
+                            .accessibilityIdentifier("scanReview.binderEnd")
+                    }
+                } else {
+                    Button(captureMode == .photo ? "Discard Photo" : "Discard & Scan Again", role: .destructive) {
+                        DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .resetRecognition, state: activityState)
+                        model.scanNextCard()
+                    }.frame(minHeight: 44)
+                        .disabled(reviewActionsBlocked)
+                }
+            }.font(.subheadline.weight(.medium))
+            if let binder { binderSkip(id: binder.id) }
+        }
+        .padding(.horizontal).padding(.top, 8)
+        .frame(maxWidth: .infinity).background(.regularMaterial)
+    }
+
     private var matchReview: some View {
         let binder = binderPosition
         return NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
                     if let card = model.selected {
                         let matches = model.result?.candidates ?? []
                         let versions = model.patternVersions
@@ -1387,7 +1593,9 @@ struct StockCountPricing: MarketPricing {
                                 .accessibilityIdentifier("scanReview.variantWarning")
                         }
                         hostedReviewControls
-                        if let version = versions.first(where: { $0.identity.productID == card.identity.productID })
+                        if hasSingleMatch {
+                            singleMatch(card)
+                        } else if let version = versions.first(where: { $0.identity.productID == card.identity.productID })
                             ?? versions.first(where: { $0.identity.productID == matches.first?.identity.productID }) {
                             patternPicker(versions, current: version)
                             matchGrid([version], patternChoice: true)
@@ -1405,7 +1613,7 @@ struct StockCountPricing: MarketPricing {
                                 .font(.subheadline).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("scanReview.textSource")
                         }
-                        if binder == nil, let data = model.result?.capturedImageData, let image = UIImage(data: data) {
+                        if !hasSingleMatch, binder == nil, let data = model.result?.capturedImageData, let image = UIImage(data: data) {
                             Image(uiImage: image).resizable().scaledToFit().frame(height: 100)
                                 .accessibilityLabel("Captured card")
                         }
@@ -1413,7 +1621,7 @@ struct StockCountPricing: MarketPricing {
                             Text(metadata.summary).font(.caption).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("scanReview.priceMetadata")
                         }
-                        if binder == nil && model.conditionOptions(for: card).count <= 1 && model.result?.needsVariantReview != true {
+                        if !hasSingleMatch && binder == nil && model.conditionOptions(for: card).count <= 1 && model.result?.needsVariantReview != true {
                             Text(captureMode == .photo
                                  ? "Tap the correct match to add it. The camera reopens after review."
                                  : "Tap the correct match to add it, then scan the next card.")
@@ -1424,7 +1632,7 @@ struct StockCountPricing: MarketPricing {
                             Button("Retry Market Price") {
                                 DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .retryPrice, state: activityState)
                                 model.refreshPrice()
-                            }.disabled(model.priceLoading || model.selectionInProgress)
+                            }.frame(minHeight: 44).disabled(model.priceLoading || model.selectionInProgress)
                         }
                         if !versions.isEmpty {
                             let other = matches.filter { candidate in
@@ -1439,19 +1647,21 @@ struct StockCountPricing: MarketPricing {
                                 Text("Other matches").font(.headline).accessibilityAddTraits(.isHeader)
                                 matchGrid(Array(matches.dropFirst(2)))
                             }
-                        } else {
+                        } else if !hasSingleMatch {
                             matchGrid(matches)
                         }
                         if model.priceLoading && !model.selectionInProgress { ProgressView("Checking market value…") }
                         NavigationLink {
                             CardResearchView(card: card)
                         } label: {
-                            Label("Market & Graded Research", systemImage: "magnifyingglass")
+                            Label("Market & Graded Research", systemImage: "chart.line.uptrend.xyaxis")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                         }.disabled(model.selectionInProgress || model.saving || card.identity.printing.isEmpty)
                             .accessibilityIdentifier("scanReview.marketDetails")
                     }
-                }.padding().padding(.top, 8)
+                }.padding()
             }.id(binder?.id)
+                .background(Color(uiColor: .systemGroupedBackground))
                 .navigationTitle("Choose the Card").navigationBarTitleDisplayMode(.inline)
                 .onAppear { DiagnosticLog.shared.activity(.screen, screen: .scanReview, state: activityState) }
                 .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .scanReview, state: activityState) }
@@ -1461,38 +1671,13 @@ struct StockCountPricing: MarketPricing {
                     ToolbarItem(placement: .topBarTrailing) { reviewFeedbackButton }
                 }
                 .safeAreaInset(edge: .top) {
-                    if let card = model.selected {
-                        VStack(alignment: .leading, spacing: 6) {
-                            conditionControl(card)
-                            if let leftoverStockWebsiteLocation {
-                                LabeledContent("Website location", value: leftoverStockWebsiteLocation.name)
-                                    .font(.caption).accessibilityIdentifier("scanReview.leftoverStockLocation")
-                            } else if purpose != .leftoverStock {
-                                LabeledContent("Inventory destination", value: scanLocationLabel)
-                                    .font(.caption).accessibilityIdentifier("scanReview.inventoryLocation")
-                            }
-                        }.padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity)
+                    if !hasSingleMatch, let card = model.selected {
+                        reviewSettings(card)
+                            .padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity)
                             .background(.regularMaterial)
                     }
                 }
-                .safeAreaInset(edge: .bottom) {
-                    VStack(spacing: 8) {
-                        if model.selectionInProgress { ProgressView("Adding your card…") }
-                        Button("Search Manually", systemImage: "magnifyingglass") { openManualSearchFromReview() }
-                            .buttonStyle(.borderedProminent).frame(maxWidth: .infinity, minHeight: 44)
-                            .disabled(reviewActionsBlocked || (binder != nil && model.quickActionCoolingDown))
-                            .accessibilityIdentifier("scanReview.manualSearch")
-                        if let binder {
-                            binderReviewActions(id: binder.id, hasMoreCards: model.hasMoreBinderCards)
-                        } else {
-                            Button(captureMode == .photo ? "Discard Photo" : "Discard & Scan Again") {
-                                DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .resetRecognition, state: activityState)
-                                model.scanNextCard()
-                            }.frame(minHeight: 44)
-                                .disabled(reviewActionsBlocked)
-                        }
-                    }.padding().frame(maxWidth: .infinity).background(.regularMaterial)
-                }
+                .safeAreaInset(edge: .bottom) { reviewFooter }
                 .sheet(item: $comparisonPhoto) { request in
                     NSPUploadPreview(request: request) { compareHosted(request, matches: $0) }
                 }
@@ -1526,14 +1711,13 @@ struct StockCountPricing: MarketPricing {
 
     private func matchGrid(_ candidates: [CardCandidate], showsRank: Bool = false, patternChoice: Bool = false) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
-            count: patternChoice || dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+            count: candidates.count == 1 || patternChoice || dynamicTypeSize.isAccessibilitySize ? 1 : 2)
         let reviewID = model.result?.id
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
             ForEach(candidates) { candidate in
                 let draft = model.reviewCandidate(candidate)
                 let productID = candidate.identity.productID
                 let needsCondition = model.conditionOptions(for: draft).count > 1
-                let options = model.printings(for: candidate)
                 let missingFinish = draft.identity.printing.isEmpty
                 let checkEdition = model.result?.needsVariantReview == true
                 let matchRank = patternChoice ? "Selected version" :
@@ -1543,35 +1727,9 @@ struct StockCountPricing: MarketPricing {
                         Text(result.hostedProductIDs.contains(productID) ? "NSP match" : "On-device match")
                             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
-                    if missingFinish && options.isEmpty {
-                        if model.loadingHostedPrintings || model.priceLoading {
-                            ProgressView("Looking up printing…").font(.caption)
-                        } else {
-                            Button("Find Printing", systemImage: "magnifyingglass") {
-                                manualQuery = candidate.name.components(separatedBy: " - ").first ?? candidate.name
-                                openManualSearchFromReview()
-                            }.font(.subheadline).frame(minHeight: 44)
-                                .accessibilityIdentifier("scanReview.findPrinting." + productID)
-                        }
-                    } else {
-                        ScanReviewDropdown(title: "Type / printing", value: missingFinish ? "Choose printing" : draft.identity.printing,
-                        options: options,
-                        accessibilityID: "scanReview.printing." + productID,
-                        accessibilityContext: candidate.name,
-                        onChange: {
-                            DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .changePrinting, state: activityState)
-                            model.changePrinting($0, for: candidate)
-                        })
-                    }
+                    printingChoice(for: candidate, draft: draft)
                     Button {
-                        guard let reviewID, reviewID == model.result?.id else { return }
-                        if checkEdition {
-                            if model.selected?.identity.productID != productID { model.choose(candidate) }
-                            editionCheck = EditionCheck(reviewID: reviewID, card: draft)
-                        } else {
-                            DiagnosticLog.shared.activity(.action, screen: .scanReview, action: .addCard, state: activityState)
-                            model.selectAndAdd(candidate, list: list, context: context, reviewID: reviewID)
-                        }
+                        confirmMatch(candidate, draft: draft, reviewID: reviewID)
                     } label: {
                         CandidateMatchTile(card: draft, matchRank: matchRank, artwork: model.matchArtwork ?? .shared,
                             isSelected: model.selected?.identity.productID == productID, priceLoading: model.priceLoading,

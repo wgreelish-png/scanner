@@ -157,6 +157,13 @@ struct ResearchServerHealth: Decodable, Sendable {
 }
 
 struct ResearchConnectionView: View {
+    // A setup shortcut changes the form only. Save Connection still owns the preference.
+    private let initialMethod: ResearchAccessMethod?
+
+    init(initialMethod: ResearchAccessMethod? = nil) {
+        self.initialMethod = initialMethod
+    }
+
     private enum Field: Hashable { case shipperID, apiKey, address, token }
     @FocusState private var focusedField: Field?
     @State private var method: ResearchAccessMethod = .direct
@@ -257,7 +264,7 @@ struct ResearchConnectionView: View {
 
     private func load() {
         do {
-            method = try ResearchAccessMethod.selected(store: store)
+            method = try initialMethod ?? ResearchAccessMethod.selected(store: store)
             if let connection = try store.load() {
                 tokenOrigin = connection.baseURL.absoluteString
                 address = connection.baseURL.absoluteString; token = connection.deviceToken

@@ -102,12 +102,17 @@ import SafariServices
                               || (!queue.canPrepareNewBatch && !model.hasPreparedQueue))
                     .accessibilityIdentifier("customLabels.prepare")
                 }
-                Button(model.draft?.copies == 1 ? "Print 1 Label" : "Print \(model.draft?.copies ?? 0) Labels") { prepareBatch(directPrint: true) }
-                    .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity)
-                    .disabled(model.draft == nil || !artworkReady || model.preparing || queue.isPrinting || printing.isBusy || !queue.isLoaded
-                              || printer.isReadingRoll || !printing.printerReady(printer)
-                              || (model.hasPreparedQueue ? !queue.canStart : !queue.canPrepareNewBatch))
-                    .accessibilityIdentifier("customLabels.print")
+                if !printer.isConnected && !printing.usesFixturePrinter {
+                    ConnectLabelPrinterButton(identifier: "customLabels.connectPrinter")
+                        .controlSize(.large).disabled(model.preparing || printing.isBusy)
+                } else {
+                    Button(model.draft?.copies == 1 ? "Print 1 Label" : "Print \(model.draft?.copies ?? 0) Labels") { prepareBatch(directPrint: true) }
+                        .buttonStyle(.borderedProminent).controlSize(.large).frame(maxWidth: .infinity)
+                        .disabled(model.draft == nil || !artworkReady || model.preparing || queue.isPrinting || printing.isBusy || !queue.isLoaded
+                                  || printer.isReadingRoll || !printing.printerReady(printer)
+                                  || (model.hasPreparedQueue ? !queue.canStart : !queue.canPrepareNewBatch))
+                        .accessibilityIdentifier("customLabels.print")
+                }
             }.padding(16).background(.bar)
         }
         .toolbar {

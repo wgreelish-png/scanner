@@ -3,6 +3,22 @@ import WebKit
 @testable import CardShowScanner
 
 final class PhotoScanStateTests: XCTestCase {
+    func testFramingGuideUsesTheFreePreviewAndSuppressesTinyTargets() throws {
+        // Caller measures the space between the lens selector and camera dock,
+        // independently of the full WebKit video surface.
+        for size in [CGSize(width: 375, height: 335), CGSize(width: 393, height: 380),
+                     CGSize(width: 440, height: 452), CGSize(width: 320, height: 218)] {
+            let bounds = try XCTUnwrap(ScannerFramingGuide.bounds(in: size))
+            XCTAssertEqual(bounds.midX, size.width / 2)
+            XCTAssertEqual(bounds.midY, size.height / 2)
+            XCTAssertGreaterThan(bounds.width, size.width * 0.90)
+            XCTAssertGreaterThan(bounds.height, size.height * 0.90)
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(bounds))
+        }
+        XCTAssertNil(ScannerFramingGuide.bounds(in: CGSize(width: 375, height: 86)))
+        XCTAssertNil(ScannerFramingGuide.bounds(in: .zero))
+    }
+
     func testCameraDiscoveryKeepsOnlyUnambiguousLocalizedNamesOnEachSide() {
         let labels = ScannerPhotoCameraPreference.distinctLabels(
             rear: ["", "Hauptkamera", "Hauptkamera", "Gemeinsam", "Ultraweitwinkel"],

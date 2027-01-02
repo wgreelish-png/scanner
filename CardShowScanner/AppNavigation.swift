@@ -160,20 +160,24 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 18) {
                 resumeSection(for: location)
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("New Scan").font(.headline).accessibilityAddTraits(.isHeader)
                     ScanHomeOptions(game: game, onGame: { savedGame = $0 },
                                     locations: locations, location: location,
                                     onLocation: { savedLocation = $0.rawValue })
+                    Text("Start a new scan").font(.headline).accessibilityAddTraits(.isHeader)
+                        .padding(.top, 6)
                     newScanActions(for: location)
                 }
-                links
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Continue").font(.headline).accessibilityAddTraits(.isHeader)
+                    links
+                }
             }
             .padding(.horizontal, 18).padding(.vertical, 16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Scan")
         .quickFeedback(.scan, screen: "Scan")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .navigationDestination(item: $destination) { id in
             if let session = sessions.first(where: { $0.id == id }) { BatchScannerDestination(session: session) }
         }
@@ -249,7 +253,7 @@ struct HomeView: View {
             .accessibilityIdentifier("home.scanInventory")
 
             Button(action: start) {
-                actionLabel("Scan into List", detail: "Save a new list without changing inventory.",
+                actionLabel("Scan into List", detail: "Review a new list without changing stock.",
                             icon: "rectangle.stack.fill")
             }
             .buttonStyle(.plain)
@@ -338,7 +342,7 @@ struct HomeView: View {
                 .foregroundStyle(prominent ? Color.white : .secondary).accessibilityHidden(true)
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(prominent ? Color.indigo : Color(uiColor: .secondarySystemGroupedBackground),
+        .background(prominent ? Color(red: 0.30, green: 0.22, blue: 0.78) : Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 16))
         .contentShape(Rectangle())
     }
@@ -346,17 +350,26 @@ struct HomeView: View {
     private var links: some View {
         VStack(spacing: 0) {
             Button(action: onOpenLists) {
-                Label("Open Existing List", systemImage: "rectangle.stack")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                continueLabel("Open Existing List", icon: "folder")
             }
             .accessibilityIdentifier("home.openExistingLists")
             Divider()
             NavigationLink { SessionHistoryView() } label: {
-                Label("Session History", systemImage: "clock.arrow.circlepath")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                continueLabel("Session History", icon: "clock.arrow.circlepath")
             }.accessibilityIdentifier("home.sessions")
         }
-        .font(.subheadline.weight(.medium)).padding(.horizontal, 8)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func continueLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).frame(width: 26).foregroundStyle(.indigo).accessibilityHidden(true)
+            Text(title)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
+        }.frame(minHeight: 52).contentShape(Rectangle())
     }
 
     private func start() {
@@ -373,7 +386,7 @@ struct HomeView: View {
     }
 }
 
-private extension ShowWebsiteLocations {
+extension ShowWebsiteLocations {
     func scannerTitle(for location: ShowInventoryLocation) -> String {
         guard let website = destination(for: location) else { return localTitle(for: location) }
         return displayName(for: website)
@@ -423,7 +436,7 @@ private extension ShowWebsiteLocations {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 3)
-        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         .sheet(isPresented: $browsingLocations) {
             NavigationStack {
                 ShowInventoryLocationBrowser(store: .shared, registry: registry, locations: locations,

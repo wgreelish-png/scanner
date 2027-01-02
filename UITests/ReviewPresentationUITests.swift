@@ -151,6 +151,12 @@ import XCTest
         selectOffer(in: app)
 
         let price = app.textFields["My Card Price"]
+        XCTAssertFalse(price.exists)
+        _ = UITestInteraction.tap(app.buttons["Trade Credit Only"], in: app)
+        XCTAssertTrue(price.waitForExistence(timeout: 5))
+        _ = UITestInteraction.tap(app.buttons["Cash Only"], in: app)
+        XCTAssertFalse(price.exists)
+        _ = UITestInteraction.tap(app.buttons["Trade + Cash"], in: app)
         reveal(price, in: app); price.tap(); price.typeText("20")
         let done = app.buttons["offer.keyboardDone"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))
@@ -196,7 +202,8 @@ import XCTest
         XCTAssertTrue(sections.waitForExistence(timeout: 5))
         XCTAssertTrue(sections.buttons["Cards"].isSelected)
         XCTAssertEqual(app.staticTexts["list.quantity"].label, "80 cards")
-        XCTAssertTrue(app.staticTexts["list.outcomeValue"].isHittable)
+        XCTAssertFalse(app.staticTexts["list.outcomeValue"].exists)
+        XCTAssertTrue(app.staticTexts["list.name"].isHittable)
         XCTAssertFalse(app.textFields["My Card Price"].exists)
         XCTAssertFalse(app.buttons["list.nothingHappened"].exists)
         let record = app.buttons["list.recordTransaction"]

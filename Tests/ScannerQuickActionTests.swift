@@ -220,12 +220,14 @@ import SwiftData
         let page = binderPage([10, 20, 30, 10])
         let second = page.binderRemainder[0], last = page.binderRemainder[2]
         model.receive(page)
+        XCTAssertEqual(model.nextBinderPocket, 2)
         model.changePrinting("Holofoil")
         model.changeCondition("Lightly Played")
         model.selectBinderPocket(last.id, from: UUID())
         XCTAssertEqual(model.result?.id, page.id)
         model.selectBinderPocket(last.id, from: page.id)
         XCTAssertEqual(model.result?.binderIndex, 4)
+        XCTAssertEqual(model.nextBinderPocket, 1, "Last physical pocket does not always finish the review")
         XCTAssertTrue(model.hasMoreBinderCards)
         model.selectAndAdd(card(10), list: list, context: context, reviewID: last.id)
         try await waitForIdle(model)
@@ -239,6 +241,8 @@ import SwiftData
         XCTAssertEqual(model.result?.id, second.id)
         model.selectAndAdd(card(20), list: list, context: context, reviewID: second.id)
         try await waitForIdle(model)
+        XCTAssertEqual(model.result?.binderIndex, 3)
+        XCTAssertNil(model.nextBinderPocket, "The final pending pocket finishes the page")
         model.skipBinderCard()
         XCTAssertNil(model.binderPage)
         XCTAssertEqual(list.orderedCards.map(\.snapshot.identity.productID), ["p:5", "p:10", "p:20", "p:10"])
@@ -425,6 +429,26 @@ import SwiftData
         XCTAssertTrue(positions.allSatisfy { $0.isValid && $0.columns == 3 })
         XCTAssertEqual(Set(positions.map(\.pageID)).count, 1)
         XCTAssertNotEqual(positions.first?.pageID, BinderPosition.positions(for: reviews).first?.pageID)
+
+        let container = try store(), context = container.mainContext
+        let (session, list) = try batch(context)
+        let model = ScannerViewModel(provider: QuickActionScannerProvider(), pricing: QuickActionPricing(quote: nil),
+                                     quickActionCooldown: .zero)
+        model.start(game: "Pokémon", list: list, context: context, session: session, inventoryLocation: .binder)
+        defer { model.stop() }
+        var page = reviews[0]
+        page.binderIndex = 1
+        page.binderRemainder = Array(reviews.dropFirst())
+        model.receive(page)
+        for slot in [1, 2, 3] {
+            XCTAssertEqual(model.result?.binderIndex, slot)
+            model.skipBinderCard()
+        }
+        XCTAssertEqual(model.result?.binderIndex, 4)
+        XCTAssertEqual(model.nextBinderPocket, 6, "The action must skip the missing center")
+        model.skipBinderCard()
+        XCTAssertEqual(model.result?.binderIndex, 6)
+        XCTAssertTrue(list.cards.isEmpty)
 
         var incomplete = reviews
         incomplete[2].binderOutline = nil

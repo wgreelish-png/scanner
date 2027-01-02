@@ -157,13 +157,15 @@ import XCTest
         let row = app.cells.containing(.staticText, identifier: name).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5)); row.tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["list.outcomeValue"].exists)
+        XCTAssertFalse(app.staticTexts["list.outcomeValue"].exists)
+        XCTAssertEqual(app.staticTexts["list.quantity"].label, "0 cards")
 
         selectTab("Settings", in: app)
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         selectTab("Lists", in: app)
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5), "Each tab keeps its own navigation stack")
-        XCTAssertTrue(app.staticTexts["list.outcomeValue"].exists)
+        XCTAssertFalse(app.staticTexts["list.outcomeValue"].exists)
+        XCTAssertEqual(app.staticTexts["list.quantity"].label, "0 cards")
 
         selectTab("Research", in: app)
         selectTab("Scan", in: app)
@@ -235,7 +237,8 @@ import XCTest
         tapVisible(app.buttons["cardEditor.research"], in: app)
         XCTAssertTrue(app.navigationBars["Card Research"].waitForExistence(timeout: 5))
         assertMainTabs(in: app)
-        _ = UITestInteraction.tapToolbar(app.buttons["cardResearch.connection"], in: app)
+        openResearchOptions(in: app)
+        tapVisible(app.buttons["cardResearch.connection"], in: app)
         XCTAssertTrue(app.navigationBars["TCGTracking API Connection"].waitForExistence(timeout: 5))
         assertMainTabs(in: app)
         let shipper = app.textFields["researchConnection.shipperID"]
@@ -325,7 +328,8 @@ import XCTest
         let app = launch(persistentNavigation: true)
         defer { app.terminate() }
         let importedAt = openImportedFixtureResearch(in: app)
-        _ = UITestInteraction.tapToolbar(app.buttons["cardResearch.connection"], in: app)
+        openResearchOptions(in: app)
+        tapVisible(app.buttons["cardResearch.connection"], in: app)
         XCTAssertTrue(app.navigationBars["TCGTracking API Connection"].waitForExistence(timeout: 5))
         assertMainTabs(in: app)
 
@@ -446,13 +450,14 @@ import XCTest
     }
 
     private func priceAdjustment(in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label == %@", "Edit saved price")).firstMatch
+        app.buttons["cardEditor.adjustPrice"]
     }
 
     private func setFixtureDraft(price: String, in app: XCUIApplication) {
         let quantity = app.steppers["cardEditor.quantity"]
         _ = UITestInteraction.tap(quantity.buttons["cardEditor.quantity-Increment"], in: app,
                                   identifier: "cardEditor.quantity-Increment")
+        guard UITestInteraction.reveal(priceAdjustment(in: app), in: app, towardTopWhenMissing: true) else { return }
         tapVisible(priceAdjustment(in: app), in: app)
         let field = app.textFields["cardEditor.manualPrice"]
         _ = UITestInteraction.tap(field, in: app)

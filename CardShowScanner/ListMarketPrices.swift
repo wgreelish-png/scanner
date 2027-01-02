@@ -54,6 +54,17 @@ struct ListMarketTotal {
         if quote.isFallback { fallback += count }
     }
 
+    static func cardCount(_ count: Int) -> String {
+        "\(count.formatted()) \(count == 1 ? "card" : "cards")"
+    }
+
+    var sourceTitle: String {
+        if quantity > 0, unpriced == quantity { return "Market value" }
+        if unpriced > 0 { return "Known market value" }
+        if fallback > 0, fallback == quantity { return "Saved market value" }
+        return "Market value"
+    }
+
     var amount: String { quantity > 0 && unpriced == quantity ? "Unavailable" : value.money }
     var label: String {
         if quantity > 0 && unpriced == quantity { return "Market unavailable" }
@@ -65,7 +76,9 @@ struct ListMarketTotal {
     }
     var note: String? {
         if fallback > 0 && unpriced > 0 { return "\(fallback) saved · \(unpriced) unpriced" }
+        if fallback == 1 && quantity == 1 { return "Using the saved price on this iPhone." }
         if fallback > 0 { return "Using saved prices for \(fallback) of \(quantity) cards" }
+        if unpriced == 1 && quantity == 1 { return "1 card unpriced" }
         if unpriced > 0 { return "\(unpriced) of \(quantity) cards unpriced" }
         return nil
     }

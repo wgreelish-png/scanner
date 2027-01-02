@@ -29,6 +29,9 @@ final class CardImageQualityTests: XCTestCase {
             XCTAssertEqual(CardImageQuality.low.pixelWidth(for: context), 200)
             XCTAssertEqual(CardImageQuality.high.pixelWidth(for: context), 400)
         }
+        XCTAssertEqual(CardImageQuality.automatic.settingDetail, "Automatic uses 200 px in lists and 400 px in card details.")
+        XCTAssertEqual(CardImageQuality.high.settingDetail, "High uses 400 px images in lists and card details.")
+        XCTAssertEqual(CardImageQuality.low.settingDetail, "Low uses 200 px images in lists and card details.")
         XCTAssertEqual(CardImageQuality.automatic.settingTitle, "Automatic")
         XCTAssertEqual(CardImageQuality.low.settingTitle, "Low (200px)")
         XCTAssertEqual(CardImageQuality.high.settingTitle, "High (400px)")

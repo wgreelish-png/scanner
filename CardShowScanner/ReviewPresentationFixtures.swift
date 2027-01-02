@@ -270,8 +270,10 @@ private struct ManualAddFixturePricing: MarketPricing {
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <style>
               body { margin:0; overflow:hidden; background:radial-gradient(ellipse at 50% 42%,#425762,#1b2831); }
-              main { height:84vh; display:grid; place-items:center; }
-              img { height:38vh; max-width:64vw; object-fit:contain; border-radius:1vh; box-shadow:0 6px 18px #0007; }
+              /* Leave the lens selector and the collapsed controls clear on short phones. */
+              main { height:82vh; display:grid; place-items:center; }
+              img { height:min(40vh, calc(100vh - 440px)); max-width:68vw; object-fit:contain;
+                    border-radius:1vh; box-shadow:0 6px 18px #0007; }
             </style></head><body>
             <main><img alt="Single card preview" src="data:image/jpeg;base64,\(jpeg.base64EncodedString())"></main>
             </body></html>

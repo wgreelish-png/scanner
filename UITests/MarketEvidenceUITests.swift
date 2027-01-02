@@ -11,6 +11,10 @@ import XCTest
         assertResearchHeaderLayout(in: app)
         let condition = app.buttons["cardResearch.condition.LP"]
         UITestInteraction.tap(condition, in: app, identifier: "cardResearch.condition.LP")
+        let selectedQuote = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "$8.50"),
+                                                      object: app.staticTexts["marketDetails.marketPrice"])
+        await fulfillment(of: [selectedQuote], timeout: 5)
+        XCTAssertEqual(app.staticTexts["cardResearch.quoteCondition"].label, "Lightly Played")
         let period = app.segmentedControls["marketDetails.period"]
         UITestInteraction.tap(period.buttons["90D"], in: app, identifier: "marketDetails.period.90D")
         UITestInteraction.tap(modes.buttons["Graded"], in: app, identifier: "cardResearch.section.Graded")
@@ -141,15 +145,15 @@ import XCTest
         let price = app.staticTexts["marketDetails.marketPrice"]
         XCTAssertTrue(price.waitForExistence(timeout: 5), file: file, line: line)
         XCTAssertEqual(app.staticTexts.matching(identifier: "marketDetails.marketPrice").count, 1,
-                       "Show the quote once beside the thumbnail", file: file, line: line)
+                       "Show the quote once below the card identity", file: file, line: line)
         let name = app.staticTexts["cardResearch.name"]
-        let printing = app.buttons["cardResearch.printing.Holofoil"]
-        let language = app.buttons["cardResearch.language.English"]
+        let printing = app.descendants(matching: .any).matching(identifier: "cardResearch.printing.Holofoil").firstMatch
+        let language = app.descendants(matching: .any).matching(identifier: "cardResearch.language.English").firstMatch
         let condition = app.buttons["cardResearch.condition.NM"]
         let tcgplayer = app.descendants(matching: .any).matching(identifier: "cardResearch.tcgplayer").firstMatch
         let listings = app.descendants(matching: .any).matching(identifier: "marketDetails.listingDetails").firstMatch
         let activity = app.staticTexts["marketDetails.activityHeader"]
-        let ordered = [price, name, printing, language, condition, tcgplayer, listings, activity]
+        let ordered = [name, price, printing, language, condition, tcgplayer, listings, activity]
         for element in ordered {
             XCTAssertTrue(element.waitForExistence(timeout: 5), "Missing \(element.identifier)", file: file, line: line)
         }

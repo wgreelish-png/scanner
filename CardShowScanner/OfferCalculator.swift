@@ -160,6 +160,9 @@ enum OfferValuePresentation {
     }
 
     static func marketCaption(_ totals: OfferTotals) -> String {
+        if totals.quantity == 1 {
+            return hasOnlyUnpriced(totals) ? "1 card • price unavailable" : "1 card • known market value"
+        }
         if hasOnlyUnpriced(totals) { return "\(totals.quantity) cards • prices unavailable" }
         if totals.unpricedQuantity > 0 { return "\(totals.quantity - totals.unpricedQuantity) of \(totals.quantity) cards priced" }
         return "\(totals.quantity) cards • known market value"

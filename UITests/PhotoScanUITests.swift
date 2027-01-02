@@ -189,9 +189,19 @@ import XCTest
         expectCard(2)
         UITestInteraction.tap(app.buttons["scanReview.pocket.1"], in: app)
         expectCard(1)
-        let firstMatch = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
+        let firstMatch = app.buttons["scanReview.add.p:88001"]
+        XCTAssertTrue(firstMatch.label.contains("Add and go to pocket 2"))
+        XCTAssertEqual(app.staticTexts["scanReview.matchName"].label, "Binder card 1")
+        let expand = app.buttons["scanReview.fullPage"]
+        UITestInteraction.tap(expand, in: app)
+        XCTAssertTrue(app.images["scanReview.binderFullPage"].waitForExistence(timeout: 5))
+        UITestInteraction.tap(expand, in: app)
+        waitToClose(app.images["scanReview.binderFullPage"])
         UITestInteraction.tap(firstMatch, in: app)
         expectCard(2)
+        XCTAssertEqual(app.staticTexts["scanReview.matchName"].label, "Binder card 2")
+        XCTAssertTrue(app.buttons["scanReview.pocket.1"].label.contains("Added"))
+        XCTAssertTrue(app.buttons["scanReview.add.p:88002"].label.contains("Add and finish page"))
         UITestInteraction.tap(skip, in: app)
         waitToClose(review)
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"))
@@ -235,6 +245,8 @@ import XCTest
         let front = app.buttons["scanner.camera.front"]
         let focus = app.buttons["scanner.camera.focus"]
         let totals = app.staticTexts["scanner.totals"]
+        let initialShutter = capture.frame
+        let initialSummaryTop = app.buttons["scanner.detailsToggle"].frame.minY
         func assertCameraActions(frontSelected: Bool) {
             let window = app.windows.firstMatch.frame
             for button in [finish, list, manual, rear, front, focus] {
@@ -260,9 +272,15 @@ import XCTest
                               "The camera switch overlaps \(other.identifier)")
             }
             XCTAssertEqual(finish.label, "Finish List")
-            XCTAssertLessThanOrEqual(finish.frame.maxX, list.frame.minX)
-            XCTAssertLessThanOrEqual(list.frame.maxX, manual.frame.minX)
-            XCTAssertLessThanOrEqual(capture.frame.maxY, finish.frame.minY)
+            let binder = app.buttons["photoScan.captureBinderPage"]
+            XCTAssertLessThanOrEqual(list.frame.maxX, finish.frame.minX)
+            XCTAssertLessThanOrEqual(finish.frame.maxY, capture.frame.minY)
+            XCTAssertLessThanOrEqual(binder.frame.maxX, capture.frame.minX)
+            XCTAssertLessThanOrEqual(capture.frame.maxX, manual.frame.minX)
+            XCTAssertEqual(capture.frame.midX, window.midX, accuracy: 2)
+            XCTAssertEqual(capture.frame.midY, initialShutter.midY, accuracy: 2)
+            XCTAssertEqual(app.buttons["scanner.detailsToggle"].frame.minY, initialSummaryTop, accuracy: 2)
+            XCTAssertEqual(app.staticTexts["photoScan.framingHint"].label, "Keep all four corners visible")
         }
         func selectCamera(_ button: XCUIElement) {
             let before = totals.label
@@ -288,6 +306,17 @@ import XCTest
         XCTAssertTrue(totals.label.hasPrefix("1 card •"))
         assertCameraActions(frontSelected: true)
         XCTAssertTrue(finish.isEnabled)
+        let initialTotal = totals.label
+        for (id, count) in [("scanner.addAnotherCopy", "2 cards"), ("scanner.undoLastAdd", "1 card")] {
+            let action = app.buttons[id]
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: action)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            tapShutter(action)
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", count), object: totals)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+            assertCameraActions(frontSelected: true)
+        }
+        XCTAssertEqual(totals.label, initialTotal)
 
         tapShutter(capture)
         XCTAssertTrue(review.waitForExistence(timeout: 5))

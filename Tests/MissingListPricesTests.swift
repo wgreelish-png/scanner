@@ -3,6 +3,23 @@ import SwiftData
 @testable import CardShowScanner
 
 @MainActor final class MissingListPricesTests: XCTestCase {
+    func testListSummaryDistinguishesSavedCurrentAndPartialValues() {
+        XCTAssertEqual(ListMarketTotal.cardCount(0), "0 cards")
+        XCTAssertEqual(ListMarketTotal.cardCount(1), "1 card")
+        XCTAssertEqual(ListMarketTotal.cardCount(80), "80 cards")
+        var summary = ListMarketTotal()
+        summary.add(.init(price: 25, metadata: nil, isFallback: true), quantity: 1)
+        XCTAssertEqual(summary.sourceTitle, "Saved market value")
+        XCTAssertEqual(summary.note, "Using the saved price on this iPhone.")
+        summary.add(.init(price: 0, metadata: nil, isFallback: false), quantity: 1)
+        XCTAssertEqual(summary.sourceTitle, "Market value")
+        XCTAssertEqual(summary.note, "Using saved prices for 1 of 2 cards")
+        summary.add(.init(price: nil, metadata: nil, isFallback: true), quantity: 1)
+        XCTAssertEqual(summary.sourceTitle, "Known market value")
+        XCTAssertEqual(summary.note, "1 saved · 1 unpriced")
+        XCTAssertEqual(summary.value, 25)
+    }
+
     private struct Fixture {
         let container: ModelContainer
         let context: ModelContext

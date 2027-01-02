@@ -101,26 +101,34 @@ import XCTest
         let saved = row(name, in: app)
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
         _ = UITestInteraction.tap(saved, in: app, identifier: "savedList.row")
-        XCTAssertTrue(app.staticTexts["list.outcomeValue"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["list.quantity"].waitForExistence(timeout: 5))
     }
 
     private func assertRow(_ name: String, outcome: String, in app: XCUIApplication) {
         let saved = row(name, in: app)
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
-        XCTAssertTrue(saved.staticTexts[outcome].exists, "Saved list \(name) must show \(outcome)")
+        if outcome == "No status" {
+            XCTAssertFalse(saved.staticTexts[outcome].exists)
+            XCTAssertFalse(saved.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "savedList.outcome.")).firstMatch.exists)
+        } else {
+            XCTAssertTrue(saved.staticTexts[outcome].exists, "Saved list \(name) must show \(outcome)")
+        }
     }
 
     private func assertOutcome(_ expected: String, in app: XCUIApplication) {
         let value = app.staticTexts["list.outcomeValue"]
+        if expected == "No status" {
+            XCTAssertTrue(app.staticTexts["list.quantity"].waitForExistence(timeout: 5))
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: value)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+            XCTAssertFalse(app.staticTexts["list.outcomeRecordedAt"].exists)
+            return
+        }
         XCTAssertTrue(value.waitForExistence(timeout: 5))
         let label = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", expected), object: value)
         XCTAssertEqual(XCTWaiter.wait(for: [label], timeout: 5), .completed,
                        "Expected explicit list outcome \(expected); actual: \(value.label)")
-        if expected == "No status" {
-            XCTAssertFalse(app.staticTexts["list.outcomeRecordedAt"].exists)
-        } else {
-            XCTAssertTrue(app.staticTexts["list.outcomeRecordedAt"].exists)
-        }
+        XCTAssertTrue(app.staticTexts["list.outcomeRecordedAt"].exists)
     }
 
     private func tapListOptions(in app: XCUIApplication,

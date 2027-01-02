@@ -451,6 +451,16 @@ import UIKit
         }
     }
 
+    func testPreviewAnnouncesPrintedSellerAndConditionOnlyWhenShown() {
+        var draft = InventoryLabelDraft(item: stock(price: 25))
+        draft.sellerName = "WILL"
+        XCTAssertTrue(draft.previewDescription.hasSuffix("Seller WILL, NM"))
+        draft.askingPriceText = ""
+        XCTAssertTrue(draft.previewDescription.hasSuffix("Seller WILL"))
+        draft.style = .cardDetails
+        XCTAssertFalse(draft.previewDescription.contains("Seller WILL"))
+    }
+
     func testSellerTagsAgreeBetweenInventoryListsAndCustomOnManualAndDetectedPaper() throws {
         let product = try XCTUnwrap(NiimbotLabelCatalog.shared.product(code: "120425109"))
         let item = stock(price: 25)

@@ -30,6 +30,20 @@ enum CardResearchSection: String, CaseIterable, Identifiable {
         graded = ResearchModel(card: card, provider: research, grader: grader, grade: grade, now: now)
     }
 
+    /// Research can clear a SKU while switching variants. Never pair the saved
+    /// price with a different printing, condition, language or known SKU.
+    func savedReference(for saved: CardCandidate) -> Decimal? {
+        let selected = card.identity, original = saved.identity
+        guard section == .market, market.publicDetails?.quote?.marketPrice == nil,
+              card.requiresPrintingSelection != true, saved.requiresPrintingSelection != true,
+              original.game == selected.game, original.productID == selected.productID,
+              original.printing == selected.printing, original.language == selected.language,
+              original.condition == selected.condition,
+              selected.skuID == nil || original.skuID == nil || original.skuID == selected.skuID,
+              MarketDetails.hasPrice(saved.marketPrice) else { return nil }
+        return saved.marketPrice
+    }
+
     var printings: [String] {
         let returned = graded.variantKeys.compactMap { graded.details?.product.variants[$0]?.finish }
         return Array(Set(card.printings + [card.identity.printing] + (market.publicDetails?.printings ?? []) + returned)).sorted()

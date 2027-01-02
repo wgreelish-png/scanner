@@ -373,9 +373,18 @@ struct SavedListLabelSelection {
     private func options(_ summary: SavedListLabelSelection.Summary) -> some View {
         let locations = selection.locations
         return Section {
-            Text(list.name).font(.headline)
-            Text("List prices in scan order. Printing leaves inventory unchanged.")
-                .font(.footnote).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12) {
+                Text(list.name).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                if let first = summary.matches.first(where: { selection.rows[$0].selected }),
+                   !summary.matches.contains(where: { selection.rows[$0].selected && selection.rows[$0].id == previewID }) {
+                    InventoryLabelPreview(draft: configured(selection.rows[first]))
+                        .frame(maxHeight: 144)
+                        .padding(8)
+                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                }
+                Text("\(paper.size.title) · Scan order").font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }.padding(.vertical, 6)
             if locations.count > 1 {
                 Picker("Location", selection: $selection.location) {
                     Text("All Locations").tag(SavedListLabelSelection.Location.all)
@@ -402,10 +411,8 @@ struct SavedListLabelSelection {
                     .font(.footnote).foregroundStyle(.orange)
             }
             layout
-            if let first = summary.matches.first(where: { selection.rows[$0].selected }),
-               !summary.matches.contains(where: { selection.rows[$0].selected && selection.rows[$0].id == previewID }) {
-                InventoryLabelPreview(draft: configured(selection.rows[first])).frame(maxHeight: 112)
-            }
+        } footer: {
+            Text("Printing leaves inventory unchanged.")
         }
     }
 
@@ -478,6 +485,7 @@ struct SavedListLabelSelection {
                     .font(.footnote).foregroundStyle(.orange)
             }
             LabelBatchFooter(identifier: "savedListTags", count: summary.totalCopies, canPrepare: canPrepare,
+                printerConnected: printer.isConnected || printing.usesFixturePrinter,
                 printerReady: printing.printerReady(printer), preparing: preparation != nil,
                 preview: { if selection.summary.canPrepare { endEditing(); showingPreview = true } },
                 save: { requestPreparation(directPrint: false) },
@@ -515,13 +523,18 @@ struct SavedListLabelSelection {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button(count == 1 ? "Print 1 Label" : "Print \(count) Labels") {
-                    printFromPreview = true
-                    showingPreview = false
-                }.buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(!canPrepare || !printing.printerReady(printer))
-                    .accessibilityIdentifier("savedListTags.previewPrint")
-                    .frame(maxWidth: .infinity).padding().background(.bar)
+                Group {
+                    if !printer.isConnected && !printing.usesFixturePrinter {
+                        ConnectLabelPrinterButton(identifier: "savedListTags.previewConnect")
+                    } else {
+                        Button(count == 1 ? "Print 1 Label" : "Print \(count) Labels") {
+                            printFromPreview = true
+                            showingPreview = false
+                        }.buttonStyle(.borderedProminent)
+                            .disabled(!canPrepare || !printing.printerReady(printer))
+                            .accessibilityIdentifier("savedListTags.previewPrint")
+                    }
+                }.controlSize(.large).frame(maxWidth: .infinity).padding().background(.bar)
             }
         }
     }

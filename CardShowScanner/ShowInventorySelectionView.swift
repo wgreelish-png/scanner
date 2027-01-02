@@ -8,6 +8,25 @@ struct ShowInventorySelectionKey: Hashable, Identifiable, Sendable {
 }
 
 enum ShowInventorySelection {
+    static func copyCount(_ quantity: Int) -> String {
+        quantity == 1 ? "1 copy" : "\(quantity.formatted()) copies"
+    }
+
+    /// Include selected copies hidden by a search, even when one lot is split across locations.
+    /// Keep incomplete quotes distinct from a genuine zero-dollar selection.
+    static func marketValue(_ quantities: [ShowInventorySelectionKey: Int], inventory: [ShowInventoryItem]) -> Decimal? {
+        guard !quantities.isEmpty else { return nil }
+        let selectedIDs = Set(quantities.keys.map(\.lotID))
+        let items = Dictionary(uniqueKeysWithValues: inventory.lazy
+            .filter { selectedIDs.contains($0.id) }.map { ($0.id, $0) })
+        var lines: [ShowTransactionCardLine] = []
+        for (key, quantity) in quantities {
+            guard let item = items[key.lotID], quantity > 0, quantity <= item.quantity(in: key.location) else { return nil }
+            lines.append(.init(inventoryID: item.id, card: item.card, quantity: quantity, inventoryLocation: key.location))
+        }
+        return ShowSaleMath.marketTotal(lines)
+    }
+
     struct Row: Identifiable {
         let key: ShowInventorySelectionKey
         let item: ShowInventoryItem
@@ -172,15 +191,12 @@ enum ShowInventorySelection {
                 })
                 if usesInventoryRowStyle {
                     Stepper(value: quantity, in: 1...item.quantity) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("Copies to select").font(.subheadline)
-                            Spacer(minLength: 4)
-                            Text(selected.formatted()).font(.subheadline.weight(.semibold)).monospacedDigit()
-                        }
+                        Text("\(selected.formatted()) of \(item.quantity.formatted()) selected")
+                            .font(.subheadline.weight(.medium)).monospacedDigit()
                     }
                     .frame(minHeight: 44)
                     .accessibilityLabel("Copies to select")
-                    .accessibilityValue(selected.formatted())
+                    .accessibilityValue("\(selected.formatted()) of \(item.quantity.formatted()) selected")
                     .accessibilityIdentifier("showInventory.selectionQuantity." + suffix)
                 } else {
                     Stepper("Quantity: \(selected)", value: quantity, in: 1...item.quantity)

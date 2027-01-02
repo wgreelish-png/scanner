@@ -6,20 +6,25 @@ import XCTest
         let app = launch()
         defer { app.terminate() }
         openBuilder(in: app)
-        setText("Saturday show", field: "showPickList.builder.name", in: app)
-        finishTyping(in: app)
         tap("showPickList.builder.game", in: app)
         tap("Pokémon", in: app)
+        setText("5", field: "showPickList.builder.minimumPrice", in: app)
+        let preview = app.buttons["showPickList.builder.preview"]
+        XCTAssertTrue(preview.isHittable && preview.isEnabled)
+        if app.keyboards.firstMatch.exists {
+            XCTAssertLessThanOrEqual(preview.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        }
+        finishTyping(in: app)
+        setText("10", field: "showPickList.builder.maximumPrice", in: app)
+        finishTyping(in: app)
         tap("showPickList.builder.set", in: app)
         tap("showPickList.builder.chooseSet.Pokémon.Frontier", in: app)
         tap("showPickList.builder.condition", in: app)
         tap("Near Mint", in: app)
-        setText("5", field: "showPickList.builder.minimumPrice", in: app)
-        finishTyping(in: app)
-        setText("10", field: "showPickList.builder.maximumPrice", in: app)
-        finishTyping(in: app)
         tap("showPickList.builder.sort", in: app)
         tap("Market Price: High to Low", in: app)
+        setText("Saturday show", field: "showPickList.builder.name", in: app)
+        finishTyping(in: app)
         tap("showPickList.builder.preview", in: app)
         expectText("5 copies in 2 stock rows across 2 locations", id: "showPickList.builder.matches", in: app)
 
@@ -99,10 +104,10 @@ import XCTest
         defer { app.terminate() }
         openBuilder(in: app)
         let name = app.textFields["showPickList.builder.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.reveal(name, in: app))
         let defaultName = try XCTUnwrap(name.placeholderValue)
         XCTAssertTrue(defaultName.hasPrefix("Pick List"))
-        tap("showPickList.builder.condition", in: app)
+        tap("showPickList.builder.condition", in: app, towardTop: true)
         tap("Damaged", in: app)
         tap("showPickList.builder.preview", in: app)
         tap("showPickList.builder.row.8403.16", in: app)
@@ -154,7 +159,7 @@ import XCTest
 
     private func showInventoryLots(in app: XCUIApplication) -> [String] {
         tap("show.inventory", in: app)
-        expectText("3 cards available", id: "showInventory.quantity", in: app)
+        expectText("3 copies available", id: "showInventory.quantity", in: app)
         let lots = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "showInventory.combined.open."))
         let ids = [("Stock A", 2), ("Stock B", 1)].map { name, quantity -> String in
             let row = lots.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch

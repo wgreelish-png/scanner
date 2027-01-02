@@ -173,16 +173,23 @@ import UIKit
                 if let error {
                     Section { Text(error).foregroundStyle(.orange).accessibilityIdentifier("showTransaction.error") }
                 }
-                if kind != .purchase { outgoingPicker }
-                if kind != .sale && !contextualList { incomingPicker }
-                valuesSection
+                // A selected sale cart already has its contents. Lead with the amount
+                // the seller still has to enter, and keep Edit Cart one tap away.
+                if kind == .sale && !cart.quantities.isEmpty {
+                    valuesSection
+                    outgoingPicker
+                } else {
+                    if kind != .purchase { outgoingPicker }
+                    if kind != .sale && !contextualList { incomingPicker }
+                    valuesSection
+                }
                 if kind != .sale { locationSection }
                 if stalePicks {
                     Section { Text(ShowTransactionInputFailure.selectionChanged.localizedDescription).foregroundStyle(.orange) }
                 } else if let message = evaluation.message, cashAmountWasEntered, error == nil {
                     Section { Text(message).font(.subheadline).foregroundStyle(.orange) }
                 }
-                if inlineSummary { Section { dealNumbers(evaluation) } }
+                if inlineSummary && (!isListPurchase || evaluation.accounting != nil) { Section { dealNumbers(evaluation) } }
                 if kind != .purchase && !cart.lines.isEmpty { outgoingSection(evaluation.accounting) }
                 if kind != .sale && (contextualList || incomingListID != nil) {
                     incomingSection(evaluation.accounting, needsCostAllocation: evaluation.needsCostAllocation)
@@ -269,6 +276,16 @@ import UIKit
         }
     }
 
+    private var isListPurchase: Bool { contextualList && kind == .purchase }
+
+    private var incomingCount: Int { incoming.reduce(0) { $0 + $1.quantity } }
+
+    private var incomingMarket: some View {
+        LabeledContent(isTrade ? "Market in" : "Market value",
+                       value: ShowSaleMath.incomingMarketTotal(incoming)?.money ?? "Incomplete")
+            .monospacedDigit().accessibilityIdentifier("showTransaction.preview.incomingMarket")
+    }
+
     /// A destination applies only to incoming copies without a saved location.
     /// Selecting outgoing stock never changes it, even for a mixed trade.
     @ViewBuilder private var locationSection: some View {
@@ -291,6 +308,12 @@ import UIKit
                     LabeledContent(destination.title, value: destinations[destination, default: 0].formatted())
                         .accessibilityIdentifier("showTransaction.to." + destination.rawValue)
                 }
+                if isListPurchase {
+                    LabeledContent(capturedList?.name ?? "Selected list",
+                                   value: incomingCount == 1 ? "1 card" : "\(incomingCount.formatted()) cards")
+                        .accessibilityIdentifier("showTransaction.incomingSummary")
+                    incomingMarket
+                }
             }
         }
     }
@@ -304,13 +327,10 @@ import UIKit
 
     @ViewBuilder private func dealNumbers(_ evaluation: Evaluation) -> some View {
         if kind != .purchase && !cart.quantities.isEmpty {
-            LabeledContent(isTrade ? "Market out" : "Market", value: ShowSaleMath.marketTotal(cart.lines)?.money ?? "Incomplete")
+            LabeledContent(isTrade ? "Market out" : "Market value", value: ShowSaleMath.marketTotal(cart.lines)?.money ?? "Incomplete")
                 .accessibilityIdentifier("showTransaction.preview.outgoingMarket")
         }
-        if kind != .sale && !incoming.isEmpty {
-            LabeledContent(isTrade ? "Market in" : "Market", value: ShowSaleMath.incomingMarketTotal(incoming)?.money ?? "Incomplete")
-                .accessibilityIdentifier("showTransaction.preview.incomingMarket")
-        }
+        if kind != .sale && !incoming.isEmpty && !isListPurchase { incomingMarket }
         if isTrade, let draft = evaluation.draft {
             let agreedOut = ShowTransactionCashInput.money(draft.outgoingValueCents)
             let agreedIn = ShowTransactionCashInput.money(draft.incomingValueCents)
@@ -342,15 +362,15 @@ import UIKit
                 VStack(spacing: 3) { dealNumbers(evaluation) }
                     .font(.subheadline).monospacedDigit()
             }
-            if let preview = evaluation.amounts, !editingCashAmount {
+            if let preview = evaluation.amounts, !editingCashAmount, !isListPurchase {
                 let direction = preview.receivedCents > 0 ? "You receive" : preview.paidCents > 0 ? "You pay"
                     : isTrade ? "Even trade" : "Cash total"
                 LabeledContent(direction, value: ShowTransactionCashInput.money(max(preview.paidCents, preview.receivedCents)))
                     .font(.headline).monospacedDigit()
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("showTransaction.preview.cash")
-            } else if !editingCashAmount {
-                Text(nextStep(evaluation)).font(.subheadline).foregroundStyle(.secondary)
+            } else if !editingCashAmount && !ready {
+                Text(nextStep(evaluation)).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                     .accessibilityIdentifier("showTransaction.nextStep")
             }
             recordButton(evaluation, ready: ready)
@@ -359,22 +379,35 @@ import UIKit
             .accessibilityIdentifier("showTransaction.checkoutBar")
     }
 
+    private func recordTitle(_ evaluation: Evaluation) -> String {
+        let action = "Record \(kind.budgetKind.title)"
+        if isListPurchase, let amount = evaluation.amounts?.paidCents, !editingCashAmount {
+            return action + " · " + showTransactionMoney(amount)
+        }
+        guard !dynamicTypeSize.isAccessibilitySize else { return action }
+        let count = kind == .purchase ? incomingCount : cart.count
+        guard count > 0 else { return action }
+        if isTrade && !incoming.isEmpty {
+            return action + " · \(count.formatted()) out · \(incomingCount.formatted()) in"
+        }
+        return action + (count == 1 ? " · 1 card" : " · \(count.formatted()) cards")
+    }
+
     private func recordButton(_ evaluation: Evaluation, ready: Bool) -> some View {
         Button { record(evaluation) } label: {
             HStack(spacing: 6) {
                 if isRecording { ProgressView() }
-                Text("Record \(kind.budgetKind.title)").font(.headline)
-                if !dynamicTypeSize.isAccessibilitySize {
-                    let count = kind == .purchase ? incoming.reduce(0) { $0 + $1.quantity } : cart.count
-                    if isTrade && count > 0 && !incoming.isEmpty {
-                        Text("· \(count.formatted()) out · \(incoming.reduce(0) { $0 + $1.quantity }.formatted()) in")
-                            .font(.subheadline)
-                    } else if count > 0 {
-                        Text(count == 1 ? "· 1 card" : "· \(count.formatted()) cards").font(.subheadline)
-                    }
-                }
-            }.frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.borderedProminent).disabled(!ready)
+                Text(recordTitle(evaluation)).font(.headline).monospacedDigit()
+                    .lineLimit(nil).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(ready ? Color.white : Color.primary)
+            .background(ready ? Color(red: 0.30, green: 0.22, blue: 0.77) : Color(uiColor: .secondarySystemFill),
+                        in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!ready)
             .accessibilityIdentifier("showTransaction.record")
     }
 
@@ -482,12 +515,12 @@ import UIKit
     @ViewBuilder private func incomingSection(_ accounting: ShowTransactionAccounting?, needsCostAllocation: Bool) -> some View {
         if contextualList {
             Section("Selected cards") {
-                let costs = Dictionary(uniqueKeysWithValues: (accounting?.incoming ?? []).map { ($0.inventoryID, $0) })
-                ForEach(incoming) { line in
-                    compactCardRow(card: line.card, quantity: line.quantity,
-                        acquisitionCost: line.allocatedCostCents ?? costs[line.id]?.totalCostCents,
-                        destination: line.inventoryLocation ?? location)
-                        .accessibilityIdentifier("showTransaction.incomingCard." + line.id.uuidString)
+                if incoming.count > 1 {
+                    DisclosureGroup("Review all \(incomingCount.formatted()) cards", isExpanded: $incomingDetailsExpanded) {
+                        if incomingDetailsExpanded { incomingCardRows(accounting) }
+                    }.accessibilityIdentifier("showTransaction.reviewIncoming")
+                } else {
+                    incomingCardRows(accounting)
                 }
                 if needsCostAllocation { incomingCostDisclosure(accounting) }
                 if incoming.isEmpty {
@@ -498,6 +531,16 @@ import UIKit
                 .accessibilityIdentifier("showTransaction.incomingCards")
         } else {
             genericIncomingSection(accounting)
+        }
+    }
+
+    private func incomingCardRows(_ accounting: ShowTransactionAccounting?) -> some View {
+        let costs = Dictionary(uniqueKeysWithValues: (accounting?.incoming ?? []).map { ($0.inventoryID, $0) })
+        return ForEach(incoming) { line in
+            compactCardRow(card: line.card, quantity: line.quantity,
+                           acquisitionCost: line.allocatedCostCents ?? costs[line.id]?.totalCostCents,
+                           destination: line.inventoryLocation ?? location)
+                .accessibilityIdentifier("showTransaction.incomingCard." + line.id.uuidString)
         }
     }
 
@@ -766,9 +809,15 @@ import UIKit
                             tradeAgreement = cart.quantities
                         }.disabled(isRecording)
                     if let amount = offerContext?.cashSuggestionCents {
-                        calculatedOfferButton(amount: amount, cash: true) {
-                            offerCash = ShowTransactionCashInput.input(amount)
-                            tradeAgreement = cart.quantities
+                        if isListPurchase && !editingCashAmount && ShowTransactionCashInput.parseWholeDollars(offerCash) == amount {
+                            Label("Rounded offer applied", systemImage: "checkmark.circle.fill")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("showTransaction.offerApplied")
+                        } else {
+                            calculatedOfferButton(amount: amount, cash: true) {
+                                offerCash = ShowTransactionCashInput.input(amount)
+                                tradeAgreement = cart.quantities
+                            }
                         }
                     }
                 } else {
@@ -801,7 +850,9 @@ import UIKit
                     if kind == .trade { evenTradeControl }
                 }
             }
-        } header: { Text(kind == .sale || kind == .purchase || contextualTrade ? "Actual cash" : "Agreed card values") }
+        } header: {
+            if isTrade && !contextualTrade { Text("Agreed card values") }
+        }
     }
 
     private func calculatedOfferButton(amount: Int64, cash: Bool, apply: @escaping () -> Void) -> some View {
@@ -810,7 +861,8 @@ import UIKit
             apply()
         } label: {
             HStack {
-                Text(cash ? "Use calculated cash offer" : "Use calculated trade offer")
+                Text(cash ? "Use rounded offer" : "Use calculated trade offer")
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Text(ShowTransactionCashInput.money(amount)).monospacedDigit()
                     .padding(.horizontal, 10).padding(.vertical, 6)
@@ -1110,26 +1162,35 @@ import UIKit
                         .accessibilityIdentifier("showTransaction.amount." + identifier)
                 }.frame(minHeight: 44)
                 HStack {
-                    Button("Cancel") { finish() }
-                        .accessibilityIdentifier("showTransaction." + controlsIdentifier + ".cancel")
+                    Button { finish() } label: {
+                        Text("Cancel").frame(minWidth: 44, minHeight: 44)
+                    }.accessibilityIdentifier("showTransaction." + controlsIdentifier + ".cancel")
                     Spacer()
-                    Button("Done") {
+                    Button {
                         guard let amount else { return }
                         onSave(amount); finish()
-                    }.fontWeight(.semibold).disabled(amount == nil)
+                    } label: {
+                        Text("Done").fontWeight(.semibold).frame(minWidth: 44, minHeight: 44)
+                    }.disabled(amount == nil)
                         .accessibilityIdentifier("showTransaction." + controlsIdentifier + ".done")
                 }.buttonStyle(.borderless).frame(minHeight: 44)
             } else {
                 Button {
                     text = ""; isEditing = true
                 } label: {
-                    HStack {
-                        Text(title).foregroundStyle(.primary)
-                        Spacer()
-                        Text(ShowTransactionCashInput.parseWholeDollars(value).map(ShowTransactionCashInput.money) ?? "Enter amount")
-                            .monospacedDigit()
-                        Image(systemName: "pencil")
-                    }.frame(minHeight: 44).contentShape(Rectangle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                        HStack {
+                            Text(ShowTransactionCashInput.parseWholeDollars(value).map(showTransactionMoney) ?? "Enter amount")
+                                .font(.title2.weight(.semibold)).monospacedDigit()
+                                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(value.isEmpty ? Color.secondary : Color.primary)
+                            Spacer(minLength: 4)
+                            Image(systemName: "square.and.pencil").font(.title3)
+                                .frame(width: 44, height: 44)
+                                .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }.contentShape(Rectangle())
                 }.buttonStyle(.borderless).accessibilityLabel("Edit " + title.lowercased())
                     .accessibilityValue(value.isEmpty ? "Not entered" : value)
                     .accessibilityIdentifier(editIdentifier)
@@ -1306,9 +1367,11 @@ import UIKit
     @State private var confirmingUndo = false
     @State private var incomingCardsExpanded = false
     @State private var outgoingCardsExpanded = false
+    private let onDone: (() -> Void)?
 
-    init(transactionID: UUID, store: ShowBudgetStore? = nil) {
+    init(transactionID: UUID, store: ShowBudgetStore? = nil, onDone: (() -> Void)? = nil) {
         self.transactionID = transactionID
+        self.onDone = onDone
         _store = State(initialValue: store ?? .shared)
     }
 
@@ -1336,17 +1399,25 @@ import UIKit
         .onAppear { DiagnosticLog.shared.activity(.screen, screen: .transactionDetail) }
         .onDisappear { DiagnosticLog.shared.activity(.exit, screen: .transactionDetail) }
         .safeAreaInset(edge: .bottom) {
-            if let receipt, receipt.reversedAt == nil {
-                VStack(spacing: 8) {
-                    Button(role: .destructive) { confirmingUndo = true } label: {
-                        Text("Undo Transaction").frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                        .buttonStyle(.bordered)
+            if onDone != nil || receipt.map({ $0.reversedAt == nil }) == true {
+                VStack(spacing: 6) {
+                    if let receipt, receipt.reversedAt == nil {
+                        Button(role: .destructive) { confirmingUndo = true } label: {
+                            Label("Undo Transaction…", systemImage: "arrow.uturn.backward")
+                                .frame(minHeight: 44)
+                        }
+                        .accessibilityHint("Review the stock and cash reversal before confirming. The receipt stays in history.")
                         .disabled(!store.isLoaded || store.isSaving)
                         .accessibilityIdentifier("showTransaction.undo")
-                    Text("Review the stock and cash reversal before confirming. The original receipt remains in history.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal, 16).padding(.vertical, 10).background(.regularMaterial)
+                    }
+                    if let onDone {
+                        Button(action: onDone) {
+                            Text("Done").font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(.borderedProminent).tint(.indigo)
+                            .accessibilityIdentifier("showTransaction.done")
+                    }
+                }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity)
+                    .background(.bar)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("showTransaction.receiptActions")
             }
@@ -1358,12 +1429,27 @@ import UIKit
 
     private func receiptSection(_ receipt: ShowTransactionReceipt) -> some View {
         Section {
-            LabeledContent("Transaction", value: receipt.kind.title)
-            LabeledContent("Show", value: receipt.showName)
+            if receipt.kind == .purchase || receipt.kind == .sale {
+                let purchase = receipt.kind == .purchase
+                let title = receipt.kind.title + (receipt.reversedAt == nil ? " recorded" : " undone")
+                VStack(spacing: 6) {
+                    Label(title, systemImage: receipt.reversedAt == nil ? "checkmark.circle.fill" : "arrow.uturn.backward.circle")
+                        .font(.headline).foregroundStyle(.primary)
+                    Text(showTransactionMoney(purchase ? receipt.paidCents : receipt.receivedCents))
+                        .font(.largeTitle.bold()).monospacedDigit()
+                    Text(purchase ? "Cash paid" : "Cash received").font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(purchase ? "showTransaction.receipt.paid" : "showTransaction.receipt.received")
+            } else {
+                LabeledContent("Transaction", value: receipt.kind.title)
+            }
             let destinations = receipt.draft.stockLocations
-            LabeledContent("Inventory", value: destinations.inDisplayOrder
+            LabeledContent(receipt.kind == .purchase ? "Added to" : "Inventory", value: destinations.inDisplayOrder
                 .map(\.title).joined(separator: " and "))
                 .accessibilityIdentifier("showTransaction.receipt.inventoryLocation")
+            LabeledContent("Show", value: receipt.showName)
             LabeledContent("Recorded", value: receipt.recordedAt.formatted(date: .abbreviated, time: .shortened))
             if let name = receipt.incomingListName { LabeledContent("Incoming list", value: name) }
             if let reversedAt = receipt.reversedAt {
@@ -1451,10 +1537,14 @@ import UIKit
                 LabeledContent("Agreed incoming card value", value: showTransactionMoney(receipt.incomingValueCents))
                 LabeledContent("Agreed outgoing card value", value: showTransactionMoney(receipt.outgoingValueCents))
             }
-            LabeledContent("Cash paid", value: showTransactionMoney(receipt.paidCents))
-                .accessibilityIdentifier("showTransaction.receipt.paid")
-            LabeledContent("Cash received", value: showTransactionMoney(receipt.receivedCents))
-                .accessibilityIdentifier("showTransaction.receipt.received")
+            if receipt.kind != .purchase {
+                LabeledContent("Cash paid", value: showTransactionMoney(receipt.paidCents))
+                    .accessibilityIdentifier("showTransaction.receipt.paid")
+            }
+            if receipt.kind != .sale {
+                LabeledContent("Cash received", value: showTransactionMoney(receipt.receivedCents))
+                    .accessibilityIdentifier("showTransaction.receipt.received")
+            }
             LabeledContent("Allocated for buying", value: showTransactionMoney(receipt.reinvestedCents))
             if let accounting = receipt.accounting {
                 LabeledContent("Change to buying funds", value: ShowTransactionCashInput.signedMoney(accounting.buyingFundsDeltaCents))
@@ -1531,10 +1621,7 @@ import UIKit
             }
             .sheet(isPresented: $showingReceipt) {
                 NavigationStack {
-                    ShowTransactionDetailView(transactionID: receipt.id, store: store)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showingReceipt = false }
-                        } }
+                    ShowTransactionDetailView(transactionID: receipt.id, store: store, onDone: { showingReceipt = false })
                 }
             }
             .sheet(isPresented: $confirmingUndo) {

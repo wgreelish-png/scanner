@@ -50,6 +50,26 @@ import XCTest
         XCTAssertFalse(field.exists)
     }
 
+    func testQuickFeedbackSavesLocallyWithoutSending() {
+        let app = launch()
+        defer { app.terminate() }
+        UITestInteraction.tapToolbar(app.buttons["betaSetup.skip"], in: app)
+        UITestInteraction.tapToolbar(app.tabBars.buttons["Settings"], in: app)
+        UITestInteraction.tapToolbar(app.buttons["quickFeedback.open"], in: app)
+        let note = app.descendants(matching: .any)["quickFeedback.note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        let save = app.buttons["quickFeedback.submit"]
+        XCTAssertFalse(save.isEnabled)
+        note.tap()
+        note.typeText("Local test report")
+        XCTAssertTrue(save.isEnabled)
+        UITestInteraction.tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["quickFeedback.retry"].exists)
+        UITestInteraction.tapToolbar(app.navigationBars["Quick Feedback"].buttons["Done"], in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+    }
+
     func testPriceTagNameCanBeDeclinedOnce() {
         let app = launch(arguments: ["--uitest-beta-setup", "--uitest-price-tag-name"])
         defer { app.terminate() }
@@ -89,6 +109,13 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Feature Access"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Public market prices"].exists)
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        UITestInteraction.tap(app.buttons["betaSetup.server"], in: app)
+        XCTAssertTrue(app.textFields["researchConnection.address"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["researchConnection.shipperID"].exists)
+        UITestInteraction.tapToolbar(app.navigationBars.buttons.element(boundBy: 0), in: app)
+        UITestInteraction.tap(app.buttons["betaSetup.research"], in: app)
+        XCTAssertTrue(app.textFields["researchConnection.shipperID"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["researchConnection.address"].exists)
     }
 
     func testStandaloneCanSourceLocalInventoryWithoutOpeningSignInOrCamera() {
@@ -316,7 +343,7 @@ import XCTest
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
                                                      "showInventory.item.", "Appended Show Card")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
-        let expected = flow == .single ? "1 card available" : "2 cards available"
+        let expected = flow == .single ? "1 copy available" : "2 copies available"
         XCTAssertTrue(app.staticTexts["showInventory.quantity"].label.contains(expected))
         UITestInteraction.selectInventoryScope("topLoaders", in: app)
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
@@ -378,7 +405,7 @@ import XCTest
             XCTAssertTrue(inventory.waitForExistence(timeout: 10))
             let text = ([inventory.label, inventory.value as? String ?? ""] +
                         inventory.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
-            XCTAssertTrue(text.contains("\(count) cards in local stock"), text)
+            XCTAssertTrue(text.contains("\(count) copies in local stock"), text)
         }
         assertStock(3)
         UITestInteraction.tap(app.buttons["showFixture.reviewOffer"], in: app)
