@@ -135,6 +135,12 @@ class DashboardTests(unittest.TestCase):
             (self.cache / "latest").write_text(self.run.name)
             send("start", 409, request)
             launch.assert_not_called()
+            with patch("review_mac.options", side_effect=ValueError("I/O operation on closed file.")), \
+                    contextlib.redirect_stderr(io.StringIO()) as log:
+                failure = send("start", 409, {**request, "run": self.run.name})
+            self.assertIn("dashboard.log", failure["message"])
+            self.assertIn("I/O operation on closed file.", log.getvalue())
+            launch.assert_not_called()
             send("start", 202, {**request, "run": self.run.name})
             args = launch.call_args.args[1]
             self.assertEqual((args.scope, args.devices, args.max_parallel), ("scanner", ("compact", "standard"), 1))

@@ -1,9 +1,12 @@
 """Exercise real launch, lock inheritance and shutdown against a fake Apple toolchain."""
 
+import contextlib
 import fcntl
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -102,6 +105,49 @@ def mac_environment():
         self.assertEqual(status["rows"][0]["confirmed"], len(screens("tags")))
         with self.assertRaises(RuntimeError):
             review_server.start_review(self.root, "", "tags", [selected], False)
+
+    def test_detached_dashboard_launches_quick_mini_after_releasing_port_pipe(self):
+        # Exercise the actual server after its startup handshake. Make the
+        # Python 3.14 argparse terminal probe run on older CI interpreters too.
+        server = """
+import os, sys, review_mac, review_server
+original = review_mac.options
+def probe(argv):
+    os.isatty(sys.stdout.fileno())
+    return original(argv)
+review_mac.options = probe
+review_server.serve(review_server.ROOT, port=0)
+"""
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(
+            test_review_mac.MacReviewTests().fixture_runtimes("27.0")), REVIEW_FAKE_SDK="27.0",
+            REVIEW_FAKE_SCREENS=" ".join(screens("quick")))
+        # The temporary checkout contains no photo fixtures. Use the regular saved replay.
+        with (self.root / "scripts/check_binder_photos.py").open("a") as stub:
+            stub.write("\ndef review_check(root): return False\n")
+        with subprocess.Popen([sys.executable, "-u", "-c", server], cwd=self.root / "scripts",
+                              env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              start_new_session=True) as viewer:
+            try:
+                self.assertTrue(select.select([viewer.stdout], [], [], 8)[0])
+                port = int(viewer.stdout.readline())
+                self.assertTrue(select.select([viewer.stdout], [], [], 3)[0], "Launcher pipe still open")
+                self.assertEqual(viewer.stdout.read(1), b"")
+                with contextlib.closing(HTTPConnection("127.0.0.1", port, timeout=8)) as client:
+                    client.request("GET", "/api/status")
+                    launcher = json.loads(client.getresponse().read())["launcher"]
+                    payload = dict(run=launcher["run"], scope="quick", phones=["iPhone 13 mini@27.0"], parallel=False)
+                    client.request("POST", "/api/start", json.dumps(payload), headers={
+                        "Origin": f"http://127.0.0.1:{port}", "X-Review-Token": launcher["token"],
+                        "Content-Type": "application/json"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 202, response.read())
+                self.wait_for(lambda: not review_server.active(self.root))
+                status = review_server.snapshot(self.root)
+                self.assertEqual(status["status"], "passed", status["tail"])
+                self.assertEqual(status["devices"], {"compact": "iPhone 13 mini · iOS 27.0"})
+                self.assertEqual(status["rows"][0]["confirmed"], 150)
+            finally:
+                viewer.terminate()
 
     def test_lock_survives_parent_then_stop_interrupts_and_cleans_up(self):
         self.env["SCANNER_HANG_ACTION"] = "test-without-building"

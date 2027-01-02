@@ -186,6 +186,7 @@ Pixel comparisons use the last successful local gallery with the same review set
 
 ### When a review stops before taking screenshots
 
+- If **Start review** reports “Invalid review, job or action” for a phone from the menu, close the old dashboard tab after updating the checkout. Use **PokeDen Review → Open dashboard** or `./review.command --choose-phones` to start the updated server. A browser refresh can reconnect to the old server. For a launcher error, check `.build/SimulatorReview/dashboard.log`.
 - For **Building UI tests failed** (including exit 65), open **Issues** on the failed phone. The dashboard reads up to three Xcode errors from its log, including for a saved review. Choose **Xcode log** to see full paths and details. If the error says a generated file under the old `Documents/scanner/.build` path could not be written, start a fresh review with the updated launcher. The runner prints its new Xcode build cache path.
 - If the local test coverage check fails, the review continues. Read the Git reason in the runner log and check `git status` and `git rev-parse --verify HEAD` from the checkout.
 - Skipped photo recognition leaves screenshot replays available. Check the log for the missing dependency. Install Node 22.7 or newer for recognition. For Pillow, the launcher recognizes a local Python environment created from the checkout with the following commands.

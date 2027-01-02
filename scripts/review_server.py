@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from urllib.parse import urlsplit
 
 from review_progress import progress, runner_line
@@ -186,15 +187,21 @@ def start_review(root, run, scope, phones, parallel):
     argv = [scope, "--no-open", "--max-parallel", "3" if parallel else "1"]
     for phone in selected.values():
         argv.extend(["--phone", phone])
-    args = review_mac.options(argv)
-    with (root / CACHE / "review.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("A review is already running in this checkout.") from None
-        if latest_name(root) != run:
-            raise RuntimeError("The review changed. Reopen Choose phones.")
-        review_background.start(root, args, argv, lock, from_dashboard=True)
+    try:
+        args = review_mac.options(argv)
+        with (root / CACHE / "review.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("A review is already running in this checkout.") from None
+            if latest_name(root) != run:
+                raise RuntimeError("The review changed. Reopen Choose phones.")
+            review_background.start(root, args, argv, lock, from_dashboard=True)
+    except (ValueError, OSError, SystemExit) as exc:
+        # The request already passed validation. Keep launcher failures separate
+        # from malformed phone selections and record details only on this Mac.
+        traceback.print_exc()
+        raise RuntimeError("Could not start the review. See .build/SimulatorReview/dashboard.log for details.") from exc
     return "Review started."
 
 
@@ -372,9 +379,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Don't reuse a server from before phone selection. An older
-    # process can finish its idle timeout on its own port without being killed.
-    with (cache / "dashboard-v5.lock").open("a+") as lock:
+    # Older servers closed stdout after startup and cannot launch some reviews.
+    # Leave those processes to finish their idle timeout on their own ports.
+    with (cache / "dashboard-v6.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -398,8 +405,10 @@ def serve(root, port=PORT):
             lock.write(str(server.server_port))
             lock.flush()
             print(server.server_port, flush=True)
-            # The launching terminal owns the pipe. Do not retain it.
-            sys.stdout.close()
+            # Release the launcher's port pipe, keeping stdout usable for
+            # argparse's terminal detection when a review starts later.
+            with open(os.devnull, "wb") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
             while True:
                 server.handle_request()
                 if time.monotonic() - server.last_access > VIEWER_IDLE:
