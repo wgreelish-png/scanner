@@ -24,7 +24,16 @@ ASSERTION = re.compile(r"\b(?:XCTAssert\w*|XCTUnwrap|(?:assert|expect|verify)\w*
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE, timeout=30)
+    try:
+        return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE, timeout=30)
+    except subprocess.CalledProcessError as error:
+        # The default exception string omits Git's actual reason. Show the
+        # first line without forwarding follow-up shell commands from stderr.
+        detail = (error.stderr or b"").decode(errors="replace").strip() or "No error details from Git."
+        raise subprocess.SubprocessError(
+            f"git {args[0]} failed (exit {error.returncode}). {detail.splitlines()[0][:500]} "
+            "Check git status and git rev-parse --verify HEAD in the scanner checkout."
+        ) from error
 
 
 def case_bodies(source):

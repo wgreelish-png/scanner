@@ -2,7 +2,7 @@
 
 import unittest
 
-from review_progress import progress
+from review_progress import build_errors, progress
 
 
 class ProgressTests(unittest.TestCase):
@@ -111,6 +111,40 @@ Reviewing large in dark mode"""
                  "Starting the compact iPhone review."]
         rows = progress(["large", "compact"], ["light", "dark"], ["01-setup"], lines, {}, False)
         self.assertEqual([row["status"] for row in rows], ["failed", "skipped", "running", "queued"])
+
+    def test_archived_build_failure_shows_only_this_phones_first_distinct_diagnostics(self):
+        lines = """[large] Starting the large iPhone review.
+[compact] Starting the compact iPhone review.
+[compact] Building UI tests
+[compact] ::error title=Scanner test runner::Building UI tests failed after 9s (exit 65). See logs/compact.log for progress.
+[compact] Dedicated UI simulator shutdown completed.
+[compact] Device finished (exit 65).""".splitlines()
+        details = """SwiftCompile normal arm64 /Users/test/Scanner App/Setup.swift
+ld: warning: duplicate libraries
+/Users/test/Scanner App/Setup.swift:21:13: \x1b[31merror:\x1b[0m cannot find 'profile' in scope
+    let account = profile
+/Users/test/Scanner App/Setup.swift:21:13: error: cannot find 'profile' in scope
+error: missing input
+ld: framework 'MissingKit' not found
+clang: error: linker command failed with exit code 1
+** TEST BUILD FAILED **"""
+        rows = progress(["large", "compact"], ["dark"], ["01-setup"], lines,
+                        {"large": "error: wrong phone", "compact": details}, True)
+        self.assertEqual(rows[0]["errors"], [])
+        self.assertEqual(rows[1]["errors"], ["Building UI tests failed after 9s (exit 65).",
+                                           "Setup.swift:21:13: error: cannot find 'profile' in scope",
+                                           "error: missing input", "ld: framework 'MissingKit' not found"])
+
+    def test_build_diagnostics_bound_messages_skip_xctest_and_fall_back_to_the_failing_command(self):
+        path = "/Users/test/Documents/" + "nested/" * 45 + "DeviceMetricReports.swiftdeps"
+        denied = f"<unknown>:0: error: error opening '{path}' for output: {path}: Operation not permitted"
+        self.assertEqual(build_errors([denied]), [
+            "<unknown>:0: error: error opening 'DeviceMetricReports.swiftdeps' for output: Operation not permitted"])
+        command = "Command CodeSign failed with a nonzero exit code"
+        self.assertEqual(build_errors([command, "--- Reviewing large in dark mode ---", "error: assertion"]), [command])
+        reason = "xcodebuild: error: no matching destination"
+        self.assertEqual(build_errors([command, reason]), [reason])
+        self.assertEqual(len(build_errors(["fatal error: " + "x" * 800])[0]), 400)
 
     def test_interleaved_phases_captures_timeout_and_device_exit_are_isolated(self):
         lines = """[large] Starting the large iPhone review.

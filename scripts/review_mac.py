@@ -18,13 +18,23 @@ import zipfile
 
 import check_binder_photos
 from check_simulator_coverage import missing_tests
-from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_tester_ios,
+from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_phone, parse_tester_ios,
                                   select_device, simulator_inventory)
 from review_scheduler import schedule
 from ui_review_capture import SCOPES, screens
 from ui_review_gallery import APPEARANCES, DEVICES, build_gallery
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def chosen_phones(values):
+    phones = {}
+    for value in values:
+        size, _, _ = parse_phone(value)
+        if size in phones:
+            raise ValueError(f"Choose only one {size} iPhone per review.")
+        phones[size] = value
+    return {size: phones[size] for size in DEVICES if size in phones}
 
 
 def options(argv=None):
@@ -35,6 +45,8 @@ def options(argv=None):
     parser.add_argument("--binder-page", choices=check_binder_photos.PAGES,
                         help="Select the binder page for screenshots. Defaults to gaps.")
     parser.add_argument("--device", choices=(*DEVICES, "all"), help="Default is standard, or all for full.")
+    parser.add_argument("--phone", action="append", default=[], metavar="MODEL[@VERSION]",
+                        help='Choose a model, e.g. --phone "iPhone 16 Pro@27.0". Repeat once per size.')
     parser.add_argument("--max-parallel", type=int, choices=(1, 2, 3), default=3,
                         help="Cap simultaneous phones. The Mac adjusts automatically. Use 1 for serial reviews.")
     parser.add_argument("--testers", action="store_true",
@@ -52,6 +64,7 @@ def options(argv=None):
     preview.add_argument("--check", action="store_true", help="Check installed simulator pairs without building or booting.")
     preview.add_argument("--foreground", action="store_true", help="Stay in Terminal and return the test exit code.")
     preview.add_argument("--dashboard", action="store_true", help="Reopen the latest background review without starting tests.")
+    preview.add_argument("--choose-phones", action="store_true", help="Choose installed iPhones in the local dashboard.")
     preview.add_argument("--stop", action="store_true", help="Ask the active background review to stop and clean up.")
     preview.add_argument("--kill", action="store_true", help="Force quit this review's jobs and clean up its simulators.")
     preview.add_argument("--install-app", action="store_true",
@@ -59,6 +72,12 @@ def options(argv=None):
     parser.add_argument("--app-dir", type=Path, metavar="DIR",
                         help="Choose the install folder. Use --install-app --app-dir . for this checkout.")
     args = parser.parse_args(argv)
+    if args.phone and (args.device or args.testers):
+        parser.error("--phone selects an exact model and cannot be combined with --device or --testers")
+    try:
+        args.phones = chosen_phones(args.phone)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.app_dir is not None and not args.install_app:
         parser.error("--app-dir requires --install-app")
     if args.scope in ("binder", "scanner", "scan-review", "quick", "full"):
@@ -76,6 +95,9 @@ def options(argv=None):
     args.appearance = args.appearance or ("both" if full else "dark")
     sizes = tuple(TESTER_TARGETS) if args.testers else DEVICES
     args.devices = sizes if args.device == "all" else (args.device,)
+    if args.phones:
+        args.devices = tuple(args.phones)
+        args.device = "-".join(args.devices)
     args.appearances = APPEARANCES if args.appearance == "both" else (args.appearance,)
     return args
 
@@ -126,6 +148,7 @@ def device_command(env, directory, device, args, extra):
     env = env.copy()
     env.pop("SCANNER_REVIEW_TESTERS", None)
     env.pop("SCANNER_REVIEW_IOS", None)
+    env.pop("SCANNER_REVIEW_PHONE", None)
     env.pop("SCANNER_REVIEW_EXTRA", None)
     env.pop("TEST_RUNNER_POKEDEN_BINDER_PAGE", None)
     if args.binder_page:
@@ -136,6 +159,8 @@ def device_command(env, directory, device, args, extra):
         env["SCANNER_REVIEW_TESTERS"] = args.tester_mode
     if args.ios:
         env["SCANNER_REVIEW_IOS"] = ios_version(args.ios)
+    if args.phones:
+        env["SCANNER_REVIEW_PHONE"] = args.phones[device]
     return command, env
 
 
@@ -152,6 +177,9 @@ def review_key(args):
     profile = f"testers-{args.tester_mode}-{args.device}" if args.testers else args.device
     if args.ios:
         profile = f"testers-ios{ios_version(args.ios)}-{args.device}"
+    if args.phones:
+        profile = "phones-" + "-".join(re.sub(r"[^a-z0-9.]+", "-", p.lower()).strip("-")
+                                      for p in args.phones.values())
     if args.binder_page:
         profile += "-" + args.binder_page
     return f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
@@ -214,12 +242,12 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     minutes, seconds = divmod(int(time.monotonic() - start), 60)
     print(f"{report['captures']}/{total} screenshots in {minutes}m {seconds}s.")
     for warning in report["warnings"]:
+        if not report["captures"] and " · Missing " in warning:
+            continue  # Complete screen lists remain in the gallery and dashboard.
         print(warning)
     if not report["captures"]:
         if cancelled:
             return incomplete_code
-        print("No screenshots. Check Xcode → Settings → Components for an installed iOS 17 or newer simulator runtime.",
-              file=sys.stderr)
         return 1
     archive = directory / "PokeDen-UI-Review.zip"
     save_archive(gallery, archive)
@@ -245,7 +273,7 @@ def check_devices(args):
     missing = set()
     for size in args.devices:
         try:
-            selection = select_device(*inventory, size, args.tester_mode, args.ios)
+            selection = select_device(*inventory, size, args.tester_mode, args.ios, args.phones.get(size))
             print(f"{size} · {describe_selection(selection, size, args.tester_mode)}")
         except ValueError as error:
             missing.add(size)
@@ -268,6 +296,8 @@ def execute(args, directory=None):
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "
                f"{total} screenshots · audits {'on' if args.audit else 'off'}")
     print(heading)
+    for size, phone in args.phones.items():
+        print(f"Target {size} · " + phone.replace("@", " · iOS "))
     if len(args.devices) > 1:
         print("One phone at a time." if args.max_parallel == 1 else
               f"Automatic scheduling · up to {min(len(args.devices), args.max_parallel)} phones · "
@@ -284,12 +314,15 @@ def execute(args, directory=None):
         print("\n".join(sorted(expected)))
         return 0
     env = mac_environment()
-    unavailable = check_devices(args) if args.check or args.testers else set()
+    unavailable = check_devices(args) if args.check or args.testers or args.phones else set()
     if args.check:
         return int(bool(unavailable))
     if directory and unavailable:
         print("Unavailable simulators: " + ", ".join(sorted(unavailable)))
     if len(unavailable) == len(args.devices):
+        if args.phones:
+            print("No selected phones available. Reopen Choose phones to refresh the installed models.", file=sys.stderr)
+            return 1
         print("No matching simulators. Review stopped before building. To keep the models and use one "
               "installed runtime, run with --testers --ios VERSION.", file=sys.stderr)
         return 1
@@ -301,7 +334,7 @@ def main(argv=None):
     args = options(argv)
     if args.plan or args.check:
         return execute(args)
-    if args.install_app or args.dashboard or args.stop or args.kill:
+    if args.install_app or args.dashboard or args.choose_phones or args.stop or args.kill:
         import review_background
         return review_background.control(ROOT, args)
     cache = ROOT / ".build/SimulatorReview"

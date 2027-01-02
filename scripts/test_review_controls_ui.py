@@ -25,6 +25,9 @@ class ReviewControlsUI(unittest.TestCase):
     def test_parallel_switch_for_current_review_only(self):
         self.run_checks(PARALLEL)
 
+    def test_picker_scopes_exact_phones_and_duplicate_start_protection(self):
+        self.run_checks(PICKER)
+
 
 DOM = r"""
 "use strict";
@@ -73,6 +76,55 @@ SETUP = r"""
     posts.push({url, options});
     return {status:result, json:async () => ({message:result === 202 ? "Requested" : "No longer active"})};
   };
+"""
+
+PICKER = r"""
+  const launcher = {run:"previous", token:"only-this-dashboard"};
+  state.status = "failed";
+  state.launcher = launcher;
+  const inventory = {phones:{compact:["iPhone 13 mini@26.2"], standard:["iPhone 16 Pro@27.0"], large:[]},
+                     scopes:{quick:150,full:150,scanner:5}};
+  global.fetch = async (url, options) => {
+    if (url === "/api/status") return {ok:true, json:async () => state};
+    assert.equal(options.headers["X-Review-Token"], launcher.token);
+    if (url === "/api/phones") return {ok:true, json:async () => inventory};
+    assert.equal(url, "/api/start");
+    posts.push(JSON.parse(options.body));
+    return {ok:result===202, json:async () => ({message:"Review changed"})};
+  };
+  render();
+  assert.ok(!$("choose-phones").hidden);
+  await $("choose-phones").onclick();
+  assert.ok($("start-review").disabled && $("pick-large").disabled);
+  assert.equal($("pick-standard").children[1].textContent, "iPhone 16 Pro · iOS 27.0");
+  $("cancel-picker").onclick();
+  assert.ok($("picker").hidden && !posts.length);
+  await choosePhones();
+  $("pick-compact").value = "iPhone 13 mini@26.2";
+  $("pick-compact").onchange();
+  assert.match($("picker-summary").textContent, /1 phone · 300 screenshots/);
+  assert.ok($("picker-scheduling").hidden);
+  $("review-scope").value = "scanner";
+  $("pick-standard").value = "iPhone 16 Pro@27.0";
+  $("pick-standard").onchange();
+  assert.match($("picker-summary").textContent, /2 phones · 10 screenshots/);
+  assert.ok(!$("picker-scheduling").hidden);
+  $("picker-parallel").checked = false;
+  result = 409;
+  await $("start-review").onclick();
+  assert.ok(!$("start-review").disabled);
+  assert.equal($("picker-error").textContent, "Review changed");
+  result = 202;
+  await Promise.all([$("start-review").onclick(), $("start-review").onclick()]);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1], {run:"previous", scope:"scanner",
+    phones:["iPhone 13 mini@26.2","iPhone 16 Pro@27.0"], parallel:false});
+  assert.ok($("picker").hidden);
+  await choosePhones();
+  state.status = "running";
+  state.launcher = null;
+  render();
+  assert.ok($("picker").hidden && $("choose-phones").hidden);
 """
 
 CHECKS = r"""

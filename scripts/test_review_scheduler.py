@@ -161,6 +161,34 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(exits, {"large": 65, "compact": 0})
             assess.assert_not_called()
 
+    def test_build_diagnostics_reach_the_activity_log_before_cleanup_without_changing_exit_status(self):
+        fixture = test_review_mac.MacReviewTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        tool = fixture.root / "bin/xcodebuild"
+        tool.write_text(tool.read_text().replace('    print("Controlled build/test output")', '''
+    print("/Users/test/Views/Setup.swift:8:12: error: missing argument")
+    print("source excerpt")
+    sys.exit(65)'''))
+        args = review_mac.options(["tags", "--no-open"])
+        folder = review_mac.new_directory(fixture.root, args)
+        output = io.StringIO()
+        with patch.object(scheduler, "POLL_SECONDS", .01), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(output):
+            code = review_mac.review(fixture.root, args, fixture.env, screens("tags"), directory=folder)
+        text = output.getvalue()
+        reason = "Setup.swift:8:12: error: missing argument"
+        self.assertEqual(code, 1, text)
+        self.assertIn("[standard] Device finished (exit 65).", text)
+        self.assertLess(text.index("[standard] Xcode · " + reason), text.index("Dedicated UI simulator shutdown"))
+        self.assertNotIn("source excerpt", text)
+        details = (folder / "logs/standard.log").read_text()
+        self.assertIn("source excerpt", details)
+        row, = progress(args.devices, args.appearances, screens("tags"), text.splitlines(),
+                        {"standard": details}, True)
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["errors"].count(reason), 1)
+
     def test_all_three_phones_back_off_then_resume_once_without_losing_work(self):
         fixture = test_review_mac.MacReviewTests()
         fixture.setUp()

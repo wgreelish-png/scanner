@@ -25,7 +25,9 @@ class MacReviewTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="PokeDen reviews ")
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
+        self.root = self.home / "Documents/scanner"
+        self.root.mkdir(parents=True)
         for directory in ("scripts", "UITests", "bin"):
             (self.root / directory).mkdir()
         self.cache = self.root / ".build/SimulatorReview"
@@ -37,7 +39,7 @@ class MacReviewTests(unittest.TestCase):
         self.binder_check = recognition.start()
         self.addCleanup(recognition.stop)
         for filename in ["check_binder_photos.py", "check_simulator_coverage.py", "prepare_ui_simulator.py",
-                         "process_budget.py", "ui_review_capture.py",
+                         "process_budget.py", "ui_review_capture.py", "review_progress.py",
                          "review_mac.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
                          "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
@@ -52,7 +54,7 @@ class MacReviewTests(unittest.TestCase):
         self.events = self.root / "events"
         image = self.root / "test.png"
         Image.new("RGB", (4, 5), "green").save(image)
-        self.env = dict(os.environ, PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
+        self.env = dict(os.environ, HOME=str(self.home), PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
                         RUNNER_TEMP=str(self.root), SCANNER_EVENT_LOG=str(self.events),
                         REVIEW_FAKE_PNG=str(image), REVIEW_FAKE_SCREENS=" ".join(screens("tags")))
 
@@ -124,6 +126,33 @@ class MacReviewTests(unittest.TestCase):
                                             ("standard", "iPhone 14 Pro", "27.2.1"),
                                             ("compact", "iPhone 13 mini", "26.2")])
 
+    def test_phone_picker_pins_only_the_selected_models_and_versions(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.0")), REVIEW_FAKE_SDK="27.0")
+        args = ["tags", "--phone", "iPhone 17 Pro Max@27.0", "--phone", "iPhone 13 mini@26.2"]
+        plan = review_mac.options(args)
+        self.assertEqual(plan.devices, ("compact", "large"))
+        self.assertEqual(review_mac.review_key(plan), review_mac.review_key(review_mac.options(
+            ["tags", "--phone", "iPhone 13 mini@26.2", "--phone", "iPhone 17 Pro Max@27.0"])))
+        self.assertNotEqual(review_mac.review_key(plan), review_mac.review_key(review_mac.options(
+            [*args[:-1], "iPhone 13 mini@27.0"])))
+        folder = self.invoke(*args, "--max-parallel", "1")
+        self.assert_tester_archive(folder, [("compact", "iPhone 13 mini", "26.2"), ("large", "iPhone 17 Pro Max", "27.0")])
+        self.assertFalse((folder / "logs/standard.log").exists())
+
+    def test_phone_selection_cannot_mix_profiles_or_overwrite_a_size(self):
+        for extra in (["--phone", "iPhone 14 Pro"], ["--testers"], ["--device", "large"],
+                      ["--phone", "iPhone 13 mini@bad"], ["--phone", "iPad"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                review_mac.options(["--phone", "iPhone 16 Pro", *extra])
+
+    def test_unavailable_exact_phone_never_builds_an_alternative(self):
+        with patch.object(review_mac, "mac_environment", return_value=self.env), patch.dict(os.environ, self.env), \
+                patch.object(review_mac, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(review_mac.main(["quick", "--phone", "iPhone 16 Pro@27.0", "--foreground"]), 1)
+        self.assertIn("iPhone 16 Pro · iOS 27.0 unavailable", errors.getvalue())
+        self.assert_discovery_only()
+
     def test_explicit_ios_keeps_all_three_models_and_records_the_actual_runtime(self):
         self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.0")[:1]), REVIEW_FAKE_SDK="27.0")
         args = ["--testers", "--ios", "27.0"]
@@ -168,10 +197,10 @@ class MacReviewTests(unittest.TestCase):
         self.assertEqual(creates, [["com.apple.CoreSimulator.SimDeviceType." + model.replace(" ", "-"),
                                     "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-")]
                                    for _, model, version in expected])
-        self.assertEqual(sum(args[:2] == ["simctl", "delete"] for args in calls), 3)
+        self.assertEqual(sum(args[:2] == ["simctl", "delete"] for args in calls), len(expected))
         self.assertTrue((folder / "complete").exists())
         with zipfile.ZipFile(folder / "PokeDen-UI-Review.zip") as archive:
-            self.assertEqual(json.loads(archive.read("summary.json"))["captures"], 3 * len(screens("tags")))
+            self.assertEqual(json.loads(archive.read("summary.json"))["captures"], len(expected) * len(screens("tags")))
             for size, model, version in expected:
                 row = json.loads(archive.read(f"{size}/dark/35-print-order.json"))
                 self.assertEqual((row["model"], row["os"]), (model, version))
@@ -187,14 +216,19 @@ class MacReviewTests(unittest.TestCase):
 
     def test_focused_run_reuses_only_the_build_cache_and_keeps_logs_out_of_zip(self):
         (self.root / "NativeTests.log").write_text("unrelated")
+        old_cache = self.cache / "ScannerUITestBuild"
+        old_cache.write_text("previous build")
         first = self.invoke("tags")
-        entitlements = self.cache / "ScannerSimulatorTests.entitlements"
+        cache, = (self.home / "Library/Caches/PokeDen").glob("*/SimulatorReview")
+        self.assertFalse(cache.is_relative_to(self.root))
+        entitlements = cache / "ScannerSimulatorTests.entitlements"
         stamp = entitlements.stat().st_mtime_ns
         second = self.invoke("tags")
         self.assertEqual(stamp, entitlements.stat().st_mtime_ns)
         self.assertTrue((first / "complete").is_file())
         self.assertTrue((second / "complete").is_file())
         self.assertEqual((self.root / "NativeTests.log").read_text(), "unrelated")
+        self.assertEqual(old_cache.read_text(), "previous build")
         self.assertTrue((second / "logs/standard.log").is_file())
         summary = json.loads((second / "gallery/summary.json").read_text())
         self.assertEqual((summary["captures"], summary["compared"], summary["audited"]), (len(screens("tags")), len(screens("tags")), False))
@@ -208,13 +242,23 @@ class MacReviewTests(unittest.TestCase):
         self.assertEqual([c["args"][0] for c in builds], ["build-for-testing", "test-without-building"] * 2)
         for call in builds:
             args = call["args"]
-            self.assertEqual(args[args.index("-derivedDataPath") + 1], str(self.cache / "ScannerUITestBuild"))
+            self.assertEqual(args[args.index("-derivedDataPath") + 1], str(cache / "ScannerUITestBuild"))
             self.assertIn("POKEDEN_FEEDBACK_HOST=", args)
             self.assertEqual(call["skipAudits"], "1")
             self.assertEqual([a for a in args if a.startswith("-only-testing:")],
                              ["-only-testing:" + target for target in review_targets("tags")])
         self.assertEqual([c["args"][-1] for c in calls if c["args"][:2] == ["simctl", "ui"]], ["dark"] * 2)
         self.assertEqual(sum(c["args"][:2] == ["simctl", "delete"] for c in calls), 2)
+
+    def test_failed_build_keeps_the_error_visible_instead_of_listing_every_missing_screen(self):
+        self.env["SCANNER_FAIL_ACTION"] = "build-for-testing"
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            result = review_mac.review(self.root, review_mac.options(["quick"]), self.env, screens("quick"))
+        self.assertEqual(result, 1)
+        self.assertIn("Building UI tests failed", out.getvalue())
+        self.assertIn("0/150 screenshots", out.getvalue())
+        self.assertNotIn("Missing 01-setup", out.getvalue())
+        self.assertNotIn("Settings → Components", err.getvalue())
 
     def test_single_card_recognition_is_distinct_from_a_successful_photo_replay(self):
         self.env["REVIEW_FAKE_SCREENS"] = " ".join(screens("photo"))

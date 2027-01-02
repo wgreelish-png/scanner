@@ -315,12 +315,23 @@ fi
 # Keep the entitlements path and content stable across incremental Mac builds.
 SCANNER_BUILD_ROOT="$SCANNER_WORK_DIR"
 if [ -n "$SCANNER_REVIEW_LOCAL" ]; then
-  SCANNER_BUILD_ROOT="$PWD/.build/SimulatorReview"
+  # Swift compiler subprocesses can be denied writes inside Documents even
+  # when the launcher can write its own review log. Keep DerivedData and
+  # generated entitlements in a stable per-checkout cache outside the source.
+  SCANNER_BUILD_ROOT=$(python3 - <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import os
+checkout = sha256(os.fsencode(Path.cwd())).hexdigest()[:16]
+print(Path.home() / "Library/Caches/PokeDen" / checkout / "SimulatorReview")
+PY
+  )
   if [ "${SCANNER_REVIEW_EXTRA:-}" = 1 ]; then
     # Parallel builds must not share DerivedData or entitlements.
     SCANNER_BUILD_ROOT="$SCANNER_BUILD_ROOT/$SCANNER_REVIEW_SIZE"
-    mkdir -p "$SCANNER_BUILD_ROOT"
   fi
+  mkdir -p "$SCANNER_BUILD_ROOT"
+  echo "Xcode build cache: $SCANNER_BUILD_ROOT"
 fi
 SCANNER_SIMULATOR_ENTITLEMENTS="$SCANNER_BUILD_ROOT/ScannerSimulatorTests.entitlements"
 python3 - "$SCANNER_SIMULATOR_ENTITLEMENTS" <<'PY'

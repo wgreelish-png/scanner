@@ -1,9 +1,13 @@
 """Portable checks for page detection, pocket scoring and the Mac review hook."""
 import base64
+import contextlib
 import copy
+import io
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +113,49 @@ class BinderPhotosTests(unittest.TestCase):
                         with self.assertRaisesRegex(FileNotFoundError, name):
                             binder.review_check(root)
                         shutil.copyfile(binder.SAMPLES / name, folder / name)
+
+    def test_recognition_skip_reports_only_the_unavailable_dependencies(self):
+        for version, pillow, expected in (("v22.6.1", True, "Found Node v22.6.1"),
+                                          ("v22.7.0", False, sys.executable),
+                                          (None, False, "launcher's PATH")):
+            with self.subTest(version=version, pillow=pillow), \
+                 patch.dict(sys.modules, {} if pillow else {"PIL": None}), \
+                 patch.object(subprocess, "check_output", return_value=version,
+                              side_effect=None if version else FileNotFoundError("node")), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertFalse(binder.review_check(binder.ROOT))
+                message = output.getvalue()
+                self.assertIn("saved responses", message)
+                self.assertIn(expected, message)
+                self.assertEqual("Pillow" in message, not pillow)
+                self.assertEqual("Node" in message, version != "v22.7.0")
+
+    def test_supported_dependencies_run_image_check(self):
+        with patch.object(subprocess, "check_output", return_value="v22.7.0\n"), patch.object(binder, "check") as check:
+            self.assertTrue(binder.review_check(binder.ROOT))
+            check.assert_called_once_with(binder.SAMPLES)
+
+    def test_finder_prefers_checkout_python_with_pillow_and_keeps_arguments(self):
+        with tempfile.TemporaryDirectory(prefix="PokeDen review ") as tmp:
+            root = Path(tmp)
+            launcher = root / "review.command"
+            shutil.copyfile(binder.ROOT / launcher.name, launcher)
+            python = root / ".build/SimulatorReview/venv/bin/python3"
+            python.parent.mkdir(parents=True)
+            python.write_text('#!/bin/bash\nif [ "$1" = "-c" ]; then exit 0; fi\necho "venv $*"\n')
+            python.chmod(0o755)
+            result = subprocess.run(["/bin/bash", str(launcher), "binder", "--plan"], cwd=root.parent,
+                                    check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), "venv -u scripts/review_mac.py binder --plan")
+            other = root / "bin/python3"
+            other.parent.mkdir()
+            other.write_text(python.read_text().replace("venv", "path"))
+            other.chmod(0o755)
+            python.write_text('#!/bin/bash\n[[ "$2" != *PIL* ]]\n')
+            result = subprocess.run(["/bin/bash", str(launcher), "binder", "--plan"], cwd=root.parent,
+                                    env=dict(os.environ, PATH=f"{other.parent}:{os.environ['PATH']}"),
+                                    check=True, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), "path -u scripts/review_mac.py binder --plan")
 
     def test_single_shutter_rejects_wrong_missing_extra_and_blank_matches(self):
         replay = json.loads((binder.SAMPLES / "mixed.replay.json").read_text())

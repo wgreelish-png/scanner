@@ -57,6 +57,18 @@ main { padding:30px 0 36px }
 .primary { background:var(--blue); color:#fff; border-color:var(--blue) }
 .primary:hover { background:#034ba9 }
 .panel { background:#fff; border:1px solid var(--line); border-radius:13px; box-shadow:0 2px 4px #10203804; overflow:hidden; min-width:0 }
+#picker { padding:20px clamp(16px,2vw,26px); margin-bottom:24px }
+#picker h2 { font-size:20px }
+#picker .between { gap:12px; flex-wrap:wrap }
+#picker p { color:var(--muted); margin-top:6px }
+#picker-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr)); gap:14px; margin:18px 0 }
+#picker-options label { min-width:0; font-weight:600; font-size:13px }
+#picker-options select { font:inherit; font-weight:400; display:block; width:100%; padding:10px 6px; margin-top:6px; background:white; color:var(--ink); border:1px solid #bccbda; border-radius:8px }
+#picker-options select:disabled { background:var(--faint); color:var(--muted) }
+#picker-bottom { padding-top:15px; border-top:1px solid var(--line) }
+#picker-bottom .flex { gap:18px }
+#picker-summary { font-weight:550 }
+#picker-error { color:var(--red)!important; overflow-wrap:anywhere }
 .stats { display:grid; grid-template-columns:repeat(4,1fr); padding:20px 0; margin-bottom:20px }
 .stat { padding:0 clamp(15px,2vw,30px); min-width:0 }
 .stat + .stat { border-left:1px solid var(--line) }
@@ -228,12 +240,37 @@ main { padding:30px 0 36px }
   </div>
 </header>
 <main class="wrap">
+  <section class="panel" id="picker" aria-labelledby="picker-title" hidden>
+    <div class="between">
+      <h2 id="picker-title">Choose phones</h2>
+      <div class="flex">
+        <button id="refresh-phones" class="action">Refresh devices</button>
+        <button id="cancel-picker" class="action">Cancel</button>
+      </div>
+    </div>
+    <p id="picker-status" role="status"></p>
+    <div id="picker-options" hidden>
+      <label>Review<select id="review-scope"></select></label>
+      <label>Compact<select id="pick-compact"></select></label>
+      <label>Standard<select id="pick-standard"></select></label>
+      <label>Large<select id="pick-large"></select></label>
+    </div>
+    <div id="picker-bottom" class="between" hidden>
+      <span id="picker-summary" aria-live="polite"></span>
+      <div class="flex">
+        <label id="picker-scheduling"><input type="checkbox" id="picker-parallel" checked> Parallel testing</label>
+        <button class="action primary" id="start-review">Start review</button>
+      </div>
+    </div>
+    <p id="picker-error" role="alert" hidden></p>
+  </section>
   <div class="between" id="titlebar">
     <div>
       <div class="heading"><h1 id="heading">Simulator review</h1><div id="overall" role="status"></div></div>
       <p id="meta"></p>
     </div>
     <div class="flex">
+      <button class="action" id="choose-phones" hidden>Choose phones</button>
       <div class="flex" id="review-controls" role="group" aria-label="Entire review" hidden></div>
       <a class="action" id="archive" hidden download><svg><use href="#download"/></svg>Download ZIP</a>
       <a class="action primary" id="gallery" hidden target="_blank" rel="noopener"><svg><use href="#picture"/></svg>Open gallery</a>
@@ -305,7 +342,7 @@ main { padding:30px 0 36px }
       </section>
     </div>
   </div>
-  <section class="log">
+  <section id="runner-output" class="log">
     <div class="between bar">
       <h2 class="flex"><svg><use href="#terminal"/></svg>Runner log</h2>
       <div class="line">
@@ -372,6 +409,106 @@ function note(id, text) {
   $(id).textContent = text || "";
   $(id).hidden = !text;
 }
+
+const sizes = ["compact","standard","large"];
+let picker, firstLoad = true;
+const selections = () => sizes.map(size => $("pick-" + size).value).filter(Boolean);
+function updatePlan() {
+  if (!picker?.scopes) return;
+  const scope = $("review-scope").value, count = selections().length;
+  const full = scope === "full", total = picker.scopes[scope] * count * (full ? 2 : 1);
+  $("picker-summary").textContent = count ?
+    count + (count === 1 ? " phone" : " phones") + " · " + total + " screenshots · " +
+    (full ? "Light and dark · Audits on" : "Dark · Audits off") : "Select at least one phone.";
+  $("picker-scheduling").hidden = count < 2;
+  $("start-review").disabled = !count || picker.starting;
+}
+function closePicker() {
+  picker?.controller.abort();
+  picker = null;
+  $("picker").hidden = true;
+  $("choose-phones").hidden = !state?.launcher;
+}
+async function pickerRequest(path, request, fields = {}) {
+  const response = await fetch("/api/" + path, {
+    method:"POST", mode:"same-origin", redirect:"error", signal:request.controller.signal,
+    headers:{"Content-Type":"application/json","X-Review-Token":request.token},
+    body:JSON.stringify({run:request.run, ...fields})
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || "Could not reach the review runner.");
+  return result;
+}
+function setOptions(id, items, selected) {
+  const select = $(id);
+  select.replaceChildren(...items.map(([value,text]) => {
+    const option = element("option", "", text);
+    option.value = value;
+    return option;
+  }));
+  select.value = selected;
+  select.onchange = updatePlan;
+}
+async function choosePhones() {
+  if (!state?.launcher || picker?.starting) return;
+  closePicker();
+  const request = picker = {...state.launcher, controller:new AbortController(), starting:false};
+  $("picker").hidden = $("cancel-picker").disabled = false;
+  $("picker-options").hidden = $("picker-bottom").hidden = $("choose-phones").hidden = true;
+  $("refresh-phones").disabled = true;
+  note("picker-status", "Checking installed iPhones and iOS runtimes in Xcode…");
+  note("picker-error", "");
+  try {
+    const {phones, scopes} = await pickerRequest("phones", request);
+    if (picker !== request) return;
+    if (!sizes.some(size => phones[size].length))
+      throw new Error("No compatible iPhones found. Check Xcode → Settings → Components for an iOS 17 or newer runtime.");
+    request.scopes = scopes;
+    setOptions("review-scope", Object.keys(scopes).map(scope => [scope, cap(scope.replaceAll("-", " "))]),
+               state.scope in scopes ? state.scope : "quick");
+    for (const size of sizes) {
+      const pairs = phones[size], id = "pick-" + size;
+      setOptions(id, [["", pairs.length ? "Skip" : "Unavailable"], ...pairs.map(p => [p, p.replace("@", " · iOS ")])], "");
+      $(id).disabled = !pairs.length;
+    }
+    $("picker-options").hidden = $("picker-bottom").hidden = false;
+    note("picker-status", "Choose one iPhone per size. Leave any size on Skip to exclude it.");
+    updatePlan();
+  } catch (error) {
+    if (picker === request) {
+      note("picker-status", "");
+      note("picker-error", error.message);
+    }
+  } finally {
+    if (picker === request) $("refresh-phones").disabled = false;
+  }
+}
+$("choose-phones").onclick = $("refresh-phones").onclick = choosePhones;
+$("cancel-picker").onclick = closePicker;
+$("start-review").onclick = async () => {
+  const request = picker, phones = selections();
+  if (!request?.scopes || request.starting || !phones.length || request.run !== state.launcher?.run) return;
+  request.starting = true;
+  $("start-review").disabled = $("refresh-phones").disabled = $("cancel-picker").disabled = true;
+  $("picker-options").hidden = $("picker-bottom").hidden = true;
+  note("picker-status", "Starting review…");
+  note("picker-error", "");
+  try {
+    await pickerRequest("start", request, {scope:$("review-scope").value, phones,
+      parallel:phones.length > 1 && $("picker-parallel").checked});
+    if (picker === request) closePicker();
+  } catch (error) {
+    if (picker === request) {
+      request.starting = false;
+      $("picker-options").hidden = $("picker-bottom").hidden = false;
+      $("refresh-phones").disabled = $("cancel-picker").disabled = false;
+      note("picker-status", "");
+      note("picker-error", error.message);
+      updatePlan();
+    }
+  }
+  await poll();
+};
 
 // The dashboard follows the latest run. A confirmation always belongs to the
 // run and phone the user actually selected, even if the next poll replaces them.
@@ -696,6 +833,18 @@ function setFollow(value) {
   if (value) $("tail").scrollTop = $("tail").scrollHeight;
 }
 function render() {
+  if (picker && (picker.run !== state.launcher?.run || picker.token !== state.launcher?.token)) closePicker();
+  $("choose-phones").hidden = !state.launcher || !!picker;
+  const idle = state.status === "idle";
+  $("runner-output").hidden = idle;
+  if (firstLoad && state.launcher && (idle || location.hash === "#phones")) choosePhones();
+  firstLoad = false;
+  if (idle) {
+    $("heading").textContent = "Simulator review";
+    $("meta").textContent = state.launcher ? "No previous reviews in this checkout." : "Waiting for the active review…";
+    $("data").hidden = true;
+    return;
+  }
   summary();
   controls();
   schedule();
@@ -751,7 +900,8 @@ async function poll() {
   } catch (error) {
     if (controller !== pollController) return;
     feedback("");
-    if (state) state.controls = null;
+    if (state) state.controls = state.launcher = null;
+    closePicker();
     controls();
     $("scheduler").hidden = true;
     $("sync").className = "off";

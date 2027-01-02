@@ -10,6 +10,7 @@ import tempfile
 import time
 
 import review_capacity
+from review_progress import BUILD_FAILURE, build_errors
 
 SAMPLE_SECONDS = 10
 POLL_SECONDS = 0.25
@@ -51,6 +52,7 @@ class Phone:
 
     def __init__(self, command, root, env, folder, name, extra):
         self.name = name
+        self.log = folder / "logs" / (name + ".log")
         self.request = folder / "logs" / (name + ".pause")
         self.ack = folder / "logs" / (name + ".paused")
         self.cancelled = None
@@ -69,6 +71,14 @@ class Phone:
 
     def report(self, line):
         print(f"[{self.name}] {line}", flush=True)
+        if line.startswith(BUILD_FAILURE):
+            try:
+                with self.log.open(encoding="utf-8", errors="replace") as log:
+                    for detail in build_errors(log):
+                        print(f"[{self.name}] Xcode · {detail}", flush=True)
+            except OSError:
+                # A missing diagnostic log must not interrupt cleanup or other phones.
+                pass
 
     def cancel(self, action):
         if not self.cancelled:

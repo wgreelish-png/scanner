@@ -482,7 +482,7 @@ const skippedAudits = summary.audited === false;
 if (skippedAudits) $("status").querySelector('option[value="issues"]').remove();
 const recognition = {
   passed: "Photo checks passed on five binder pages and 39 individual crops against saved references. Screen previews use replayed results.",
-  skipped: "Replayed photos only. Install Node 22.7+ and Python Pillow to run recognition checks.",
+  skipped: "Replayed photos only. See the review log for missing recognition dependencies.",
   failed: "Photo checks failed. The screenshots show replayed results. Check the run log."
 };
 $("recognition").textContent = recognition[summary.recognition] || "";

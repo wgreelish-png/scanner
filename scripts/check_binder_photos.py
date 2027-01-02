@@ -158,14 +158,24 @@ def review_check(root) -> bool:
     missing = [name for name in required if not (directory / name).is_file()]
     if missing:
         raise FileNotFoundError("Missing files in Tests/Fixtures/BinderPhotos — " + ", ".join(missing))
+    problems = []
     try:
-        import PIL
-        version = subprocess.check_output(["node", "--version"], text=True, timeout=5)
-        supported = tuple(map(int, version.strip().lstrip("v").split(".")[:2])) >= (22, 7)
-    except (ImportError, OSError, ValueError, subprocess.SubprocessError):
-        supported = False
-    if not supported:
-        print("Binder and single-card recognition skipped. Install Node 22.7+ and Python Pillow to run it.", flush=True)
+        from PIL import Image
+    except (ImportError, OSError):
+        problems.append(f"Pillow is unavailable to {sys.executable}. "
+                        "Install Pillow in the review environment at .build/SimulatorReview/venv.")
+    try:
+        version = subprocess.check_output(["node", "--version"], text=True, timeout=5,
+                                          stderr=subprocess.PIPE).strip()
+        if tuple(map(int, version.lstrip("v").split(".")[:2])) < (22, 7):
+            problems.append(f"Found Node {version}. Update to Node 22.7 or newer.")
+    except FileNotFoundError:
+        problems.append("Node was missing from the launcher's PATH. Install Node 22.7 or newer.")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        problems.append(f"Could not verify Node 22.7 or newer. Check node --version. {error}")
+    if problems:
+        print("Binder and single-card recognition skipped. Screenshots will use saved responses. "
+              + " ".join(problems), flush=True)
         return False
     print("Scanning five pages and the individual cards with the bundled image engine…", flush=True)
     check(directory)

@@ -135,7 +135,20 @@ class SimulatorCoverageTests(unittest.TestCase):
         self.write(NATIVE, CASE.replace("5", "7"))
         self.commit()
         self.assertEqual(self.check(self.base).returncode, 0)
-        self.assertEqual(self.check("missing-base").returncode, 2)
+        missing = self.check("missing-base")
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("git diff failed (exit 128)", missing.stderr)
+        self.assertIn("missing-base", missing.stderr.split("exit 128)")[-1])
+        self.assertNotIn("returned non-zero exit status", missing.stderr)
+
+    def test_local_check_preserves_fatal_git_reason_for_unborn_head(self):
+        self.git("symbolic-ref", "HEAD", "refs/heads/unborn")
+        with self.assertRaises(subprocess.SubprocessError) as caught:
+            missing_tests(self.root)
+        message = str(caught.exception)
+        self.assertIn("git diff failed (exit 128)", message)
+        self.assertIn("HEAD", message.split("Check git status")[0])
+        self.assertIn("git rev-parse --verify HEAD", message)
 
     def test_walkthrough_methods_are_detected(self):
         for name in ("ReviewSellerUITests", "ReviewWorkflowUITests", "ReviewShowUITests", "ReviewExplorerUITests"):

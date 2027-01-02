@@ -11,11 +11,13 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
 
 from review_progress import progress, runner_line
+from ui_review_capture import SCOPES, screens
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 8765
@@ -156,7 +158,49 @@ def request_control(root, run, target, action):
     return f"{action.title()} requested for {label}."
 
 
+def latest_name(root):
+    return latest(root).name if (root / CACHE / "latest").exists() else ""
+
+
+def list_phones(root, run):
+    if active(root) or latest_name(root) != run:
+        raise RuntimeError("The review changed. Reopen Choose phones after it finishes.")
+    # Run discovery outside the HTTP thread. The bounded simctl runner uses signal handlers.
+    result = subprocess.run([sys.executable, "scripts/prepare_ui_simulator.py", "phones"], cwd=root,
+                            capture_output=True, text=True, errors="replace", timeout=640)
+    if result.returncode:
+        raise RuntimeError((result.stderr.strip() or "Could not list Xcode simulators.").splitlines()[0][:500])
+    return dict(phones=json.loads(result.stdout), scopes={scope: len(screens(scope)) for scope in SCOPES})
+
+
+def start_review(root, run, scope, phones, parallel):
+    import review_background
+    import review_mac
+
+    if (scope not in SCOPES or type(parallel) is not bool or not isinstance(phones, list)
+            or not 1 <= len(phones) <= len(PHONES)
+            or not all(isinstance(p, str) and "@" in p for p in phones)):
+        raise ValueError
+    # Only known model/runtime pairs reach argparse. No free-form command or paths from the page.
+    selected = review_mac.chosen_phones(phones)
+    argv = [scope, "--no-open", "--max-parallel", "3" if parallel else "1"]
+    for phone in selected.values():
+        argv.extend(["--phone", phone])
+    args = review_mac.options(argv)
+    with (root / CACHE / "review.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("A review is already running in this checkout.") from None
+        if latest_name(root) != run:
+            raise RuntimeError("The review changed. Reopen Choose phones.")
+        review_background.start(root, args, argv, lock, from_dashboard=True)
+    return "Review started."
+
+
 def snapshot(root):
+    if not (root / CACHE / "latest").exists():
+        return dict(status="idle", launcher=None if active(root) else dict(run="", token=CONTROL_TOKEN))
     folder = latest(root)
     state = read_manifest(folder)
     prefix = f"/run/{folder.name}/"
@@ -189,6 +233,7 @@ def snapshot(root):
     rows = progress(devices, state["appearances"], state["expected"], lines, logs, finished, unavailable)
     state["scheduler"] = None if finished or state["status"] != "running" else scheduler_snapshot(folder, devices)
     state["controls"] = controls(folder, state, state["scheduler"])
+    state["launcher"] = dict(run=folder.name, token=CONTROL_TOKEN) if finished and not active(root) else None
     published = finished and regular(folder, "gallery/index.html")
     for row in rows:
         side = f"{row['device']}/{row['appearance']}"
@@ -239,13 +284,16 @@ class Handler(BaseHTTPRequestHandler):
         if len(hosts) == 1 and hosts[0].lower() in (f"127.0.0.1:{port}", f"localhost:{port}"):
             return hosts[0].lower()
 
-    def reply(self, status, message):
-        data = json.dumps(dict(message=message)).encode()
+    def json_reply(self, status, body):
+        data = json.dumps(body).encode()
         self.headers_for("application/json; charset=utf-8", len(data), status)
         self.wfile.write(data)
 
+    def reply(self, status, message):
+        self.json_reply(status, dict(message=message))
+
     def do_POST(self):
-        if self.path != "/api/control":
+        if self.path not in ("/api/control", "/api/phones", "/api/start"):
             return self.reply(404, "Unknown dashboard action.")
         host = self.local_host()
         if (not host or self.headers.get_all("Origin") != ["http://" + host]
@@ -258,12 +306,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, "Expected a small JSON request.")
         try:
             data = json.loads(self.rfile.read(int(lengths[0])))
-            if not isinstance(data, dict) or set(data) != {"run", "target", "action"} or not all(
-                    isinstance(item, str) for item in data.values()):
+            if not isinstance(data, dict) or not isinstance(data.get("run"), str):
                 raise ValueError
-            message = request_control(self.server.root, **data)
+            if self.path == "/api/phones" and set(data) == {"run"}:
+                return self.json_reply(200, list_phones(self.server.root, **data))
+            if self.path == "/api/start" and set(data) == {"run", "scope", "phones", "parallel"}:
+                message = start_review(self.server.root, **data)
+            elif self.path == "/api/control" and set(data) == {"run", "target", "action"} and all(
+                    isinstance(item, str) for item in data.values()):
+                message = request_control(self.server.root, **data)
+            else:
+                raise ValueError
         except (ValueError, RecursionError):
             return self.reply(400, "Invalid review, job or action.")
+        except subprocess.TimeoutExpired:
+            return self.reply(409, "Xcode took too long to list simulators. Check Xcode and try again.")
         except RuntimeError as exc:
             return self.reply(409, str(exc))
         except (OSError, KeyError, TypeError):
@@ -315,9 +372,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Don't reuse a server from before the scheduling switch. An older
+    # Don't reuse a server from before phone selection. An older
     # process can finish its idle timeout on its own port without being killed.
-    with (cache / "dashboard-v4.lock").open("a+") as lock:
+    with (cache / "dashboard-v5.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

@@ -106,6 +106,48 @@ class DashboardTests(unittest.TestCase):
         (self.cache / "latest").write_text("../")
         self.request("/api/status", 404)
 
+    def test_phone_selection_first_launch_is_authenticated_and_pinned_to_prior_run(self):
+        (self.cache / "latest").unlink()
+        state = json.loads(self.request("/api/status"))
+        self.assertEqual(state["status"], "idle")
+        headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.viewer.server_port}",
+                   "X-Review-Token": state["launcher"]["token"]}
+        request = dict(run="", scope="scanner", phones=["iPhone 13 mini@26.2", "iPhone 16 Pro@27.0"], parallel=False)
+        def send(path, status, body, **extra):
+            return json.loads(self.request("/api/" + path, status, {**headers, **extra}, "POST", json.dumps(body)))
+        for path, body in (("phones", {"run": ""}), ("start", request)):
+            send(path, 403, body, Origin="https://example.invalid")
+            send(path, 403, body, **{"X-Review-Token": "bad"})
+        with patch("review_server.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 0, json.dumps({"standard": ["iPhone 16 Pro@27.0"]}), "")):
+            choices = send("phones", 200, {"run": ""})
+            self.assertEqual(choices["phones"]["standard"], ["iPhone 16 Pro@27.0"])
+            self.assertEqual(choices["scopes"]["quick"], 150)
+        with patch("review_background.start") as launch:
+            for bad in (dict(scope="--kill"), dict(phones=[]), dict(phones=["--stop@27.0"]), dict(extra="x"),
+                        dict(phones=["iPhone 14 Pro@27.0", "iPhone 16 Pro@27.0"]), dict(parallel=1),
+                        dict(phones=["iPhone 16 Pro@27.0/.."])):
+                send("start", 400, {**request, **bad})
+            with (self.cache / "review.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertIsNone(json.loads(self.request("/api/status"))["launcher"])
+                send("start", 409, request)
+            (self.cache / "latest").write_text(self.run.name)
+            send("start", 409, request)
+            launch.assert_not_called()
+            send("start", 202, {**request, "run": self.run.name})
+            args = launch.call_args.args[1]
+            self.assertEqual((args.scope, args.devices, args.max_parallel), ("scanner", ("compact", "standard"), 1))
+            self.assertEqual(list(args.phones.values()), request["phones"])
+            self.assertTrue(launch.call_args.kwargs["from_dashboard"])
+
+    def test_choose_phones_opens_without_an_existing_review_or_starting_a_job(self):
+        (self.cache / "latest").unlink()
+        with patch("review_background.show_dashboard") as show:
+            self.assertEqual(review_background.control(self.root, review_mac.options(["--choose-phones"])), 0)
+            show.assert_called_once_with(self.root, False, choose_phones=True)
+        self.assertFalse((self.cache / "latest").exists())
+
     def enable_controls(self):
         lock = (self.cache / "review.lock").open("a")
         self.addCleanup(lock.close)
@@ -281,6 +323,8 @@ class DashboardTests(unittest.TestCase):
             command = compile_app.call_args.args[0]
             self.assertEqual(command[0], "/usr/bin/osacompile")
             self.assertIn("quoted form of", command[-1])
+            self.assertIn('set argumentsText to " --choose-phones"', command[-1])
+            self.assertIn('set choices to {"Choose phones…"', command[-1])
             self.assertIn("Full review · One at a time", command[-1])
             self.assertIn('set argumentsText to " full --testers --ios 27.0"', command[-1])
             self.assertIn('set argumentsText to " full --testers --ios 27.0 --max-parallel 1"', command[-1])

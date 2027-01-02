@@ -13,6 +13,8 @@ SCREEN = re.compile(r"\bPokeDen review (\d{2,3}-[a-z0-9-]+) (capture|audit|saved
 METHOD = re.compile(r"\b(Review(?:Workflow|Seller|Explorer|Show)UITests)[ ./](test\w+)")
 RESULT = re.compile(r"\b(started|passed|failed|skipped)\b(?:.*?\((\d+(?:\.\d+)?) seconds?\))?")
 FAILURE = re.compile(r"::error title=Scanner test runner::(.*? (failed|timed out) after (\d+)s \(exit (\d+)\)\.)")
+BUILD_FAILURE = "::error title=Scanner test runner::Building UI tests failed after "
+BUILD_ERROR = re.compile(r"(?:(.+?):\s+)?((?:fatal )?error:\s+.+)")
 DEVICE_LINE = re.compile(r"\[(large|compact|standard)\]\s*(.*)")
 DEVICE_EXIT = re.compile(r"Device finished \(exit (-?\d+)\)\.")
 CHECKPOINT = re.compile(r"Checkpoint (light|dark) · (\d+)/(\d+) captures")
@@ -26,6 +28,38 @@ def runner_line(raw):
     line = raw.strip()
     match = DEVICE_LINE.fullmatch(line)
     return match.groups() if match else (None, line)
+
+
+def build_errors(lines):
+    """Keep the first distinct diagnostics, without dumping compiler commands or source excerpts."""
+    errors = []
+    fallback = ""
+    for raw in lines:
+        if raw.startswith("--- Reviewing "):
+            break
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+        if "error:" in line and (match := BUILD_ERROR.fullmatch(line)):
+            # Preserve file, line and column without the absolute checkout path.
+            location = match[1].rsplit("/", 1)[-1] + ": " if match[1] else ""
+            detail = location + match[2]
+        elif line.startswith("ld: ") and not line.startswith("ld: warning:"):
+            detail = line
+        elif line.startswith("Command ") and line.endswith(" failed with a nonzero exit code"):
+            fallback = line[:400]
+            continue
+        else:
+            continue
+        # Swift repeats the entire output path twice. Keep the filename and
+        # the OS reason even for long DerivedData paths in archived builds.
+        detail = re.sub(r"error opening '(/[^']+)' for output: \1: ",
+                        lambda m: "error opening '" + m[1].rsplit("/", 1)[-1] + "' for output: ", detail)
+        if len(detail) > 400:
+            detail = detail[:300] + " … " + detail[-97:]
+        if detail not in errors:
+            errors.append(detail)
+            if len(errors) == 3:
+                break
+    return errors or ([fallback] if fallback else [])
 
 
 def _details(rows, device, log, expected):
@@ -182,6 +216,9 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
                 row["idle"] = int(idle[1])
         elif failure := FAILURE.match(line):
             row["errors"].append(failure[1])
+            if line.startswith(BUILD_FAILURE):
+                # Reopening an older run should show the same cause as a new one.
+                row["errors"].extend(build_errors(logs.get(row["device"], "").splitlines()))
             if failure[1].startswith("Exporting ") and row["confirmed"] is None:
                 # The runner skips verification after a failed xcresult export.
                 # Keep the XCTest attachment list separate from the gallery count.

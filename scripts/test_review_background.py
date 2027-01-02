@@ -2,12 +2,14 @@
 
 import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 import review_server
 import test_review_mac
@@ -82,6 +84,24 @@ def mac_environment():
         self.assertEqual((state["status"], state["exit_code"]), ("passed", 0), log)
         self.assertEqual([row["confirmed"] for row in state["rows"]], [len(screens("tags"))] * 2)
         self.assertTrue(state["archive"] and state["gallery"])
+
+    def test_dashboard_starts_only_the_picked_pair_and_reopens_picker_after_completion(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(
+            test_review_mac.MacReviewTests().fixture_runtimes("27.0")), REVIEW_FAKE_SDK="27.0")
+        selected = "iPhone 13 mini@26.2"
+        with patch.dict(os.environ, self.env):
+            inventory = review_server.list_phones(self.root, "")
+            self.assertIn(selected, inventory["phones"]["compact"])
+            review_server.start_review(self.root, "", "tags", [selected], False)
+        self.wait_for(lambda: not review_server.active(self.root))
+        status = review_server.snapshot(self.root)
+        folder = review_server.latest(self.root)
+        self.assertEqual(status["status"], "passed", (folder / "logs/review.log").read_text())
+        self.assertEqual(status["devices"], {"compact": "iPhone 13 mini · iOS 26.2"})
+        self.assertEqual(status["launcher"]["run"], folder.name)
+        self.assertEqual(status["rows"][0]["confirmed"], len(screens("tags")))
+        with self.assertRaises(RuntimeError):
+            review_server.start_review(self.root, "", "tags", [selected], False)
 
     def test_lock_survives_parent_then_stop_interrupts_and_cleans_up(self):
         self.env["SCANNER_HANG_ACTION"] = "test-without-building"

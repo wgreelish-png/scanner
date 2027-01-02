@@ -6,6 +6,24 @@ Run a guided tour of PokeDen on your Mac or on GitHub. Each review opens the nat
 
 Open Xcode 16 or newer once and finish setup. In **Xcode → Settings → Components** (or **Platforms**), install an iOS simulator runtime for iOS 17 or newer. The launcher needs Python 3.9 or newer. It uses the macOS image tools if Pillow is unavailable. It does not install packages, use an Apple developer account, or upload screenshots.
 
+### Choose phones before starting
+
+Open **PokeDen Review → Open dashboard → Choose phones**. This works with an existing launcher after updating the checkout. A newly installed launcher also offers **Choose phones…** directly. You can open the picker from Terminal with `./review.command --choose-phones`.
+
+1. Choose **Quick** for dark mode, **Full** for both appearances with accessibility audits, or a focused walkthrough such as **Scanner**.
+2. Pick the exact model and iOS version for each phone you want. The menus list supported pairs available to the selected Xcode. Each size has one slot. Leave other sizes on **Skip**. Choose **Refresh devices** after installing a new runtime.
+3. Check the planned screenshot count. For multiple phones, clear **Parallel testing** to run one at a time.
+4. Choose **Start review**. The dashboard follows the new review. The picker is available again once cleanup finishes.
+
+Opening the picker or cancelling it starts no tests. The runner creates a fresh temporary simulator for each selection. If a pair becomes unavailable, the runner reports it and keeps any results from the other selected phones. It never substitutes another model for an explicit choice.
+
+For the same selection from Terminal, repeat `--phone` once per size. Leave off `@VERSION` to use the latest compatible installed runtime for that model.
+
+```bash
+./review.command quick --phone "iPhone 16 Pro@27.0"
+./review.command full --phone "iPhone 13 mini@26.2" --phone "iPhone 17 Pro Max@27.0" --max-parallel 1
+```
+
 ### Start a background review
 
 From the scanner checkout, run the full review on the three tester models using your installed iOS 27.0 runtime.
@@ -31,7 +49,7 @@ For an automatic review, switch **Parallel testing** off on the dashboard. The q
 
 The switch applies only to the current review. It is available for multi-phone reviews started with the updated runner. Closing the page, reloading it or reopening the dashboard leaves the setting unchanged.
 
-To keep parallel testing off from start to finish, choose **Full review · One at a time** in Finder or run the following command. This sets a fixed limit of one, so the dashboard omits the switch. All three phones still get light and dark mode, accessibility audits and the same 240 planned captures.
+To keep parallel testing off from start to finish, choose **Full review · One at a time** in Finder or run the following command. This sets a fixed limit of one, so the dashboard omits the switch. All three phones still get light and dark mode, accessibility audits and the same 900 planned captures.
 
 ```bash
 ./review.command full --testers --ios 27.0 --max-parallel 1
@@ -55,7 +73,7 @@ Extra phones use separate build folders and run one XCTest method per invocation
 
 ### Follow the tests
 
-The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The server stops after the review ends and an hour passes without requests. The dashboard listens only on this Mac. Other users and processes on this Mac can read logs and request cancellation while it runs.
+The page normally opens at [localhost:8765](http://localhost:8765/). If the port is busy the launcher chooses another free loopback port. Use `./review.command --dashboard` to reopen the latest page, including after its server has closed. It never starts a second test. The server stops after the review ends and an hour passes without requests. The dashboard listens only on this Mac. Other users and processes on this Mac can read logs, start a review while the runner is idle and request cancellation while it runs.
 
 - The dashboard refreshes every two seconds. The scheduling panel shows active, paused and waiting phones, the latest resource estimates and the reason for waiting. Select any device and appearance for test results, failed assertions, exported screenshots and missing screens. Choose **Follow active run** to resume following the runner.
 - **Saved** means XCTest recorded an attachment. **Verified captures** counts exported screenshots with metadata. The Issues tab separates saved attachments missing from the gallery from screens with no save record. After each appearance exports, open its images while the remaining tests run. The full gallery and download appear after packaging.
@@ -154,7 +172,7 @@ If your Mac only has iOS 27.0, use an explicit version to review the layouts on 
 ./review.command full --testers --ios 27.0
 ```
 
-This requests 2150 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
+This requests 900 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
 
 Each tester run checks simulator availability before compiling. If no pairs are available, the runner records the error and skips the build and gallery. If some are available, it runs those phones and keeps the partial results.
 
@@ -164,7 +182,18 @@ The walkthrough uses sample data. Verify physical camera startup, lens switching
 
 Each review has its own dated folder under `ReviewGallery/`. Background reviews write combined output to `logs/review.log` and detailed Xcode logs to `logs/large.log`, `logs/standard.log` and `logs/compact.log` as those phones start. The offline gallery is `gallery/index.html`. Keep **PokeDen-UI-Review.zip** for sharing. It contains the gallery and screenshots with metadata. Logs remain separate and may include personal paths.
 
-Pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow. You can remove old review folders after saving any ZIPs you need. The build cache and pointer to the latest background run live in `.build/SimulatorReview/`.
+Pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow. You can remove old review folders after saving any ZIPs you need. The local Xcode build cache and generated signing entitlements live in `~/Library/Caches/PokeDen/<checkout-id>/SimulatorReview/`. This keeps compiler output outside Documents. The first run in this location rebuilds the tests. The old build cache is left alone. The latest run pointer, dashboard locks and optional Python environment stay in `.build/SimulatorReview/`.
+
+### When a review stops before taking screenshots
+
+- For **Building UI tests failed** (including exit 65), open **Issues** on the failed phone. The dashboard reads up to three Xcode errors from its log, including for a saved review. Choose **Xcode log** to see full paths and details. If the error says a generated file under the old `Documents/scanner/.build` path could not be written, start a fresh review with the updated launcher. The runner prints its new Xcode build cache path.
+- If the local test coverage check fails, the review continues. Read the Git reason in the runner log and check `git status` and `git rev-parse --verify HEAD` from the checkout.
+- Skipped photo recognition leaves screenshot replays available. Check the log for the missing dependency. Install Node 22.7 or newer for recognition. For Pillow, the launcher recognizes a local Python environment created from the checkout with the following commands.
+
+```bash
+python3 -m venv .build/SimulatorReview/venv
+.build/SimulatorReview/venv/bin/python3 -m pip install Pillow
+```
 
 ## Get screenshots through GitHub Actions
 

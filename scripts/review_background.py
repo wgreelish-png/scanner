@@ -26,7 +26,7 @@ def atomic_text(path, text):
     temporary.replace(path)
 
 
-def show_dashboard(root, no_open):
+def show_dashboard(root, no_open, choose_phones=False):
     # A running viewer is shared across launches in this checkout. The short
     # handshake ends before any Xcode work has to finish.
     cache = root / ".build/SimulatorReview"
@@ -39,6 +39,8 @@ def show_dashboard(root, no_open):
     if not port.isdigit():
         raise RuntimeError(f"Dashboard unavailable. See {cache / 'dashboard.log'}.")
     url = f"http://127.0.0.1:{int(port)}/"
+    if choose_phones:
+        url += "#phones"
     print(f"Dashboard  {url}")
     if not no_open:
         try:
@@ -79,19 +81,21 @@ def install_app(root, app_dir=None):
     launcher = str(root / "review.command").replace("\\", "\\\\").replace('"', '\\"')
     source = f'''
 set launcher to "/bin/bash " & quoted form of "{launcher}"
-set choices to {{"Full review · Automatic · iOS 27.0", "Full review · One at a time · iOS 27.0", "Quick review · 1 iPhone", "Open dashboard", "Stop current review", "Kill current review"}}
+set choices to {{"Choose phones…", "Full review · Automatic · iOS 27.0", "Full review · One at a time · iOS 27.0", "Quick review · 1 iPhone", "Open dashboard", "Stop current review", "Kill current review"}}
 set selectedAction to choose from list choices with title "PokeDen Review" with prompt "Choose a simulator review or view the latest results." default items {{item 1 of choices}}
 if selectedAction is false then return
 set picked to item 1 of selectedAction
 if picked is item 1 of choices then
-    set argumentsText to " full --testers --ios 27.0"
+    set argumentsText to " --choose-phones"
 else if picked is item 2 of choices then
-    set argumentsText to " full --testers --ios 27.0 --max-parallel 1"
+    set argumentsText to " full --testers --ios 27.0"
 else if picked is item 3 of choices then
-    set argumentsText to " quick"
+    set argumentsText to " full --testers --ios 27.0 --max-parallel 1"
 else if picked is item 4 of choices then
-    set argumentsText to " --dashboard"
+    set argumentsText to " quick"
 else if picked is item 5 of choices then
+    set argumentsText to " --dashboard"
+else if picked is item 6 of choices then
     display dialog "Stop this review and clean up its temporary simulators?" buttons {{"Cancel", "Stop"}} default button "Cancel"
     set argumentsText to " --stop"
 else
@@ -100,7 +104,7 @@ else
 end if
 try
     set responseText to do shell script (launcher & argumentsText)
-    if picked is item 5 of choices or picked is item 6 of choices or responseText contains "Open the dashboard address" then display dialog responseText buttons {{"OK"}} default button "OK"
+    if picked is item 6 of choices or picked is item 7 of choices or responseText contains "Open the dashboard address" then display dialog responseText buttons {{"OK"}} default button "OK"
 on error reason
     display alert "PokeDen Review" message reason
 end try
@@ -126,6 +130,11 @@ def control(root, args):
     if args.install_app:
         install_app(root, args.app_dir)
         return 0
+    cache = root / ".build/SimulatorReview"
+    if args.choose_phones or (args.dashboard and not (cache / "latest").exists()):
+        cache.mkdir(parents=True, exist_ok=True)
+        show_dashboard(root, args.no_open, choose_phones=True)
+        return 0
     folder = latest(root)
     if args.stop or args.kill:
         state = read_manifest(folder)
@@ -144,7 +153,7 @@ def control(root, args):
     return 0
 
 
-def start(root, args, argv, lock):
+def start(root, args, argv, lock, *, from_dashboard=False):
     state = dict(scope=args.scope, devices=args.devices, appearances=args.appearances,
                  audit=args.audit, expected=sorted(screens(args.scope)), started=time.time(),
                  status="running", exit_code=None, message="", control_version=1, max_parallel=args.max_parallel)
@@ -154,11 +163,15 @@ def start(root, args, argv, lock):
     log = folder / "logs/review.log"
     with log.open("xb") as output:
         # Inherit the already-held build lock without any gap between processes.
-        subprocess.Popen([sys.executable, "-u", "scripts/review_background.py",
-                          str(lock.fileno()), str(folder), *argv], cwd=root,
-                         pass_fds=(lock.fileno(),), start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+        process = subprocess.Popen([sys.executable, "-u", "scripts/review_background.py",
+                                    str(lock.fileno()), str(folder), *argv], cwd=root,
+                                   pass_fds=(lock.fileno(),), start_new_session=True,
+                                   stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
     atomic_text(root / ".build/SimulatorReview/latest", folder.name)
+    if from_dashboard:
+        # Unlike a Terminal launcher the HTTP server stays alive after the job.
+        threading.Thread(target=process.wait, daemon=True).start()
+        return 0
     print(f"Background review started. You can close Terminal.\nLog  {log}")
     try:
         show_dashboard(root, args.no_open)

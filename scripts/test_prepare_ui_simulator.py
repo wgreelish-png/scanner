@@ -41,6 +41,25 @@ class SelectUISimulatorTests(unittest.TestCase):
         self.assertEqual(selected.name, "iPhone 17 Pro")
         self.assertEqual(selected.version, (26, 1))
 
+    def test_picker_lists_the_same_compatible_pairs_that_can_be_created(self):
+        old, new, future, offline = self.runtime(), self.runtime("27.0"), self.runtime("27.1"), self.runtime("26.0", False)
+        new["supportedDeviceTypes"] = [
+            {"name": name, "identifier": self.device(name)["deviceTypeIdentifier"]}
+            for name in ("iPhone 13 mini", "iPhone 14 Pro", "iPhone 16 Pro", "iPad")]
+        rows = {r["identifier"]: [self.device(), self.device(available=False)] for r in (future, offline, new, old)}
+        inventory = ({"devices": rows}, {"runtimes": [future, offline, new, old]}, "27.0")
+        with patch.object(prepare_ui_simulator, "simulator_inventory", return_value=inventory):
+            choices = prepare_ui_simulator.phone_choices()
+        self.assertEqual(choices, {"compact": ["iPhone 13 mini@27.0"], "large": [],
+                                  "standard": ["iPhone 16 Pro@27.0", "iPhone 14 Pro@27.0", "iPhone 16 Pro@18.5"]})
+        for size, phones in choices.items():
+            for phone in phones:
+                pair = select_device(*inventory, size, phone=phone)
+                self.assertEqual(phone, pair.name + "@" + prepare_ui_simulator.ios_version(pair.version))
+        self.assertEqual(select_device(*inventory, "standard", phone="iPhone 16 Pro").version, (27, 0))
+        with self.assertRaises(ValueError):
+            select_device(*inventory, "large", phone="iPhone 16 Pro")
+
     def test_selected_xcode_sdk_excludes_newer_installed_runtime(self):
         supported, newer = self.runtime("18.5"), self.runtime("26.1")
         devices = {"devices": {supported["identifier"]: [self.device()],
