@@ -40,7 +40,7 @@ class MacReviewTests(unittest.TestCase):
         self.addCleanup(recognition.stop)
         for filename in ["check_binder_photos.py", "check_simulator_coverage.py", "prepare_ui_simulator.py",
                          "process_budget.py", "ui_review_capture.py", "review_progress.py",
-                         "review_mac.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
+                         "review_mac.py", "review_retry.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
                          "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
         for suite in SUITES:

@@ -178,7 +178,7 @@ def screen_area(slug: str) -> str:
 def build_gallery(source: Path, output: Path, baseline: Path | None = None,
                   expected: set[str] | None = None, *, devices=DEVICES, appearances=APPEARANCES,
                   audited: bool = True, local: bool = False, failed_runs=(), cancelled=(),
-                  recognition: str | None = None) -> dict:
+                  recognition: str | None = None, expected_by_row=None) -> dict:
     """Keep partial runs inspectable. The caller checks the expected capture matrix."""
     if Image is None and not local:
         raise ValueError("Install Pillow from scripts/requirements-ci.txt to build this gallery")
@@ -187,6 +187,19 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
         raise ValueError("Choose at least one supported device size")
     if not appearances or not set(appearances).issubset(APPEARANCES):
         raise ValueError("Choose at least one supported appearance")
+    # A retry may request different screens for each phone and appearance.
+    # A normal gallery without a screen list accepts all slugs in its selected rows.
+    plan = {}
+    for device in devices:
+        for appearance in appearances:
+            required = expected
+            if expected_by_row is not None:
+                required = set(expected_by_row.get(device, {}).get(appearance, ()))
+                if expected is not None:
+                    required.intersection_update(expected)
+                if not required:
+                    continue
+            plan[device, appearance] = required
     if not source.is_dir() or source.is_symlink():
         raise ValueError("Input must be a directory")
     if output.is_symlink() or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
@@ -218,8 +231,8 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
     for attachment in attachments:
         try:
             row = metadata(attachment)
-            if (row["device"] not in devices or row["appearance"] not in appearances
-                    or (expected is not None and row["slug"] not in expected)):
+            required = plan.get((row["device"], row["appearance"]), ())
+            if required is not None and row["slug"] not in required:
                 raise ValueError("Outside the requested review")
             path = Path(row["device"]) / row["appearance"] / attachment.name
             if path in seen:
@@ -257,15 +270,13 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
                                  APPEARANCES.index(r["appearance"]), DEVICES.index(r["device"])))
     if not captures and not cancelled:
         warnings.append("No usable screenshots were collected. Check the simulator run logs.")
-    if expected:
-        for device in devices:
-            if device in cancelled:
-                continue
-            for appearance in appearances:
-                missing = [slug for slug in sorted(expected)
-                           if Path(device) / appearance / (slug + ".json") not in seen]
-                if missing:
-                    warnings.append(f"{device} · {appearance} · Missing " + ", ".join(missing))
+    for (device, appearance), required in plan.items():
+        if device in cancelled or not required:
+            continue
+        missing = [slug for slug in sorted(required)
+                   if Path(device) / appearance / (slug + ".json") not in seen]
+        if missing:
+            warnings.append(f"{device} · {appearance} · Missing " + ", ".join(missing))
     summary = {
         "captures": len(captures),
         "screens": len({r["slug"] for r in captures}),
@@ -275,16 +286,19 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
         "changed": sum(bool(r.get("changedPixels")) for r in captures),
         "warnings": warnings,
     }
-    if expected:
+    planned = {}
+    for required in plan.values():
+        for slug in required or ():
+            planned.setdefault(screen_area(slug), []).append(slug)
+    if planned:
         # Include areas with zero images. Exclude extra screenshots from other runs.
         summary["features"] = []
         for area in order:
-            planned = sum(screen_area(slug) == area for slug in expected)
-            if planned:
+            slugs = planned.get(area)
+            if slugs:
                 rows = [r for r in captures if r["area"] == area]
                 summary["features"].append({
-                    "area": area, "screens": planned,
-                    "expected": planned * len(devices) * len(appearances),
+                    "area": area, "screens": len(set(slugs)), "expected": len(slugs),
                     "captures": len(rows), "flagged": sum(bool(r["issues"]) for r in rows),
                 })
     if recognition is not None:

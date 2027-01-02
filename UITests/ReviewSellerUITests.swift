@@ -497,7 +497,7 @@ import XCTest
         let copies = app.textFields["customLabels.copies"]
         UITestInteraction.tap(copies, in: app)
         XCTAssertEqual(copies.value as? String, "1")
-        copies.typeText(XCUIKeyboardKey.delete.rawValue + "3")
+        UITestInteraction.replaceTrailingNumber("3", in: copies)
         UITestInteraction.tap(app.buttons["customLabels.keyboardDone"], in: app)
         XCTAssertEqual(copies.value as? String, "3")
         let preview = app.images["customLabels.preview"].firstMatch
@@ -505,6 +505,7 @@ import XCTest
         let description = preview.value as? String ?? ""
         XCTAssertTrue(description.contains("2 for $1") && description.contains("30 × 15 mm"))
         waitForEnabled(app.buttons["customLabels.prepare"])
+        XCTAssertEqual(app.buttons["customLabels.print"].label, "Print 3 Labels")
         XCTAssertFalse(app.buttons["customLabels.print"].isEnabled)
         reviewCapture(app, "124-bulk-tag", "Preview three bulk stickers on 30 × 15 mm paper")
     }

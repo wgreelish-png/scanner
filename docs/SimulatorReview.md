@@ -82,6 +82,21 @@ The page normally opens at [localhost:8765](http://localhost:8765/). If the port
 - On supported Xcode versions, local reviews skip verbose simulator diagnostics to avoid a long wait on failed tests. Assertion messages, screenshots and audits remain enabled. For deeper investigation use `SCANNER_REVIEW_DIAGNOSTICS=1 ./review.command tags`.
 - Local reviews allow 660 seconds of silence so Xcode can finish its 600-second diagnostics wait and close the result bundle. An explicit `SCANNER_UI_IDLE_TIMEOUT_SECONDS` overrides this default. The overall time limit still applies.
 
+### Retry failed tests after a build
+
+Let the review finish, update the checkout with your fixes, then open **PokeDen Review → Open dashboard** and choose **Retry failed tests**. The number on the button counts failed test runs across phones and appearances. Existing launchers can reopen the updated dashboard without reinstalling.
+
+The runner builds the current checkout, including uncommitted changes, before running the failed XCTest methods. Each method runs only on the original model, iOS version and appearance where it failed. A walkthrough with several screenshots recaptures all of them. The retry keeps the original audit and binder settings and saves a separate gallery. The original results stay in their own folder.
+
+The next retry excludes tests that passed. If the build fails before testing, the unresolved failures remain available. A first run with only a build error, missing screenshots or skipped tests has no failed methods to retry. In that case, fix the cause and start the review again.
+
+Use the following commands to preview the failures and start a retry from Terminal. To select an older background review, append its folder name from `ReviewGallery` after `--retry-failed`.
+
+```bash
+./review.command --retry-failed --plan
+./review.command --retry-failed
+```
+
 ### Stop one phone or the whole review
 
 Open **PokeDen Review → Open dashboard**. The controls appear for background jobs launched with this version. A review already running on an older version still supports **Stop current review** from its launcher. Saved results are read-only.
@@ -104,6 +119,7 @@ The launcher checks local app edits for [missing simulator test updates](TestWor
 | Command | What runs |
 | --- | --- |
 | `./review.command` | Quick Review, all 150 screens on one standard iPhone in dark mode, without accessibility audits |
+| `./review.command --retry-failed` | Rebuild and retry the failed tests from the latest background review |
 | `./review.command tags` | 27 price-tag checkpoints, including selection, layout, preview, simulated printing and retry protection |
 | `./review.command photo` | Eight single-card checkpoints, including a miss, PSA lookup, retake and simulated NSP |
 | `./review.command scan-review` | Saved binder checklist, alternate matches, pattern variants, recent edits and large text |

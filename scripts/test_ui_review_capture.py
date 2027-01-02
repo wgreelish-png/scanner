@@ -11,7 +11,8 @@ from PIL import Image
 
 from prepare_ui_simulator import select_device
 from ui_review_capture import (APPEARANCES, FOCUSED, REVIEW_MODELS, attachments, coverage,
-                               export, main, method_screens, review_methods, review_targets, screens)
+                               export, main, method_screens, review_methods, review_targets, screens,
+                               selected_methods, selected_screens)
 from ui_review_gallery import AREAS, build_gallery, screen_area
 
 
@@ -118,6 +119,44 @@ class ReviewCaptureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 attachments(self.source, {"01-setup"})
 
+    def test_retry_keeps_every_capture_of_five_failed_methods_without_expanding_to_their_suites(self):
+        targets = ["CardShowScannerUITests/ReviewExplorerUITests/" + name for name in
+                   ("testDownloadSize", "testUnavailableDownloadSize", "testHelpAndPrivacy",
+                    "testWebsiteInventoryLocations")]
+        targets.append("CardShowScannerUITests/ReviewSellerUITests/testBulkTag")
+        with patch.dict(os.environ, SCANNER_REVIEW_RETRY=json.dumps({"dark": targets})):
+            self.assertEqual(list(selected_methods("quick", "dark")), targets)
+            self.assertEqual(selected_screens("quick", "dark"), {
+                "06-download-size", "07-download-unknown", "99-diagnostics", "171-about",
+                "185-website-locations", "186-website-folder", "187-website-search",
+                "188-website-signin", "124-bulk-tag",
+            })
+            self.assertEqual(len(screens("quick")), 150)
+
+    def test_retry_rejects_empty_malformed_broad_stale_and_wrong_scope_requests(self):
+        photo, binder = review_methods("scanner")
+        for raw in ("", "invalid", "null", "[]", "{}", f'{{"dark":["{photo}"],"dark":["{binder}"]}}',
+                    *(json.dumps({"dark": names}) for names in (
+                        [], photo, [None], ["--skip-testing"], ["../bad"], [photo, photo], [photo + "Removed"],
+                        [photo, review_targets("full")[0]], [review_methods("tags")[0]])),
+                    json.dumps({"other": [photo]}), json.dumps({"light": [binder], "dark": []})):
+            with self.subTest(raw=raw), patch.dict(os.environ, SCANNER_REVIEW_RETRY=raw):
+                with self.assertRaises(ValueError):
+                    self.run_capture("targets", "scanner", "--appearances", "dark")
+        with patch.dict(os.environ, SCANNER_REVIEW_RETRY=json.dumps({"light": [photo]})):
+            with self.assertRaisesRegex(ValueError, "appearances"):
+                self.run_capture("targets", "scanner", "--appearances", "light", "dark")
+            with self.assertRaisesRegex(ValueError, "No retry methods"):
+                selected_methods("scanner", "dark")
+
+    def test_retry_builds_union_but_each_appearance_selects_its_own_methods(self):
+        photo, binder = review_methods("scanner")
+        args = ["targets", "scanner", "--appearances", "light", "dark"]
+        with patch.dict(os.environ, SCANNER_REVIEW_RETRY=json.dumps({"light": [binder], "dark": [photo, binder]})):
+            self.assertEqual(self.run_capture(*args), (0, binder + "\n" + photo, ""))
+            self.assertEqual(self.run_capture(*args, "--for-appearance", "light"), (0, binder, ""))
+            self.assertEqual(self.run_capture(*args, "--for-appearance", "dark"), (0, photo + "\n" + binder, ""))
+
     def test_method_selection_is_an_exact_partition_of_every_scope(self):
         full = review_methods("full")
         self.assertGreaterEqual(len(full), 68)
@@ -158,6 +197,25 @@ class ReviewCaptureTests(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()) as err:
             code = main()
         return code, out.getvalue().strip(), err.getvalue().strip()
+
+    def test_retry_exports_and_verifies_only_selected_primary_and_checkpoint_captures(self):
+        light = self.prepared_scanner()
+        dark = [light[0], "dark", *light[2:]]
+        photo, binder = review_methods("scanner")
+        with patch.dict(os.environ, SCANNER_REVIEW_RETRY=json.dumps({"light": [binder], "dark": [photo]})):
+            self.assertEqual(self.run_capture("export", str(self.source), *light),
+                             (0, "iPhone 13 mini · iOS 27.0 · light · 2/2 captures", ""))
+            self.assertFalse((self.captures / "compact/light/11-camera.png").exists())
+            with self.assertRaisesRegex(ValueError, "not in the selected review scope"):
+                self.run_capture("export", str(self.source), *dark, "--method", binder)
+            self.assertEqual(self.run_capture("export", str(self.source), *dark, "--method", photo),
+                             (0, "Checkpoint dark · 3/3 captures", ""))
+            self.assertEqual(self.run_capture("finish", *dark),
+                             (0, "iPhone 13 mini · iOS 27.0 · dark · 3/3 captures", ""))
+            (self.captures / "compact/dark/11-camera.png").unlink()
+            self.assertEqual(self.run_capture("finish", *dark),
+                             (1, "iPhone 13 mini · iOS 27.0 · dark · 2/3 captures",
+                              "Missing or incomplete captures: 11-camera"))
 
     def test_incremental_export_keeps_completed_tests_and_verifies_cumulative_results(self):
         args = self.prepared_scanner()

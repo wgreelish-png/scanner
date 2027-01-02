@@ -161,6 +161,44 @@ def review_methods(scope: str) -> list[str]:
     return list(method_screens(scope))
 
 
+def selected_methods(scope: str, appearance: str | None = None,
+                     appearances: list[str] | None = None) -> dict[str, set[str]]:
+    """Use the union for a phone's build and only its failed methods for each test pass."""
+    methods = method_screens(scope)
+    raw = os.environ.get("SCANNER_REVIEW_RETRY")
+    if raw is None:
+        return methods
+
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate retry appearance")
+        return result
+
+    plan = json.loads(raw, object_pairs_hook=unique_keys)
+    if not isinstance(plan, dict) or not plan or not set(plan).issubset(APPEARANCES):
+        raise ValueError("A retry requires a nonempty selection by appearance")
+    if appearances is not None and set(plan) != set(appearances):
+        raise ValueError("Retry appearances do not match this phone's requested appearances")
+    if appearance is not None and appearance not in plan:
+        raise ValueError(f"No retry methods for {appearance}")
+    selected = {}
+    for side, names in plan.items():
+        if (not isinstance(names, list) or not names
+                or not all(isinstance(name, str) and name in methods for name in names)
+                or len(set(names)) != len(names)):
+            raise ValueError(f"Expected distinct review methods in the {scope} scope for {side}")
+        if appearance is None or side == appearance:
+            selected.update((name, methods[name]) for name in names)
+    return selected
+
+
+def selected_screens(scope: str, appearance: str) -> set[str]:
+    if "SCANNER_REVIEW_RETRY" not in os.environ:
+        return screens(scope)
+    return set().union(*selected_methods(scope, appearance).values())
+
+
 def attachments(exports: Path, expected: set[str]) -> dict:
     # Xcode uses opaque exported filenames and can append a UUID to the suggested name.
     manifest = json.loads((exports / "manifest.json").read_text())
@@ -227,9 +265,9 @@ def export(exports: Path, output: Path, device: dict, appearance: str, commit: s
            scope: str = "full", method: str | None = None) -> list[str]:
     destination = capture_folder(output, device, appearance)
     if method is None:
-        expected = screens() if scope == "full" else screens(scope)
+        expected = selected_screens(scope, appearance)
     else:
-        methods = method_screens(scope)
+        methods = selected_methods(scope, appearance)
         if method not in methods:
             raise ValueError(f"Method is not in the selected review scope: {method}")
         expected = methods[method]
@@ -307,12 +345,18 @@ def main() -> int:
         action.add_argument("appearance", choices=APPEARANCES)
         action.add_argument("output", type=Path)
         action.add_argument("--scope", choices=SCOPES, default="full")
-    commands.add_parser("targets").add_argument("scope", choices=SCOPES)
+    targets = commands.add_parser("targets")
+    targets.add_argument("scope", choices=SCOPES)
+    targets.add_argument("--appearances", nargs="+", choices=APPEARANCES)
+    targets.add_argument("--for-appearance", choices=APPEARANCES)
     commands.add_parser("methods").add_argument("scope", choices=SCOPES)
     commands.add_parser("coverage").add_argument("gallery", type=Path)
     args = parser.parse_args()
     if args.command == "targets":
-        print(*review_targets(args.scope), sep="\n")
+        if "SCANNER_REVIEW_RETRY" in os.environ:
+            print(*selected_methods(args.scope, args.for_appearance, args.appearances), sep="\n")
+        else:
+            print(*review_targets(args.scope), sep="\n")
         return 0
     if args.command == "methods":
         print(*review_methods(args.scope), sep="\n")
@@ -323,7 +367,7 @@ def main() -> int:
     commit = os.environ.get("GITHUB_SHA") or "local"
     if args.command == "finish":
         folder = capture_folder(args.output, device, args.appearance)
-        expected = screens(args.scope)
+        expected = selected_screens(args.scope, args.appearance)
         missing = missing_pairs(folder, device, args.appearance, commit, expected)
         return int(bool(report(device, args.appearance, len(expected), missing)))
     return int(bool(export(args.exports, args.output, device, args.appearance, commit,

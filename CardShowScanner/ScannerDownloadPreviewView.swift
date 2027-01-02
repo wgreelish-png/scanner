@@ -44,9 +44,9 @@ struct ScannerDownloadPreviewContent: View {
             }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
+        // An identifier on the enclosing scroll view also overrides both inset buttons.
         .safeAreaInset(edge: .bottom, spacing: 0) { actions }
         .background(Color(uiColor: .systemGroupedBackground))
-        .accessibilityIdentifier("downloadPreview.screen")
     }
 
     private func sizeSummary(_ preview: ScannerDownloadPreview) -> some View {
@@ -93,6 +93,7 @@ struct ScannerDownloadPreviewContent: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Size unavailable", systemImage: "questionmark.circle")
                 .font(.headline)
+                .accessibilityIdentifier("downloadPreview.unavailable")
             Text(errorMessage ?? "The size estimate could not be loaded. No recognition files were downloaded by this check.")
                 .font(.subheadline).foregroundStyle(.secondary)
             if let onRetry {
@@ -101,7 +102,6 @@ struct ScannerDownloadPreviewContent: View {
             }
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             .background(.background, in: RoundedRectangle(cornerRadius: 16))
-            .accessibilityIdentifier("downloadPreview.unavailable")
     }
 
     private var actions: some View {
@@ -234,7 +234,7 @@ struct ScannerDatabaseDownloadReviewSheet: View {
 /// camera or writing to the application's downloaded database cache.
 @MainActor struct ScannerDownloadPreviewFixtureScreen: View {
     @State private var outcome: String?
-    private let unavailable = ProcessInfo.processInfo.arguments.contains("--uitest-download-preview-unavailable")
+    @State private var unavailable = ProcessInfo.processInfo.arguments.contains("--uitest-download-preview-unavailable")
 
     private var fixture: ScannerDownloadPreview {
         ScannerDownloadPreview(gameKey: "tcgp:3", downloadBytes: 12_000_000, cachedBytes: 8_000_000,
@@ -249,7 +249,8 @@ struct ScannerDatabaseDownloadReviewSheet: View {
             ScannerDownloadPreviewContent(game: "Pokémon", preview: unavailable ? nil : fixture,
                 isLoading: false, errorMessage: nil,
                 continueTitle: unavailable ? "Continue Without Estimate" : "Download & Continue",
-                onContinue: { outcome = "Download approved" }, onCancel: { outcome = "Download cancelled" })
+                onContinue: { outcome = "Download approved" }, onCancel: { outcome = "Download cancelled" },
+                onRetry: { unavailable = false })
         }
     }
 }

@@ -28,6 +28,12 @@ class ReviewControlsUI(unittest.TestCase):
     def test_picker_scopes_exact_phones_and_duplicate_start_protection(self):
         self.run_checks(PICKER)
 
+    def test_retry_uses_only_the_original_run_and_recovers_from_rejected_starts(self):
+        self.run_checks(RETRY)
+
+    def test_retry_uses_each_phones_own_capture_plan(self):
+        self.run_checks(RETRY_SCREENS)
+
 
 DOM = r"""
 "use strict";
@@ -76,6 +82,98 @@ SETUP = r"""
     posts.push({url, options});
     return {status:result, json:async () => ({message:result === 202 ? "Requested" : "No longer active"})};
   };
+"""
+
+RETRY = r"""
+  const panel = $("retry-panel"), button = $("retry-failed");
+  const launcher = {run:"previous", token:"local-token", retry_count:5};
+  state.launcher = launcher;
+  for (const status of ["running", "paused", "stopping", "queued"]) {
+    state.status = status;
+    render();
+    assert.ok(panel.hidden); // Partial failure counts cannot launch a retry.
+  }
+  state.status = "failed";
+  for (const count of [undefined, 0, -1, 1.5, "2"]) {
+    state.launcher = {...launcher, retry_count:count};
+    render();
+    assert.ok(panel.hidden);
+  }
+  state.launcher = launcher;
+  render();
+  assert.ok(!panel.hidden && !button.disabled);
+  assert.equal($("retry-label").textContent, "Retry failed tests (5)");
+  const stale = button.onclick;
+  state.launcher = {...launcher, run:"next"};
+  render();
+  await stale();
+  assert.equal(posts.length, 0);
+  let refreshed = 0;
+  global.fetch = async (url, options) => {
+    if (url === "/api/status") {
+      refreshed++;
+      return {ok:true, json:async () => result === 202 ?
+        {...state, started:2, status:"running", launcher:null, retry_of:"next"} : state};
+    }
+    if (url === "/api/phones") return {ok:true, json:async () => ({
+      phones:{compact:["iPhone 13 mini@27.0"],standard:[],large:[]}, scopes:{quick:150}
+    })};
+    posts.push({url, options});
+    return {ok:result === 202, json:async () => ({message:"The original run is unavailable."})};
+  };
+  await choosePhones();
+  assert.ok(!$("picker").hidden && !panel.hidden);
+  result = 409;
+  const attempt = button.onclick();
+  assert.ok(button.disabled && $("choose-phones").disabled && $("picker").hidden);
+  await Promise.all([attempt, button.onclick(), choosePhones()]);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/api/retry");
+  assert.equal(posts[0].options.method, "POST");
+  assert.equal(posts[0].options.headers["X-Review-Token"], "local-token");
+  assert.deepEqual(JSON.parse(posts[0].options.body), {run:"next"});
+  assert.equal($("retry-error").textContent, "The original run is unavailable.");
+  assert.ok(!button.disabled && !$("choose-phones").disabled);
+  result = 202;
+  await button.onclick();
+  assert.equal(posts.length, 2);
+  assert.equal(refreshed, 2);
+  assert.ok(panel.hidden && $("retry-error").hidden);
+  assert.equal($("heading").textContent, "Full review · Retry");
+  assert.equal($("retry-source").textContent, "Retry of next");
+  assert.equal(state.status, "running");
+  state = {status:"idle", launcher:null};
+  render();
+  assert.ok($("retry-source").hidden);
+"""
+
+RETRY_SCREENS = r"""
+  state.retry_of = "previous";
+  state.expected = ["01-setup", "02-settings", "03-preview"];
+  state.rows[0].expected = ["02-settings", "03-preview"];
+  state.rows[0].confirmed = 1;
+  state.rows[1].expected = ["01-setup"];
+  state.rows[1].confirmed = 1;
+  // Third row has no override and must still show the complete original plan.
+  state.rows[2].confirmed = 0;
+  render();
+  assert.equal($("captures").children[0], "2");
+  assert.equal($("captures").children[1].textContent, " / 6");
+  assert.equal($("capture-summary").textContent, "6 planned for this retry");
+  const captures = $("runs").children.map(row => row.children[3]);
+  assert.deepEqual(captures.map(c => c.textContent), ["1 / 2", "1 / 1", "0 / 3"]);
+  assert.deepEqual(captures.map(c => c.children[0].children[0].style.width), ["50%", "100%", "0%"]);
+  const listed = () => $("items").children.map(item => item.children[0].textContent);
+  tab = "screens";
+  details(state.rows[0]);
+  assert.deepEqual(listed(), ["02-settings", "03-preview"]);
+  state.rows[0].expected = ["03-preview"];
+  details(state.rows[0]);
+  assert.deepEqual(listed(), ["03-preview"]);
+  $("runs").children[1].onclick();
+  tab = "screens";
+  details(state.rows[1]);
+  assert.deepEqual(listed(), ["01-setup"]);
 """
 
 PICKER = r"""

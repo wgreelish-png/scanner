@@ -146,7 +146,9 @@ class UIRunnerFlowTests(unittest.TestCase):
     def test_review_builds_once_preserves_both_appearances_and_propagates_failure(self):
         for failure in ("", "test-without-building"):
             with self.subTest(failure=failure):
-                result, commands, _ = self.run_flow(target="review-standard", SCANNER_FAIL_ACTION=failure)
+                # An inherited local retry must never affect hosted review selection or capture totals.
+                result, commands, _ = self.run_flow(target="review-standard", SCANNER_FAIL_ACTION=failure,
+                                                    SCANNER_REVIEW_RETRY="{}")
                 self.assertEqual(result.returncode, 19 if failure else 0, result.stderr)
                 self.assertEqual(self.actions(commands), ["build-for-testing", "test-without-building",
                                                           "test-without-building"])

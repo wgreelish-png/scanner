@@ -11,7 +11,7 @@ import time
 
 from prepare_ui_simulator import checked_id
 from process_budget import OutputStalled, run, seconds
-from ui_review_capture import APPEARANCES, export, review_methods
+from ui_review_capture import APPEARANCES, export, selected_methods
 
 
 def checkpoint(folder, name, device, appearance):
@@ -53,7 +53,7 @@ def execute(work, folder, name, scope, device, appearance, options):
     commit = os.environ.get("GITHUB_SHA") or "local"
     log = folder / "logs" / (name + ".log")
     status = 0
-    for index, method in enumerate(review_methods(scope)):
+    for index, method in enumerate(selected_methods(scope, appearance)):
         if remaining <= 0:
             print("Xcode used the full test budget for this appearance.")
             return 124

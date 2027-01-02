@@ -95,6 +95,27 @@ import XCTest
         XCTAssertEqual(proceeded, 1)
     }
 
+    func testRetryRestoresEstimateWithoutApprovingAndCancelRetiresTheDownload() async {
+        let loader = DownloadGateLoader()
+        var proceeded = 0
+        let gate = ScannerDownloadGate(loader: loader.load)
+        gate.begin(game: "Pokémon", action: .initialLoad) { proceeded += 1 }
+        await wait { loader.requests.count == 1 }
+        loader.fail(0)
+        await wait { self.isUnavailable(gate.state) }
+
+        gate.retry()
+        await wait { loader.requests.count == 2 }
+        loader.succeed(1, preview: plan(missingFiles: 2))
+        await wait { self.isReady(gate.state) }
+        XCTAssertEqual(gate.state.action, .initialLoad)
+        XCTAssertEqual(proceeded, 0, "A recovered estimate still requires explicit approval")
+        gate.cancel()
+        gate.approve()
+        XCTAssertNil(gate.state.action)
+        XCTAssertEqual(proceeded, 0, "Cancelling the recovered preview retires its approval")
+    }
+
     func testWrongGameMetadataNeverAutoStartsEvenIfItClaimsCompleteCache() async {
         let loader = DownloadGateLoader()
         var proceeded = 0

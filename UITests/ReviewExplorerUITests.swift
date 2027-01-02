@@ -18,10 +18,16 @@ import XCTest
         let app = reviewLaunch(["--uitest-download-preview"])
         XCTAssertTrue(app.staticTexts["downloadPreview.title"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["downloadPreview.downloadBytes"].firstMatch.exists)
-        XCTAssertTrue(app.buttons["downloadPreview.cancel"].isHittable)
+        let cancel = app.buttons["downloadPreview.cancel"]
+        let approve = app.buttons["downloadPreview.continue"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5) && cancel.isHittable,
+                      "The size preview must expose a tappable downloadPreview.cancel button")
+        XCTAssertTrue(approve.exists && approve.isHittable,
+                      "The size preview must expose a tappable downloadPreview.continue button")
+        XCTAssertEqual(approve.label, "Download & Continue")
         XCTAssertFalse(app.staticTexts["downloadPreview.fixtureOutcome"].exists)
         reviewCapture(app, "06-download-size", "Compare network transfer and free storage")
-        UITestInteraction.tap(app.buttons["downloadPreview.cancel"], in: app)
+        UITestInteraction.tap(cancel, in: app)
         let outcome = app.staticTexts["downloadPreview.fixtureOutcome"]
         XCTAssertTrue(outcome.waitForExistence(timeout: 5))
         XCTAssertEqual(outcome.label, "Download cancelled")
@@ -31,9 +37,20 @@ import XCTest
         let app = reviewLaunch(["--uitest-download-preview", "--uitest-download-preview-unavailable"])
         let notice = app.descendants(matching: .any)["downloadPreview.unavailable"].firstMatch
         XCTAssertTrue(notice.waitForExistence(timeout: 10))
-        XCTAssertEqual(app.buttons["downloadPreview.continue"].label, "Continue Without Estimate")
-        XCTAssertFalse(app.staticTexts["downloadPreview.fixtureOutcome"].exists)
+        XCTAssertTrue(app.buttons["downloadPreview.retry"].exists,
+                      "The unavailable-size notice must keep the Retry Size Check button accessible")
+        let approve = app.buttons["downloadPreview.continue"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 5) && approve.isHittable,
+                      "An unavailable estimate must still expose downloadPreview.continue")
+        XCTAssertEqual(approve.label, "Continue Without Estimate")
+        XCTAssertTrue(app.buttons["downloadPreview.cancel"].isHittable,
+                      "An unavailable estimate must still allow cancellation")
+        let outcome = app.staticTexts["downloadPreview.fixtureOutcome"]
+        XCTAssertFalse(outcome.exists)
         reviewCapture(app, "07-download-unknown", "Decide whether to continue without a size estimate")
+        UITestInteraction.tap(approve, in: app)
+        XCTAssertTrue(outcome.waitForExistence(timeout: 5))
+        XCTAssertEqual(outcome.label, "Download approved")
     }
 
     func testCompareMatches() {
@@ -194,7 +211,10 @@ import XCTest
         let recording = app.switches["settings.recordDiagnostics"].firstMatch
         let sharing = app.switches["settings.shareFailureLogs"].firstMatch
         XCTAssertTrue(recording.waitForExistence(timeout: 5))
-        if recording.value as? String == "0" { UITestInteraction.tap(recording, in: app) }
+        if recording.value as? String == "0" {
+            guard UITestInteraction.tapSwitch(recording, to: true, in: app) else { return }
+        }
+        XCTAssertEqual(recording.value as? String, "1")
         XCTAssertTrue(sharing.waitForExistence(timeout: 5))
         XCTAssertTrue(sharing.isEnabled)
         XCTAssertEqual(sharing.value as? String, "0")
@@ -202,7 +222,7 @@ import XCTest
         reviewCapture(app, "99-diagnostics", "Review local recording and optional failure logs")
 
         // A simulated service keeps this opt-in exercise offline.
-        UITestInteraction.tap(sharing, in: app)
+        guard UITestInteraction.tapSwitch(sharing, to: true, in: app) else { return }
         XCTAssertEqual(sharing.value as? String, "1")
         app.terminate()
         app.launch()
@@ -210,15 +230,15 @@ import XCTest
         openSetting("diagnostics", "Diagnostics", in: app)
         XCTAssertTrue(sharing.waitForExistence(timeout: 5))
         XCTAssertEqual(sharing.value as? String, "1")
-        UITestInteraction.tap(recording, in: app)
+        guard UITestInteraction.tapSwitch(recording, to: false, in: app) else { return }
         XCTAssertFalse(sharing.isEnabled)
         XCTAssertEqual(sharing.value as? String, "0")
-        UITestInteraction.tap(recording, in: app)
+        guard UITestInteraction.tapSwitch(recording, to: true, in: app) else { return }
         XCTAssertTrue(sharing.isEnabled)
         XCTAssertEqual(sharing.value as? String, "0")
-        UITestInteraction.tap(sharing, in: app)
+        guard UITestInteraction.tapSwitch(sharing, to: true, in: app) else { return }
         XCTAssertEqual(sharing.value as? String, "1")
-        UITestInteraction.tap(sharing, in: app)
+        guard UITestInteraction.tapSwitch(sharing, to: false, in: app) else { return }
         XCTAssertEqual(sharing.value as? String, "0")
         backFrom("Diagnostics", in: app)
         openSetting("about", "About & Privacy", in: app)
@@ -283,7 +303,7 @@ import XCTest
             XCTAssertTrue(box.label.contains("Trade box") && box.label.contains(identifier))
             XCTAssertEqual(box.value as? String, "0")
         }
-        UITestInteraction.tap(firstBox, in: app)
+        guard UITestInteraction.tapSwitch(firstBox, to: true, in: app) else { return }
         XCTAssertEqual(firstBox.value as? String, "1")
         XCTAssertEqual(secondBox.value as? String, "0")
         reviewCapture(app, "185-website-locations", "Distinguish two Trade box locations by website ID")
@@ -295,7 +315,7 @@ import XCTest
         XCTAssertFalse(firstBatch.exists)
         UITestInteraction.tap(batch, in: app)
         UITestInteraction.tap(pokemon, in: app)
-        UITestInteraction.tap(firstBatch, in: app)
+        guard UITestInteraction.tapSwitch(firstBatch, to: true, in: app) else { return }
         XCTAssertEqual(firstBatch.value as? String, "1")
         XCTAssertTrue(secondBatch.waitForExistence(timeout: 5))
         XCTAssertEqual(secondBatch.value as? String, "0")

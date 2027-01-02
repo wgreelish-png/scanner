@@ -25,10 +25,10 @@ import XCTest
                 XCTAssertTrue(toggle(id).label.contains("Trade box"))
                 XCTAssertTrue(toggle(id).label.contains(String(id)))
             }
-            XCTAssertTrue(UITestInteraction.tap(toggle(id), in: app))
+            XCTAssertTrue(UITestInteraction.tapSwitch(toggle(id), to: true, in: app))
             assertIncluded(id, true)
         }
-        XCTAssertTrue(UITestInteraction.tap(toggle(5102), in: app))
+        XCTAssertTrue(UITestInteraction.tapSwitch(toggle(5102), to: false, in: app))
         assertIncluded(5102, false)
         assertIncluded(5103, true)
         app.terminate()
@@ -63,7 +63,7 @@ import XCTest
         XCTAssertTrue(UITestInteraction.tap(pokemon, in: app))
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertEqual(first.value as? String, "0")
-        XCTAssertTrue(UITestInteraction.tap(first, in: app))
+        XCTAssertTrue(UITestInteraction.tapSwitch(first, to: true, in: app))
         XCTAssertEqual(first.value as? String, "1")
         XCTAssertTrue(UITestInteraction.tap(parent, in: app))
         XCTAssertTrue(pokemon.waitForExistence(timeout: 5))
@@ -79,7 +79,7 @@ import XCTest
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertFalse(first.exists)
         XCTAssertEqual(second.value as? String, "0")
-        XCTAssertTrue(UITestInteraction.tap(second, in: app))
+        XCTAssertTrue(UITestInteraction.tapSwitch(second, to: true, in: app))
         XCTAssertEqual(second.value as? String, "1")
         app.terminate()
 

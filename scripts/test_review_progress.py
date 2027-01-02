@@ -10,6 +10,50 @@ class ProgressTests(unittest.TestCase):
         return progress(["large"], ["light", "dark"], {"01-setup", "10-scan-home"},
                         runner.splitlines(), {"large": details}, finished)
 
+    def test_retry_tracks_only_requested_appearances_and_their_own_screens(self):
+        expected = {"06-download-size", "124-bulk-tag", "125-print-from-list"}
+        plan = {"compact": {"dark": ["124-bulk-tag", "125-print-from-list"]},
+                "large": {"light": ["06-download-size"]}}
+        lines = """[compact] Starting the compact iPhone review.
+[compact] Building UI tests
+[large] Starting the large iPhone review.
+[compact] Reviewing compact in dark mode
+[large] Reviewing large in light mode
+[compact] Xcode · 15s of 1500s · 12,345 log bytes · 0s since log growth · 06-download-size saved
+[compact] Checkpoint dark · 1/2 captures
+[large] iPhone · iOS 27.0 · light · 1/1 captures
+[large] Device finished (exit 0).""".splitlines()
+        logs = {"compact": """--- Reviewing compact in light mode ---
+PokeDen review 125-print-from-list saved
+--- Reviewing compact in dark mode ---
+PokeDen review 124-bulk-tag saved
+PokeDen review 06-download-size saved"""}
+        devices, appearances = ["compact", "standard", "large"], ["light", "dark"]
+        compact, large = progress(devices, appearances, expected, lines, logs, False, expected_by_row=plan)
+        self.assertEqual((compact["device"], compact["appearance"]), ("compact", "dark"))
+        self.assertEqual(compact["expected"], plan["compact"]["dark"])
+        self.assertEqual(compact["saved"], ["124-bulk-tag"])
+        self.assertEqual((compact["status"], compact["confirmed"]), ("running", 1))
+        self.assertTrue(compact["checkpoint"])
+        self.assertEqual((large["device"], large["appearance"]), ("large", "light"))
+        self.assertEqual(large["expected"], ["06-download-size"])
+        self.assertEqual(large["status"], "passed")
+        lines.extend(["[compact] Missing or incomplete captures: 125-print-from-list, 06-download-size",
+                      "[compact] iPhone · iOS 27.0 · dark · 1/2 captures"])
+        compact, large = progress(devices, appearances, expected, lines, logs, True, expected_by_row=plan)
+        self.assertEqual((compact["status"], large["status"]), ("failed", "passed"))
+        self.assertEqual(compact["missing"], ["125-print-from-list"])
+
+    def test_retry_export_failure_scopes_missing_screens_to_one_appearance(self):
+        plan = {"large": {"light": ["01-setup"], "dark": ["10-scan-home"]}}
+        lines = ["Reviewing large in light mode", "iPhone · iOS 27.0 · light · 1/1 captures",
+                 "Reviewing large in dark mode",
+                 "::error title=Scanner test runner::Exporting large dark attachments failed after 0s (exit 64)."]
+        light, dark = progress(["large"], ["light", "dark"], {"01-setup", "10-scan-home"},
+                               lines, {}, True, expected_by_row=plan)
+        self.assertEqual((light["status"], dark["status"]), ("passed", "failed"))
+        self.assertEqual(dark["missing"], ["10-scan-home"])
+
     def test_three_digit_steps_and_extended_suites_keep_their_identity(self):
         details = """--- Reviewing large in light mode ---
 Test Case '-[App.ReviewExplorerUITests testResearchHistory]' passed (3.456 seconds).
@@ -17,6 +61,7 @@ Test Case '-[App.ReviewShowUITests testManualInventoryCheck]' started.
 PokeDen review 158-count-remaining saved"""
         row, = progress(["large"], ["light"], {"158-count-remaining"},
                         ["Reviewing large in light mode"], {"large": details}, False)
+        self.assertNotIn("expected", row)
         self.assertEqual(row["saved"], ["158-count-remaining"])
         self.assertEqual([test["name"] for test in row["tests"]], [
             "ReviewExplorerUITests.testResearchHistory", "ReviewShowUITests.testManualInventoryCheck"])

@@ -16,8 +16,8 @@ import time
 import traceback
 
 import review_mac
+import review_retry
 from review_server import active, latest, read_manifest, request_control
-from ui_review_capture import screens
 
 
 def atomic_text(path, text):
@@ -155,8 +155,11 @@ def control(root, args):
 
 def start(root, args, argv, lock, *, from_dashboard=False):
     state = dict(scope=args.scope, devices=args.devices, appearances=args.appearances,
-                 audit=args.audit, expected=sorted(screens(args.scope)), started=time.time(),
+                 audit=args.audit, expected=sorted(review_mac.expected_screens(args)), started=time.time(),
+                 phones=args.phones, binder_page=args.binder_page,
                  status="running", exit_code=None, message="", control_version=1, max_parallel=args.max_parallel)
+    if args.retry_methods:
+        state.update(retry_of=args.retry_of, retry_methods=args.retry_methods, expected_by_row=args.expected_by_row)
     folder = review_mac.new_directory(root, args)
     manifest = folder / "logs/run.json"
     atomic_text(manifest, json.dumps(state))
@@ -201,6 +204,10 @@ def worker(folder, argv):
     threading.Thread(target=watch_stop, daemon=True).start()
     code = 1
     try:
+        if args.retry_failed is not None:
+            review_retry.configure(args, state)
+            if args.expected_by_row != state["expected_by_row"]:
+                raise ValueError("Review captures changed during launch. Retry from the current checkout.")
         code = review_mac.execute(args, folder)
         if code in (130, 137):
             state["message"] = "One or more phone jobs were cancelled. This review is incomplete."

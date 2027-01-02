@@ -18,6 +18,8 @@ import XCTest
         XCTAssertTrue(scope.label.contains("artwork, market prices and research"))
         let approve = app.buttons["downloadPreview.continue"]
         let cancel = app.buttons["downloadPreview.cancel"]
+        XCTAssertEqual(approve.label, "Download & Continue")
+        XCTAssertEqual(cancel.label, "Cancel")
         XCTAssertTrue(approve.isHittable, "Download remains reachable after scrolling the size details")
         XCTAssertTrue(cancel.isHittable, "Cancel remains reachable after scrolling the size details")
         XCTAssertFalse(app.staticTexts["downloadPreview.fixtureOutcome"].exists,
@@ -35,12 +37,34 @@ import XCTest
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "downloadPreview.unavailable").firstMatch
             .waitForExistence(timeout: 10))
         let approve = app.buttons["downloadPreview.continue"]
+        XCTAssertTrue(approve.isHittable && app.buttons["downloadPreview.cancel"].isHittable,
+                      "Both pinned actions must remain individually accessible without an estimate")
         XCTAssertEqual(approve.label, "Continue Without Estimate")
         XCTAssertFalse(app.staticTexts["downloadPreview.fixtureOutcome"].exists)
         UITestInteraction.tap(approve, in: app)
         let outcome = app.staticTexts["downloadPreview.fixtureOutcome"]
         XCTAssertTrue(outcome.waitForExistence(timeout: 5))
         XCTAssertEqual(outcome.label, "Download approved")
+    }
+
+    func testRetryRestoresEstimateWithoutApprovingDownload() {
+        continueAfterFailure = false
+        let app = launch(unavailable: true)
+        defer { app.terminate() }
+        let retry = app.buttons["downloadPreview.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), "Retry must have its own button identifier")
+        XCTAssertEqual(retry.label, "Retry Size Check")
+        let outcome = app.staticTexts["downloadPreview.fixtureOutcome"]
+        XCTAssertFalse(outcome.exists)
+        UITestInteraction.tap(retry, in: app)
+        let estimate = app.descendants(matching: .any)["downloadPreview.downloadBytes"].firstMatch
+        XCTAssertTrue(estimate.waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.exists)
+        XCTAssertEqual(app.buttons["downloadPreview.continue"].label, "Download & Continue")
+        XCTAssertFalse(outcome.exists, "Retrying a size check must not approve a download")
+        UITestInteraction.tap(app.buttons["downloadPreview.cancel"], in: app)
+        XCTAssertTrue(outcome.waitForExistence(timeout: 5))
+        XCTAssertEqual(outcome.label, "Download cancelled")
     }
 
     private func launch(unavailable: Bool = false) -> XCUIApplication {

@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +19,7 @@ import time
 import zipfile
 
 import check_binder_photos
+import review_retry
 from check_simulator_coverage import missing_tests
 from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_phone, parse_tester_ios,
                                   select_device, simulator_inventory)
@@ -40,8 +43,10 @@ def chosen_phones(values):
 def options(argv=None):
     parser = argparse.ArgumentParser(prog="./review.command", description=__doc__,
         epilog="Examples: ./review.command tags   |   ./review.command --testers --check   |   ./review.command full --testers")
-    parser.add_argument("scope", choices=SCOPES, nargs="?", default="quick",
+    parser.add_argument("scope", choices=SCOPES, nargs="?",
                         help="Quick visits every screen on one phone. Full reviews all sizes and both appearances with audits.")
+    parser.add_argument("--retry-failed", nargs="?", const="", metavar="RUN",
+                        help="Rebuild and retry failed tests from the latest background review or a saved run name.")
     parser.add_argument("--binder-page", choices=check_binder_photos.PAGES,
                         help="Select the binder page for screenshots. Defaults to gaps.")
     parser.add_argument("--device", choices=(*DEVICES, "all"), help="Default is standard, or all for full.")
@@ -72,6 +77,11 @@ def options(argv=None):
     parser.add_argument("--app-dir", type=Path, metavar="DIR",
                         help="Choose the install folder. Use --install-app --app-dir . for this checkout.")
     args = parser.parse_args(argv)
+    args.retry_of = args.retry_methods = args.expected_by_row = None
+    if args.retry_failed is not None and any((args.scope, args.device, args.appearance, args.phone, args.testers,
+            args.binder_page, args.audit, args.dashboard, args.choose_phones, args.stop, args.kill, args.install_app)):
+        parser.error("--retry-failed uses the original review settings and cannot start another action")
+    args.scope = args.scope or "quick"
     if args.phone and (args.device or args.testers):
         parser.error("--phone selects an exact model and cannot be combined with --device or --testers")
     try:
@@ -143,9 +153,15 @@ def revision(root):
 
 
 def device_command(env, directory, device, args, extra):
-    command = ["/bin/bash", "scripts/run_ios_tests.sh", "review-" + device, "--local",
-               args.scope, args.appearance, "audit" if args.audit else "skip", str(directory)]
+    appearance = args.appearance
     env = env.copy()
+    env.pop("SCANNER_REVIEW_RETRY", None)
+    if args.retry_methods:
+        modes = args.retry_methods[device]
+        appearance = "both" if len(modes) == 2 else next(iter(modes))
+        env["SCANNER_REVIEW_RETRY"] = json.dumps(modes)
+    command = ["/bin/bash", "scripts/run_ios_tests.sh", "review-" + device, "--local",
+               args.scope, appearance, "audit" if args.audit else "skip", str(directory)]
     env.pop("SCANNER_REVIEW_TESTERS", None)
     env.pop("SCANNER_REVIEW_IOS", None)
     env.pop("SCANNER_REVIEW_PHONE", None)
@@ -182,7 +198,12 @@ def review_key(args):
                                       for p in args.phones.values())
     if args.binder_page:
         profile += "-" + args.binder_page
-    return f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
+    key = f"{args.scope}-{profile}-{args.appearance}-{'audit' if args.audit else 'fast'}"
+    if args.retry_methods:
+        # A successful partial rerun must never become a full review baseline.
+        selection = json.dumps(args.retry_methods, sort_keys=True).encode()
+        return "retry-" + hashlib.sha256(selection).hexdigest()[:12] + "-" + key
+    return key
 
 
 def new_directory(root, args):
@@ -198,7 +219,7 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     start = time.monotonic()
     directory = directory or new_directory(root, args)
     outputs = directory.parent
-    previous = next((p.parent / "gallery" for p in sorted(outputs.glob(f"*-{review_key(args)}-*/complete"), reverse=True)
+    previous = next((p.parent / "gallery" for p in sorted(outputs.glob(f"????????-??????-{review_key(args)}-*/complete"), reverse=True)
                      if (p.parent / "gallery/summary.json").is_file()), None)
     captures, gallery = directory / "captures", directory / "gallery"
     captures.mkdir()
@@ -233,8 +254,9 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     print("\nPreparing the gallery…")
     report = build_gallery(captures, gallery, previous, expected, devices=args.devices,
                            appearances=args.appearances, audited=args.audit, local=True,
+                           expected_by_row=args.expected_by_row,
                            failed_runs=failures, cancelled=cancelled, recognition=recognition)
-    total = len(expected) * len(args.devices) * len(args.appearances)
+    total = screenshot_count(args, expected)
     complete = not failures and not cancelled and report["captures"] == total
     incomplete_code = 1
     if cancelled and not failures:
@@ -281,6 +303,29 @@ def check_devices(args):
     return missing
 
 
+def prepare_retry(root, args):
+    import review_server
+    folder = (review_server.saved_run(root, args.retry_failed) if args.retry_failed
+              else review_server.latest(root))
+    # Launchers hold the checkout lock already. Only a dry run can be
+    # reading a live worker's logs while it's still writing results.
+    running = (args.plan or args.check) and review_server.active(root) and review_server.latest_name(root) == folder.name
+    source, _, _ = review_server.read_results(folder, running=running)
+    review_retry.configure(args, review_retry.plan(folder, source))
+
+
+def expected_screens(args):
+    if args.expected_by_row:
+        return {s for modes in args.expected_by_row.values() for slugs in modes.values() for s in slugs}
+    return screens(args.scope)
+
+
+def screenshot_count(args, expected):
+    if args.expected_by_row:
+        return review_retry.count(args.expected_by_row)
+    return len(expected) * len(args.devices) * len(args.appearances)
+
+
 def execute(args, directory=None):
     if not args.check and (ROOT / ".git").exists():
         try:
@@ -289,10 +334,16 @@ def execute(args, directory=None):
                 print(f"Warning: {gap}", file=sys.stderr)
         except (OSError, subprocess.SubprocessError, UnicodeError) as error:
             print(f"Could not check local simulator test edits. {error}", file=sys.stderr)
-    expected = screens(args.scope)
+    expected = expected_screens(args)
+    if args.retry_methods:
+        print(f"Retrying {review_retry.count(args.retry_methods)} failed tests from {args.retry_of}")
+        for device, modes in args.retry_methods.items():
+            for appearance, targets in modes.items():
+                for target in targets:
+                    print(f"Retry {device} · {appearance} · {target}")
     if args.binder_page:
         print(f"Binder screenshots use the {args.binder_page} replay.")
-    total = len(expected) * len(args.devices) * len(args.appearances)
+    total = screenshot_count(args, expected)
     heading = (f"PokeDen · {args.scope} · {args.device} · {args.appearance} · "
                f"{total} screenshots · audits {'on' if args.audit else 'off'}")
     print(heading)
@@ -333,6 +384,8 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = options(argv)
     if args.plan or args.check:
+        if args.retry_failed is not None:
+            prepare_retry(ROOT, args)
         return execute(args)
     if args.install_app or args.dashboard or args.choose_phones or args.stop or args.kill:
         import review_background
@@ -344,6 +397,8 @@ def main(argv=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another local review is using this checkout. Let it finish before starting another.")
+        if args.retry_failed is not None:
+            prepare_retry(ROOT, args)
         if args.foreground:
             return execute(args)
         if sys.platform != "darwin":

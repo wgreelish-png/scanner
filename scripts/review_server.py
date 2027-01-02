@@ -17,6 +17,7 @@ import time
 import traceback
 from urllib.parse import urlsplit
 
+import review_retry
 from review_progress import progress, runner_line
 from ui_review_capture import SCOPES, screens
 
@@ -34,13 +35,17 @@ TYPES = {".log": "text/plain; charset=utf-8", ".png": "image/png", ".html": "tex
          ".zip": "application/zip"}
 
 
+def saved_run(root, name):
+    if re.fullmatch(r"[0-9]{8}-[0-9]{6}-[A-Za-z0-9_.-]+", name):
+        folder = root / "ReviewGallery" / name
+        if folder.resolve() == folder and regular(folder, "logs/run.json"):
+            return folder
+    raise RuntimeError("Unknown background review. Use its folder name from ReviewGallery.")
+
+
 def latest(root):
     try:
-        name = (root / CACHE / "latest").read_text().strip()
-        if re.fullmatch(r"[0-9]{8}-[0-9]{6}-[A-Za-z0-9_.-]+", name):
-            folder = root / "ReviewGallery" / name
-            if folder.resolve() == folder and (folder / "logs/run.json").is_file():
-                return folder
+        return saved_run(root, (root / CACHE / "latest").read_text().strip())
     except FileNotFoundError:
         pass
     raise RuntimeError("No saved background review. Start one with ./review.command.")
@@ -175,7 +180,6 @@ def list_phones(root, run):
 
 
 def start_review(root, run, scope, phones, parallel):
-    import review_background
     import review_mac
 
     if (scope not in SCOPES or type(parallel) is not bool or not isinstance(phones, list)
@@ -187,6 +191,13 @@ def start_review(root, run, scope, phones, parallel):
     argv = [scope, "--no-open", "--max-parallel", "3" if parallel else "1"]
     for phone in selected.values():
         argv.extend(["--phone", phone])
+    return launch_review(root, run, argv)
+
+
+def launch_review(root, run, argv):
+    import review_background
+    import review_mac
+
     try:
         args = review_mac.options(argv)
         with (root / CACHE / "review.lock").open("a") as lock:
@@ -195,7 +206,9 @@ def start_review(root, run, scope, phones, parallel):
             except BlockingIOError:
                 raise RuntimeError("A review is already running in this checkout.") from None
             if latest_name(root) != run:
-                raise RuntimeError("The review changed. Reopen Choose phones.")
+                raise RuntimeError("The review changed. Refresh the dashboard.")
+            if args.retry_failed is not None:
+                review_mac.prepare_retry(root, args)
             review_background.start(root, args, argv, lock, from_dashboard=True)
     except (ValueError, OSError, SystemExit) as exc:
         # The request already passed validation. Keep launcher failures separate
@@ -205,13 +218,10 @@ def start_review(root, run, scope, phones, parallel):
     return "Review started."
 
 
-def snapshot(root):
-    if not (root / CACHE / "latest").exists():
-        return dict(status="idle", launcher=None if active(root) else dict(run="", token=CONTROL_TOKEN))
-    folder = latest(root)
+def read_results(folder, *, running):
+    """Read the same XCTest records for a retry and the live dashboard."""
     state = read_manifest(folder)
-    prefix = f"/run/{folder.name}/"
-    if not state.get("finished") and not active(root):
+    if not state.get("finished") and not running:
         # A shutdown or forced exit may have left only the logs.
         state.update(status="interrupted", message="Runner exited before writing a final result.",
                      finished=(folder / "logs/review.log").stat().st_mtime)
@@ -228,7 +238,9 @@ def snapshot(root):
     unavailable = []
     for raw in lines:
         device, line = runner_line(raw)
-        if line.startswith("Unavailable simulators: "):
+        if match := re.fullmatch(r"Binder screenshots use the (\w+) replay\.", line):
+            state.setdefault("binder_page", match[1])
+        elif line.startswith("Unavailable simulators: "):
             unavailable = line.split(": ", 1)[1].split(", ")
         elif device is None and line.startswith("Starting the "):
             current = line.split(" ")[2]
@@ -237,25 +249,47 @@ def snapshot(root):
         elif match := re.match(r"(?:Target )?(large|compact|standard) · (iPhone .+? · iOS [\d.]+)", line):
             if match[1] in devices:
                 devices[match[1]] = match[2]
-    rows = progress(devices, state["appearances"], state["expected"], lines, logs, finished, unavailable)
+    rows = progress(devices, state["appearances"], state["expected"], lines, logs, finished, unavailable,
+                    expected_by_row=state.get("expected_by_row"))
+    state.update(devices=devices, rows=rows)
+    return state, lines, logs
+
+
+def snapshot(root):
+    if not (root / CACHE / "latest").exists():
+        return dict(status="idle", launcher=None if active(root) else dict(run="", token=CONTROL_TOKEN))
+    folder = latest(root)
+    prefix = f"/run/{folder.name}/"
+    state, lines, logs = read_results(folder, running=active(root))
+    finished = bool(state.get("finished"))
+    devices, rows = state["devices"], state["rows"]
     state["scheduler"] = None if finished or state["status"] != "running" else scheduler_snapshot(folder, devices)
     state["controls"] = controls(folder, state, state["scheduler"])
     state["launcher"] = dict(run=folder.name, token=CONTROL_TOKEN) if finished and not active(root) else None
+    if state["launcher"]:
+        try:
+            count = review_retry.count(review_retry.remaining(state))
+            if count:
+                state["launcher"]["retry_count"] = count
+        except (OSError, ValueError, TypeError, KeyError):
+            # An incomplete checkout must not prevent viewing saved results.
+            pass
     published = finished and regular(folder, "gallery/index.html")
     for row in rows:
         side = f"{row['device']}/{row['appearance']}"
         base = "gallery" if published else "captures"
         row["images"] = {}
         if row["confirmed"] is not None or finished:
-            for slug in state["expected"]:
+            expected = row.get("expected", state["expected"])
+            for slug in expected:
                 relative = f"{base}/{side}/{slug}.png"
                 if ARTIFACT.fullmatch(relative) and regular(folder, relative):
                     row["images"][slug] = prefix + relative
             if published and row["confirmed"] is not None and len(row["images"]) < row["confirmed"]:
                 row.update(status="failed", stage="Incomplete gallery", confirmed=len(row["images"]),
-                           missing=sorted(set(state["expected"]) - row["images"].keys()))
+                           missing=sorted(set(expected) - row["images"].keys()))
     archive = "PokeDen-UI-Review.zip"
-    state.update(devices=devices, rows=rows, log=prefix + "logs/review.log",
+    state.update(log=prefix + "logs/review.log",
                  logs={d: prefix + f"logs/{d}.log" for d in logs},
                  tail=[line[:800] for line in lines[-100:] if line.strip()],
                  gallery=prefix + "gallery/index.html" if published else None,
@@ -300,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
         self.json_reply(status, dict(message=message))
 
     def do_POST(self):
-        if self.path not in ("/api/control", "/api/phones", "/api/start"):
+        if self.path not in ("/api/control", "/api/phones", "/api/start", "/api/retry"):
             return self.reply(404, "Unknown dashboard action.")
         host = self.local_host()
         if (not host or self.headers.get_all("Origin") != ["http://" + host]
@@ -317,7 +351,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if self.path == "/api/phones" and set(data) == {"run"}:
                 return self.json_reply(200, list_phones(self.server.root, **data))
-            if self.path == "/api/start" and set(data) == {"run", "scope", "phones", "parallel"}:
+            if self.path == "/api/retry" and set(data) == {"run"} and data["run"]:
+                message = launch_review(self.server.root, data["run"], ["--retry-failed", "--no-open"])
+            elif self.path == "/api/start" and set(data) == {"run", "scope", "phones", "parallel"}:
                 message = start_review(self.server.root, **data)
             elif self.path == "/api/control" and set(data) == {"run", "target", "action"} and all(
                     isinstance(item, str) for item in data.values()):
@@ -379,9 +415,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Older servers closed stdout after startup and cannot launch some reviews.
-    # Leave those processes to finish their idle timeout on their own ports.
-    with (cache / "dashboard-v6.lock").open("a+") as lock:
+    # Keep the retry-capable viewer separate from older servers that do not
+    # understand /api/retry. Let them finish any active review.
+    with (cache / "dashboard-v7.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

@@ -2202,6 +2202,14 @@ import XCTest
             reveal(field, app: app)
         }
         tapVisibleLabelControl(field, screen: screen, app: app)
+        replaceFocusedValue(value, in: field)
+    }
+
+    private func replaceFocusedValue(_ value: String, in field: XCUIElement) {
+        if field.identifier == "customLabels.copies" {
+            UITestInteraction.replaceTrailingNumber(value, in: field)
+            return
+        }
         if let existing = field.value as? String, !existing.isEmpty,
            existing != field.placeholderValue || existing.allSatisfy({ $0.isNumber }) {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
@@ -2694,13 +2702,7 @@ import XCTest
 
     private func enter(_ value: String, field: XCUIElement, app: XCUIApplication) {
         tap(field, app: app)
-        if let existing = field.value as? String, !existing.isEmpty,
-           existing != field.placeholderValue || existing.allSatisfy({ $0.isNumber }) {
-            // A real numeric default can equal its placeholder (copies starts
-            // at "1"). It must still be replaced rather than appended to.
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
-        }
-        if !value.isEmpty { field.typeText(value) }
+        replaceFocusedValue(value, in: field)
     }
 
     private func reveal(_ element: XCUIElement, app: XCUIApplication,

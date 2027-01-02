@@ -40,6 +40,26 @@ class ReviewGalleryTests(unittest.TestCase):
         self.assertEqual(report["summary"], json.loads((self.output / "summary.json").read_text()))
         return report["captures"]
 
+    def test_retry_counts_only_requested_screens_for_each_phone_and_appearance(self):
+        plan = {"compact": {"dark": ["124-bulk-tag", "125-print-from-list"]},
+                "large": {"light": ["06-download-size", "124-bulk-tag"], "dark": ["99-diagnostics"]}}
+        self.capture("one", "124-bulk-tag", appearance="dark")
+        self.capture("two", "124-bulk-tag", device="large")
+        self.capture("three", "06-download-size", device="large")
+        self.capture("unplanned-appearance", "124-bulk-tag")
+        self.capture("wrong-row", "125-print-from-list", device="large")
+        summary = build_gallery(self.source, self.output, devices=("compact", "large"),
+                                expected={"06-download-size", "99-diagnostics", "124-bulk-tag", "125-print-from-list"},
+                                appearances=("light", "dark"), expected_by_row=plan)
+        self.assertEqual((summary["captures"], summary["screens"]), (3, 2))
+        self.assertEqual(summary["features"], [
+            dict(area="Setup", screens=1, expected=1, captures=1, flagged=0),
+            dict(area="Price tags", screens=2, expected=3, captures=2, flagged=0),
+            dict(area="Settings", screens=1, expected=1, captures=0, flagged=0)])
+        self.assertEqual(sum("Outside the requested review" in w for w in summary["warnings"]), 2)
+        self.assertEqual([w for w in summary["warnings"] if "Missing" in w],
+                         ["compact · dark · Missing 125-print-from-list", "large · dark · Missing 99-diagnostics"])
+
     def test_partial_review_feature_counts_include_completely_missing_workflows(self):
         self.capture(slug="11-camera", issues=[{"kind": "contrast", "message": "Check text"}])
         summary = build_gallery(self.source, self.output, expected={"11-camera", "12-confirm-match", "110-tags"},

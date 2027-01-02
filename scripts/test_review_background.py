@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import review_server
+import review_mac
 import test_review_mac
 from ui_review_capture import screens
 
@@ -105,6 +106,86 @@ def mac_environment():
         self.assertEqual(status["rows"][0]["confirmed"], len(screens("tags")))
         with self.assertRaises(RuntimeError):
             review_server.start_review(self.root, "", "tags", [selected], False)
+
+    def test_retry_rebuilds_before_running_only_each_phones_failed_appearances_and_preserves_source(self):
+        original = review_mac.new_directory(self.root, review_mac.options(["full"]))
+        logs = original / "logs"
+        (self.root / review_server.CACHE / "latest").write_text(original.name)
+        (logs / "run.json").write_text(json.dumps(dict(
+            scope="full", started=time.time() - 100, finished=time.time(), status="failed", max_parallel=1,
+            devices=["compact", "standard", "large"], appearances=["light", "dark"], audit=True,
+            expected=sorted(screens("full")))))
+        (logs / "review.log").write_text("Binder screenshots use the vintage replay.\n"
+            "[compact] Dedicated UI simulator: iPhone 13 mini · iOS 27.0\n"
+            "[standard] Dedicated UI simulator: iPhone 14 Pro · iOS 27.0\n"
+            "[large] Dedicated UI simulator: iPhone 17 Pro Max · iOS 27.0\n")
+        (logs / "compact.log").write_text(
+            "--- Reviewing compact in light mode ---\n"
+            "Test Case '-[CardShowScannerUITests.ReviewSellerUITests testBulkTag]' failed (2 seconds).\n"
+            "--- Reviewing compact in dark mode ---\n"
+            "Test Case '-[CardShowScannerUITests.ReviewExplorerUITests testDownloadSize]' failed (1 second).\n"
+            "Test Case '-[CardShowScannerUITests.ReviewSellerUITests testBulkTag]' passed (2 seconds).\n")
+        (logs / "standard.log").write_text(
+            "--- Reviewing standard in dark mode ---\n"
+            "Test Case '-[CardShowScannerUITests.ReviewExplorerUITests testUnavailableDownloadSize]' failed (1 second).\n")
+        (logs / "large.log").write_text(
+            "--- Reviewing large in light mode ---\n"
+            "Test Case '-[CardShowScannerUITests.ReviewSellerUITests testBulkTag]' passed (2 seconds).\n")
+        before = {p: p.read_bytes() for p in logs.iterdir()}
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(
+            test_review_mac.MacReviewTests().fixture_runtimes("27.0")), REVIEW_FAKE_SDK="27.0",
+            REVIEW_FAKE_SCREENS="06-download-size 07-download-unknown 124-bulk-tag")
+        self.assertEqual(review_server.snapshot(self.root)["launcher"]["retry_count"], 3)
+        with patch.dict(os.environ, self.env):
+            review_server.launch_review(self.root, original.name, ["--retry-failed", "--no-open"])
+        self.wait_for(lambda: not review_server.active(self.root))
+        retry = review_server.latest(self.root)
+        status = review_server.snapshot(self.root)
+        self.assertEqual(status["status"], "passed", (retry / "logs/review.log").read_text())
+        self.assertEqual(status["retry_of"], original.name)
+        self.assertEqual(status["binder_page"], "vintage")
+        self.assertEqual(status["phones"], {"compact": "iPhone 13 mini@27.0", "standard": "iPhone 14 Pro@27.0"})
+        self.assertEqual(status["max_parallel"], 1)
+        self.assertNotIn("retry_count", status["launcher"])
+        self.assertEqual([(r["device"], r["appearance"], r["confirmed"]) for r in status["rows"]],
+                         [("compact", "light", 1), ("compact", "dark", 1), ("standard", "dark", 1)])
+        self.assertEqual(json.loads((retry / "gallery/summary.json").read_text())["captures"], 3)
+        self.assertEqual({p: p.read_bytes() for p in logs.iterdir()}, before)
+        self.assertNotEqual(retry, original)
+        calls = [json.loads(s) for s in self.events.read_text().splitlines()]
+        steps = [c for c in calls if c["tool"] == "xcodebuild"]
+        self.assertEqual([c["args"][0] for c in steps],
+                         ["build-for-testing", "test-without-building", "test-without-building",
+                          "build-for-testing", "test-without-building"])
+        self.assertEqual([[a.split("/")[-1] for a in c["args"] if a.startswith("-only-testing:")]
+                          for c in steps if c["args"][0] == "test-without-building"],
+                         [["testBulkTag"], ["testDownloadSize"], ["testUnavailableDownloadSize"]])
+        self.assertTrue(all(c["skipAudits"] is None for c in steps))
+
+    def test_failed_retry_build_keeps_the_selection_until_it_can_be_tested(self):
+        self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(
+            test_review_mac.MacReviewTests().fixture_runtimes("27.0")), REVIEW_FAKE_SDK="27.0",
+            SCANNER_FAIL_ACTION="build-for-testing")
+        self.launch("tags", "--phone", "iPhone 13 mini@27.0")
+        self.wait_for(lambda: not review_server.active(self.root))
+        self.assertNotIn("retry_count", review_server.snapshot(self.root)["launcher"])
+        with (review_server.latest(self.root) / "logs/compact.log").open("a") as log:
+            log.write("--- Reviewing compact in dark mode ---\n"
+                      "Test Case '-[CardShowScannerUITests.ReviewSellerUITests testBulkTag]' failed (2 seconds).\n")
+        self.launch("--retry-failed")
+        self.wait_for(lambda: not review_server.active(self.root))
+        status = review_server.snapshot(self.root)
+        self.assertEqual(status["status"], "failed")
+        self.assertEqual(status["launcher"]["retry_count"], 1)
+        self.assertEqual([c["args"][0] for c in map(json.loads, self.events.read_text().splitlines())
+                          if c["tool"] == "xcodebuild"], ["build-for-testing", "build-for-testing"])
+        self.env.pop("SCANNER_FAIL_ACTION")
+        self.launch("--retry-failed")
+        self.wait_for(lambda: not review_server.active(self.root))
+        status = review_server.snapshot(self.root)
+        self.assertEqual(status["status"], "passed", status["tail"])
+        self.assertEqual(status["rows"][0]["confirmed"], 1)
+        self.assertNotIn("retry_count", status["launcher"])
 
     def test_detached_dashboard_launches_quick_mini_after_releasing_port_pipe(self):
         # Exercise the actual server after its startup handshake. Make the

@@ -62,7 +62,7 @@ def build_errors(lines):
     return errors or ([fallback] if fallback else [])
 
 
-def _details(rows, device, log, expected):
+def _details(rows, device, log):
     row = None
     tests = {}
     for line in log.splitlines():
@@ -77,7 +77,7 @@ def _details(rows, device, log, expected):
         if "Failure collecting diagnostics from simulator:" in line:
             row["errors"].append("Simulator diagnostics · " + line.split("from simulator: ", 1)[-1][:180])
         if "PokeDen review " in line and (screen := SCREEN.search(line)):
-            if screen[1] in expected:
+            if screen[1] in row["expected"]:
                 row["_latest"] = f"{screen[1]} {screen[2]}"
                 if screen[2] == "saved":
                     row["saved"].add(screen[1])
@@ -110,14 +110,14 @@ def _details(rows, device, log, expected):
             test["status"] = "failed"
 
 
-def _close(row, total):
+def _close(row):
     if not row or row["status"] != "running":
         return
     if row["errors"] or row["missing"] or any(t["status"] == "failed" for t in row["tests"]):
         row.update(status="failed", stage="Review failed")
     elif row.get("checkpoint"):
         row.update(status="interrupted", stage="Stopped before final verification")
-    elif row["confirmed"] == total:
+    elif row["confirmed"] == len(row["expected"]):
         row.update(status="passed", stage="Screenshots verified")
     elif row["confirmed"] is not None:
         row.update(status="failed", stage="Incomplete screenshots")
@@ -125,23 +125,29 @@ def _close(row, total):
         row.update(status="interrupted", stage="Stopped before verification")
 
 
-def progress(devices, appearances, expected, lines, logs, finished, unavailable=()):
+def progress(devices, appearances, expected, lines, logs, finished, unavailable=(), *, expected_by_row=None):
     """Replay one runner log. A saved attachment isn't a verified capture."""
     expected = set(expected)
     rows, phases = {}, {}
     for device in devices:
         for appearance in appearances:
+            planned = expected
+            if expected_by_row is not None:
+                planned = expected.intersection(expected_by_row.get(device, {}).get(appearance, ()))
+                if not planned:
+                    continue
             row = dict(device=device, appearance=appearance, status="queued", stage="Queued",
-                       elapsed=0, idle=0, confirmed=None, saved=set(), missing=[], errors=[], tests=[])
+                       expected=planned, elapsed=0, idle=0, confirmed=None, saved=set(), missing=[], errors=[], tests=[])
             if device in unavailable:
                 row.update(status="skipped", stage="Simulator unavailable")
             rows[device, appearance] = row
+            # A retry can skip the first appearance on this phone.
+            phases.setdefault(f"Starting the {device} iPhone review.", row)
             phases[f"Setting {device} appearance to {appearance}"] = row
             phases[f"Reviewing {device} in {appearance} mode"] = row
             phases[f"Exporting {device} {appearance} attachments"] = row
             phases[f"Checking {device} {appearance} screenshots"] = row
-        phases[f"Starting the {device} iPhone review."] = rows[device, appearances[0]]
-        _details(rows, device, logs.get(device, ""), expected)
+        _details(rows, device, logs.get(device, ""))
 
     streams = {}
     for raw in lines:
@@ -149,7 +155,7 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
         current = streams.get(device)
         if device is None and line.startswith(("Preparing the gallery", "Review stopped.", "Review killed.")):
             for active in streams.values():
-                _close(active, len(expected))
+                _close(active)
             streams.clear()
             finished = True
             continue
@@ -164,15 +170,15 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
             continue
         if device and (exit_code := DEVICE_EXIT.fullmatch(line)):
             code = int(exit_code[1])
-            planned = [row for row in rows.values() if row["device"] == device]
+            device_rows = [row for row in rows.values() if row["device"] == device]
             # A worker can exit before Bash prints a phase failure. Preserve
             # any earlier failure when the other appearance ran successfully.
             if current and current["status"] == "running" and code:
                 current["errors"].append(line)
                 if code < 0 or code in (129, 130, 137, 143):
                     current.update(status="interrupted", stage="Interrupted")
-            _close(streams.pop(device, None), len(expected))
-            for row in planned:
+            _close(streams.pop(device, None))
+            for row in device_rows:
                 if row["status"] == "queued":
                     row.update(status="skipped", stage="Not run")
             continue
@@ -181,7 +187,7 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
             if device and row["device"] != device:
                 continue
             if row is not current:
-                _close(current, len(expected))
+                _close(current)
                 streams[device] = row
             if row["status"] == "queued":
                 row["status"] = "running"
@@ -193,8 +199,9 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
         if not current:
             continue
         row = current
+        planned = row["expected"]
         if line.startswith(("Dedicated UI simulator shutdown", "Check ")):
-            _close(row, len(expected))
+            _close(row)
             streams.pop(device)
         elif line in PREPARATION:
             row["stage"] = line
@@ -206,7 +213,7 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
             if beat[3]:
                 row["stage"] = beat[3]
                 slug, _, action = beat[3].partition(" ")
-                if action == "saved" and slug in expected:
+                if action == "saved" and slug in planned:
                     row["saved"].add(slug)
         elif duration := re.fullmatch(r"Reviewing \w+ in \w+ mode finished after (\d+)s\.", line):
             row["elapsed"] = int(duration[1])
@@ -222,7 +229,7 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
             if failure[1].startswith("Exporting ") and row["confirmed"] is None:
                 # The runner skips verification after a failed xcresult export.
                 # Keep the XCTest attachment list separate from the gallery count.
-                row.update(confirmed=0, missing=sorted(expected))
+                row.update(confirmed=0, missing=sorted(planned))
             if failure[1].startswith(("Reviewing ", "Building ")):
                 row["elapsed"] = int(failure[3])
             if failure[4] in ("129", "130", "143"):
@@ -240,21 +247,21 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
         elif checkpoint := CHECKPOINT.fullmatch(line):
             # A checkpoint makes the exported images available while other
             # methods of this appearance are still queued or paused.
-            if (checkpoint[1] == row["appearance"] and int(checkpoint[3]) == len(expected)
-                    and int(checkpoint[2]) <= len(expected) and row["status"] == "running"):
+            if (checkpoint[1] == row["appearance"] and int(checkpoint[3]) == len(planned)
+                    and int(checkpoint[2]) <= len(planned) and row["status"] == "running"):
                 row.update(confirmed=int(checkpoint[2]), checkpoint=True)
         elif captures := re.search(r" · (light|dark) · (\d+)/(\d+) captures$", line):
-            if captures[1] == row["appearance"] and int(captures[3]) == len(expected):
+            if captures[1] == row["appearance"] and int(captures[3]) == len(planned):
                 row.pop("checkpoint", None)
                 row["confirmed"] = int(captures[2])
-                _close(row, len(expected))
+                _close(row)
         elif line.startswith("Missing or incomplete captures: "):
-            row["missing"] = [slug for slug in line.split(": ", 1)[1].split(", ") if slug in expected]
+            row["missing"] = [slug for slug in line.split(": ", 1)[1].split(", ") if slug in planned]
 
     for row in rows.values():
         row.pop("_used", None)
         if finished:
-            _close(row, len(expected))
+            _close(row)
         latest = row.pop("_latest", "")
         if latest and row["status"] == "running":
             if not row["stage"].startswith(("Checking ", "Exporting ")):
@@ -266,4 +273,8 @@ def progress(devices, appearances, expected, lines, logs, finished, unavailable=
                 if test["status"] == "running":
                     test["status"] = "interrupted"
         row["saved"] = sorted(row["saved"])
+        if expected_by_row is None:
+            del row["expected"]
+        else:
+            row["expected"] = sorted(row["expected"])
     return list(rows.values())

@@ -147,6 +147,75 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(list(args.phones.values()), request["phones"])
             self.assertTrue(launch.call_args.kwargs["from_dashboard"])
 
+    def test_retry_is_run_scoped_and_only_replays_known_failures_in_the_original_scope(self):
+        self.data.update(finished=time.time(), status="failed", exit_code=1)
+        self.manifest.write_text(json.dumps(self.data))
+        headers = {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.viewer.server_port}",
+                   "X-Review-Token": review_server.CONTROL_TOKEN}
+
+        def send(status, body=None, **extra):
+            return json.loads(self.request("/api/retry", status, {**headers, **extra}, "POST",
+                                           json.dumps(body or {"run": self.run.name})))
+
+        path = self.files / "standard.log"
+        with path.open("a") as log:
+            for name, outcome in (("testGradedTag", "passed"), ("testBulkTag", "skipped"),
+                                  ("testRetiredTest", "failed"), ("testListsAndSavedMarket", "failed")):
+                log.write(f"Test Case '-[CardShowScannerUITests.ReviewSellerUITests {name}]' {outcome} (2 seconds).\n")
+        with patch("review_background.start") as launch:
+            self.assertNotIn("retry_count", json.loads(self.request("/api/status"))["launcher"])
+            self.assertIn("No failed review tests", send(409)["message"])
+            with path.open("a") as log:
+                log.write("Test Case '-[CardShowScannerUITests.ReviewSellerUITests testBulkTag]' failed (1 second).\n" * 2)
+            self.assertEqual(json.loads(self.request("/api/status"))["launcher"]["retry_count"], 1)
+            send(403, Origin="https://example.invalid")
+            send(403, **{"X-Review-Token": "wrong"})
+            send(400, {"run": self.run.name, "methods": ["arbitrary"]})
+            send(409, {"run": "stale"})
+            with (self.cache / "review.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                send(409)
+            launch.assert_not_called()
+            send(202)
+            args = launch.call_args.args[1]
+            self.assertEqual(args.retry_methods, {"standard": {"dark": [
+                "CardShowScannerUITests/ReviewSellerUITests/testBulkTag"]}})
+            self.assertEqual(args.expected_by_row, {"standard": {"dark": ["124-bulk-tag"]}})
+            self.assertEqual(args.phones, {"standard": "iPhone 14 Pro@27.0"})
+            self.assertEqual(args.retry_of, self.run.name)
+            self.assertTrue(launch.call_args.kwargs["from_dashboard"])
+
+    def test_an_interrupted_retry_excludes_passes_and_retains_original_unfinished_failures(self):
+        prefix = "CardShowScannerUITests/ReviewSellerUITests/"
+        names = ["testBulkTag", "testGradedTag", "testSimulatedPrintOrder"]
+        self.data.update(retry_of="previous", retry_methods={"standard": {"dark": [prefix + n for n in names]}})
+        self.manifest.write_text(json.dumps(self.data))
+        with (self.files / "standard.log").open("a") as log:
+            log.write("Test Case '-[CardShowScannerUITests.ReviewSellerUITests testBulkTag]' passed (1 second).\n"
+                      "Test Case '-[CardShowScannerUITests.ReviewSellerUITests testGradedTag]' failed (2 seconds).\n")
+        self.assertEqual(review_server.snapshot(self.root)["launcher"]["retry_count"], 2)
+        with patch("review_background.start") as launch:
+            review_server.launch_review(self.root, self.run.name, ["--retry-failed", "--no-open"])
+            methods = launch.call_args.args[1].retry_methods["standard"]["dark"]
+            self.assertCountEqual(methods, [prefix + n for n in names[1:]])
+
+    def test_retry_plan_supports_named_reviews_and_never_guesses_a_phone(self):
+        self.manifest.write_text(json.dumps(dict(self.data, status="failed", finished=time.time())))
+        with (self.files / "standard.log").open("a") as log:
+            log.write("Test Case '-[CardShowScannerUITests.ReviewSellerUITests testGradedTag]' failed (1 second).\n")
+        (self.cache / "latest").unlink()
+        with patch.object(review_mac, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(review_mac.main(["--retry-failed", self.run.name, "--plan"]), 0)
+            self.assertIn("testGradedTag", out.getvalue())
+            self.assertIn("iPhone 14 Pro · iOS 27.0", out.getvalue())
+            with self.assertRaisesRegex(RuntimeError, "Unknown background review"):
+                review_mac.main(["--retry-failed", "../" + self.run.name, "--plan"])
+            self.log.write_text("")
+            with self.assertRaisesRegex(RuntimeError, "identify the original"):
+                review_mac.main(["--retry-failed", self.run.name, "--plan"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            review_mac.options(["--retry-failed", "--phone", "iPhone 16 Pro"])
+
     def test_choose_phones_opens_without_an_existing_review_or_starting_a_job(self):
         (self.cache / "latest").unlink()
         with patch("review_background.show_dashboard") as show:

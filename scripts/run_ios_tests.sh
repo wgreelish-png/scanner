@@ -168,13 +168,23 @@ if [ "$#" -gt 1 ]; then
   done
 fi
 if [ -n "$SCANNER_REVIEW_LOCAL" ]; then
-  # Only the fixed mappings in ui_review_capture may supply a method selector.
-  targets=$(python3 scripts/ui_review_capture.py targets "$SCANNER_REVIEW_SCOPE")
-  [ -n "$targets" ] || { echo "No review tests selected" >&2; exit 2; }
-  SCANNER_TEST_SELECTION=()
-  while IFS= read -r target; do
-    SCANNER_TEST_SELECTION+=(-only-testing:"$target")
-  done <<< "$targets"
+  scanner_local_selection() {
+    local target targets
+    targets=$(python3 scripts/ui_review_capture.py targets "$SCANNER_REVIEW_SCOPE" \
+      --appearances "${SCANNER_REVIEW_APPEARANCES[@]}" "$@")
+    [ -n "$targets" ] || { echo "No review tests selected" >&2; exit 2; }
+    SCANNER_TEST_SELECTION=()
+    while IFS= read -r target; do
+      SCANNER_TEST_SELECTION+=(-only-testing:"$target")
+    done <<< "$targets"
+    SCANNER_TEST_SELECTION+=(-testLanguage en -testRegion US)
+  }
+  # Validate the whole retry before creating a simulator. Build once for the
+  # union of selected methods, even when light and dark failed different tests.
+  scanner_local_selection
+else
+  # Local retry plans must never narrow an ordinary CI job.
+  unset SCANNER_REVIEW_RETRY
 fi
 # Evidence fixtures run in their own job; the broad UI job retains the existing
 # scanner, list, pricing and connection cases without repeating the new charts.
@@ -281,7 +291,9 @@ if [ "$SCANNER_UI_RUN" = true ]; then
   DEVICE_ID=$(cat "$SCANNER_WORK_DIR/device-id")
   scanner_phase "Starting dedicated UI simulator"
   scanner_command python3 scripts/prepare_ui_simulator.py boot "$DEVICE_ID"
-  SCANNER_TEST_SELECTION+=(-testLanguage en -testRegion US)
+  if [ -z "$SCANNER_REVIEW_LOCAL" ]; then
+    SCANNER_TEST_SELECTION+=(-testLanguage en -testRegion US)
+  fi
 else
   scanner_phase "Selecting native simulator"
   scanner_command python3 scripts/process_budget.py --seconds "${SCANNER_SIMCTL_TIMEOUT_SECONDS:-300}" -- xcrun simctl list devices available -j > "$SCANNER_WORK_DIR/devices.json"
@@ -410,6 +422,9 @@ if [ "$SCANNER_UI_RUN" = true ]; then
         scanner_command python3 scripts/ui_review_capture.py finish "$SCANNER_WORK_DIR/selection.json" \
           "$appearance" "$SCANNER_REVIEW_OUTPUT" --scope "$SCANNER_REVIEW_SCOPE" || scanner_review_failure "$?"
         continue
+      fi
+      if [ "${SCANNER_REVIEW_RETRY+x}" = x ]; then
+        scanner_local_selection --for-appearance "$appearance"
       fi
       scanner_test_pass "$result" || scanner_review_failure "$?"
       scanner_phase "Exporting $SCANNER_REVIEW_SIZE $appearance attachments"

@@ -69,6 +69,11 @@ main { padding:30px 0 36px }
 #picker-bottom .flex { gap:18px }
 #picker-summary { font-weight:550 }
 #picker-error { color:var(--red)!important; overflow-wrap:anywhere }
+#retry-source { margin-top:4px; overflow-wrap:anywhere }
+#retry-panel { padding:16px 20px; margin-bottom:18px; background:var(--tint); border-color:#c9dffb; flex-wrap:wrap; gap:12px 20px }
+#retry-panel > div { flex:1 1 360px; font-size:13px }
+#retry-panel strong { display:block; font-size:14px; margin-bottom:3px }
+#retry-error { margin-top:6px; color:var(--red); overflow-wrap:anywhere }
 .stats { display:grid; grid-template-columns:repeat(4,1fr); padding:20px 0; margin-bottom:20px }
 .stat { padding:0 clamp(15px,2vw,30px); min-width:0 }
 .stat + .stat { border-left:1px solid var(--line) }
@@ -210,6 +215,7 @@ main { padding:30px 0 36px }
   <symbol id="pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9v6m6-6v6"/></symbol>
   <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
   <symbol id="loading" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></symbol>
+  <symbol id="retry" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10A9 9 0 1 1 4 16"/></symbol>
   <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
   <symbol id="cancel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
   <symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.1"/></symbol>
@@ -268,6 +274,7 @@ main { padding:30px 0 36px }
     <div>
       <div class="heading"><h1 id="heading">Simulator review</h1><div id="overall" role="status"></div></div>
       <p id="meta"></p>
+      <p class="small" id="retry-source" hidden></p>
     </div>
     <div class="flex">
       <button class="action" id="choose-phones" hidden>Choose phones</button>
@@ -278,6 +285,16 @@ main { padding:30px 0 36px }
   </div>
   <p id="control-note" role="status" hidden></p>
   <p id="message" role="alert" hidden></p>
+  <section class="panel between" id="retry-panel" aria-label="Retry failed tests" hidden>
+    <div>
+      <strong>Rebuild with your latest local changes</strong>
+      <p id="retry-help">Only failed tests run again on the same phones and in the same appearance modes. The original review stays saved.</p>
+      <p id="retry-error" role="alert" hidden></p>
+    </div>
+    <button class="action primary" type="button" id="retry-failed" aria-describedby="retry-help">
+      <svg aria-hidden="true"><use href="#retry"/></svg><span id="retry-label"></span>
+    </button>
+  </section>
   <div id="data" hidden>
     <section class="stats panel" aria-label="Review summary">
       <div class="stat">
@@ -375,6 +392,7 @@ const inProgress = r => ["running","queued"].includes(r.status);
 const unexported = r => r.missing.filter(s => r.saved.includes(s));
 const key = r => r.device + "/" + r.appearance;
 const model = r => state.devices[r.device] || cap(r.device);
+const plannedScreens = r => r.expected ?? state.expected;
 const clock = s => [Math.floor(s/3600), Math.floor(s/60)%60, Math.floor(s)%60]
   .map(n => String(n).padStart(2,"0")).join(":");
 let state, pinned, selected, tab, previousDetails, followLog = true;
@@ -411,7 +429,7 @@ function note(id, text) {
 }
 
 const sizes = ["compact","standard","large"];
-let picker, firstLoad = true;
+let picker, firstLoad = true, retrying = false;
 const selections = () => sizes.map(size => $("pick-" + size).value).filter(Boolean);
 function updatePlan() {
   if (!picker?.scopes) return;
@@ -429,7 +447,7 @@ function closePicker() {
   $("picker").hidden = true;
   $("choose-phones").hidden = !state?.launcher;
 }
-async function pickerRequest(path, request, fields = {}) {
+async function launchRequest(path, request, fields = {}) {
   const response = await fetch("/api/" + path, {
     method:"POST", mode:"same-origin", redirect:"error", signal:request.controller.signal,
     headers:{"Content-Type":"application/json","X-Review-Token":request.token},
@@ -438,6 +456,40 @@ async function pickerRequest(path, request, fields = {}) {
   const result = await response.json();
   if (!response.ok) throw new Error(result.message || "Could not reach the review runner.");
   return result;
+}
+function retryControls() {
+  const panel = $("retry-panel"), button = $("retry-failed"), launcher = state?.launcher;
+  const count = launcher?.retry_count;
+  $("choose-phones").disabled = retrying;
+  panel.hidden = !launcher?.run || !launcher.token || !Number.isInteger(count) || count < 1 ||
+    !["failed","interrupted","passed","timeout"].includes(state.status);
+  if (panel.hidden || panel.dataset.run !== launcher.run) note("retry-error", "");
+  if (panel.hidden) return;
+  const {run, token} = launcher;
+  panel.dataset.run = run;
+  button.disabled = retrying || !!picker?.starting;
+  $("retry-label").textContent = retrying ? "Starting retry…" : "Retry failed tests (" + count + ")";
+  button.onclick = async () => {
+    if (panel.hidden || retrying || picker?.starting || state.launcher?.run !== run ||
+        state.launcher.token !== token || state.launcher.retry_count !== count) return;
+    closePicker();
+    retrying = true;
+    note("retry-error", "");
+    retryControls();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      await launchRequest("retry", {run, token, controller});
+    } catch (error) {
+      if (state.launcher?.run === run && state.launcher.token === token)
+        note("retry-error", error.name === "AbortError" ? "Check the latest review before trying again." : error.message);
+    } finally {
+      clearTimeout(timeout);
+      await poll();
+      retrying = false;
+      retryControls();
+    }
+  };
 }
 function setOptions(id, items, selected) {
   const select = $(id);
@@ -450,7 +502,7 @@ function setOptions(id, items, selected) {
   select.onchange = updatePlan;
 }
 async function choosePhones() {
-  if (!state?.launcher || picker?.starting) return;
+  if (!state?.launcher || picker?.starting || retrying) return;
   closePicker();
   const request = picker = {...state.launcher, controller:new AbortController(), starting:false};
   $("picker").hidden = $("cancel-picker").disabled = false;
@@ -459,7 +511,7 @@ async function choosePhones() {
   note("picker-status", "Checking installed iPhones and iOS runtimes in Xcode…");
   note("picker-error", "");
   try {
-    const {phones, scopes} = await pickerRequest("phones", request);
+    const {phones, scopes} = await launchRequest("phones", request);
     if (picker !== request) return;
     if (!sizes.some(size => phones[size].length))
       throw new Error("No compatible iPhones found. Check Xcode → Settings → Components for an iOS 17 or newer runtime.");
@@ -489,12 +541,13 @@ $("start-review").onclick = async () => {
   const request = picker, phones = selections();
   if (!request?.scopes || request.starting || !phones.length || request.run !== state.launcher?.run) return;
   request.starting = true;
+  retryControls();
   $("start-review").disabled = $("refresh-phones").disabled = $("cancel-picker").disabled = true;
   $("picker-options").hidden = $("picker-bottom").hidden = true;
   note("picker-status", "Starting review…");
   note("picker-error", "");
   try {
-    await pickerRequest("start", request, {scope:$("review-scope").value, phones,
+    await launchRequest("start", request, {scope:$("review-scope").value, phones,
       parallel:phones.length > 1 && $("picker-parallel").checked});
     if (picker === request) closePicker();
   } catch (error) {
@@ -674,13 +727,14 @@ function summary() {
   const finished = rows.filter(r => !inProgress(r));
   const passed = finished.filter(r => r.status === "passed").length;
   const skipped = finished.filter(r => r.status === "skipped").length;
-  const total = rows.length * state.expected.length;
+  const total = rows.reduce((sum,r) => sum + plannedScreens(r).length, 0);
   const checked = rows.reduce((n,r) => n + (r.confirmed || 0), 0);
   const tests = rows.flatMap(r => r.tests);
   const failed = tests.filter(t => t.status === "failed").length;
-  const title = cap(scope) + " review";
+  const title = cap(scope) + " review" + (state.retry_of ? " · Retry" : "");
   document.title = names[status] + " · " + title + " · PokeDen";
   $("heading").textContent = title;
+  note("retry-source", state.retry_of ? "Retry of " + state.retry_of : "");
   if ($("overall").dataset.status !== status) {
     $("overall").replaceChildren(badge(status));
     $("overall").dataset.status = status;
@@ -699,7 +753,8 @@ function summary() {
   const pending = rows.reduce((n,r) => n + (inProgress(r) ? Math.max(0,r.saved.length - (r.confirmed || 0)) : 0), 0);
   const lost = rows.reduce((n,r) => n + unexported(r).length, 0);
   $("capture-summary").textContent = [pending && pending + " awaiting export", lost && lost + " saved but missing"]
-    .filter(Boolean).join(" · ") || state.expected.length + " planned per run";
+    .filter(Boolean).join(" · ") || (state.retry_of ?
+      total + " planned for this retry" : state.expected.length + " planned per run");
   $("tests").textContent = tests.filter(t => t.status === "passed").length;
   const testCount = element("span", "", failed + " failed");
   if (failed) testCount.id = "bad-count";
@@ -709,8 +764,8 @@ function summary() {
 }
 function matrix(current) {
   const runs = $("runs");
-  const total = state.expected.length;
   state.rows.forEach((r,i) => {
+    const total = plannedScreens(r).length;
     let row = runs.children[i];
     if (!row) {
       row = element("button","matrix run");
@@ -789,7 +844,8 @@ function details(r) {
     (r.saved.length ? r.saved.length + " saved · Unverified" : "No verified captures yet") :
     r.checkpoint ? r.confirmed + " verified so far" :
     r.confirmed + " verified · " + missing.length + " missing" + (lost.length ? " · " + lost.length + " saved but unavailable" : "");
-  const counts = {tests:r.tests.length, screens:state.expected.length, issues};
+  const screens = plannedScreens(r);
+  const counts = {tests:r.tests.length, screens:screens.length, issues};
   document.querySelectorAll(".tab").forEach(btn => {
     btn.setAttribute("aria-pressed", btn.dataset.tab === tab);
     btn.querySelector("span").textContent = counts[btn.dataset.tab];
@@ -797,7 +853,7 @@ function details(r) {
 
   // Only refresh the active list when its content changes. Preserve keyboard
   // focus on a screenshot and the reader's position during live updates.
-  const fingerprint = JSON.stringify([selected, tab, r.tests, r.missing, r.errors, r.saved, r.images, r.status]);
+  const fingerprint = JSON.stringify([selected, tab, screens, r.tests, r.missing, r.errors, r.saved, r.images, r.status]);
   if (fingerprint === previousDetails) return;
   previousDetails = fingerprint;
   const items = $("items");
@@ -809,7 +865,7 @@ function details(r) {
     if (!list.length) list.push(element("p","empty",inProgress(r) ?
       "Test results will appear as Xcode reports them." : "No individual test results were recorded. Check the logs for details."));
   } else if (tab === "screens") {
-    for (const slug of state.expected) {
+    for (const slug of screens) {
       const url = r.images[slug];
       const label = url ? "View" : lost.includes(slug) ? "Saved · Missing" : missing.includes(slug) ? "Missing" : r.saved.includes(slug) ?
         "Saved · Unverified" : inProgress(r) ? "Pending" : "Unavailable";
@@ -835,12 +891,14 @@ function setFollow(value) {
 function render() {
   if (picker && (picker.run !== state.launcher?.run || picker.token !== state.launcher?.token)) closePicker();
   $("choose-phones").hidden = !state.launcher || !!picker;
+  retryControls();
   const idle = state.status === "idle";
   $("runner-output").hidden = idle;
   if (firstLoad && state.launcher && (idle || location.hash === "#phones")) choosePhones();
   firstLoad = false;
   if (idle) {
     $("heading").textContent = "Simulator review";
+    note("retry-source", "");
     $("meta").textContent = state.launcher ? "No previous reviews in this checkout." : "Waiting for the active review…";
     $("data").hidden = true;
     return;
@@ -902,6 +960,7 @@ async function poll() {
     feedback("");
     if (state) state.controls = state.launcher = null;
     closePicker();
+    retryControls();
     controls();
     $("scheduler").hidden = true;
     $("sync").className = "off";

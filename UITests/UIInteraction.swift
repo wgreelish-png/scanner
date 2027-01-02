@@ -4,6 +4,23 @@ import XCTest
 /// use a checked screen coordinate, avoiding XCTest's AXScrollToVisible action
 /// on a button that is already in the navigation bar.
 @MainActor enum UITestInteraction {
+    /// Call after focusing the field. A center tap on a trailing-aligned
+    /// number can place the caret before the digits, turning 1 into 31.
+    static func replaceTrailingNumber(_ value: String, in field: XCUIElement,
+                                      file: StaticString = #filePath, line: UInt = #line) {
+        guard let current = field.value as? String, !current.isEmpty, current.allSatisfy({ $0.isNumber }) else {
+            XCTFail("Expected a prefilled quantity in \(field.identifier)", file: file, line: line)
+            return
+        }
+        // The initial copies value and placeholder are both "1". Delete
+        // the actual digits from the end even when those strings match.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -1, dy: 0)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        field.typeText(value)
+        XCTAssertEqual(field.value as? String, value, "Replace the entire quantity", file: file, line: line)
+    }
+
     @discardableResult
     static func selectInventoryScope(_ rawValue: String, in app: XCUIApplication, search: String? = nil,
                                      file: StaticString = #filePath, line: UInt = #line) -> Bool {
@@ -130,6 +147,46 @@ import XCTest
             return tapToolbar(element, in: app, identifier: identifier, file: file, line: line)
         }
         element.tap()
+        return true
+    }
+
+    @discardableResult
+    static func tapSwitch(_ row: XCUIElement, to isOn: Bool, in app: XCUIApplication,
+                          file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard reveal(row, in: app, file: file, line: line) else { return false }
+        let expected = isOn ? "1" : "0"
+        guard row.isEnabled, row.value as? String == (isOn ? "0" : "1") else {
+            return fail("Expected an enabled switch ready to change to \(expected)", row, in: app,
+                        identifier: nil, file: file, line: line)
+        }
+        // SwiftUI can expose both a labeled row and its smaller UISwitch.
+        // The center of the row can hit only the label on compact phones.
+        let frame = row.frame
+        let controls = app.switches.matching(NSPredicate(format: "identifier == %@", ""))
+            .allElementsBoundByIndex.filter {
+                let bounds = $0.frame
+                return !bounds.isEmpty && bounds.width < frame.width && frame.contains(bounds)
+            }
+        guard controls.count <= 1 else {
+            return fail("Multiple switches inside the selected row", row, in: app,
+                        identifier: nil, file: file, line: line)
+        }
+        if let control = controls.first {
+            guard control.isEnabled, touchable(control, in: app) else {
+                return fail("Native switch is disabled or covered", row, in: app,
+                            identifier: nil, file: file, line: line)
+            }
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            // Some runtimes expose just one element. In the English test
+            // layout the switch sits at the trailing edge of a wide row.
+            let x = max(0.5, 1 - 28 / frame.width)
+            row.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+        }
+        guard wait(timeout: 5, until: { row.exists && row.value as? String == expected }) else {
+            return fail("Switch did not change to \(expected) after one tap", row, in: app,
+                        identifier: nil, file: file, line: line)
+        }
         return true
     }
 
