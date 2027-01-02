@@ -1,10 +1,12 @@
 # PokeDen Collectibles — confirmed physical scans
 
-Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (169) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
+Native SwiftUI and SwiftData app for iPhone running iOS 17 or later. Version 1.0 (170) includes [TestFlight setup and access guidance](docs/TestFlight.md), [Mac signing instructions](docs/TestFlightSigning.md) and [beta review notes](docs/TestFlightNotes.md).
 
 For development, start with [Project context](PROJECT_CONTEXT.md) and [Working in this repository](AGENTS.md). See [Integrations](INTEGRATIONS.md) for service boundaries, [Known issues](KNOWN_ISSUES.md) for open findings, [Roadmap](ROADMAP.md) for proposed work and [Changelog](CHANGELOG.md) for build history.
 
 Double-click **review.command** on a Mac for a [local simulator review](docs/SimulatorReview.md#run-on-your-mac). Run `./review.command tags` for just the label workflow or `./review.command full` for 150 checkpoints on three iPhone sizes in light and dark mode (900 screenshots). Filter the gallery by feature, phone, appearance or findings. Use `./review.command photo` to review single-card photos, missed scans and the simulated NSP exchange.
+
+Build 170 adds **Settings → Diagnostics → Automatically share failure logs**. Each seller can opt in separately when a private feedback service is configured. [Failure reports](docs/DeviceHealthMonitoring.md#automatic-failure-logs) include up to 30 minutes of active use before an error. A clean session sends nothing.
 
 Build 169 updates the seller workflow from setup through checkout. In Photo Scan, center one card and keep its four corners visible. The open guides leave room for the controls. Recognition still uses the whole image. [Print Order](docs/LabelPrintOrder.md) separates printed and applied totals and highlights the next sticker. Quick Feedback can save a private draft on the phone before you decide whether to send it.
 

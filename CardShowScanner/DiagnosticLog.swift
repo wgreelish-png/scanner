@@ -595,6 +595,21 @@ private struct DiagnosticShowDay {
     private static let console = Logger(subsystem: Bundle.main.bundleIdentifier ?? "CardShowScanner", category: "Diagnostics")
     #endif
     private(set) var storageFailed = false
+    @ObservationIgnored private(set) var failureReports: FailureReports?
+    @ObservationIgnored private var foreground = false
+
+    func attach(_ reports: FailureReports) {
+        failureReports?.setForeground(false)
+        failureReports = reports
+        if !enabled { reports.setEnabled(false) }
+        reports.setForeground(foreground)
+    }
+
+    func setForeground(_ active: Bool) {
+        foreground = active
+        if !enabled { failureReports?.setEnabled(false) }
+        failureReports?.setForeground(active)
+    }
     private let directory: URL
     private let maximumBytes: Int
     private let defaults: UserDefaults
@@ -657,7 +672,10 @@ private struct DiagnosticShowDay {
     }
 
     func setRecordingEnabled(_ recording: Bool) {
-        if !recording { previewHistory.removeAll() }
+        if !recording {
+            previewHistory.removeAll()
+            failureReports?.setEnabled(false)
+        }
         updateShowRecordingWindows(recording: recording)
         defaults.set(recording, forKey: "diagnosticsEnabled")
     }
@@ -785,6 +803,7 @@ private struct DiagnosticShowDay {
             guard DiagnosticActivityKind(rawValue: String(event.dropFirst("activity.".count))) != nil,
                   safe["activity_screen"] != nil else { return }
         }
+        failureReports?.record(event, safe)
         let entry: [String: Any] = ["schema": 1, "time": Self.timestampFormatter.string(from: now),
             "run": run, "event": event, "fields": safe]
         do {
@@ -841,6 +860,7 @@ private struct DiagnosticShowDay {
         return (first, choices.count - first)
     }
     func clear() throws {
+        failureReports?.clear()
         previewHistory.removeAll()
         for url in [current, previous] where FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)

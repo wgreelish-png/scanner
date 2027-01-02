@@ -4,6 +4,7 @@ Selected milestones in the scanner repository, newest first. Build numbers descr
 
 | Build | Changes | Commit |
 | --- | --- | --- |
+| 170 | Added optional failure reports with up to 30 minutes of active use per profile. Clean history expires locally. | `codex/2027-01-01-ui-rework` |
 | 169 | Reworked setup, camera guidance, list pricing, tags, checkout, picking, research and feedback. Photo Scan uses open corner guides and keeps the shutter in place between cards. | `codex/2027-01-01-ui-rework` |
 | 168 | Preserved empty binder pockets when local detection extends just past the edge of the photo. Included five binder pages with offline recognition checks and simulator replays in the test suite. | `codex/2027-01-01` |
 | 167 | Added a saved seller name and illustrated PokéDen price tags. New labels share the active profile’s style and template across inventory, lists and custom tags. [#84](https://github.com/wgreelish-png/scanner/issues/84) and [#85](https://github.com/wgreelish-png/scanner/issues/85) | `codex/2027-01-01` |

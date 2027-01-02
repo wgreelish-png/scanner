@@ -247,6 +247,93 @@ final class BetaFeedbackTests: XCTestCase {
         XCTAssertFalse(delivered.needsAttention)
         XCTAssertEqual(delivered.receipt?.number, 27)
     }
+
+    private func automaticFailure(log: String = "12 web.startup_failed", image: Data? = nil) -> FeedbackSubmission {
+        let report = BetaFeedbackReport(summary: "Automatic failure", diagnostics: log)
+        return FeedbackSubmission(kind: .bug, screen: "Scanner", report: report, screenshot: image)
+    }
+
+    @MainActor func testFailureQueueRequiresActiveConsentAndOnlyAcceptsBoundedLogsWithoutPhotos() async throws {
+        let stub = FeedbackDeliveryStub()
+        defer { stub.cleanUp() }
+        let queue = FailureDelivery(directory: stub.directory, service: stub.service())
+        XCTAssertThrowsError(try queue.enqueue(automaticFailure()))
+        queue.setActive(true)
+        XCTAssertThrowsError(try queue.enqueue(automaticFailure(image: Data([1]))))
+        XCTAssertThrowsError(try queue.enqueue(automaticFailure(log: "")))
+        XCTAssertThrowsError(try queue.enqueue(automaticFailure(log: String(repeating: "é", count: 8_001))))
+        let first = automaticFailure(log: String(repeating: "é", count: 8_000))
+        try queue.enqueue(first)
+        XCTAssertThrowsError(try queue.enqueue(first))
+        for _ in 0..<10 { try queue.enqueue(automaticFailure()) }
+        XCTAssertEqual(queue.pendingCount, 8)
+        queue.setActive(false)
+        queue.clear()
+        queue.setActive(true)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(queue.pendingCount, 0)
+        XCTAssertTrue(stub.requests.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: stub.directory.path).isEmpty)
+    }
+
+    @MainActor func testFailureRelaunchBindsEndpointAndRetriesOriginalReportOnce() async throws {
+        let stub = FeedbackDeliveryStub()
+        defer { stub.cleanUp() }
+        let queue = FailureDelivery(directory: stub.directory, service: stub.service())
+        stub.response = .failure(.offline)
+        queue.setActive(true)
+        let submission = automaticFailure()
+        try queue.enqueue(submission)
+        for _ in 0..<500 where stub.requests.isEmpty { await Task.yield() }
+        let original = try XCTUnwrap(stub.requests.first)
+        queue.setActive(false)
+        let other = FailureDelivery(directory: stub.directory, service: stub.service(host: "other.example.test"))
+        other.setActive(true)
+        XCTAssertEqual(other.pendingCount, 0)
+        other.setActive(false)
+        let restored = FailureDelivery(directory: stub.directory, service: stub.service())
+        stub.response = .success(.init(number: 12, state: .open))
+        restored.setActive(true)
+        restored.setActive(true)
+        for _ in 0..<500 where restored.pendingCount > 0 { await Task.yield() }
+        XCTAssertEqual(restored.pendingCount, 0)
+        XCTAssertEqual(stub.requests.count, 2)
+        let retry = try XCTUnwrap(stub.requests.last)
+        XCTAssertEqual(retry.httpBody, original.httpBody)
+        XCTAssertEqual(retry.value(forHTTPHeaderField: "Authorization"), original.value(forHTTPHeaderField: "Authorization"))
+        let payload = try JSONDecoder().decode(FeedbackSubmission.self, from: XCTUnwrap(retry.httpBody))
+        XCTAssertEqual(payload.id, submission.id)
+        XCTAssertEqual(payload.diagnostics, submission.diagnostics)
+        XCTAssertNil(payload.screenshot)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: stub.directory.path).isEmpty)
+    }
+
+    @MainActor func testFailureBackoffStopsOnPermanentRejectionAndOptOutDiscardsPendingRetry() async throws {
+        let stub = FeedbackDeliveryStub()
+        defer { stub.cleanUp() }
+        stub.response = .failure(.rateLimited)
+        let queue = FailureDelivery(directory: stub.directory, service: stub.service(),
+                                    wait: { duration in await stub.retryDelay(duration) })
+        queue.setActive(true)
+        try queue.enqueue(automaticFailure())
+        for _ in 0..<500 where queue.pendingCount > 0 { await Task.yield() }
+        XCTAssertEqual(stub.delays, [.seconds(60), .seconds(120)])
+        XCTAssertEqual(stub.requests.count, 3)
+        XCTAssertEqual(queue.pendingCount, 0)
+
+        stub.response = .failure(.offline)
+        let pending = FailureDelivery(directory: stub.directory, service: stub.service())
+        pending.setActive(true)
+        try pending.enqueue(automaticFailure())
+        for _ in 0..<500 where stub.requests.count < 4 { await Task.yield() }
+        pending.setActive(false)
+        pending.clear()
+        let reopened = FailureDelivery(directory: stub.directory, service: stub.service())
+        reopened.setActive(true)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(reopened.pendingCount, 0)
+        XCTAssertEqual(stub.requests.count, 4)
+    }
 }
 
 @MainActor private final class FeedbackDeliveryStub {
@@ -254,10 +341,19 @@ final class BetaFeedbackTests: XCTestCase {
     var requests: [URLRequest] = []
     var response: Result<FeedbackReceipt, FeedbackTransportError> = .success(.init(number: 27, state: .open))
 
+    var delays: [Duration] = []
+    func retryDelay(_ duration: Duration) {
+        delays.append(duration)
+        if delays.count == 2 { response = .failure(.rejected) }
+    }
+
+    func service(host: String? = "feedback.example.test") -> FeedbackService {
+        FeedbackService(endpoint: FeedbackService.endpoint(forHost: host),
+                        deliver: { request in try await self.record(request) })
+    }
+
     func outbox(host: String? = "feedback.example.test") -> FeedbackOutbox {
-        let service = FeedbackService(endpoint: FeedbackService.endpoint(forHost: host),
-                                      deliver: { request in try await self.record(request) })
-        return FeedbackOutbox(directory: directory, service: service)
+        FeedbackOutbox(directory: directory, service: service(host: host))
     }
 
     private func record(_ request: URLRequest) throws -> FeedbackReceipt {

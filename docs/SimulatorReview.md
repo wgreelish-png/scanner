@@ -217,6 +217,10 @@ The gallery groups checkpoints by feature. The commands below select entire test
 | Settings | 15 | Profiles, pricing, feature access, API and scanner settings, printer, website locations, diagnostics and privacy | `settings` |
 | Feedback | 4 | Quick feedback, full form, preview and history | `feedback` |
 
+### Automatic failure logs
+
+Run `./review.command settings` to check **99 Diagnostics** and **171 About & Privacy**. The walkthrough uses a simulated feedback service and a fresh seller profile. It verifies that sharing starts off, persists after opt-in and relaunch, resets when recording stops, and stays off when recording resumes. It also checks manual opt-out, the active-use explanation and the disabled switch in a build without a feedback service. No report leaves the simulator.
+
 ### Build 169 layout checks
 
 Compare the compact, standard and Pro Max captures in both appearances. The walkthroughs check the control state and fixture data before the affected captures. Also inspect clipping, contrast and reading order in the gallery.

@@ -295,6 +295,7 @@
         C0C2D1F0A3AD4B7CB6500005 /* ScannerPageRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C2D1F0A3AD4B7CB6500006; };
         A11200000000000000000201 /* PhotoScanStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11200000000000000000202; };
         C0C2D1F0A3AD4B7CB6500003 /* ScannerDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C2D1F0A3AD4B7CB6500004; };
+        0D41B5C59A2A458F9F4B051C /* FailureReportsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D41B5C59A2A458F9F4B051D; };
         C0C2D1F0A3AD4B7CB6500001 /* LocalScannerServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C2D1F0A3AD4B7CB6500002; };
         B6C8ECF19A6244D1BD290003 /* CardEditorPricingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6C8ECF19A6244D1BD290004; };
         B6C8ECF19A6244D1BD290001 /* CardEditorPricingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6C8ECF19A6244D1BD290002; };
@@ -333,6 +334,7 @@
 		81BF388651615F530556BD24 /* Domain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73192BC70F03088E4EFB1C34 /* Domain.swift */; };
 		848281457DDA127EBAF99D6A /* ListViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A2BBE55072A61FDFEE2901D /* ListViews.swift */; };
 		A48FF278A76C44EF913E7602 /* DiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A48FF278A76C44EF913E7601 /* DiagnosticLog.swift */; };
+		0D41B5C59A2A458F9F4B051A /* FailureReports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D41B5C59A2A458F9F4B051B /* FailureReports.swift */; };
 		EE52074FB9C528FAA58E77CE /* ScannerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10648A598784D485AB25B47 /* ScannerViewModel.swift */; };
 		F2201FCA8583F235EFCD47BE /* Resources/TCGTrackingBridge.js in Resources */ = {isa = PBXBuildFile; fileRef = 8791FB21D413B0F6FFFF64B1 /* Resources/TCGTrackingBridge.js */; };
         A10900000000000000000601 /* LeftoverStockReconciliationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10900000000000000000602; };
@@ -649,6 +651,7 @@
         C0C2D1F0A3AD4B7CB6500006 /* ScannerPageRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerPageRecoveryTests.swift; sourceTree = "<group>"; };
         A11200000000000000000202 /* PhotoScanStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoScanStateTests.swift; sourceTree = "<group>"; };
         C0C2D1F0A3AD4B7CB6500004 /* ScannerDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerDiagnosticsTests.swift; sourceTree = "<group>"; };
+        0D41B5C59A2A458F9F4B051D /* FailureReportsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureReportsTests.swift; sourceTree = "<group>"; };
         C0C2D1F0A3AD4B7CB6500002 /* LocalScannerServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalScannerServerTests.swift; sourceTree = "<group>"; };
         B6C8ECF19A6244D1BD290004 /* CardEditorPricingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditorPricingTests.swift; sourceTree = "<group>"; };
         B6C8ECF19A6244D1BD290002 /* CardEditorPricingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEditorPricingModel.swift; sourceTree = "<group>"; };
@@ -689,6 +692,7 @@
 		7E6F05226FE238B92339C1C6 /* ScannerProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerProvider.swift; sourceTree = "<group>"; };
 		8791FB21D413B0F6FFFF64B1 /* Resources/TCGTrackingBridge.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Resources/TCGTrackingBridge.js; sourceTree = "<group>"; };
 		A48FF278A76C44EF913E7601 /* DiagnosticLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLog.swift; sourceTree = "<group>"; };
+		0D41B5C59A2A458F9F4B051B /* FailureReports.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureReports.swift; sourceTree = "<group>"; };
 		A8BE7E97BDD1700DC90EBB5D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		DBF54F815C07C1419836C419 /* Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Persistence.swift; sourceTree = "<group>"; };
         A10900000000000000000602 /* LeftoverStockReconciliationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeftoverStockReconciliationTests.swift; sourceTree = "<group>"; };
@@ -869,6 +873,7 @@
                 A11400000000000000000202 /* ScannerTextRecognitionTests.swift */,
                 A11200000000000000000202 /* PhotoScanStateTests.swift */,
                 C0C2D1F0A3AD4B7CB6500004 /* ScannerDiagnosticsTests.swift */,
+                0D41B5C59A2A458F9F4B051D /* FailureReportsTests.swift */,
                 C0C2D1F0A3AD4B7CB6500002 /* LocalScannerServerTests.swift */,
                 B6C8ECF19A6244D1BD290004 /* CardEditorPricingTests.swift */,
                 F32586CC414E405F92C90004 /* TradeTransactionTests.swift */,
@@ -1050,6 +1055,7 @@
 				24E83F6B82BBA1964E981DB7 /* SessionService.swift */,
 				D97A2093E6BC3926E45BAD73 /* OfferCalculator.swift */,
 				A48FF278A76C44EF913E7601 /* DiagnosticLog.swift */,
+				0D41B5C59A2A458F9F4B051B /* FailureReports.swift */,
 				30357ABBB88AE891B5E2895C /* CardShowScannerApp.swift */,
 				73192BC70F03088E4EFB1C34 /* Domain.swift */,
 				6A2BBE55072A61FDFEE2901D /* ListViews.swift */,
@@ -1362,6 +1368,7 @@
                 A11400000000000000000201 /* ScannerTextRecognitionTests.swift in Sources */,
                 A11200000000000000000201 /* PhotoScanStateTests.swift in Sources */,
                 C0C2D1F0A3AD4B7CB6500003 /* ScannerDiagnosticsTests.swift in Sources */,
+                0D41B5C59A2A458F9F4B051C /* FailureReportsTests.swift in Sources */,
                 C0C2D1F0A3AD4B7CB6500001 /* LocalScannerServerTests.swift in Sources */,
                 B6C8ECF19A6244D1BD290003 /* CardEditorPricingTests.swift in Sources */,
                 F32586CC414E405F92C90003 /* TradeTransactionTests.swift in Sources */,
@@ -1532,6 +1539,7 @@
 				F529F7613E819487A37E9C6B /* SessionService.swift in Sources */,
 				624F5D5887247482353747B6 /* OfferCalculator.swift in Sources */,
 				A48FF278A76C44EF913E7602 /* DiagnosticLog.swift in Sources */,
+				0D41B5C59A2A458F9F4B051A /* FailureReports.swift in Sources */,
 				7CA6F4925258CE0E0E1056FE /* CardShowScannerApp.swift in Sources */,
 				81BF388651615F530556BD24 /* Domain.swift in Sources */,
 				848281457DDA127EBAF99D6A /* ListViews.swift in Sources */,
@@ -1624,7 +1632,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 169;
+				CURRENT_PROJECT_VERSION = 170;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";
@@ -1661,7 +1669,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 169;
+				CURRENT_PROJECT_VERSION = 170;
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "PokeDen Collectibles";

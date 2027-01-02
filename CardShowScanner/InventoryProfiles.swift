@@ -160,6 +160,7 @@ struct ProfileDirectory: Codable, Equatable {
     lazy var shows = ShowBudgetStore(url: profile.directory.appendingPathComponent("show-budgets.json"))
     lazy var picks = ShowPickListStore(directory: profile.directory.appendingPathComponent("CardShowScanner/PickLists", isDirectory: true))
     lazy var counts = LeftoverStockStore(directory: profile.directory.appendingPathComponent("LeftoverStock", isDirectory: true))
+    lazy var failureReports = FailureReports.forProfile(profile)
     lazy var feedback = FeedbackOutbox(directory: profile.directory.appendingPathComponent("Feedback", isDirectory: true))
     lazy var labels = LabelPrintQueue.forCurrentProfile()
     lazy var priceTags: PriceTagDesignStore = {
@@ -218,6 +219,7 @@ struct ProfileDirectory: Codable, Equatable {
 
     func open() {
         guard container == nil else { return }
+        var openingProfile: InventoryProfile?
         do {
 #if DEBUG
             // Exercise the real completion marker across launches without changing
@@ -234,11 +236,15 @@ struct ProfileDirectory: Codable, Equatable {
 #endif
             let index = try ProfileDirectory.read(url)
             let profile = try index.profile(id: index.selected)
+            openingProfile = profile
             let store = try AppPersistence.open(url: profile.database)
             install(index, profile, store)
             DiagnosticLog.shared.record("storage.opened")
         } catch {
             startupError = error.localizedDescription
+            if let openingProfile {
+                DiagnosticLog.shared.attach(FailureReports.forProfile(openingProfile))
+            }
             DiagnosticLog.shared.failure("storage.open_failed", error)
         }
     }
@@ -248,6 +254,7 @@ struct ProfileDirectory: Codable, Equatable {
         profile.select()
         directory = index
         resources = ProfileResources(profile: profile)
+        DiagnosticLog.shared.attach(resources.failureReports)
         container = store
         showingSetup = !profile.defaults.bool(forKey: Self.setupKey)
         #if DEBUG
@@ -348,7 +355,7 @@ struct ProfileDirectory: Codable, Equatable {
                 .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("profiles.create")
             } header: { Text("Add an account") } footer: {
-                Text("Choose a local name, then use standalone inventory or connect a TCGTracking account. Anyone who can use this unlocked phone can open these profiles. Scanner downloads, device preferences and diagnostics are shared.")
+                Text("Choose a local name, then use standalone inventory or connect a TCGTracking account. Anyone who can use this unlocked phone can open these profiles. Scanner downloads, device preferences and local diagnostic exports are shared. Automatic failure reporting is separate for each profile.")
             }
         }
         .disabled(clearing)

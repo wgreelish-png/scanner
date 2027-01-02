@@ -140,6 +140,7 @@ enum AppIdentity {
     init(log: DiagnosticLog = .shared) { self.log = log }
 
     func record(_ phase: ScenePhase) {
+        log.setForeground(phase == .active)
         guard log.enabled, phase != lastPhase else { return }
         let value: String
         switch phase {

@@ -189,14 +189,57 @@ import XCTest
     }
 
     func testHelpAndPrivacy() {
-        let app = openTab("Settings")
+        let app = openTab("Settings", arguments: ["--uitest-failure-reports", "--uitest-failure-id=" + UUID().uuidString])
         openSetting("diagnostics", "Diagnostics", in: app)
-        XCTAssertTrue(app.descendants(matching: .any)["settings.recordDiagnostics"].firstMatch.waitForExistence(timeout: 5))
-        reviewCapture(app, "99-diagnostics", "Review recording and issue-marking options")
+        let recording = app.switches["settings.recordDiagnostics"].firstMatch
+        let sharing = app.switches["settings.shareFailureLogs"].firstMatch
+        XCTAssertTrue(recording.waitForExistence(timeout: 5))
+        if recording.value as? String == "0" { UITestInteraction.tap(recording, in: app) }
+        XCTAssertTrue(sharing.waitForExistence(timeout: 5))
+        XCTAssertTrue(sharing.isEnabled)
+        XCTAssertEqual(sharing.value as? String, "0")
+        XCTAssertTrue(app.buttons["settings.markIssue"].isEnabled)
+        reviewCapture(app, "99-diagnostics", "Review local recording and optional failure logs")
+
+        // A simulated service keeps this opt-in exercise offline.
+        UITestInteraction.tap(sharing, in: app)
+        XCTAssertEqual(sharing.value as? String, "1")
+        app.terminate()
+        app.launch()
+        selectTab("Settings", in: app)
+        openSetting("diagnostics", "Diagnostics", in: app)
+        XCTAssertTrue(sharing.waitForExistence(timeout: 5))
+        XCTAssertEqual(sharing.value as? String, "1")
+        UITestInteraction.tap(recording, in: app)
+        XCTAssertFalse(sharing.isEnabled)
+        XCTAssertEqual(sharing.value as? String, "0")
+        UITestInteraction.tap(recording, in: app)
+        XCTAssertTrue(sharing.isEnabled)
+        XCTAssertEqual(sharing.value as? String, "0")
+        UITestInteraction.tap(sharing, in: app)
+        XCTAssertEqual(sharing.value as? String, "1")
+        UITestInteraction.tap(sharing, in: app)
+        XCTAssertEqual(sharing.value as? String, "0")
         backFrom("Diagnostics", in: app)
         openSetting("about", "About & Privacy", in: app)
         XCTAssertTrue(app.descendants(matching: .any)["settings.appBuild"].firstMatch.waitForExistence(timeout: 5))
+        let privacy = app.staticTexts["settings.failureSharingPrivacy"]
+        guard showElement(privacy, in: app) else { return }
+        XCTAssertTrue(privacy.label.contains("30 minutes of active use"))
+        UITestInteraction.scrollToTop(in: app)
         reviewCapture(app, "171-about", "Check the build and privacy information")
+
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--uitest-failure-reports" }
+        app.launchArguments.append("--uitest-no-failure-reports")
+        app.launch()
+        selectTab("Settings", in: app)
+        openSetting("diagnostics", "Diagnostics", in: app)
+        XCTAssertTrue(sharing.waitForExistence(timeout: 5))
+        XCTAssertEqual(recording.value as? String, "1")
+        XCTAssertFalse(sharing.isEnabled)
+        XCTAssertEqual(sharing.value as? String, "0")
+        XCTAssertTrue(app.descendants(matching: .any)["settings.failureSharingUnavailable"].firstMatch.exists)
     }
 
     func testFeedbackPreview() {
@@ -306,8 +349,9 @@ import XCTest
         reviewCapture(app, "189-printer-transfer", "Review printer transfer limits without changing them")
     }
 
-    private func openTab(_ name: String, websiteLocationsFixture: String? = nil) -> XCUIApplication {
-        let app = reviewLaunch(["-defaultGame", "Pokémon", "-researchAccessMethod", "direct", "--review-offline-catalog"],
+    private func openTab(_ name: String, websiteLocationsFixture: String? = nil,
+                         arguments: [String] = []) -> XCUIApplication {
+        let app = reviewLaunch(["-defaultGame", "Pokémon", "-researchAccessMethod", "direct", "--review-offline-catalog"] + arguments,
                                websiteLocationsFixture: websiteLocationsFixture)
         let skip = app.buttons["betaSetup.skip"]
         XCTAssertTrue(skip.waitForExistence(timeout: 10))
