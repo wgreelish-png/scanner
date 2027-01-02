@@ -317,3 +317,105 @@ struct FeedbackService: Sendable {
         }
     }
 }
+
+/// A profile's automatic reports never enter My Feedback or its manual retry loop.
+/// Keep the report ID and receipt key until the service acknowledges delivery.
+@MainActor final class FailureDelivery {
+    private static let capacity = 8
+    private let file: URL
+    private let service: FeedbackService
+    private let wait: @Sendable (Duration) async throws -> Void
+    private var pending: [FeedbackRecord] = []
+    private var active = false
+    private var upload: Task<Void, Never>?
+
+    var endpoint: URL? { service.endpoint?.scheme == "https" ? service.endpoint : nil }
+    var pendingCount: Int { pending.count }
+
+    init(directory: URL, service: FeedbackService = .configured,
+         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.file = directory.appendingPathComponent("pending.json")
+        self.service = service
+        self.wait = wait
+    }
+
+    deinit { upload?.cancel() }
+
+    private static func accepts(_ submission: FeedbackSubmission) -> Bool {
+        submission.kind == .bug && submission.screenshot == nil &&
+            (1...16_000).contains(submission.diagnostics?.utf8.count ?? 0)
+    }
+
+    /// Active requires foreground use, local recording and consent for this profile.
+    func setActive(_ value: Bool) {
+        guard value != active else { return }
+        active = value
+        guard active, let endpoint else {
+            upload?.cancel()
+            upload = nil
+            return
+        }
+        if pending.isEmpty, let data = try? Data(contentsOf: file),
+           let saved = try? JSONDecoder().decode([FeedbackRecord].self, from: data) {
+            pending = saved.suffix(Self.capacity).filter {
+                $0.destination == endpoint && $0.receipt == nil && Self.accepts($0.submission)
+            }
+        }
+        schedule()
+    }
+
+    func clear() {
+        upload?.cancel()
+        upload = nil
+        pending.removeAll()
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    func enqueue(_ submission: FeedbackSubmission) throws {
+        guard active, let endpoint, Self.accepts(submission),
+              !pending.contains(where: { $0.id == submission.id }) else { throw FeedbackTransportError.rejected }
+        var next = pending
+        // Preserve the first record, which may already be in flight.
+        if next.count == Self.capacity { next.remove(at: 1) }
+        next.append(FeedbackRecord(submission: submission, key: UUID(), created: Date(), destination: endpoint))
+        try persist(next)
+        pending = next
+        schedule()
+    }
+
+    private func persist(_ records: [FeedbackRecord]) throws {
+        if records.isEmpty { try FileManager.default.removeItem(at: file); return }
+        var folder = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try folder.setResourceValues(resources)
+        try JSONEncoder().encode(records).write(to: file, options: [.atomic, .completeFileProtection])
+    }
+
+    private func schedule(after seconds: Int = 0) {
+        guard active, upload == nil, let record = pending.first else { return }
+        upload = Task { [weak self, service, wait] in
+            if seconds > 0 {
+                do { try await wait(.seconds(seconds)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                _ = try await service.deliver(service.request(for: record))
+            } catch {
+                guard !Task.isCancelled else { return }
+                if FeedbackTransportError.classify(error).shouldRetry {
+                    self?.upload = nil
+                    self?.schedule(after: min(900, max(60, seconds * 2)))
+                    return
+                }
+            }
+            // A cancelled request may still finish after opt-out or a profile switch.
+            guard !Task.isCancelled, let self, self.pending.first?.id == record.id else { return }
+            self.upload = nil
+            self.pending.removeFirst()
+            try? self.persist(self.pending)
+            self.schedule()
+        }
+    }
+}

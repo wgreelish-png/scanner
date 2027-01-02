@@ -15,6 +15,9 @@ See [integrations](INTEGRATIONS.md) for service boundaries and setup links.
   each task unless the user explicitly asks.
 - When starting a new day's branch, carry forward the accumulated app changes,
   including unmerged work from the previous day. Keep existing history intact.
+- Treat `codex/2027-01-01-ui-rework` as a separate feature branch. Use the
+  daily branch as the base for subsequent days. Keep the UI rework separate
+  until the owner asks to merge it. Apply shared fixes to the daily branch.
 
 # GitHub project status
 

@@ -119,7 +119,7 @@ enum DiagnosticFileClipboard {
                     SettingsDestinationLabel("My Feedback", subtitle: "Saved reports and delivery status", symbol: "ladybug", tint: .indigo)
                 }.accessibilityIdentifier("settings.feedbackHistory")
                 NavigationLink { DiagnosticsSettingsView() } label: {
-                    SettingsDestinationLabel("Diagnostics", subtitle: "Export logs or manage recording", symbol: "waveform.path.ecg", tint: .pink)
+                    SettingsDestinationLabel("Diagnostics", subtitle: "Manage recording, sharing and exports", symbol: "waveform.path.ecg", tint: .pink)
                 }.accessibilityIdentifier("settings.diagnostics")
                 NavigationLink { AboutPrivacySettingsView() } label: {
                     SettingsDestinationLabel("About & Privacy", subtitle: "Version, storage and data sources", symbol: "info.circle", tint: .secondary)
@@ -646,12 +646,32 @@ struct ScannerDatabaseSettingsView: View {
     @State private var issueNotice: String?
     @State private var visualChoiceCounts: (first: Int, alternate: Int)?
 
+    private var recordingSettings: some View {
+        let reports = InventoryProfiles.shared.resources.failureReports
+        return Section {
+            Toggle("Record diagnostics", isOn: Binding(get: { diagnosticsEnabled },
+                set: { DiagnosticLog.shared.setRecordingEnabled($0) }))
+                .accessibilityIdentifier("settings.recordDiagnostics")
+            Toggle("Automatically share failure logs", isOn: Binding(get: { reports.isEnabled },
+                set: { reports.setEnabled($0) }))
+                .disabled(!diagnosticsEnabled || !reports.isAvailable)
+                .accessibilityIdentifier("settings.shareFailureLogs")
+        } footer: {
+            if !reports.isAvailable {
+                Text("Automatic sharing is unavailable because this build has no feedback service.")
+                    .accessibilityIdentifier("settings.failureSharingUnavailable")
+            } else if !diagnosticsEnabled {
+                Text("Turn on recording to allow this profile to share failure logs.")
+            } else {
+                Text("Only after a failure, PokeDen sends a log to the developer’s private GitHub repository. It covers up to 30 minutes of active use in this profile and can include the game, screen names, event and error codes, timings, device health and software versions. It excludes photos and card data. Turn off sharing to discard pending automatic reports.")
+            }
+        }
+    }
+
     var body: some View {
         Form {
+            recordingSettings
             Section {
-                Toggle("Record diagnostics", isOn: Binding(get: { diagnosticsEnabled },
-                    set: { DiagnosticLog.shared.setRecordingEnabled($0) }))
-                    .accessibilityIdentifier("settings.recordDiagnostics")
                 Button("Mark Recent Issue", systemImage: "flag") {
                     issueNotice = DiagnosticLog.shared.markActivityIssue()
                         ? "Issue marked. Copy or export the diagnostic log to share the recent activity."
@@ -714,7 +734,7 @@ struct ScannerDatabaseSettingsView: View {
         .sheet(isPresented: Binding(get: { diagnosticURL != nil }, set: { if !$0 { cleanupDiagnostics() } })) {
             if let diagnosticURL { ShareSheet(url: diagnosticURL) }
         }
-        .confirmationDialog("Clear saved diagnostic events?", isPresented: $confirmClear) {
+        .confirmationDialog("Clear saved diagnostic events?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear Log", role: .destructive) {
                 do {
                     try DiagnosticLog.shared.clear()
@@ -724,6 +744,8 @@ struct ScannerDatabaseSettingsView: View {
                 }
                 catch { self.error = error.localizedDescription }
             }
+        } message: {
+            Text("This also clears this profile’s pending automatic reports. Reports already sent to GitHub remain there.")
         }
         .failureAlert($error)
         .onAppear {
@@ -789,11 +811,13 @@ private struct AboutPrivacySettingsView: View {
                 Text("OppsV2 market activity covers active opportunities, so some cards have no activity data. Graded Research remains experimental and has separate product and grade coverage.")
             }
             Section("On this iPhone") {
-                Text("Lists, sessions and diagnostic logs stay on this iPhone unless you export them. Live camera frames, barcode images and price-tag photos are processed on this phone.")
+                Text("Lists and sessions stay on this iPhone unless you export them. Live camera frames, barcode images and price-tag photos are processed on this phone.")
                 Text("Label drafts and print progress are saved on this iPhone. Printing uses the Bluetooth printer you explicitly select while the app is open. Label prices are independent of inventory quantities, acquisition costs and show budgets.")
                 Text("Website sign-in details, Direct Beta API credentials and the separate New Scan Plus key use device-only Keychain storage. Manage each credential from its own settings screen.")
             }
             Section("Internet requests & sharing") {
+                Text("Automatic failure logs are off by default for each profile. If you turn them on in Diagnostics, PokeDen sends a private GitHub report only after a failure. The log covers up to 30 minutes of active use. Locking the phone, switching apps or closing PokeDen pauses the timer. Older events expire without an upload.")
+                    .accessibilityIdentifier("settings.failureSharingPrivacy")
                 Text("Quick feedback saves reports on this iPhone. If direct delivery is enabled, Send submits your note, screen name, app and iOS versions and any chosen image or diagnostics to a private GitHub repository through the developer’s service. Pending reports retry while this profile is active. Deleting the device copy cannot remove a submitted report or its attachments from GitHub.")
                 Text("Game databases download from TCGTracking. Card artwork and market quotes use internet requests. Market activity and Research send selected catalog identifiers to TCGTracking or through your configured server.")
                 Text("Photo recognition stays on this iPhone in On-Device mode. Cloud and Hybrid can send a photo directly to New Scan Plus after you confirm that upload. New Scan Plus says it stores matched photos to improve recognition. Retention periods and handling of unmatched photos are unspecified.")

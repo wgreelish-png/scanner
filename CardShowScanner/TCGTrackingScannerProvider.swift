@@ -893,7 +893,12 @@ enum ScannerResourceMode: String, Equatable {
                 try await LocalScannerServer.shared.ensureReachable()
                 guard let self, self.active, self.nonce == startupNonce, !Task.isCancelled else { return }
                 self.pageNavigation = self.webView.load(URLRequest(url: Self.pageURL))
-                if self.pageNavigation == nil { self.documentFailed = true; self.photoDocumentFailed(); self.status = "Scanner could not open. Tap Retry Live Scanner." }
+                if self.pageNavigation == nil {
+                    DiagnosticLog.shared.record("scanner.local_load_failed", ["reason": "navigation_unavailable"])
+                    self.documentFailed = true
+                    self.photoDocumentFailed()
+                    self.status = "Scanner could not open. Tap Retry Live Scanner."
+                }
             } catch {
                 guard let self, self.active, self.nonce == startupNonce, !Task.isCancelled else { return }
                 DiagnosticLog.shared.failure("scanner.local_start_failed", error)

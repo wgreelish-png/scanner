@@ -357,7 +357,9 @@ extension ScannerDatabaseCache {
                 self.work = nil; self.workingGame = nil; self.workingMode = nil
                 if error is CancellationError || Task.isCancelled { self.state = .idle; return }
                 self.lastFailures[key] = self.now(); self.state = .failed
-                DiagnosticLog.shared.record("database.auto_check_failed", ["game": key, "phase": mode == .manual ? "manual" : "automatic"])
+                let diagnosticGame = key.replacingOccurrences(of: ":", with: "_")
+                DiagnosticLog.shared.record("database.auto_check_failed",
+                                            ["game": diagnosticGame, "phase": mode == .manual ? "manual" : "automatic"])
             }
         }
     }

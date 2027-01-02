@@ -11,7 +11,7 @@ When diagnostics are enabled and the app is active, `health.sample` summarizes
 resource context every 30 seconds and once when monitoring starts. A two-second
 main-actor heartbeat measures scheduling delays; it only updates a bounded
 in-memory aggregate, never writes a log line itself. There is no display-link
-profiler, per-frame diagnostic write, network upload or background polling.
+profiler, per-frame diagnostic write or background polling. Sampling alone never triggers an upload.
 
 | Field | Meaning |
 | --- | --- |
@@ -58,6 +58,16 @@ disabled or previous subscription are ignored.
 These are counts in delivered report windows, not cumulative app totals.
 Delivery can be delayed and is not guaranteed. A missing report is not evidence
 that a crash or hang never happened.
+
+## Automatic failure logs
+
+In a build connected to the [private feedback inbox](../server/feedback/README.md), a seller can enable **Settings → Diagnostics → Automatically share failure logs**. The switch starts off for each profile and requires local recording. The app never sends a clean checkpoint. Manual drafts and the device-wide diagnostic export stay separate.
+
+- **Active time.** Each profile keeps a rolling 1,800 seconds of foreground use, including hands-free scanning. Inactive scenes, lock, background, switching profiles and time between launches add nothing. Pausing saves the clock. The existing 30-second health sample also saves progress, so an abrupt termination may lose the latest few seconds. The app prunes expired entries on each event and checkpoint.
+- **Triggers.** Selected terminal scanner, camera, game database and save failures freeze a report immediately. Normal retries, permission denial, no match, price lookup errors, heat warnings and closing the app do not trigger a report. Repeated identical event codes share a 60-second cooldown. A startup failure can be reported after activation only when the saved profile and its consent are known.
+- **Crashes.** A previous active checkpoint alone is insufficient. The app needs an iOS crash diagnostic whose reporting interval fits that profile’s interrupted foreground session and ends within 35 seconds of its last checkpoint, before reopening. It uses only the previous snapshot. Delayed, missing or ambiguous reports can leave a crash unreported. The app discards the previous snapshot after another 30 active minutes or a matching report.
+- **Contents.** Only selected codes, relative times, screen and action names, game type, resource measurements and app and iOS versions are eligible. Busy logs sample older events to fit the 16,000-byte attachment limit. No photos, raw errors, stacks, seller identifiers, credentials, card details or transaction amounts are attached.
+- **Delivery.** Each failure goes through the existing feedback service as a private bug issue. A separate protected queue holds up to eight reports for this profile. Temporary errors retry with the same ID while active, starting after a minute and backing off to 15 minutes. Permanent rejections are discarded. Turning off sharing or recording clears this profile’s consent, history and pending automatic reports. **Clear Log** also discards the history and queue while preserving consent. These actions cannot recall a request already received by the service.
 
 ## Active heat protection
 

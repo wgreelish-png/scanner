@@ -1,6 +1,6 @@
 # PokeDen Collectibles
 
-PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 168.
+PokeDen helps trading card sellers prepare stock, apply price labels, run a table and count what remains. The iPhone app targets iOS 17 or later. Its Xcode project, scheme and source folder still use **CardShowScanner**. This guide describes version 1.0, build 171.
 
 [Changes](CHANGELOG.md) · [Open issues](KNOWN_ISSUES.md) · [Proposed work](ROADMAP.md) · [Integrations](INTEGRATIONS.md) · [Branch and validation workflow](AGENTS.md)
 
@@ -33,6 +33,7 @@ The five tabs are Lists, Scan, Show, Research and Settings. The app opens on Sca
 - [SessionService](CardShowScanner/SessionService.swift) and [ScannerViewModel](CardShowScanner/ScannerViewModel.swift) handle confirmation and undo. A page reserves successive timestamps for its positions. Confirmation order controls Undo. Scan order controls the saved rows and default labels. Normal condition overrides affect one copy. During a recount, saved matching conditions depend on copies still uncounted. Ambiguity prompts the seller.
 - [ShowBudgetStore](CardShowScanner/ShowBudgetStore.swift) owns the local show book, stock, transactions and costs. [Owned list transfers](CardShowScanner/ShowTransactionListService.swift) track source rows to prevent double additions. Editing an already transferred list quantity leaves stock unchanged. Unknown cost stays unknown. [ShowInventoryScanDraft](CardShowScanner/ShowInventoryScanDraft.swift) stages scans separately and checks the count baseline on resume and before applying changes. Replacement decisions persist by lot in the scan snapshot. Saving those decisions upgrades the local show book to version 12. Older apps cannot open that book.
 - [Website locations](CardShowScanner/ShowWebsiteLocations.swift) use stable IDs and the website’s spelling. Toploaders, Binder and Unassigned are local defaults. Additional locations can be local or linked. Hiding a location preserves its stock. [LabelPrintQueue](CardShowScanner/LabelPrintQueue.swift) tracks physical output separately from [tag approvals](CardShowScanner/TagApprovalStore.swift).
+- [Automatic failure logs](CardShowScanner/FailureReports.swift) use a separate, opt-in history and retry queue for each profile. Only confirmed failures can create an automatic issue in the private feedback inbox. [Recording and sharing](docs/DeviceHealthMonitoring.md#automatic-failure-logs) explains the limits.
 
 ## Working in this repository
 

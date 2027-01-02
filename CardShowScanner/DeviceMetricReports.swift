@@ -120,6 +120,7 @@ private final class DeviceMetricSubscriber: NSObject, MXMetricManagerSubscriber,
         for report in reports {
             let fields = report.diagnosticFields
             guard !fields.isEmpty, deduplicator.insert(report.window) else { continue }
+            log.failureReports?.confirmCrash(report)
             for field in fields { log.record("health.os_report", field) }
         }
     }
