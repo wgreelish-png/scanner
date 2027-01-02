@@ -21,7 +21,9 @@ import XCTest
         UITestInteraction.tap(app.buttons["betaSetup.finish"], in: app)
         let name = app.textFields["priceTagName.field"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["priceTagName.save"].exists)
         XCTAssertFalse(app.buttons["priceTagName.save"].isEnabled)
+        reviewCapture(app, "04-setup-seller", "Choose the seller name for printed price tags")
         UITestInteraction.tap(name, in: app)
         name.typeText("Will")
         XCTAssertTrue(app.buttons["priceTagName.save"].isEnabled)
@@ -33,22 +35,32 @@ import XCTest
         reviewCapture(app, "10-scan-home", "Scan into a list or inventory")
     }
 
-    func testPhotoMatchAndReturnToCamera() {
-        let app = launchPhotoScanner()
+    func testPhotoMatchAndReturnToCamera() throws {
+        let app = launchPhotoScanner(singlePhotoReplay: try singlePhotoFixture())
+        let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Single card preview")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["scanner.camera.rear"].isSelected)
         XCTAssertFalse(app.buttons["scanner.camera.front"].isSelected)
         XCTAssertEqual(app.buttons["scanner.finishSession"].label, "Finish List")
-        reviewCapture(app, "11-camera", "Photo Scan with the rear camera selected")
+        reviewCapture(app, "11-camera", "Frame Pikachu ex in Photo Scan")
 
         tapOverlay("photoScan.capture", in: app)
-        let add = app.buttons["scanReview.add.mock:photo-layout"]
+        let add = app.buttons["scanReview.add.p:88030"]
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertTrue(app.navigationBars["Choose the Card"].exists)
-        reviewCapture(app, "12-confirm-match", "Check a single card match")
-        UITestInteraction.tap(add, in: app)
+        XCTAssertTrue(app.images["Captured card"].waitForExistence(timeout: 5))
+        XCTAssertTrue(add.label.contains("Pikachu ex"))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'scanReview.add.'")).count, 1)
+        XCTAssertFalse(app.staticTexts["scanReview.binderProgress"].exists)
+        XCTAssertFalse(app.buttons["scanReview.binderSkip"].exists)
+        reviewCapture(app, "12-confirm-match", "Compare the captured photo with the Pikachu ex match")
+        tapRow("scanReview.add.p:88030", above: app.buttons["scanReview.manualSearch"], in: app)
         expectOneCardAndCamera(in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let latest = app.descendants(matching: .any)["scanner.lastAdded"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 5) && latest.label.contains("Pikachu ex"))
         XCTAssertTrue(app.buttons["scanner.finishSession"].isEnabled)
-        reviewCapture(app, "13-camera-return", "Return to a full screen preview after adding a card")
+        reviewCapture(app, "13-camera-return", "Return to the camera with one Pikachu ex added")
     }
 
     func testBinderPageAndSkip() {
@@ -77,6 +89,134 @@ import XCTest
             expectLabel("Card \(slot) of \(last)", on: progress)
             tapOverlay("scanReview.binderSkip", in: app)
         }
+        expectOneCardAndCamera(in: app)
+    }
+
+    func testMissAndRetake() throws {
+        let app = launchPhotoScanner(singlePhotoReplay: try singlePhotoFixture(), noMatch: true)
+        let total = app.staticTexts["scanner.totals"]
+        XCTAssertTrue(total.waitForExistence(timeout: 5))
+        let original = total.label
+        tapOverlay("photoScan.capture", in: app)
+        let retry = app.buttons["photoScan.retake"]
+        expectEnabled(retry)
+        XCTAssertEqual(retry.label, "Retake Photo")
+        expectLabel("No confident match. Retake or search manually.", on: app.staticTexts["photoScan.status"])
+        XCTAssertFalse(app.navigationBars["Choose the Card"].exists)
+        XCTAssertEqual(total.label, original)
+        reviewCapture(app, "16-photo-miss", "Recover from a missed single card")
+
+        tapOverlay("photoScan.psaFallback", in: app)
+        let close = app.buttons["photoScan.psaDone"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["psa.certificate"].exists)
+        reviewCapture(app, "191-photo-psa", "Look up a slab after a missed photo")
+        UITestInteraction.tapToolbar(close, in: app)
+        expectClosed(close)
+        tapOverlay("photoScan.retake", in: app)
+        expectEnabled(app.buttons["photoScan.capture"])
+        XCTAssertFalse(retry.exists)
+        XCTAssertEqual(total.label, original)
+        tapOverlay("photoScan.capture", in: app)
+        let add = app.buttons["scanReview.add.p:88030"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8) && add.label.contains("Pikachu ex"))
+        XCTAssertFalse(app.buttons["scanReview.binderSkip"].exists)
+        reviewCapture(app, "160-retake-match", "Confirm Pikachu ex after a missed scan")
+        tapRow("scanReview.add.p:88030", above: app.buttons["scanReview.manualSearch"], in: app)
+        expectOneCardAndCamera(in: app)
+    }
+
+    func testEditOneOfTwoCopies() {
+        let app = reviewLaunch(["--uitest-scanner-recents", "--scanner-recents-duplicate-copy",
+                                "-scannerDetailsCollapsed", "NO"])
+        tapOverlay("scanner.viewList", in: app)
+        let total = app.staticTexts["list.quantity"]
+        expectLabel("3 cards", on: total)
+        let first = app.buttons["list.cardQuantity.20000000-0000-0000-0000-000000000001"]
+        let second = app.buttons["list.cardQuantity.20000000-0000-0000-0000-000000000002"]
+        XCTAssertTrue(UITestInteraction.tap(second, in: app))
+        let sheet = app.navigationBars["Edit Quantity"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertTrue(UITestInteraction.tap(app.buttons["list.quantityIncrease"], in: app))
+        XCTAssertEqual(app.textFields["list.quantityInput"].value as? String, "2")
+        let save = app.buttons["list.quantitySave"]
+        expectEnabled(save)
+        reviewCapture(app, "190-copy-quantity", "Edit one copy without merging identical scans")
+        XCTAssertTrue(UITestInteraction.tapToolbar(save, in: app))
+        expectClosed(sheet)
+        expectLabel("4 cards", on: total)
+        XCTAssertEqual(first.value as? String, "1")
+        XCTAssertEqual(second.value as? String, "2")
+        XCTAssertTrue(app.staticTexts["$60.00 market"].exists)
+    }
+
+    func testSavedBinderChecklist() {
+        guard let page = binderFixture(), let last = page.slots.last else { return }
+        let app = launchPhotoScanner(binderReplay: page.json)
+        tapOverlay("photoScan.captureBinderPage", in: app)
+        let progress = app.staticTexts["scanReview.binderProgress"]
+        let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
+        // Save two separated copies. Skipping the middle pocket must not renumber the third.
+        for slot in [1, 2, 3] {
+            expectLabel("Card \\(slot) of \\(last)", on: progress)
+            if slot == 2 {
+                tapOverlay("scanReview.binderSkip", in: app)
+            } else {
+                XCTAssertTrue(add.waitForExistence(timeout: 5))
+                tapRow(add.identifier, above: app.buttons["scanReview.manualSearch"], in: app)
+            }
+        }
+        expectLabel("Card 4 of \\(last)", on: progress)
+        UITestInteraction.tap(app.buttons["scanReview.binderEnd"], in: app)
+        let end = app.buttons["scanReview.binderEndConfirm"]
+        UITestInteraction.tap(end.waitForExistence(timeout: 2) ? end : app.sheets.buttons["End Binder Scan"].firstMatch, in: app)
+        expectClosed(progress)
+        expectEnabled(app.buttons["photoScan.capture"])
+        XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("2 cards"))
+        tapOverlay("scanner.options", in: app)
+        let entry = app.buttons["scanner.binderPages"]
+        let pages = entry.waitForExistence(timeout: 2) ? entry : app.descendants(matching: .any).matching(identifier: "Binder Pages").firstMatch
+        XCTAssertTrue(pages.waitForExistence(timeout: 3))
+        pages.tap()
+        let first = app.buttons["binder.slot.1"], third = app.buttons["binder.slot.3"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5) && first.label.contains(page.name))
+        XCTAssertTrue(third.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["binder.slot.2"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["binder.empty.2"].firstMatch.exists)
+        UITestInteraction.tap(first, in: app)
+        XCTAssertEqual(first.value as? String, "Checked")
+        XCTAssertEqual(third.value as? String, "Unchecked")
+        reviewCapture(app, "17-binder-checklist", "Check one saved copy while keeping an empty pocket")
+        UITestInteraction.tapToolbar(app.navigationBars["Binder Pages"].buttons["Done"], in: app)
+        expectClosed(first)
+        expectEnabled(app.buttons["photoScan.capture"])
+    }
+
+    func testHostedPhotoPreviewAndResult() throws {
+        // The scanner layout flag and cloud flag together install NSPFixtureClient.
+        let app = reviewLaunch(["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
+                                "--uitest-nsp-cloud", "-scannerCaptureMode", "photo",
+                                "-scannerDetailsCollapsed", "YES", "-scannerTextRecognitionEnabled", "NO"],
+                               singlePhotoReplay: try singlePhotoFixture())
+        tapOverlay("photoScan.capture", in: app)
+        let preview = app.navigationBars["Check with NSP"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let upload = app.buttons["nsp.uploadPhoto"]
+        let use = app.buttons["nsp.reviewResults"]
+        expectEnabled(upload)
+        XCTAssertFalse(use.exists)
+        let photo = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Photo for New Scan Plus")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        reviewCapture(app, "18-nsp-preview", "Review the photo before checking with New Scan Plus")
+        UITestInteraction.tap(upload, in: app)
+        XCTAssertTrue(use.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["nsp.psaFallback"].exists)
+        reviewCapture(app, "19-nsp-results", "Review a simulated New Scan Plus result")
+        UITestInteraction.tap(use, in: app)
+        XCTAssertTrue(app.navigationBars["Choose the Card"].waitForExistence(timeout: 5))
+        let add = app.buttons["scanReview.add.p:88030"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5) && add.label.contains("Pikachu ex"))
+        UITestInteraction.tap(add, in: app)
         expectOneCardAndCamera(in: app)
     }
 
@@ -268,10 +408,12 @@ import XCTest
         return app
     }
 
-    private func launchPhotoScanner(binderReplay: String? = nil) -> XCUIApplication {
+    private func launchPhotoScanner(binderReplay: String? = nil, singlePhotoReplay: String? = nil,
+                                    noMatch: Bool = false) -> XCUIApplication {
         let app = reviewLaunch(["--uitest-scanner-recents", "--scanner-photo-layout-fixture",
                                 "-scannerCaptureMode", "photo", "-scannerDetailsCollapsed", "YES",
-                                "-scannerTextRecognitionEnabled", "NO"], binderReplay: binderReplay)
+                                "-scannerTextRecognitionEnabled", "NO"] + (noMatch ? ["--uitest-photo-no-match"] : []),
+                               binderReplay: binderReplay, singlePhotoReplay: singlePhotoReplay)
         expectEnabled(app.buttons["photoScan.capture"])
         return app
     }

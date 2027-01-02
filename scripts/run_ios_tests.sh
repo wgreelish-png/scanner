@@ -37,7 +37,7 @@ case "$SCANNER_TEST_TARGET" in
     else
       echo "Run the simulator review on its own" >&2; exit 2
     fi
-    set -- CardShowScannerUITests/ReviewSellerUITests CardShowScannerUITests/ReviewWorkflowUITests
+    set -- CardShowScannerUITests/ReviewSellerUITests CardShowScannerUITests/ReviewWorkflowUITests CardShowScannerUITests/ReviewShowUITests CardShowScannerUITests/ReviewExplorerUITests
     SCANNER_TEST_TARGET=$1
     ;;
 esac
@@ -45,7 +45,7 @@ SCANNER_TEST_SELECTION=(-only-testing:"$SCANNER_TEST_TARGET")
 SCANNER_UI_RUN=false
 for SCANNER_ALLOWED_TARGET in "$@"; do
   case "$SCANNER_ALLOWED_TARGET" in
-    CardShowScannerUITests/ReviewSellerUITests|CardShowScannerUITests/ReviewWorkflowUITests) ;;
+    CardShowScannerUITests/ReviewSellerUITests|CardShowScannerUITests/ReviewWorkflowUITests|CardShowScannerUITests/ReviewShowUITests|CardShowScannerUITests/ReviewExplorerUITests) ;;
     CardShowScannerTests/InventoryCheckTests|CardShowScannerTests/InventoryCheckCommitTests|CardShowScannerTests/ShowTransactionsTests|CardShowScannerUITests/InventoryCheckUITests) ;;
     CardShowScannerTests/InventoryProfilesTests|CardShowScannerTests/BetaSetupTests|CardShowScannerTests/BetaFeedbackTests|CardShowScannerTests/TCGTrackingCredentialsTests|CardShowScannerTests/BetaIPAllowlistSyncTests|CardShowScannerUITests/BetaSetupUITests|CardShowScannerUITests/PricingSourceUITests) ;;
     CardShowScannerTests/PSAResearchTests|CardShowScannerTests/NSPCatalogTests|CardShowScannerTests/NSPClientTests|CardShowScannerTests/NSPRecognitionTests|CardShowScannerTests/NSPSettingsTests|CardShowScannerTests/NSPPhotoReviewTests) ;;
@@ -181,6 +181,8 @@ fi
 if [ "$SCANNER_TEST_TARGET" = CardShowScannerUITests ]; then
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ReviewSellerUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ReviewWorkflowUITests)
+  SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ReviewShowUITests)
+  SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ReviewExplorerUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/ResearchUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/MarketEvidenceUITests)
   SCANNER_TEST_SELECTION+=(-skip-testing:CardShowScannerUITests/AppNavigationUITests)

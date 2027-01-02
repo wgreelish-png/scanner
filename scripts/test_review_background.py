@@ -11,6 +11,7 @@ import unittest
 
 import review_server
 import test_review_mac
+from ui_review_capture import screens
 
 
 # Use a separate parent so losing its session, pipes and lock descriptor is real.
@@ -79,7 +80,7 @@ def mac_environment():
         self.assertIn("Controlled build/test output", (folder / "logs/standard.log").read_text())
         state = review_server.snapshot(self.root)
         self.assertEqual((state["status"], state["exit_code"]), ("passed", 0), log)
-        self.assertEqual([row["confirmed"] for row in state["rows"]], [6, 6])
+        self.assertEqual([row["confirmed"] for row in state["rows"]], [len(screens("tags"))] * 2)
         self.assertTrue(state["archive"] and state["gallery"])
 
     def test_lock_survives_parent_then_stop_interrupts_and_cleans_up(self):
@@ -193,10 +194,10 @@ scheduler.review_capacity.assess = simulated_load
         rows = {row["device"]: row for row in state["rows"]}
         self.assertEqual(rows["large"]["status"], "interrupted")
         self.assertEqual(rows["compact"]["status"], "skipped")
-        self.assertEqual((rows["standard"]["status"], rows["standard"]["confirmed"]), ("passed", 6))
+        self.assertEqual((rows["standard"]["status"], rows["standard"]["confirmed"]), ("passed", len(screens("tags"))))
         self.assertTrue(state["archive"] and state["gallery"])
         summary = json.loads((folder / "gallery/summary.json").read_text())
-        self.assertEqual(summary["captures"], 6)
+        self.assertEqual(summary["captures"], len(screens("tags")))
         self.assertIn("Cancelled phone jobs", summary["warnings"][0])
         self.assertNotIn("Missing", str(summary["warnings"]))
 

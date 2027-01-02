@@ -138,6 +138,6 @@ class SimulatorCoverageTests(unittest.TestCase):
         self.assertEqual(self.check("missing-base").returncode, 2)
 
     def test_walkthrough_methods_are_detected(self):
-        for name in ("ReviewSellerUITests", "ReviewWorkflowUITests"):
+        for name in ("ReviewSellerUITests", "ReviewWorkflowUITests", "ReviewShowUITests", "ReviewExplorerUITests"):
             source = (SCRIPT.parents[1] / "UITests" / (name + ".swift")).read_text()
             self.assertEqual(len(case_bodies(source)), source.count("func test"))

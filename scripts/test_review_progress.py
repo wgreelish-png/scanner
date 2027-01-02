@@ -10,6 +10,17 @@ class ProgressTests(unittest.TestCase):
         return progress(["large"], ["light", "dark"], {"01-setup", "10-scan-home"},
                         runner.splitlines(), {"large": details}, finished)
 
+    def test_three_digit_steps_and_extended_suites_keep_their_identity(self):
+        details = """--- Reviewing large in light mode ---
+Test Case '-[App.ReviewExplorerUITests testResearchHistory]' passed (3.456 seconds).
+Test Case '-[App.ReviewShowUITests testManualInventoryCheck]' started.
+PokeDen review 158-count-remaining saved"""
+        row, = progress(["large"], ["light"], {"158-count-remaining"},
+                        ["Reviewing large in light mode"], {"large": details}, False)
+        self.assertEqual(row["saved"], ["158-count-remaining"])
+        self.assertEqual([test["name"] for test in row["tests"]], [
+            "ReviewExplorerUITests.testResearchHistory", "ReviewShowUITests.testManualInventoryCheck"])
+
     def test_live_heartbeat_and_detailed_evidence_do_not_double_count(self):
         runner = """Starting the large iPhone review.
 Building UI tests

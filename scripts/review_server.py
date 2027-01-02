@@ -25,7 +25,7 @@ SCHEDULER_MAX_AGE = 90
 CONTROL_TOKEN = secrets.token_urlsafe(32)
 PHONES = ("compact", "standard", "large")
 LOG_NAME = r"logs/(?:review|compact|standard|large)\.log"
-SCREEN = r"(?:compact|standard|large)/(?:light|dark)/[0-9]{2}-[a-z0-9-]+\.png"
+SCREEN = r"(?:compact|standard|large)/(?:light|dark)/[0-9]{2,3}-[a-z0-9-]+\.png"
 ARTIFACT = re.compile(rf"{LOG_NAME}|captures/{SCREEN}|gallery/(?:index\.html|(?:comparison/)?{SCREEN})|PokeDen-UI-Review\.zip")
 TYPES = {".log": "text/plain; charset=utf-8", ".png": "image/png", ".html": "text/html; charset=utf-8",
          ".zip": "application/zip"}

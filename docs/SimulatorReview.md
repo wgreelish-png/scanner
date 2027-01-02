@@ -85,14 +85,22 @@ The launcher checks local app edits for [missing simulator test updates](TestWor
 
 | Command | What runs |
 | --- | --- |
-| `./review.command` | Quick Review, all 40 screens on one standard iPhone in dark mode, without accessibility audits |
-| `./review.command tags` | Six price-tag screens, including selection, layout, preview and simulated printing |
+| `./review.command` | Quick Review, all 150 screens on one standard iPhone in dark mode, without accessibility audits |
+| `./review.command tags` | 27 price-tag checkpoints, including selection, layout, preview, simulated printing and retry protection |
+| `./review.command photo` | Eight single-card checkpoints, including a miss, PSA lookup, retake and simulated NSP |
+| `./review.command scan-review` | Saved binder checklist, alternate matches, pattern variants, recent edits and large text |
 | `./review.command scanner --device compact` | Camera and binder workflows on a smaller iPhone |
 | `./review.command lists --appearance both --audit` | Lists in light and dark mode with accessibility audits |
-| `./review.command full` | All 240 captures with audits and automatic scheduling |
+| `./review.command full` | All 900 captures with audits and automatic scheduling |
 | `./review.command binder --plan` | Show the expected screenshots without building or opening the simulator |
 
-The focused choices are `setup`, `scanner`, `binder`, `lists`, `tags`, `inventory`, `transactions`, `research`, `picking`, `count`, `settings` and `feedback`. Choose `--device compact`, `standard`, `large` or `all`. Choose `--appearance light`, `dark` or `both`. Focused reviews default to one standard phone in dark mode. Add `--audit` for accessibility checks. Use `--no-open` to skip the browser.
+The focused choices are `setup`, `scanner`, `binder`, `photo`, `scan-review`, `lists`, `tags`, `inventory`, `budget`, `transactions`, `research`, `picking`, `count`, `settings` and `feedback`. Choose `--device compact`, `standard`, `large` or `all`. Choose `--appearance light`, `dark` or `both`. Focused reviews default to one standard phone in dark mode. Add `--audit` for accessibility checks. Use `--no-open` to skip the browser.
+
+### Single-card photo checks
+
+In the gallery, choose **Scanner**. Checkpoints **11**, **12** and **13** use the Pikachu ex crop from pocket five of the mixed binder page. Look for the photograph inside the camera, the captured image with its proposed match, then the camera with one card added. The test checks the match identity and card count. A separate walkthrough opens PSA lookup on a miss, dismisses it, retakes the photo and confirms the recovered result. A third checks the same JPEG against a simulated New Scan Plus (NSP) client. It never uploads the image.
+
+Quick, full and focused photo reviews also run the offline image check when its dependencies are installed. The local gallery records whether the check passed, failed or was skipped. The simulator always replays a saved result so its screenshots stay comparable across phones. A failed image check preserves the UI report and prevents that run from becoming a baseline.
 
 ### Binder photo checks
 
@@ -110,9 +118,9 @@ Run a binder walkthrough on all three phone sizes in both appearances with `./re
 
 Choose another screenshot example with `./review.command binder --binder-page duplicates`. The two existing captures show the first pocket and the second after adding the first. The walkthrough checks the remaining positions while skipping to the end and verifies one saved card on returning to the camera.
 
-With Node 22.7 or newer and Python Pillow installed, every local review containing Binder Scan also checks all five full-page images once before the simulator jobs. Run only that check with `python3 scripts/check_binder_photos.py`. A mismatch fails the review but still allows the screenshots to run. Without those dependencies the log reports that the image check was skipped and the simulator replays the saved response.
+With Node 22.7 or newer and Python Pillow installed, every local review containing the photo or binder workflows checks all five full-page images and 39 individual crops once before starting the simulators. Run only that check with `python3 scripts/check_binder_photos.py`. A mismatch fails the review but still allows the screenshots to run. Without those dependencies the log reports that the image check was skipped and the simulator replays the saved response.
 
-The offline image check uses the app’s bundled OpenCV and still-image scanner. It receives unmarked pages and a frozen 34-entry reference set. It compares each result against the expected pocket, card name and order, including repeated artwork, empty pockets and a blank control. The references came from the first copy of each name in these same photos. This measures repeatability on known artwork. It cannot establish full-catalog accuracy, edition or language identification, or live camera quality.
+The offline image check uses the app’s bundled OpenCV and still-image scanner. It receives unmarked pages and a frozen 34-entry reference set. It compares each result against the expected pocket, card name and order, including repeated artwork, empty pockets and a blank control. It also runs the single-card mode on each recorded crop with one result allowed, compares the returned name with the page manifest and checks a blank frame for false matches. The references came from the first copy of each name in these same photos. This measures repeatability on known artwork. It cannot establish full-catalog accuracy, edition or language identification, or live camera quality.
 
 GitHub’s tooling job scans all five PNGs. The native `ScannerDiagnosticsTests` decode all five recorded responses and verify the card crops, names and pocket positions. Missing fixtures fail these checks. The simulator walkthrough replays the selected response with test product IDs to exercise review and navigation. The two-card synthetic UI test still runs separately.
 
@@ -131,7 +139,7 @@ Use `--testers` to review all three pairs and get one gallery. Start by checking
 | `standard` | iPhone 14 Pro | 27.2.1 |
 | `compact` | iPhone 13 mini | 26.2 |
 
-The default tester run captures 40 screens on each phone in dark mode. Run `./review.command scanner --testers` for the five scanner and binder screens on each phone, or `./review.command full --testers` for both appearances and accessibility audits. To isolate one phone, use `./review.command scanner --testers --device compact`. Add `--plan` to see the targets and screens without Xcode.
+The default tester run captures 150 screens on each phone in dark mode. Run `./review.command scanner --testers` for the five scanner and binder screens on each phone, or `./review.command full --testers` for both appearances and accessibility audits. To isolate one phone, use `./review.command scanner --testers --device compact`. Add `--plan` to see the targets and screens without Xcode.
 
 If a pair is unavailable, check **Xcode → Settings → Components** for the requested iOS Simulator runtimes. Select **+** for older versions. Use an Xcode installation that supports the requested runtimes. The exact software version on a physical phone may be missing from the list. The launcher keeps the exact model and OS by default. If any are missing, the review still attempts the other phones and reports an incomplete run.
 
@@ -146,7 +154,7 @@ If your Mac only has iOS 27.0, use an explicit version to review the layouts on 
 ./review.command full --testers --ios 27.0
 ```
 
-This requests 240 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
+This requests 2150 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
 
 Each tester run checks simulator availability before compiling. If no pairs are available, the runner records the error and skips the build and gallery. If some are available, it runs those phones and keeps the partial results.
 
@@ -174,7 +182,7 @@ The GitHub review is opt-in. A regular pull request, push or full regression run
 
 ## Follow a GitHub review
 
-Open a phone job and expand **Walk through seller workflows in light and dark mode**. Setup, compilation, each appearance and screenshot export have separate timings. The step timer includes all of them. Each build has a 30-minute limit. Each appearance has a 25-minute test limit.
+Open a phone job and expand **Walk through seller workflows in light and dark mode**. Setup, compilation, each appearance and screenshot export have separate timings. The step timer includes all of them. Each build has a 30-minute limit. Each appearance has a 55-minute test limit.
 
 The runner reports elapsed time, log growth and the latest recognized Xcode phase, test or screen every minute during compilation and testing. A quiet compiler can still be working. The progress messages do not extend any deadline. If a job fails, look for the first error annotation and download its separate `review-log-compact`, `review-log-standard` or `review-log-large` artifact within three days. An export error after a test failure can mean XCTest never finished its result bundle.
 
@@ -182,26 +190,39 @@ The GitHub review uses Apple silicon runners and skips the Xcode editor index an
 
 ## Inspect the result
 
-- Compare phone sizes side by side or filter by appearance. Open a screenshot and use the arrows to follow the same device through the selected screens. **Actual size** shows full resolution.
+- Expand **Coverage by feature** to find areas with missing screenshots or flagged captures. Select a feature there or use the **All features** filter. Compare phone sizes side by side or filter by appearance. Open a screenshot and use the arrows to follow the same device through the selected screens. **Actual size** shows full resolution.
 - **With findings** shows possible clipping, contrast problems, small tap targets and unavailable accessibility checks. Apple's audits can miss truncated labels and flag intentional UI. Inspect the screenshot and check the control before filing a bug.
 - **Changed** compares the current screen with the latest available successful review from this repository, including previous work branches. The summary links to that run. Comparison requires the same screen, appearance, phone model, iOS version and dimensions. **Previous** and **Difference** show the reference and highlight changed pixels. Dates, animated indicators and system UI can change independently of the app. The first successful run establishes a baseline.
 - A failed interaction or missing capture fails the review. Other tests and phone sizes can still finish. Look in the job log for the failed assertion and in **coverage.md** for missing pages. An empty gallery means the simulator jobs produced no usable pairs. A complete gallery can still have a failed assertion after the last screenshot.
 
 ## Coverage
 
-The 40 checkpoints run on compact, standard and Pro Max phones in light and dark mode, for 240 expected screenshots. The gallery records the selected model, runtime and commit. Each Mac builds once, uses a new simulator for that size, and deletes only that simulator at the end. Each test launch has a fresh seller profile.
+The 150 checkpoints run on compact, standard and Pro Max phones in light and dark mode, for 900 expected screenshots. The gallery records the selected model, runtime and commit. Each Mac builds once, uses a new simulator for that size, and deletes only that simulator at the end. Each test launch has a fresh seller profile.
 
-| Screens | What to inspect |
-| --- | --- |
-| Setup and Scan | Standalone onboarding, seller name validation and save, local locations, Photo Scan, match review, full-screen camera return and binder pockets |
-| Lists and offers | Market totals, card research, editing, cash offers and an 80-card list |
-| Price Tags | Disconnected printer, saved seller name on illustrated tags, layout, selection, individual editor, batch preview and simulated Print Order |
-| Show | Inventory, multi-select sale, purchase confirmation, receipt and long checkout |
-| Counts and picking | Post-show add and replace choices, differences, pick filters, quantities and locations |
-| Research and Settings | Market versus guide estimate, feature access and opening and cancelling feedback |
+The gallery groups checkpoints by feature. The commands below select entire tests, so a focused command can include screens from another feature. The totals count unique checkpoints in the gallery.
 
-Tests use simulated camera results and printer acknowledgments. Verify focus, real card recognition, Bluetooth, alignment, label quality and performance on a physical iPhone and printer. The review sends no feedback and requires no personal API keys.
+| Gallery feature | Checkpoints | What to inspect | Focused commands |
+| --- | ---: | --- | --- |
+| Setup | 7 | Standalone and connected setup, seller name, known and unavailable download sizes | `setup` |
+| Scanner | 15 | Home, camera, match, return, missed scan, retake, PSA and NSP, variants, recent cards, large text | `setup`, `photo`, `scan-review` |
+| Binder | 3 | First and next pockets, saved checklist with a skipped copy | `binder`, `scan-review` |
+| Lists and offers | 21 | Empty, long and multi-selected lists, delete preview, manual entry, pricing recovery, independent duplicate quantities, offers | `lists` |
+| Price tags | 27 | Seller and template, custom, bulk and graded tags, hidden selections, changed prices, queue and uncertain print recovery | `tags` |
+| Show and inventory | 16 | Readiness, sale, lots, move and delete previews, settings, intake, import and export | `inventory` |
+| Transactions | 7 | Show dates, purchase, long checkout and trade with stock selection | `transactions` |
+| Budget and profit | 7 | Starting balance, cash, profit, history, receipt and undo preview | `budget` |
+| Counts | 7 | Count review, remaining copies, checklist and difference resolution | `count` |
+| Picking | 10 | Build a plan, pick partial quantities, switch locations, resume offline, review skips and transfer | `picking` |
+| Research | 11 | Card, graded value, guide estimates, PSA lookup, market history and missing sales volume | `research` |
+| Settings | 15 | Profiles, pricing, feature access, API and scanner settings, printer, website locations, diagnostics and privacy | `settings` |
+| Feedback | 4 | Quick feedback, full form, preview and history | `feedback` |
+
+### Coverage limits
+
+The gallery records specific states in 68 walkthroughs. Separate regression tests cover additional behavior without saving screenshots. These include native recognition response validation, inventory reconciliation, camera lifecycle, pricing, printer protocol and error handling. A complete gallery means every planned screenshot exists. Check the run status and findings separately for failed assertions and accessibility issues.
+
+Use a physical phone to verify lens switching, autofocus, glare, thermal behavior and camera permission changes. Check real Bluetooth pairing, label alignment and print quality with the printer. Live sign-in, real account changes, external sharing and submitting feedback are outside this offline review. Transaction, inventory and queue operations use disposable test data.
 
 ## Add a screen
 
-To add a checkpoint, call `reviewCapture(app, "NN-screen-name", "Screen title")` with a unique literal identifier in either walkthrough suite. Verify the intended UI state before the capture. Add new walkthrough methods to the relevant entries in `scripts/ui_review_capture.py` and update the expected coverage totals in the portable tests and this guide.
+Call `reviewCapture(app, "NNN-screen-name", "Screen title")` after asserting the expected state. Keep a unique two- or three-digit number and an unchanged slug for existing baselines. Assign the number to one group in `AREAS` in `scripts/ui_review_gallery.py`. Register new methods in the appropriate focused scope in `scripts/ui_review_capture.py`. The portable tests check that every method can run on its own, that the scopes cover the full set, and that the gallery handles every planned phone and appearance. Update this table and the expected counts after adding a checkpoint.

@@ -96,13 +96,14 @@ enum NSPAccountFailure: LocalizedError, Equatable {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--scanner-photo-layout-fixture") {
-            let fixtureMode: NSPMode? = arguments.contains("--uitest-nsp-cloud") ? .cloud
-                : arguments.contains("--uitest-nsp-hybrid") ? .hybrid : nil
-            if let fixtureMode {
-                let account = NSPAccount(defaults: nil, keyStore: NSPFixtureKeyStore(), client: NSPFixtureClient())
-                account.mode = fixtureMode
-                return account
-            }
+            // Even on-device walkthroughs must not inherit a prior account,
+            // its selected mode or a client capable of uploading a photo.
+            let replay = ProcessInfo.processInfo.environment["POKEDEN_SINGLE_PHOTO_REPLAY"].map { Data($0.utf8) }
+            let account = NSPAccount(defaults: nil, keyStore: NSPFixtureKeyStore(),
+                                     client: NSPFixtureClient(singlePhotoReplay: replay))
+            account.mode = arguments.contains("--uitest-nsp-cloud") ? .cloud
+                : arguments.contains("--uitest-nsp-hybrid") ? .hybrid : .onDevice
+            return account
         }
         #endif
         return NSPAccount(defaults: InventoryProfile.current.defaults)
@@ -268,7 +269,9 @@ private final class NSPFixtureKeyStore: NSPKeyStoring {
     func delete() throws { key = nil }
 }
 
-private struct NSPFixtureClient: NSPAccountClient {
+struct NSPFixtureClient: NSPAccountClient {
+    let singlePhotoReplay: Data?
+
     func me(key: String) async throws -> NSPUsage {
         NSPUsage(minuteLimit: 10, minuteRemaining: 10, dailyLimit: 40, dailyRemaining: 40, maxCards: 9)
     }
@@ -277,14 +280,30 @@ private struct NSPFixtureClient: NSPAccountClient {
         try Task.checkCancellation()
         guard game == "tcgp:3" else { throw NSPClientError.invalidGame }
         let noMatch = ProcessInfo.processInfo.arguments.contains("--uitest-nsp-no-match")
+        let usage = NSPUsage(minuteLimit: 10, minuteRemaining: 9, dailyLimit: 40, dailyRemaining: 39, maxCards: 9)
+        if !noMatch, maxCards == 1, let singlePhotoReplay {
+            let data = try await Self.singleReply(singlePhotoReplay, jpeg: jpeg)
+            return NSPScanReply(data: data, usage: usage)
+        }
         let body = noMatch ? #"{"ok":true,"game":"tcgp:3","cards":[]}"# : """
         {"ok":true,"game":"tcgp:3","cards":[{
             "product_id":88003,"name":"Hosted fixture card","set":"Photo test set",
             "printing":{"label":"Normal"},"confidence":95,"accepted":true
         }]}
         """
-        let usage = NSPUsage(minuteLimit: 10, minuteRemaining: 9, dailyLimit: 40, dailyRemaining: 39, maxCards: 9)
         return NSPScanReply(data: Data(body.utf8), usage: usage)
+    }
+
+    @MainActor private static func singleReply(_ data: Data, jpeg: Data) throws -> Data {
+        let photo = try ScannerPhotoLayoutFixture.SinglePhoto(data)
+        guard photo.jpeg == jpeg else { throw NSPClientError.invalidImage }
+        let scan = try photo.match(game: "Pokémon")
+        guard let card = scan.candidates.first, card.identity.productID.hasPrefix("p:"),
+              let productID = Int(card.identity.productID.dropFirst(2)) else { throw NSPClientError.invalidResponse }
+        let row: [String: Any] = ["product_id": productID, "name": card.name, "set": card.set,
+                                  "printing": ["label": card.identity.printing], "confidence": card.confidence,
+                                  "accepted": scan.accepted]
+        return try JSONSerialization.data(withJSONObject: ["ok": true, "game": "tcgp:3", "cards": [row]])
     }
 }
 #endif

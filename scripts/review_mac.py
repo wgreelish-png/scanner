@@ -61,7 +61,7 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.app_dir is not None and not args.install_app:
         parser.error("--app-dir requires --install-app")
-    if args.scope in ("binder", "scanner", "quick", "full"):
+    if args.scope in ("binder", "scanner", "scan-review", "quick", "full"):
         args.binder_page = args.binder_page or "gaps"
     elif args.binder_page:
         parser.error("--binder-page needs a review that includes Binder Scan")
@@ -86,7 +86,7 @@ def mac_environment():
     env = os.environ.copy()
     # Keep the helper scripts on the launcher's interpreter.
     env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
-    env.setdefault("SCANNER_TEST_TIMEOUT_SECONDS", "1500")
+    env.setdefault("SCANNER_TEST_TIMEOUT_SECONDS", "3300")
     # Xcode can be silent for 600s while gathering simulator diagnostics.
     # Give it time to close the result bundle before the local idle watchdog.
     env.setdefault("SCANNER_UI_IDLE_TIMEOUT_SECONDS", "660")
@@ -178,14 +178,16 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     env["GITHUB_SHA"] = revision(root)
     available = [d for d in args.devices if d not in unavailable]
     failures = []
-    if "14-binder-page" in expected:
+    recognition = None
+    if {"11-camera", "14-binder-page", "17-binder-checklist"}.intersection(expected):
         # Check the five originals once per run, independent of the page
         # replayed in the gallery. Preserve screenshots if recognition fails.
         try:
-            check_binder_photos.review_check(root)
+            recognition = "passed" if check_binder_photos.review_check(root) else "skipped"
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            print(f"Binder recognition failed — {error}", file=sys.stderr)
+            print(f"Photo recognition failed — {error}", file=sys.stderr)
             failures.append("Binder photo recognition")
+            recognition = "failed"
     results = schedule(root, directory, available, args.max_parallel,
                        lambda device, extra: device_command(env, directory, device, args, extra))
     cancelled = []
@@ -203,7 +205,7 @@ def review(root, args, env, expected, unavailable=(), directory=None):
     print("\nPreparing the gallery…")
     report = build_gallery(captures, gallery, previous, expected, devices=args.devices,
                            appearances=args.appearances, audited=args.audit, local=True,
-                           failed_runs=failures, cancelled=cancelled)
+                           failed_runs=failures, cancelled=cancelled, recognition=recognition)
     total = len(expected) * len(args.devices) * len(args.appearances)
     complete = not failures and not cancelled and report["captures"] == total
     incomplete_code = 1

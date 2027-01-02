@@ -470,7 +470,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.job_scope == 'ui_review' }}
     name: Review on a ${{ matrix.device }} iPhone
     runs-on: macos-15
-    timeout-minutes: 115
+    timeout-minutes: 165
     strategy:
       fail-fast: false
       matrix:
@@ -484,7 +484,7 @@ jobs:
           python-version: '3.12'
       - name: Walk through seller workflows in light and dark mode
         env:
-          SCANNER_TEST_TIMEOUT_SECONDS: '1500'
+          SCANNER_TEST_TIMEOUT_SECONDS: '3300'
         run: bash scripts/run_ios_tests.sh "review-${{ matrix.device }}"
       - name: Show the XCTest results from both appearances
         if: always()

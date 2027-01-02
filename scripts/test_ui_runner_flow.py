@@ -41,7 +41,7 @@ if args[:3] == ["xcresulttool", "export", "attachments"]:
     destination = pathlib.Path(args[args.index("--output-path") + 1])
     destination.mkdir()
     items = []
-    for slug in os.environ.get("REVIEW_FAKE_SCREENS", "01-setup 20-lists").split():
+    for slug in os.environ.get("REVIEW_FAKE_SCREENS", "01-setup 20-lists 170-research-demand 158-count-remaining").split():
         for ext in ["png", "json"]:
             filename = slug + "." + ext
             items.append({"exportedFileName": filename, "suggestedHumanReadableName": "pokeden-" + filename})
@@ -80,7 +80,8 @@ class UIRunnerFlowTests(unittest.TestCase):
             if target.startswith("review-"):
                 shutil.copyfile(Path(__file__).parent / "ui_review_capture.py", scripts / "ui_review_capture.py")
                 (root / "UITests").mkdir()
-                for suite, slug in (("Workflow", "01-setup"), ("Seller", "20-lists")):
+                for suite, slug in (("Workflow", "01-setup"), ("Seller", "20-lists"),
+                                    ("Explorer", "170-research-demand"), ("Show", "158-count-remaining")):
                     (root / "UITests" / f"Review{suite}UITests.swift").write_text(f'reviewCapture(app, "{slug}", "Screen")')
             for name in ("run_ios_tests.sh", "prepare_ui_simulator.py", "process_budget.py"):
                 shutil.copyfile(Path(__file__).parent / name, scripts / name)
@@ -151,7 +152,7 @@ class UIRunnerFlowTests(unittest.TestCase):
                                                           "test-without-building"])
                 self.assertEqual([row["args"][-1] for row in commands if row["args"][:2] == ["simctl", "ui"]],
                                  ["light", "dark"])
-                self.assertEqual(result.stdout.count("2/2 captures"), 2)
+                self.assertEqual(result.stdout.count("4/4 captures"), 2)
                 self.assertIn("Building UI tests finished after", result.stdout)
                 self.assertIn("COMPILER_INDEX_STORE_ENABLE=NO", next(row["args"] for row in commands
                               if row["tool"] == "xcodebuild"))
@@ -162,7 +163,9 @@ class UIRunnerFlowTests(unittest.TestCase):
                     if row["tool"] == "xcodebuild":
                         self.assertEqual([a for a in row["args"] if a.startswith("-only-testing:")],
                                          ["-only-testing:CardShowScannerUITests/ReviewSellerUITests",
-                                          "-only-testing:CardShowScannerUITests/ReviewWorkflowUITests"])
+                                          "-only-testing:CardShowScannerUITests/ReviewWorkflowUITests",
+                                          "-only-testing:CardShowScannerUITests/ReviewShowUITests",
+                                          "-only-testing:CardShowScannerUITests/ReviewExplorerUITests"])
                 self.assert_shutdown(commands)
 
     def test_review_timeout_keeps_first_failure_even_if_export_also_fails(self):
@@ -286,6 +289,10 @@ class UIRunnerFlowTests(unittest.TestCase):
         self.assertIn("ResearchUITests", excluded)
         self.assertIn("ReviewSellerUITests", excluded)
         self.assertIn("ReviewWorkflowUITests", excluded)
+        self.assertIn("ReviewExplorerUITests", excluded)
+        self.assertIn("ReviewShowUITests", excluded)
+        self.assertIn("ReviewShowUITests", excluded)
+        self.assertIn("ReviewExplorerUITests", excluded)
         self.assertGreaterEqual(budgets["ui"] * 60, 3600 + 1800 + 600)
         self.assertGreaterEqual(budgets["native"] * 60, 2700 + 600)
         concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]

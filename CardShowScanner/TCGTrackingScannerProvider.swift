@@ -726,6 +726,8 @@ enum ScannerResourceMode: String, Equatable {
     @Published private(set) var textRecognitionMessage: String?
     #if DEBUG
     var usesPhotoLayoutFixture = false
+    var missNextPhotoFixture = false
+    var singlePhotoFixture: Result<ScannerPhotoLayoutFixture.SinglePhoto, Error>?
     #endif
     private let textRecognizer: any ScannerTextRecognizing
     private let textCatalog: ScannerTextCatalogMatcher
@@ -862,7 +864,14 @@ enum ScannerResourceMode: String, Equatable {
         #if DEBUG
         if usesPhotoLayoutFixture {
             webView.navigationDelegate = nil
-            webView.loadHTMLString(ScannerPhotoLayoutFixture.previewHTML, baseURL: nil)
+            do {
+                let html = try singlePhotoFixture?.get().previewHTML ?? ScannerPhotoLayoutFixture.previewHTML
+                webView.loadHTMLString(html, baseURL: nil)
+            } catch {
+                status = "Unable to load the single-card test photo."
+                updatePhotoState(.failed)
+                return
+            }
             synchronizePhotoState(.framing)
             cameraAvailability = .ready
             return
@@ -1421,7 +1430,12 @@ enum ScannerResourceMode: String, Equatable {
         preparingHostedPhoto = true
         #if DEBUG
         if fixtureReady {
-            let jpeg = ScannerPhotoLayoutFixture.binderPage(game: game).capturedImageData
+            let jpeg: Data?
+            if !binder, let singlePhotoFixture {
+                jpeg = try? singlePhotoFixture.get().jpeg
+            } else {
+                jpeg = ScannerPhotoLayoutFixture.binderPage(game: game).capturedImageData
+            }
             let body: [String: Any] = ["kind": "hostedPhoto", "nonce": requestNonce, "binder": binder,
                 "jpeg": jpeg?.base64EncodedString() ?? ""]
             if let data = try? JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes),
@@ -1571,6 +1585,21 @@ enum ScannerResourceMode: String, Equatable {
             guard active, !documentFailed else { return }
             switch operation {
             case "capturePhoto":
+                if missNextPhotoFixture {
+                    missNextPhotoFixture = false
+                    synchronizePhotoState(.noMatch)
+                    return
+                }
+                if let singlePhotoFixture {
+                    do {
+                        let match = try singlePhotoFixture.get().match(game: game)
+                        synchronizePhotoState(.ready)
+                        continuation.yield(match)
+                    } catch {
+                        synchronizePhotoState(.failed)
+                    }
+                    return
+                }
                 synchronizePhotoState(.ready)
                 var match = ScannerPhotoLayoutFixture.match(game: game)
                 if !priceTagCaptureEnabled && NSPAccount.shared.mode == .hybrid {

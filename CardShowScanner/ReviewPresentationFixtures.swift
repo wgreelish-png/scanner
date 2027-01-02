@@ -197,8 +197,15 @@ private struct ManualAddFixturePricing: MarketPricing {
             try! context.save()
             let provider = TCGTrackingScannerProvider()
             provider.usesPhotoLayoutFixture = true
+            provider.missNextPhotoFixture = arguments.contains("--uitest-photo-no-match")
+            if let replay = ProcessInfo.processInfo.environment["POKEDEN_SINGLE_PHOTO_REPLAY"] {
+                provider.singlePhotoFixture = Result { try ScannerPhotoLayoutFixture.SinglePhoto(Data(replay.utf8)) }
+            }
+            // The match tile and preview use the same local photograph. Never
+            // request catalog artwork for the test product ID.
+            let artwork = (try? provider.singlePhotoFixture?.get().jpeg) ?? Data()
             model = ScannerViewModel(provider: provider, pricing: ScannerTopMatchesFixturePricing(),
-                                     matchArtwork: ScannerMatchArtworkCache { _ in Data() })
+                                     matchArtwork: ScannerMatchArtworkCache { _ in artwork })
             return
         }
         if arguments.contains("--scanner-top-matches-fixture") {
@@ -232,6 +239,46 @@ private struct ManualAddFixturePricing: MarketPricing {
 /// Supplies document content and recognition for the real scanner presentation
 /// on a simulator without a camera. The provider still owns review and framing.
 @MainActor enum ScannerPhotoLayoutFixture {
+    /// One recorded scan from a test page, without the page's navigation
+    /// state. Each shutter press starts a new recognition episode.
+    struct SinglePhoto {
+        private let scan: TCGBridgeEnvelope
+        let jpeg: Data
+
+        init(_ data: Data) throws {
+            guard data.count <= 95_000 else { throw BridgeFailure.invalidPayload }
+            let reply = try JSONDecoder().decode(TCGBridgeEnvelope.self, from: data)
+            guard reply.kind == "scan", reply.nonce == "binder-replay", reply.same == false,
+                  reply.comparisonID == nil, reply.priceTagImageBase64 == nil,
+                  reply.candidates?.count == 1, let score = reply.confidence, score >= 50,
+                  let encoded = reply.capturedImageBase64, encoded.utf8.count <= 80_000,
+                  let image = Data(base64Encoded: encoded), BinderOutline.imageAspect(image) != nil
+            else { throw BridgeFailure.invalidPayload }
+            scan = reply
+            jpeg = image
+        }
+
+        func match(game: String) throws -> ScanResult {
+            var normalizer = TCGBridgeNormalizer()
+            guard let result = try normalizer.receive(scan, game: game) else { throw BridgeFailure.invalidPayload }
+            return result
+        }
+
+        var previewHTML: String {
+            """
+            <!doctype html><html><head>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <style>
+              body { margin:0; overflow:hidden; background:radial-gradient(ellipse at 50% 42%,#425762,#1b2831); }
+              main { height:84vh; display:grid; place-items:center; }
+              img { height:38vh; max-width:64vw; object-fit:contain; border-radius:1vh; box-shadow:0 6px 18px #0007; }
+            </style></head><body>
+            <main><img alt="Single card preview" src="data:image/jpeg;base64,\(jpeg.base64EncodedString())"></main>
+            </body></html>
+            """
+        }
+    }
+
     static let previewHTML = """
         <!doctype html><html><head>
         <meta name="viewport" content="width=device-width, initial-scale=1">

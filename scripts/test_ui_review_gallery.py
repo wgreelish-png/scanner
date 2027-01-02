@@ -40,6 +40,31 @@ class ReviewGalleryTests(unittest.TestCase):
         self.assertEqual(report["summary"], json.loads((self.output / "summary.json").read_text()))
         return report["captures"]
 
+    def test_partial_review_feature_counts_include_completely_missing_workflows(self):
+        self.capture(slug="11-camera", issues=[{"kind": "contrast", "message": "Check text"}])
+        summary = build_gallery(self.source, self.output, expected={"11-camera", "12-confirm-match", "110-tags"},
+                                devices=("compact",), appearances=("light", "dark"))
+        self.assertEqual(summary["features"], [
+            dict(area="Scanner", screens=2, expected=4, captures=1, flagged=1),
+            dict(area="Price tags", screens=1, expected=2, captures=0, flagged=0)])
+        self.assertIn("110-tags", str(summary["warnings"]))
+
+    def test_three_digit_steps_group_by_feature_and_expose_photo_check_status(self):
+        self.capture("a", "110-price-tags-hub", area="Wrong")
+        self.capture("b", "160-retake-match")
+        self.capture("c", "30-price-tags")
+        self.capture("d", "11-camera")
+        for status in ("passed", "skipped", "failed"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                self.output = Path(tmp) / "gallery"
+                summary = build_gallery(self.source, self.output, recognition=status)
+                self.assertEqual(summary["recognition"], status)
+                rows = self.report()
+                self.assertEqual([r["area"] for r in rows], ["Scanner"] * 2 + ["Price tags"] * 2)
+                self.assertEqual([r["slug"] for r in rows],
+                                 ["11-camera", "160-retake-match", "30-price-tags", "110-price-tags-hub"])
+                self.assertIn('id="area"', (self.output / "index.html").read_text())
+
     def test_cli_groups_variants_in_screen_order_and_counts_findings(self):
         self.capture("a", "02-tags", title="Price Tags")
         self.capture("b", appearance="dark")

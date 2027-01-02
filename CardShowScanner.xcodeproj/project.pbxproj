@@ -96,6 +96,8 @@
         C6EC48BC845B64EBBF2AEE38 /* UIInteraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E26FE86D5C724EEB8D2BF97; };
         CC704750BBF944A3A86F2E2F /* ReviewCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27643AB0CD224173A99D9153; };
         C5CCFA77BB584A438AC219D2 /* ReviewSellerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 675A38FA5B8E4C89A6529372; };
+        C53D2FB4308D4A029114DB94 /* ReviewShowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 947C94D236384E63BB6F0501; };
+        4ABD2FD76BF94377ADB7214A /* ReviewExplorerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD9E74B9256C468996CC9797; };
         A3A291DD6B92415E8DE41201 /* ReviewWorkflowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50E8B65FA04E4A459B9D4A1C; };
         21247DB126C686B77391AFED /* ForegroundMinuteScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B0E7CC06A967E77C77102F5; };
         5FE5F1CB4CD3C0B905DAB069 /* DeviceHealthMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97E6490F061D14551E9DC54C; };
@@ -447,6 +449,8 @@
         0E26FE86D5C724EEB8D2BF97 /* UIInteraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIInteraction.swift; sourceTree = "<group>"; };
         27643AB0CD224173A99D9153 /* ReviewCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCapture.swift; sourceTree = "<group>"; };
         675A38FA5B8E4C89A6529372 /* ReviewSellerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSellerUITests.swift; sourceTree = "<group>"; };
+        947C94D236384E63BB6F0501 /* ReviewShowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewShowUITests.swift; sourceTree = "<group>"; };
+        FD9E74B9256C468996CC9797 /* ReviewExplorerUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewExplorerUITests.swift; sourceTree = "<group>"; };
         50E8B65FA04E4A459B9D4A1C /* ReviewWorkflowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewWorkflowUITests.swift; sourceTree = "<group>"; };
         0B0E7CC06A967E77C77102F5 /* ForegroundMinuteScheduleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForegroundMinuteScheduleTests.swift; sourceTree = "<group>"; };
         97E6490F061D14551E9DC54C /* DeviceHealthMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceHealthMonitorTests.swift; sourceTree = "<group>"; };
@@ -727,6 +731,8 @@
                 0E26FE86D5C724EEB8D2BF97 /* UIInteraction.swift */,
                 27643AB0CD224173A99D9153 /* ReviewCapture.swift */,
                 675A38FA5B8E4C89A6529372 /* ReviewSellerUITests.swift */,
+                947C94D236384E63BB6F0501 /* ReviewShowUITests.swift */,
+                FD9E74B9256C468996CC9797 /* ReviewExplorerUITests.swift */,
                 50E8B65FA04E4A459B9D4A1C /* ReviewWorkflowUITests.swift */,
                 66D62486A4C0440895491FED /* InventoryCheckUITests.swift */,
                 646D15CFFA029575D106B91E /* InventoryLabelsUITests.swift */,
@@ -1228,6 +1234,8 @@
                 C6EC48BC845B64EBBF2AEE38 /* UIInteraction.swift in Sources */,
                 CC704750BBF944A3A86F2E2F /* ReviewCapture.swift in Sources */,
                 C5CCFA77BB584A438AC219D2 /* ReviewSellerUITests.swift in Sources */,
+                C53D2FB4308D4A029114DB94 /* ReviewShowUITests.swift in Sources */,
+                4ABD2FD76BF94377ADB7214A /* ReviewExplorerUITests.swift in Sources */,
                 A3A291DD6B92415E8DE41201 /* ReviewWorkflowUITests.swift in Sources */,
                 491D45708B084B8A9E83C20F /* InventoryCheckUITests.swift in Sources */,
                 B7CECD2CC03A26EC34B15868 /* InventoryLabelsUITests.swift in Sources */,

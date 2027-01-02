@@ -1098,6 +1098,100 @@ import SwiftUI
         }
     }
 
+    #if DEBUG
+    private func recordedPhotoCard() throws -> [String: Any] {
+        let root = try XCTUnwrap(Bundle(for: Self.self).resourceURL)
+        let data = try Data(contentsOf: root.appendingPathComponent("Fixtures/BinderPhotos/mixed.replay.json"))
+        let page = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cards = try XCTUnwrap(page["cards"] as? [[String: Any]])
+        return try XCTUnwrap(cards.dropFirst(4).first)
+    }
+
+    func testHostedPhotoFixtureRequiresThePreviewedCropAndReturnsItsIdentity() async throws {
+        let data = try JSONSerialization.data(withJSONObject: recordedPhotoCard())
+        let photo = try ScannerPhotoLayoutFixture.SinglePhoto(data)
+        let provider = TCGTrackingScannerProvider()
+        provider.usesPhotoLayoutFixture = true
+        provider.singlePhotoFixture = .success(photo)
+        defer { provider.stop() }
+        XCTAssertTrue(provider.setCaptureMode(.photo))
+        provider.start(game: "Pokémon")
+        provider.prepareHostedPhoto(binder: false, reuseStill: false)
+        let preview = try XCTUnwrap(provider.hostedPhoto)
+        XCTAssertEqual(preview.jpeg, photo.jpeg)
+        XCTAssertFalse(preview.binder)
+        let client = NSPFixtureClient(singlePhotoReplay: data)
+        let pack = try XCTUnwrap(NSPCatalog.pack(key: "tcgp:3"))
+        let reply = try await client.scan(key: "test", jpeg: preview.jpeg, game: pack.key, maxCards: 1)
+        let results = try NSPRecognition.decode(reply.data, pack: pack, maxCards: 1)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results.first?.matches.first?.name, "Pikachu ex")
+        XCTAssertEqual(results.first?.matches.first?.productID, 88030)
+        do {
+            _ = try await client.scan(key: "test", jpeg: Data(), game: pack.key, maxCards: 1)
+            XCTFail("A different image must never yield the fixture result.")
+        } catch {
+            XCTAssertEqual(error as? NSPClientError, .invalidImage)
+        }
+    }
+
+    func testPhotoFixtureMissRequiresRetakeAndNextShutterMatches() {
+        let provider = TCGTrackingScannerProvider()
+        provider.usesPhotoLayoutFixture = true
+        provider.missNextPhotoFixture = true
+        defer { provider.stop() }
+        XCTAssertTrue(provider.setCaptureMode(.photo))
+        provider.start(game: "Pokémon")
+        XCTAssertTrue(provider.canCapturePhoto)
+        provider.capturePhoto()
+        XCTAssertEqual(provider.photoState, .noMatch)
+        XCTAssertFalse(provider.canCapturePhoto)
+        XCTAssertTrue(provider.canRetakePhoto)
+        provider.capturePhoto()
+        XCTAssertEqual(provider.photoState, .noMatch)
+        provider.retakePhoto()
+        XCTAssertEqual(provider.photoState, .framing)
+        XCTAssertTrue(provider.canCapturePhoto)
+        provider.capturePhoto()
+        XCTAssertEqual(provider.photoState, .ready)
+    }
+
+    func testRecordedSinglePhotoUsesOneCropAndFreshScanIDsWithoutBinderState() throws {
+        let card = try recordedPhotoCard()
+        func replay(_ fields: [String: Any]) throws -> ScannerPhotoLayoutFixture.SinglePhoto {
+            try ScannerPhotoLayoutFixture.SinglePhoto(JSONSerialization.data(withJSONObject: fields))
+        }
+        let photo = try replay(card)
+        XCTAssertNotNil(UIImage(data: photo.jpeg))
+        XCTAssertTrue(photo.previewHTML.contains("data:image/jpeg;base64," + photo.jpeg.base64EncodedString()))
+        let match = try photo.match(game: "Pokémon")
+        XCTAssertEqual(match.candidates.count, 1)
+        XCTAssertEqual(match.candidates.first?.name, "Pikachu ex")
+        XCTAssertEqual(match.candidates.first?.identity.productID, "p:88030")
+        XCTAssertTrue(match.accepted)
+        XCTAssertEqual(match.capturedImageData, photo.jpeg)
+        XCTAssertNil(match.binderIndex)
+        XCTAssertNil(match.binderCount)
+        XCTAssertNil(match.binderPreview)
+        XCTAssertTrue(match.binderRemainder.isEmpty)
+        XCTAssertNotEqual(match.id, try photo.match(game: "Pokémon").id)
+
+        XCTAssertThrowsError(try replay(["kind": "binderPage", "nonce": "binder-replay", "cards": [card]]))
+        let candidates = try XCTUnwrap(card["candidates"] as? [[String: Any]])
+        var invalidCandidate = try XCTUnwrap(candidates.first)
+        invalidCandidate["ref"] = "invalid"
+        let invalid: [[String: Any]] = [
+            ["kind": "hide"], ["nonce": "old"], ["same": true], ["confidence": 49],
+            ["capturedImageBase64": "/9j/2Q=="], ["candidates": candidates + candidates],
+            ["candidates": [invalidCandidate]]
+        ]
+        for replacement in invalid {
+            let changed = card.merging(replacement) { _, new in new }
+            XCTAssertThrowsError(try replay(changed).match(game: "Pokémon"))
+        }
+    }
+    #endif
+
     func testRecordedBinderPagesKeepTheirPhysicalOrderAndIndividualCrops() throws {
         struct Expected: Decodable {
             struct Pocket: Decodable { let name: String? }

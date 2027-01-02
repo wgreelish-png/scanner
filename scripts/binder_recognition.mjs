@@ -73,16 +73,18 @@ function referencePack(reference) {
     return { names, pack: { game: 'tcgp:3', n, lo, hi, cl: new Int32Array(2 * n).fill(-1) } };
 }
 
-export async function scanPages(pages, reference) {
+export async function scanPages(pages, reference, maxCards = 20) {
+    // Mirror TCGTrackingBridge.capturePhoto for both shutter buttons.
+    if (maxCards !== 1 && maxCards !== 20) throw new Error('Expected a single card or binder scan');
     validateFrames(pages);
     const { names, pack } = referencePack(reference);
     setCv(await settle(OpenCV));
     const scanner = createImageScanner();
     try {
         scanner.setPack(pack);
-        // Only full, unmarked frames reach detection. Preserve scanner output order.
+        // Send only pixels to the detector. Preserve scanner output order.
         return pages.map(({ width, height, rgba }) => {
-            const { cards, w, h } = scanImagePasses(scanner, { data: rgba, width, height }, { maxCards: 20 });
+            const { cards, w, h } = scanImagePasses(scanner, { data: rgba, width, height }, { maxCards });
             const found = [];
             for (const { quad, result } of cards) {
                 const confidence = result.confidence ?? result.best?.confidence;
@@ -100,7 +102,7 @@ async function main() {
     if (process.argv.length > 3 || (mode !== undefined && mode !== '--make-reference')) {
         throw new Error('Usage: node scripts/binder_recognition.mjs [--make-reference] < pages.json');
     }
-    const { pages, reference } = JSON.parse(readFileSync(0, 'utf8'));
+    const { pages, reference, maxCards } = JSON.parse(readFileSync(0, 'utf8'));
     if (!Array.isArray(pages)) throw new Error('Expected a pages array');
     for (const page of pages) {
         if (typeof page.rgba !== 'string') throw new Error('Expected a base64 frame');
@@ -108,7 +110,7 @@ async function main() {
         if (bytes.toString('base64') !== page.rgba) throw new Error('Invalid base64 frame');
         page.rgba = bytes;
     }
-    const output = mode === '--make-reference' ? await makeReference(pages) : await scanPages(pages, reference);
+    const output = mode === '--make-reference' ? await makeReference(pages) : await scanPages(pages, reference, maxCards);
     process.stdout.write(JSON.stringify(output) + '\n');
 }
 

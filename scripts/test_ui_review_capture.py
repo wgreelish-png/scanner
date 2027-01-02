@@ -12,7 +12,7 @@ from PIL import Image
 from prepare_ui_simulator import select_device
 from ui_review_capture import (APPEARANCES, FOCUSED, REVIEW_MODELS, attachments, coverage,
                                export, main, method_screens, review_methods, review_targets, screens)
-from ui_review_gallery import build_gallery
+from ui_review_gallery import AREAS, build_gallery, screen_area
 
 
 class ReviewCaptureTests(unittest.TestCase):
@@ -49,19 +49,21 @@ class ReviewCaptureTests(unittest.TestCase):
         self.assertEqual(screens("quick"), screens())
         self.assertEqual(review_targets("quick"), review_targets("full"))
         self.assertEqual(review_targets("full"), ["CardShowScannerUITests/ReviewSellerUITests",
-                                                   "CardShowScannerUITests/ReviewWorkflowUITests"])
+                                                   "CardShowScannerUITests/ReviewWorkflowUITests",
+                                                   "CardShowScannerUITests/ReviewShowUITests",
+                                                   "CardShowScannerUITests/ReviewExplorerUITests"])
         covered = set()
         for scope in FOCUSED:
             with self.subTest(scope=scope):
                 targets = review_targets(scope)
                 self.assertEqual(len(targets), len(set(targets)))
                 for target in targets:
-                    self.assertRegex(target, r"^CardShowScannerUITests/Review(Seller|Workflow)UITests/test\w+$")
+                    self.assertRegex(target, r"^CardShowScannerUITests/Review(Seller|Workflow|Show|Explorer)UITests/test\w+$")
                 covered.update(screens(scope))
         self.assertEqual(covered, screens())
         self.assertEqual(screens("binder"), {"14-binder-page", "15-binder-next"})
         self.assertEqual(screens("scanner") - screens("binder"), {"11-camera", "12-confirm-match", "13-camera-return"})
-        self.assertEqual(screens("tags"), {s for s in screens() if s.startswith("3")})
+        self.assertEqual(screens("tags"), {s for s in screens() if screen_area(s) == "Price tags"})
         with self.assertRaises(ValueError):
             review_targets("CardShowScannerTests")
         with patch.dict(FOCUSED, tags=("ReviewSellerUITests/testMissingMethod",)):
@@ -80,9 +82,10 @@ class ReviewCaptureTests(unittest.TestCase):
                        ("unrelated", "pokeden-01-setup.png")])
         argv = ["capture", "export", str(self.source), str(selection), "dark", str(self.captures),
                 "--scope", "feedback"]
-        with patch("sys.argv", argv), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(main(), 0)
-        self.assertIn("1/1 captures", out.getvalue())
+        with patch("sys.argv", argv), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(), 1)
+        self.assertIn(f'1/{len(screens("feedback"))} captures', out.getvalue())
+        self.assertIn("173-feedback-preview", err.getvalue())
         self.assertEqual({p.stem for p in self.captures.rglob("*.png")}, {"92-quick-feedback"})
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             missing = export(self.source, self.captures, json.loads(selection.read_text()), "light", "local",
@@ -117,7 +120,13 @@ class ReviewCaptureTests(unittest.TestCase):
 
     def test_method_selection_is_an_exact_partition_of_every_scope(self):
         full = review_methods("full")
-        self.assertEqual(len(full), 16)
+        self.assertGreaterEqual(len(full), 68)
+        identifiers = [int(slug.split("-", 1)[0]) for slug in screens()]
+        self.assertEqual(len(identifiers), len(set(identifiers)))
+        self.assertCountEqual(identifiers, [step for values in AREAS.values() for step in values])
+        files = (Path(__file__).resolve().parents[1] / "UITests").glob("*UITests.swift")
+        self.assertEqual({file.stem for file in files if "reviewCapture(app," in file.read_text()},
+                         {name.split("/")[-1] for name in review_targets("full")})
         self.assertEqual(review_methods("quick"), full)
         self.assertEqual(set(full), {target for scope in FOCUSED for target in review_targets(scope)})
         for scope in ("full", "quick", *FOCUSED):
@@ -197,7 +206,7 @@ class ReviewCaptureTests(unittest.TestCase):
         self.assertEqual(self.run_capture("finish", *args)[2], "Missing or incomplete captures: 11-camera")
 
     def test_all_six_variants_required_even_when_other_screens_are_present(self):
-        self.assertEqual(len(screens()), 40)
+        self.assertGreaterEqual(len(screens()), 150)
         for device, models in REVIEW_MODELS.items():
             for appearance in APPEARANCES:
                 folder = self.captures / device / appearance
@@ -208,10 +217,10 @@ class ReviewCaptureTests(unittest.TestCase):
                         dict(slug=slug, title=slug, model=models[0], device=device,
                              appearance=appearance, os="18.5", commit="abc", issues=[])))
         gallery = self.root / "gallery"
-        self.assertEqual(build_gallery(self.captures, gallery)["captures"], 240)
+        self.assertEqual(build_gallery(self.captures, gallery)["captures"], len(screens()) * 6)
         with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(self.root / "summary")), \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(coverage(gallery))
             (gallery / "compact/dark/01-setup.png").unlink()
             self.assertFalse(coverage(gallery))
-        self.assertIn("compact | dark | 39/40 | 01-setup", (gallery / "coverage.md").read_text())
+        self.assertIn(f"compact | dark | {len(screens()) - 1}/{len(screens())} | 01-setup", (gallery / "coverage.md").read_text())

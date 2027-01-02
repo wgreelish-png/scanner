@@ -22,7 +22,7 @@ except ModuleNotFoundError as error:
 
 DEVICES = ("compact", "standard", "large")
 APPEARANCES = ("light", "dark")
-SLUG = re.compile(r"[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
+SLUG = re.compile(r"[0-9]{2,3}-[a-z0-9]+(?:-[a-z0-9]+)*")
 IDENTITY = ("slug", "device", "model", "os", "appearance")
 IMAGE_ERRORS = (ValueError, OSError, SyntaxError, RecursionError, subprocess.SubprocessError)
 if Image is not None:
@@ -152,9 +152,33 @@ def compare(row: dict, image: Image.Image, path: Path, baseline: Path, output: P
     return result
 
 
+# Preserve old checkpoint numbers for comparisons across releases.
+AREAS = {
+    "Setup": {1, 2, 3, 4, 5, 6, 7},
+    "Scanner": {10, 11, 12, 13, 16, 18, 19, 191, *range(160, 167)},
+    "Binder": {14, 15, 17},
+    "Lists and offers": {*range(20, 26), *range(100, 110), *range(120, 124), 190},
+    "Price tags": {*range(30, 36), *range(110, 120), *range(124, 130), *range(180, 185)},
+    "Show and inventory": {40, 41, 42, 43, 130, *range(140, 146), 149, 150, 177, 178, 179},
+    "Transactions": {50, 51, 52, 138, 139, 175, 176},
+    "Budget and profit": {*range(131, 138)},
+    "Counts": {70, 71, 72, 146, 147, 148, 158},
+    "Picking": {75, 76, 77, *range(151, 158)},
+    "Research": {*range(80, 90), 170},
+    "Settings": {90, 91, *range(93, 100), 171, *range(185, 190)},
+    "Feedback": {92, 172, 173, 174},
+}
+AREA_BY_STEP = {step: name for name, steps in AREAS.items() for step in steps}
+
+
+def screen_area(slug: str) -> str:
+    return AREA_BY_STEP.get(int(slug.split("-", 1)[0]), "Other")
+
+
 def build_gallery(source: Path, output: Path, baseline: Path | None = None,
                   expected: set[str] | None = None, *, devices=DEVICES, appearances=APPEARANCES,
-                  audited: bool = True, local: bool = False, failed_runs=(), cancelled=()) -> dict:
+                  audited: bool = True, local: bool = False, failed_runs=(), cancelled=(),
+                  recognition: str | None = None) -> dict:
     """Keep partial runs inspectable. The caller checks the expected capture matrix."""
     if Image is None and not local:
         raise ValueError("Install Pillow from scripts/requirements-ci.txt to build this gallery")
@@ -189,7 +213,7 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
 
     # rglob does not follow directory symlinks. Validate identifiers before
     # using them in output paths. Never copy HTML or scripts from an artifact.
-    attachments = sorted({p.with_suffix(".json") for p in source.rglob("[0-9][0-9]-*")
+    attachments = sorted({p.with_suffix(".json") for p in source.rglob("[0-9][0-9]*-*")
                           if p.suffix in {".json", ".png"}})
     for attachment in attachments:
         try:
@@ -225,9 +249,12 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
                 warnings.append(f"Could not compare {path.as_posix()}")
         else:
             row["reason"] = "No comparison" if comparison_skipped else "No baseline"
+        row["area"] = screen_area(row["slug"])
         captures.append(row)
 
-    captures.sort(key=lambda r: (r["slug"], APPEARANCES.index(r["appearance"]), DEVICES.index(r["device"])))
+    order = [*AREAS, "Other"]
+    captures.sort(key=lambda r: (order.index(r["area"]), int(r["slug"].split("-", 1)[0]), r["slug"],
+                                 APPEARANCES.index(r["appearance"]), DEVICES.index(r["device"])))
     if not captures and not cancelled:
         warnings.append("No usable screenshots were collected. Check the simulator run logs.")
     if expected:
@@ -248,6 +275,20 @@ def build_gallery(source: Path, output: Path, baseline: Path | None = None,
         "changed": sum(bool(r.get("changedPixels")) for r in captures),
         "warnings": warnings,
     }
+    if expected:
+        # Include areas with zero images. Exclude extra screenshots from other runs.
+        summary["features"] = []
+        for area in order:
+            planned = sum(screen_area(slug) == area for slug in expected)
+            if planned:
+                rows = [r for r in captures if r["area"] == area]
+                summary["features"].append({
+                    "area": area, "screens": planned,
+                    "expected": planned * len(devices) * len(appearances),
+                    "captures": len(rows), "flagged": sum(bool(r["issues"]) for r in rows),
+                })
+    if recognition is not None:
+        summary["recognition"] = recognition
     if local or not audited:
         summary["audited"] = audited
     if comparison_skipped:
@@ -329,6 +370,12 @@ article { overflow:hidden; padding:14px; background:white; border:1px solid var(
 .change { color:var(--purple); background:#edeafe }
 .issue,details { background:#fff3df; color:#793e07; border-radius:9px; padding:10px; font-size:.9rem; margin-top:10px }
 summary { cursor:pointer; font-weight:650 }
+#coverage { background:white; color:var(--ink); border:1px solid var(--line); padding:14px; overflow:auto }
+#coverage table { width:100%; border-collapse:collapse; margin-top:10px; font-variant-numeric:tabular-nums }
+#coverage td, #coverage th { text-align:right; padding:8px 6px; border-bottom:1px solid var(--line) }
+#coverage tr>*:first-child { text-align:left }
+#coverage button { background:none; color:var(--teal); text-align:left; border:none; padding:4px 0; text-decoration:underline }
+#coverage .short { font-weight:700; color:#98430d }
 p,strong,li,h2 { overflow-wrap:anywhere }
 dialog { width:min(1100px,98%); max-width:100%; height:94dvh; max-height:98dvh; padding:0; border-radius:18px; border:none; color:var(--ink) }
 dialog::backdrop { background:#081426cb }
@@ -362,9 +409,18 @@ body:has(dialog[open]) { overflow:hidden }
 </header>
 <main class="wrap">
  <noscript>Enable JavaScript to browse this offline gallery.</noscript>
+ <div id="recognition" class="small"></div>
+ <details id="coverage" hidden>
+  <summary id="coverage-title">Coverage by feature</summary>
+  <table>
+   <thead><tr><th scope="col">Feature</th><th scope="col">Screens</th><th scope="col">Captures</th><th scope="col">Flagged</th></tr></thead>
+   <tbody id="feature-rows"></tbody>
+  </table>
+ </details>
  <div id="warnings"></div>
  <form class="flex" id="filters">
   <input aria-label="Search screens and findings" placeholder="Search screens or findings" id="search" type="search">
+  <select aria-label="Feature" id="area"><option value="">All features</option></select>
   <select aria-label="Device size" id="device"><option value="">All sizes</option><option value="compact">Compact</option><option value="standard">Standard</option><option value="large">Large</option></select>
   <select aria-label="Appearance" id="appearance"><option value="">Both appearances</option><option value="light">Light</option><option value="dark">Dark</option></select>
   <select aria-label="Review status" id="status"><option value="">All captures</option><option value="issues">With findings</option><option value="changes">Changed</option><option value="missing">No comparison</option></select>
@@ -408,7 +464,7 @@ function node(tag, text = "", cls = "") {
 const capital = name => name[0].toUpperCase() + name.slice(1);
 const deviceName = r => capital(r.device) + " · " + capital(r.appearance);
 const deviceInfo = r => r.model + " · iOS " + r.os;
-const title = r => r.slug.slice(0,2) + " · " + r.title;
+const title = r => r.slug.split("-")[0] + " · " + r.title;
 function change(r) {
   if (r.reason) return r.reason;
   if (!r.changedPixels) return "Identical pixels";
@@ -424,11 +480,47 @@ function findings(parent, r) {
 $("commit").textContent = [...new Set(captures.map(r => r.commit.slice(0,9)))].join(" · ");
 const skippedAudits = summary.audited === false;
 if (skippedAudits) $("status").querySelector('option[value="issues"]').remove();
-for (const key of ["device","appearance"]) {
+const recognition = {
+  passed: "Photo checks passed on five binder pages and 39 individual crops against saved references. Screen previews use replayed results.",
+  skipped: "Replayed photos only. Install Node 22.7+ and Python Pillow to run recognition checks.",
+  failed: "Photo checks failed. The screenshots show replayed results. Check the run log."
+};
+$("recognition").textContent = recognition[summary.recognition] || "";
+for (const name of new Set(captures.map(r => r.area))) {
+  const count = new Set(captures.filter(r => r.area === name).map(r => r.slug)).size;
+  $("area").add(new Option(name + " (" + count + ")", name));
+}
+for (const key of ["area","device","appearance"]) {
   const available = new Set(captures.map(r => r[key]));
   $(key).hidden = available.size < 2;
   for (const option of Array.from($(key).options)) {
     if (option.value && !available.has(option.value)) option.remove();
+  }
+}
+if (summary.features?.length) {
+  const total = summary.features.reduce((sum, item) => sum + item.expected, 0);
+  $("coverage").hidden = false;
+  $("coverage-title").textContent = "Coverage by feature · " + summary.captures + " of " + total + " captures";
+  for (const item of summary.features) {
+    const row = node("tr"), cell = node("th");
+    cell.scope = "row";
+    if (item.captures && !$("area").hidden) {
+      const jump = node("button", item.area);
+      jump.onclick = () => {
+        $("filters").reset();
+        $("area").value = item.area;
+        render();
+        $("filters").scrollIntoView();
+        $("area").focus({preventScroll:true});
+      };
+      cell.append(jump);
+    } else {
+      cell.textContent = item.area;
+    }
+    row.append(cell, node("td", item.screens),
+               node("td", item.captures + " / " + item.expected, item.captures < item.expected ? "short" : ""),
+               node("td", skippedAudits ? "—" : item.flagged));
+    $("feature-rows").append(row);
   }
 }
 const auditStat = skippedAudits ? ["", "Accessibility audits skipped"] : [summary.findings, "findings"];
@@ -445,7 +537,7 @@ if (summary.warnings.length) {
   const list = node("ul");
   summary.warnings.forEach(w => list.append(node("li", w)));
   details.append(list);
-  details.open = !captures.length || summary.comparisonSkipped === true || "audited" in summary;
+  details.open = !captures.length || summary.comparisonSkipped === true || summary.warnings.join("").length < 900;
   $("warnings").append(details);
 }
 let visible = [];
@@ -473,10 +565,10 @@ function render() {
   const term = $("search").value.trim().toLowerCase();
   const filter = $("status").value;
   visible = captures.filter(r => {
-    if (["device","appearance"].some(key => $(key).value && r[key] !== $(key).value)) return false;
+    if (["area","device","appearance"].some(key => $(key).value && r[key] !== $(key).value)) return false;
     if (filter === "issues" && !r.issues.length || filter === "changes" && !r.changedPixels ||
         filter === "missing" && !r.reason) return false;
-    return [r.slug,r.title,r.model,...r.issues.flatMap(i => [i.kind,i.message])].join(" ").toLowerCase().includes(term);
+    return [r.area,r.slug,r.title,r.model,...r.issues.flatMap(i => [i.kind,i.message])].join(" ").toLowerCase().includes(term);
   });
   $("notice").textContent = visible.length ? "Showing " + visible.length + " of " + captures.length + " captures" :
     (captures.length ? "No matches. Try resetting the filters." : "No screenshots to display.");
@@ -489,7 +581,7 @@ function render() {
       last = r.slug;
       const section = node("section");
       const heading = node("div", "", "flex");
-      heading.append(node("span", r.slug.slice(0,2), "step"), node("h2", r.title));
+      heading.append(node("span", r.slug.split("-")[0], "step"), node("h2", r.title));
       grid = node("div", "", single ? "" : "grid");
       section.append(heading, grid);
       $("screens").append(section);

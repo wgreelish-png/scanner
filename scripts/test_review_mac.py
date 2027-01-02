@@ -18,7 +18,7 @@ from PIL import Image
 
 import review_mac
 from test_ui_runner_flow import FAKE_TOOL
-from ui_review_capture import review_targets, screens
+from ui_review_capture import SUITES, review_targets, screens
 
 
 class MacReviewTests(unittest.TestCase):
@@ -41,8 +41,9 @@ class MacReviewTests(unittest.TestCase):
                          "review_mac.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
                          "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
-        for suite in ("ReviewSellerUITests.swift", "ReviewWorkflowUITests.swift"):
-            shutil.copyfile(review_mac.ROOT / "UITests" / suite, self.root / "UITests" / suite)
+        for suite in SUITES:
+            name = suite + ".swift"
+            shutil.copyfile(review_mac.ROOT / "UITests" / name, self.root / "UITests" / name)
         shutil.copy(review_mac.ROOT / "review.command", self.root)
         for name in ["xcrun", "xcodebuild"]:
             executable = self.root / "bin" / name
@@ -72,7 +73,7 @@ class MacReviewTests(unittest.TestCase):
         self.assertEqual((len(full.devices), len(full.appearances), full.audit), (3, 2, True))
         result = subprocess.run(["/bin/bash", str(self.root / "review.command"), "tags", "--plan"],
                                 cwd=self.root.parent, env=self.env, check=True, capture_output=True, text=True)
-        self.assertIn("6 screenshots", result.stdout)
+        self.assertIn(f"{len(screens('tags'))} screenshots", result.stdout)
         self.assertIn("35-print-order", result.stdout)
         self.assertFalse(self.events.exists())
         self.assertFalse(self.runs.exists())
@@ -170,7 +171,7 @@ class MacReviewTests(unittest.TestCase):
         self.assertEqual(sum(args[:2] == ["simctl", "delete"] for args in calls), 3)
         self.assertTrue((folder / "complete").exists())
         with zipfile.ZipFile(folder / "PokeDen-UI-Review.zip") as archive:
-            self.assertEqual(json.loads(archive.read("summary.json"))["captures"], 18)
+            self.assertEqual(json.loads(archive.read("summary.json"))["captures"], 3 * len(screens("tags")))
             for size, model, version in expected:
                 row = json.loads(archive.read(f"{size}/dark/35-print-order.json"))
                 self.assertEqual((row["model"], row["os"]), (model, version))
@@ -179,7 +180,7 @@ class MacReviewTests(unittest.TestCase):
         self.env.update(REVIEW_FAKE_RUNTIMES=json.dumps(self.fixture_runtimes("27.2")), REVIEW_FAKE_SDK="27.2")
         folder = self.invoke("tags", "--testers", expected_status=1)
         self.assertFalse((folder / "complete").exists())
-        self.assertEqual(json.loads((folder / "gallery/summary.json").read_text())["captures"], 6)
+        self.assertEqual(json.loads((folder / "gallery/summary.json").read_text())["captures"], len(screens("tags")))
         folder = self.invoke("tags", "--testers", "--device", "standard", "--allow-patch-fallback")
         row = json.loads((folder / "gallery/standard/dark/35-print-order.json").read_text())
         self.assertEqual((row["model"], row["os"]), ("iPhone 14 Pro", "27.2"))
@@ -196,7 +197,7 @@ class MacReviewTests(unittest.TestCase):
         self.assertEqual((self.root / "NativeTests.log").read_text(), "unrelated")
         self.assertTrue((second / "logs/standard.log").is_file())
         summary = json.loads((second / "gallery/summary.json").read_text())
-        self.assertEqual((summary["captures"], summary["compared"], summary["audited"]), (6, 6, False))
+        self.assertEqual((summary["captures"], summary["compared"], summary["audited"]), (len(screens("tags")), len(screens("tags")), False))
         with zipfile.ZipFile(second / "PokeDen-UI-Review.zip") as archive:
             names = archive.namelist()
             self.assertIn("index.html", names)
@@ -215,6 +216,19 @@ class MacReviewTests(unittest.TestCase):
         self.assertEqual([c["args"][-1] for c in calls if c["args"][:2] == ["simctl", "ui"]], ["dark"] * 2)
         self.assertEqual(sum(c["args"][:2] == ["simctl", "delete"] for c in calls), 2)
 
+    def test_single_card_recognition_is_distinct_from_a_successful_photo_replay(self):
+        self.env["REVIEW_FAKE_SCREENS"] = " ".join(screens("photo"))
+        for ran, status in ((True, "passed"), (False, "skipped")):
+            with self.subTest(ran=ran):
+                self.binder_check.reset_mock()
+                self.binder_check.return_value = ran
+                folder = self.invoke("photo")
+                self.binder_check.assert_called_once_with(self.root)
+                summary = json.loads((folder / "gallery/summary.json").read_text())
+                self.assertEqual(summary["recognition"], status)
+                self.assertEqual(summary["captures"], len(screens("photo")))
+                self.assertTrue((folder / "gallery/standard/dark/160-retake-match.png").is_file())
+
     def test_recognition_failure_keeps_screenshots_but_rejects_the_baseline(self):
         self.env["REVIEW_FAKE_SCREENS"] = " ".join(screens("binder"))
         self.binder_check.side_effect = ValueError("wrong pocket")
@@ -223,6 +237,7 @@ class MacReviewTests(unittest.TestCase):
         summary = json.loads((folder / "gallery/summary.json").read_text())
         self.assertEqual(summary["captures"], 2)
         self.assertIn("Binder photo recognition", str(summary["warnings"]))
+        self.assertEqual(summary["recognition"], "failed")
         self.assertFalse((folder / "complete").exists())
 
     def test_partial_audited_gallery_survives_failed_tests_and_cannot_become_a_baseline(self):

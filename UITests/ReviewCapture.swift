@@ -12,9 +12,23 @@ private struct ReviewScreen: Encodable {
 }
 
 extension XCTestCase {
-    /// Each route starts in a synthetic test fixture. Never log in or send a report.
     @MainActor
-    func reviewLaunch(_ arguments: [String], binderReplay: String? = nil) -> XCUIApplication {
+    func singlePhotoFixture() throws -> String {
+        // Reuse the real crop in pocket five. Only this individual scan is
+        // passed to the app, so no binder state can reach the single shutter.
+        let root = try XCTUnwrap(Bundle(for: type(of: self)).resourceURL)
+        let data = try Data(contentsOf: root.appendingPathComponent("Fixtures/BinderPhotos/mixed.replay.json"))
+        let page = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cards = try XCTUnwrap(page["cards"] as? [[String: Any]])
+        let card = try XCTUnwrap(cards.dropFirst(4).first)
+        let encoded = try JSONSerialization.data(withJSONObject: card)
+        return try XCTUnwrap(String(data: encoded, encoding: .utf8))
+    }
+
+    /// Each route starts in an isolated test fixture. Never log in or send a report.
+    @MainActor
+    func reviewLaunch(_ arguments: [String], binderReplay: String? = nil, singlePhotoReplay: String? = nil,
+                      websiteLocationsFixture: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         if let path = ProcessInfo.processInfo.environment["DYLD_FALLBACK_LIBRARY_PATH"] {
@@ -23,6 +37,8 @@ extension XCTestCase {
         // Isolate profile preferences and queues even when both appearances share one simulator.
         app.launchEnvironment["SCANNER_SETUP_TEST_PROFILE"] = UUID().uuidString
         app.launchEnvironment["POKEDEN_BINDER_REPLAY"] = binderReplay
+        app.launchEnvironment["POKEDEN_SINGLE_PHOTO_REPLAY"] = singlePhotoReplay
+        app.launchEnvironment["SCANNER_WEBSITE_LOCATIONS_FIXTURE"] = websiteLocationsFixture
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO",
                                "--uitest-beta-setup", "--uitest-disable-printer-auto-connect"] + arguments
         app.launch()

@@ -89,7 +89,7 @@ class BinderPhotosTests(unittest.TestCase):
                 check.assert_called_once_with(root)
 
     def test_review_uses_gaps_for_every_scope_with_binder(self):
-        for scope in ("binder", "quick", "scanner", "full"):
+        for scope in ("binder", "quick", "scanner", "scan-review", "full"):
             with self.subTest(scope=scope):
                 args = review_mac.options([scope])
                 self.assertEqual(args.binder_page, "gaps")
@@ -102,13 +102,29 @@ class BinderPhotosTests(unittest.TestCase):
             folder = root / "Tests/Fixtures/BinderPhotos"
             shutil.copytree(binder.SAMPLES, folder)
             with patch.object(subprocess, "check_output", side_effect=FileNotFoundError("node")):
-                binder.review_check(root)
+                self.assertFalse(binder.review_check(root))
                 for name in ("gaps.png", "mixed.replay.json", "pages.json", "reference.json"):
                     with self.subTest(missing=name):
                         (folder / name).unlink()
                         with self.assertRaisesRegex(FileNotFoundError, name):
                             binder.review_check(root)
                         shutil.copyfile(binder.SAMPLES / name, folder / name)
+
+    def test_single_shutter_rejects_wrong_missing_extra_and_blank_matches(self):
+        replay = json.loads((binder.SAMPLES / "mixed.replay.json").read_text())
+        jpeg = replay["cards"][4]["capturedImageBase64"]
+        photo = [("mixed pocket 5", "Pikachu ex", jpeg)]
+        hit = {"cards": [{"ref": "Pikachu ex"}]}
+        blank = {"cards": []}
+        with patch.object(binder, "scan", return_value=[hit, blank]) as scan:
+            self.assertEqual(binder.check_single_cards(photo, []), 1)
+            self.assertTrue(scan.call_args.kwargs["single"])
+            self.assertEqual(set(scan.call_args.args[0][0]), {"width", "height", "rgba"})
+        for bad in ([blank, blank], [hit, hit], [hit], [{"cards": hit["cards"] * 2}, blank],
+                    [{"cards": [{"ref": "Wrong"}]}, blank]):
+            with self.subTest(bad=bad), patch.object(binder, "scan", return_value=bad):
+                with self.assertRaises(ValueError):
+                    binder.check_single_cards(photo, [])
 
     def test_five_repository_pages(self):
         self.assertEqual(binder.check(), (39, 3))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import math
 from pathlib import Path
@@ -15,9 +16,9 @@ PAGES = ("duplicates", "sleeves", "gaps", "vintage", "mixed")
 RUNNER = ROOT / "scripts/binder_recognition.mjs"
 
 
-def scan(frames, reference):
+def scan(frames, reference, *, single=False):
     # No pocket coordinates or expected matches are sent to the scanner.
-    data = {"pages": frames, "reference": reference}
+    data = {"pages": frames, "reference": reference, "maxCards": 1 if single else 20}
     process = subprocess.run(["node", str(RUNNER)], input=json.dumps(data).encode(),
                              capture_output=True, timeout=120)
     if process.returncode:
@@ -80,6 +81,36 @@ def score(page, found):
     return len(wanted), len(pockets) - len(wanted)
 
 
+def check_single_cards(samples, reference):
+    """Decode only the photo bytes from each shutter reply. Expected names
+    come from the manual pocket map and never travel with the frame."""
+    from PIL import Image
+
+    frames = []
+    for label, _, jpeg in samples:
+        with Image.open(io.BytesIO(base64.b64decode(jpeg, validate=True))) as image:
+            w, h = image.size
+            if image.format != "JPEG" or not (16 <= w <= 1200 and 16 <= h <= 1200):
+                raise ValueError(f"Invalid single-card image at {label}")
+            rgba = base64.b64encode(image.convert("RGBA").tobytes()).decode("ascii")
+            frames.append(dict(width=w, height=h, rgba=rgba))
+    if not frames:
+        raise ValueError("No single-card samples")
+    frames.append(dict(width=160, height=224, rgba=base64.b64encode(bytes([255]) * (160 * 224 * 4)).decode()))
+    results = scan(frames, reference, single=True)
+    if len(results) != len(frames) or results[-1]["cards"]:
+        raise ValueError("Incomplete single-card results or false match on the blank photo")
+    errors = []
+    for (label, name, _), result in zip(samples, results):
+        found = [c["ref"] for c in result["cards"]]
+        if found != [name]:
+            errors.append(f"{label} expected {name}, got {found}")
+    if errors:
+        raise ValueError("Single-card recognition — " + ", ".join(errors))
+    print(f"Single-card check passed — {len(samples)} separate photos and no match on a blank frame.")
+    return len(samples)
+
+
 def check(directory=SAMPLES):
     from PIL import Image
 
@@ -99,22 +130,27 @@ def check(directory=SAMPLES):
     results = scan(frames, reference)
     if len(results) != len(frames) or results[-1]["cards"]:
         raise ValueError("Incomplete binder results or false detection on the blank control")
+    samples = []
     total = empty = 0
     for page, result in zip(pages, results):
         count, gaps = score(page, result)
         replay = json.loads((directory / (page["id"] + ".replay.json")).read_text())
-        # Also guard against stale recorded iOS input. It is never the scan input.
+        # Score recorded metadata independently of both image passes.
         score(page, dict(w=replay["w"], h=replay["h"], cards=[
             {"quad": card["quad"], "ref": card["candidates"][0]["name"]} for card in replay["cards"]]))
+        occupied = [(i, p["name"]) for i, p in enumerate(page["pockets"], 1) if p["name"]]
+        for (slot, name), card in zip(occupied, replay["cards"]):
+            samples.append((f"{page['id']} pocket {slot}", name, card["capturedImageBase64"]))
         print(f"  {page['id']} — {count} cards, {gaps} empty, reading order correct")
         total += count
         empty += gaps
     print(f"Binder check passed — {total} cards, {empty} empty pockets and a blank page. "
           f"{len(reference)} frozen artwork references, no live catalog.")
+    check_single_cards(samples, reference)
     return total, empty
 
 
-def review_check(root):
+def review_check(root) -> bool:
     """The screenshot walkthrough can replay the saved response on Macs without Node."""
     directory = root / "Tests/Fixtures/BinderPhotos"
     required = ["pages.json", "reference.json"]
@@ -129,10 +165,11 @@ def review_check(root):
     except (ImportError, OSError, ValueError, subprocess.SubprocessError):
         supported = False
     if not supported:
-        print("Live image check skipped. Install Node 22.7+ and Python Pillow to run it.", flush=True)
-        return
-    print("Scanning five pages with the bundled image engine…", flush=True)
+        print("Binder and single-card recognition skipped. Install Node 22.7+ and Python Pillow to run it.", flush=True)
+        return False
+    print("Scanning five pages and the individual cards with the bundled image engine…", flush=True)
     check(directory)
+    return True
 
 
 if __name__ == "__main__":

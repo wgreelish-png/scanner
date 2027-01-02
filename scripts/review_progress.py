@@ -9,8 +9,8 @@ import re
 # XCTest event, separated by the explicit headers written by run_ios_tests.sh.
 HEARTBEAT = re.compile(r"Xcode · (\d+)s of [\d.]+s · [\d,]+ log bytes · (\d+)s since log growth(?: · (.*))?")
 HEADER = re.compile(r"--- Reviewing (\w+) in (light|dark) mode ---")
-SCREEN = re.compile(r"\bPokeDen review (\d\d-[a-z0-9-]+) (capture|audit|saved)\b")
-METHOD = re.compile(r"\b(Review(?:Workflow|Seller)UITests)[ ./](test\w+)")
+SCREEN = re.compile(r"\bPokeDen review (\d{2,3}-[a-z0-9-]+) (capture|audit|saved)\b")
+METHOD = re.compile(r"\b(Review(?:Workflow|Seller|Explorer|Show)UITests)[ ./](test\w+)")
 RESULT = re.compile(r"\b(started|passed|failed|skipped)\b(?:.*?\((\d+(?:\.\d+)?) seconds?\))?")
 FAILURE = re.compile(r"::error title=Scanner test runner::(.*? (failed|timed out) after (\d+)s \(exit (\d+)\)\.)")
 DEVICE_LINE = re.compile(r"\[(large|compact|standard)\]\s*(.*)")

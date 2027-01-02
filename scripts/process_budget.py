@@ -33,10 +33,10 @@ def progress_marker(output, start, size):
     except OSError:
         return ""
     for line in reversed(tail.splitlines()):
-        screen = re.search(r"\bPokeDen review ([0-9]{2}-[a-z0-9-]{1,64}) (capture|audit|saved)\b", line)
+        screen = re.search(r"\bPokeDen review ([0-9]{2,3}-[a-z0-9-]{1,64}) (capture|audit|saved)\b", line)
         if screen:
             return f" · {screen[1]} {screen[2]}"
-        case = re.search(r"\b(Review(?:Workflow|Seller)UITests) (test[A-Za-z0-9_]+)\]", line)
+        case = re.search(r"\b(Review(?:Workflow|Seller|Explorer|Show)UITests) (test[A-Za-z0-9_]+)\]", line)
         if case:
             return f" · {case[1]}.{case[2]}"
         stage = re.match(r"(SwiftCompile|SwiftDriver|SwiftEmitModule|CompileSwift|CompileAssetCatalog|Ld|CodeSign|Test Suite)\b", line)

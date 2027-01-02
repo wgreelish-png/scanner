@@ -45,6 +45,10 @@ enum ScannerGameCatalogFailure: Error {
     }
 
     func refreshIfNeeded() async {
+        #if DEBUG
+        // The simulator gallery uses the bundled options without a live index request.
+        if ProcessInfo.processInfo.arguments.contains("--review-offline-catalog") { return }
+        #endif
         guard !isLoading else { return }
         if let lastSuccess {
             let age = now().timeIntervalSince(lastSuccess)
