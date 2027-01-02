@@ -18,11 +18,25 @@ import XCTest
         _ = UITestInteraction.tap(first, in: app)
         _ = UITestInteraction.tap(second, in: app)
         XCTAssertEqual(delete.label, "Delete Selected (2)")
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(delete.isHittable)
+        XCTAssertTrue(window.contains(delete.frame))
+        XCTAssertGreaterThanOrEqual(delete.frame.height, 44)
+        XCTAssertGreaterThan(delete.frame.width, window.width * 0.75, "The button itself should fill the action bar")
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.frame.intersects(delete.frame), "Search must stay clear of the delete control")
         delete.tap()
         let cancel = app.buttons["bulkDeletion.cancel"]
+        XCTAssertTrue(app.staticTexts["Delete 2 lists and 0 cards?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["bulkDeletion.confirm"].isHittable)
         _ = UITestInteraction.tapToolbar(cancel, in: app)
         XCTAssertTrue(app.navigationBars["My Lists"].waitForExistence(timeout: 5))
         XCTAssertEqual(delete.label, "Delete Selected (2)")
+        XCTAssertTrue(first.isSelected)
+        XCTAssertTrue(second.isSelected)
+        XCTAssertFalse(app.buttons["savedLists.select.Bulk Fixture Keep"].isSelected)
+        XCTAssertEqual(app.staticTexts["savedLists.count"].label, "3")
         delete.tap()
         let confirm = app.buttons["bulkDeletion.confirm"]
         _ = UITestInteraction.tap(confirm, in: app)

@@ -209,10 +209,17 @@ import XCTest
         waitToClose(review)
 
         captureBinderPage()
-        UITestInteraction.tap(app.buttons["scanReview.binderEnd"], in: app)
-        let confirmEnd = app.buttons["scanReview.binderEndConfirm"]
-        UITestInteraction.tap(confirmEnd.waitForExistence(timeout: 2) ? confirmEnd : app.sheets.buttons["End Binder Scan"].firstMatch,
-                              in: app)
+        let end = app.buttons["scanReview.binderEnd"]
+        guard UITestInteraction.tap(end, in: app) else { return }
+        guard let keep = UITestInteraction.alertButton("scanReview.binderEndCancel", label: "Keep Reviewing", in: app)
+        else { return }
+        keep.tap()
+        waitToClose(app.alerts.firstMatch)
+        expectCard(1)
+        guard UITestInteraction.tap(end, in: app) else { return }
+        guard let confirm = UITestInteraction.alertButton("scanReview.binderEndConfirm", label: "End Binder Scan", in: app)
+        else { return }
+        confirm.tap()
         waitToClose(review)
         assertFullPhotoPreview(in: app)
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("1 card •"), "Skipping and ending a page add no copies")

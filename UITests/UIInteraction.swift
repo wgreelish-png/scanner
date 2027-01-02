@@ -190,6 +190,24 @@ import XCTest
         return true
     }
 
+    /// The presenting view can have a button with the same title as the
+    /// destructive action. Only the alert's own buttons can confirm or cancel.
+    static func alertButton(_ identifier: String, label: String, in app: XCUIApplication,
+                            file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
+        let alert = app.alerts.firstMatch
+        let match = NSPredicate(format: "identifier == %@ OR label == %@", identifier, label)
+        let button = alert.buttons.matching(match).firstMatch
+        guard wait(timeout: 5, until: {
+            button.exists && button.isEnabled && button.isHittable && visibleFrame(button.frame, in: app)
+        }) else {
+            let choices = alert.exists ? alert.buttons.allElementsBoundByIndex.map(\.label) : []
+            XCTFail("Expected a tappable '\(label)' (\(identifier)) in the alert. Available actions: \(choices)",
+                    file: file, line: line)
+            return nil
+        }
+        return button
+    }
+
     @discardableResult
     static func tapToolbar(_ element: XCUIElement, in app: XCUIApplication,
                            identifier: String? = nil, file: StaticString = #filePath,

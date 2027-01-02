@@ -258,9 +258,9 @@ The gallery groups checkpoints by feature. The commands below select entire test
 | --- | ---: | --- | --- |
 | Setup | 7 | Standalone and connected setup, seller name, known and unavailable download sizes | `setup` |
 | Scanner | 15 | Home, camera, match, return, missed scan, retake, PSA and NSP, variants, recent cards, large text | `setup`, `photo`, `scan-review` |
-| Binder | 3 | First and next pockets, saved checklist with a skipped copy | `binder`, `scan-review` |
-| Lists and offers | 21 | Empty, long and multi-selected lists, delete preview, manual entry, pricing recovery, independent duplicate quantities, offers | `lists` |
-| Price tags | 27 | Seller and template, custom, bulk and graded tags, hidden selections, changed prices, queue and uncertain print recovery | `tags` |
+| Binder | 3 | First and next pockets, Keep Reviewing and End Binder Scan choices, saved checklist with a skipped copy | `binder`, `scan-review` |
+| Lists and offers | 21 | Empty, long and multi-selected lists, one tap to review deletion, selection preserved on Cancel, manual entry, pricing recovery, independent duplicate quantities, offers | `lists` |
+| Price tags | 27 | Seller and template, custom, bulk and graded tags, hidden selections, changed prices, Keep Draft and Replace Draft choices, queue and uncertain print recovery | `tags` |
 | Show and inventory | 16 | Readiness, sale, lots, move and delete previews, settings, intake, import and export | `inventory` |
 | Transactions | 7 | Show dates, purchase, long checkout and trade with stock selection | `transactions` |
 | Budget and profit | 7 | Starting balance, cash, profit, history, receipt and undo preview | `budget` |

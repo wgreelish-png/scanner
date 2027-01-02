@@ -1508,15 +1508,16 @@ struct StockCountPricing: MarketPricing {
                         Text([check.card.name, check.card.set, check.card.number, check.card.identity.printing]
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                     }
-                .confirmationDialog("End this binder scan?", isPresented: Binding(
+                .alert("End this binder scan?", isPresented: Binding(
                     get: { endingBinderReview != nil },
                     set: { if !$0 { endingBinderReview = nil } }),
-                    titleVisibility: .visible, presenting: endingBinderReview) { id in
+                    presenting: endingBinderReview) { id in
                         Button("End Binder Scan", role: .destructive) {
                             guard model.result?.id == id, !reviewActionsBlocked else { return }
                             model.scanNextCard()
                         }.accessibilityIdentifier("scanReview.binderEndConfirm")
                         Button("Keep Reviewing", role: .cancel) {}
+                            .accessibilityIdentifier("scanReview.binderEndCancel")
                     } message: { _ in
                         Text("Cards already added stay in your list. The remaining cards will be skipped.")
                     }

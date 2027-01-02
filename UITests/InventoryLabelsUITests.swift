@@ -590,12 +590,15 @@ import XCTest
         tap(app.buttons["priceTags.bulk"], app: app)
         XCTAssertTrue(position.buttons["Price Left"].isSelected)
         tap(app.buttons["customLabels.prepare"], app: app)
-        tap(app.buttons["labels.keepDraft"], app: app)
+        guard let keep = UITestInteraction.alertButton("labels.keepDraft", label: "Keep Draft", in: app),
+              UITestInteraction.alertButton("labels.replaceDraft", label: "Replace Draft", in: app) != nil
+        else { return }
+        keep.tap()
         tap(app.buttons["customLabels.reviewQueue"], app: app)
         XCTAssertEqual(firstEntryInForegroundQueue(app: app).identifier, original)
         backFromPrintScreen("Label Print Queue", app: app)
         tap(app.buttons["customLabels.prepare"], app: app)
-        tap(app.buttons["labels.replaceDraft"], app: app)
+        confirmDraftReplacement(in: app)
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
         let replacement = firstEntryInForegroundQueue(app: app)
         XCTAssertNotEqual(replacement.identifier, original)
@@ -797,7 +800,7 @@ import XCTest
         assertContains("$32", element: firstEntryInForegroundQueue(app: app))
         tap(app.buttons["Back to Batch"], app: app)
         tap(app.buttons["labels.prepare"], app: app)
-        tap(app.buttons["labels.replaceDraft"], app: app)
+        confirmDraftReplacement(in: app)
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
         let queued = firstEntryInForegroundQueue(app: app)
         queued.tap()
@@ -1563,7 +1566,7 @@ import XCTest
         XCTAssertTrue((batchPreview.value as? String ?? "").contains("Price Left"))
         tap(app.buttons["labels.editor.save"], app: app)
         tap(app.buttons["labels.prepare"], app: app)
-        tap(app.buttons["labels.replaceDraft"], app: app)
+        confirmDraftReplacement(in: app)
         assertContains("0/1 completed", element: app.staticTexts["labelQueue.progress"])
         XCTAssertFalse(app.buttons["labelQueue.print"].isEnabled)
         XCTAssertFalse(app.buttons["labelQueue.pause"].exists)
@@ -1741,7 +1744,7 @@ import XCTest
         // Replacing a pending batch from a new editor requires an explicit choice.
         backFromFocusedLabelScreen("Custom Price Tag", app: app)
         prepareThreeCustomLabels(app: app)
-        tap(app.buttons["labels.replaceDraft"], app: app)
+        confirmDraftReplacement(in: app)
         revealInForegroundQueue(mode, app: app)
         XCTAssertTrue(mode.buttons["Gap"].isSelected, "Settings and the saved queue use the same paper preference")
         let queueConnection = connection.label, queueStatus = status.label
@@ -2386,6 +2389,10 @@ import XCTest
         let rows = entries.allElementsBoundByIndex
         XCTAssertEqual(rows.count, expected.count, "Every selected card must reach the prepared queue", file: file, line: line)
         for (row, name) in zip(rows, expected) { assertContains(name, element: row, file: file, line: line) }
+    }
+
+    private func confirmDraftReplacement(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        UITestInteraction.alertButton("labels.replaceDraft", label: "Replace Draft", in: app, file: file, line: line)?.tap()
     }
 
     private func dismissInventoryPrintSheet(app: XCUIApplication) {

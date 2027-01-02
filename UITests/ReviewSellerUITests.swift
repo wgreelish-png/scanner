@@ -56,22 +56,29 @@ import XCTest
         XCTAssertTrue(delete.isEnabled)
         reviewCapture(app, "102-list-selection", "Select multiple lists")
 
-        // Delete is pinned above Search. Avoid scrolling the list behind it.
-        guard tapVisibleControl(delete, "savedLists.deleteSelected", in: app) else { return }
+        // A single tap must open the review without changing the selection.
+        XCTAssertTrue(delete.isHittable)
+        let deleteFrame = delete.frame
+        XCTAssertGreaterThanOrEqual(deleteFrame.height, 44)
+        delete.tap()
         let confirm = app.buttons["bulkDeletion.confirm"]
         let cancel = app.buttons["bulkDeletion.cancel"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5),
-                      "Delete Selected (2) did not open the review. Cancel visible=\(cancel.exists), search active=\(app.keyboards.firstMatch.exists)")
+                      "Delete Selected (2) at \(deleteFrame) did not open the review. Cancel visible=\(cancel.exists), sheets=\(app.sheets.count), keyboard visible=\(app.keyboards.firstMatch.exists)")
         let title = "Delete Selected Lists"
         XCTAssertTrue(app.navigationBars[title].exists || app.navigationBars.staticTexts[title].exists,
                       "Missing \(title) title. Navigation bars: \(app.navigationBars.allElementsBoundByIndex.map(\.identifier))")
         XCTAssertTrue(confirm.isHittable, "The confirmation must be visible above the bottom edge")
         XCTAssertTrue(cancel.isEnabled)
+        XCTAssertTrue(app.staticTexts["Delete 2 lists and 0 cards?"].exists)
         reviewCapture(app, "103-delete-lists", "Review the selected lists before deleting")
         UITestInteraction.tapToolbar(cancel, in: app)
         XCTAssertTrue(app.navigationBars["My Lists"].waitForExistence(timeout: 5))
         XCTAssertEqual(delete.label, "Delete Selected (2)")
         XCTAssertEqual(app.staticTexts["savedLists.count"].label, "3")
+        XCTAssertTrue(app.buttons["savedLists.select.Bulk Fixture Alpha"].isSelected)
+        XCTAssertTrue(app.buttons["savedLists.select.Bulk Fixture Beta"].isSelected)
+        XCTAssertFalse(app.buttons["savedLists.select.Bulk Fixture Keep"].isSelected)
     }
 
     func testListOutcomeAndOptions() {
@@ -698,17 +705,12 @@ import XCTest
         XCTAssertTrue(app.segmentedControls["customLabels.tag"].buttons["2 for $1"].isSelected)
         waitForEnabled(prepare)
         guard tapVisibleControl(prepare, "customLabels.prepare", in: app) else { return }
-        // Native confirmation dialogs can expose the button title without
-        // carrying the SwiftUI identifier into the action sheet.
-        let keep = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "labels.keepDraft", "Keep Draft")).firstMatch
-        let replace = app.buttons.matching(NSPredicate(
-            format: "identifier == %@ OR label == %@", "labels.replaceDraft", "Replace Draft")).firstMatch
-        XCTAssertTrue(keep.waitForExistence(timeout: 5),
-                      "Missing Keep Draft after Review Queue. Replace Draft visible=\(replace.exists), queue open=\(queue.exists), sheets=\(app.sheets.count)")
-        XCTAssertTrue(replace.isEnabled, "The same dialog must offer Replace Draft")
+        guard let keep = UITestInteraction.alertButton("labels.keepDraft", label: "Keep Draft", in: app),
+              UITestInteraction.alertButton("labels.replaceDraft", label: "Replace Draft", in: app) != nil
+        else { return }
+        XCTAssertFalse(queue.exists, "A new batch needs explicit approval before opening the queue")
         reviewCapture(app, "184-replace-draft", "Choose whether to replace an unsent batch")
-        guard tapVisibleControl(keep, "labels.keepDraft", in: app) else { return }
+        keep.tap()
         UITestInteraction.tap(resume, in: app)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertTrue(UITestInteraction.reveal(entry, in: app))

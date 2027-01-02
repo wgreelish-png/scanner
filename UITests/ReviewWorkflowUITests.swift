@@ -168,9 +168,11 @@ import XCTest
             }
         }
         expectLabel("Card 4 of \(last)", on: progress, step: "Before ending binder review")
-        UITestInteraction.tap(app.buttons["scanReview.binderEnd"], in: app)
-        let end = app.buttons["scanReview.binderEndConfirm"]
-        UITestInteraction.tap(end.waitForExistence(timeout: 2) ? end : app.sheets.buttons["End Binder Scan"].firstMatch, in: app)
+        guard UITestInteraction.tap(app.buttons["scanReview.binderEnd"], in: app) else { return }
+        guard UITestInteraction.alertButton("scanReview.binderEndCancel", label: "Keep Reviewing", in: app) != nil,
+              let end = UITestInteraction.alertButton("scanReview.binderEndConfirm", label: "End Binder Scan", in: app)
+        else { return }
+        end.tap()
         expectClosed(progress)
         expectEnabled(app.buttons["photoScan.capture"])
         XCTAssertTrue(app.staticTexts["scanner.totals"].label.hasPrefix("2 cards"))

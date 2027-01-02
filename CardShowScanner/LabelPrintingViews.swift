@@ -175,9 +175,11 @@ import Observation
                 if phase == .background { controller.replacement = nil }
                 if phase != .active { controller.progress.stop(queue: queue, using: printer) }
             }
-            .confirmationDialog("Replace unsent labels?", isPresented: Binding(
+            // A confirmation popover can omit the cancel button. Sellers must
+            // see an explicit way to keep the unsent batch alongside Replace.
+            .alert("Replace unsent labels?", isPresented: Binding(
                 get: { controller.replacement != nil }, set: { if !$0 { controller.replacement = nil } }),
-                titleVisibility: .visible, presenting: controller.replacement) { request in
+                presenting: controller.replacement) { request in
                 Button("Replace Draft", role: .destructive) {
                     controller.replacement = nil
                     guard scenePhase == .active, !controller.isBusy, request.confirm(queue: queue) else {

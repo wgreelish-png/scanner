@@ -167,7 +167,10 @@ struct SavedListRoute: Hashable {
                 ContentUnavailableView("List unavailable", systemImage: "tray")
             }
         }
-        .searchable(text: $search, prompt: "Search lists")
+        // Keep Search available while selecting, away from the pinned delete action.
+        .searchable(text: $search,
+                    placement: selectingLists ? .navigationBarDrawer(displayMode: .always) : .automatic,
+                    prompt: "Search lists")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button(selectingLists ? "Done" : "Select") {
@@ -187,16 +190,20 @@ struct SavedListRoute: Hashable {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if selectingLists {
-                Button("Delete Selected (\(selectedListIDs.count))", role: .destructive) {
+                Button(role: .destructive) {
                     guard pendingBulkDeletion == nil else { return }
                     let selected = lists.filter { selectedListIDs.contains($0.id) }
                     guard !selected.isEmpty else { return }
                     pendingBulkDeletion = ListBulkDeletionRequest(lists: selected)
+                } label: {
+                    Text("Delete Selected (\(selectedListIDs.count))")
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.borderedProminent).tint(.red)
-                    .frame(maxWidth: .infinity, minHeight: 44).padding().background(.regularMaterial)
                     .disabled(selectedListIDs.isEmpty).accessibilityIdentifier("savedLists.deleteSelected")
+                    .padding(16).background(.regularMaterial)
             }
         }
         .sheet(isPresented: $showingNewList) { newListSheet }
