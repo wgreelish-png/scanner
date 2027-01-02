@@ -14,6 +14,7 @@ from prepare_ui_simulator import REVIEW_MODELS
 APPEARANCES = ("light", "dark")
 PNG = b"\x89PNG\r\n\x1a\n"
 SLUG = r"[0-9]{2,3}-[a-z0-9]+(?:-[a-z0-9]+)*"
+FAILURE_IMAGE = re.compile(r"pokeden-failure-(\w+)\.(test\w+?)(?:\.png)?(?:[ _]\d+[ _][A-Za-z0-9-]+)?\.png")
 SUITES = ("ReviewSellerUITests", "ReviewWorkflowUITests", "ReviewShowUITests", "ReviewExplorerUITests")
 # Scopes select whole XCTest methods. A walkthrough can cover more than one feature.
 FOCUSED = {
@@ -199,15 +200,22 @@ def selected_screens(scope: str, appearance: str) -> set[str]:
     return set().union(*selected_methods(scope, appearance).values())
 
 
-def attachments(exports: Path, expected: set[str]) -> dict:
+def attachments(exports: Path, expected: set[str], failures: dict[str, Path] | None = None) -> dict:
     # Xcode uses opaque exported filenames and can append a UUID to the suggested name.
     manifest = json.loads((exports / "manifest.json").read_text())
     pairs = {}
     for test in manifest:
         for item in test.get("attachments", []):
-            filename = item["exportedFileName"]
-            match = re.match(r"pokeden-(" + SLUG + r")(?=[._ ]|$)",
-                             item.get("suggestedHumanReadableName") or filename)
+            filename = item.get("exportedFileName")
+            name = item.get("suggestedHumanReadableName") or filename
+            if not isinstance(name, str):
+                continue
+            if failures is not None and (failure := FAILURE_IMAGE.fullmatch(name)):
+                if isinstance(filename, str) and Path(filename).name == filename:
+                    target = f"CardShowScannerUITests/{failure[1]}/{failure[2]}"
+                    failures.setdefault(target, exports / filename)
+                continue
+            match = re.match(r"pokeden-(" + SLUG + r")(?=[._ ]|$)", name)
             if not match or match[1] not in expected:
                 continue
             path = exports / filename
@@ -230,6 +238,32 @@ def capture_folder(output: Path, device: dict, appearance: str) -> Path:
     if any(p.is_symlink() for p in (output, destination.parent, destination)):
         raise ValueError("Invalid capture destination")
     return destination
+
+
+def export_failures(files: dict[str, Path], output: Path, device: dict, appearance: str,
+                    scope: str, method: str | None) -> None:
+    """Keep only the selected fixtures' named images, outside the required capture pairs."""
+    if not files:
+        return
+    from ui_review_gallery import png_pixels
+    try:
+        destination = capture_folder(output / "failures", device, appearance)
+        allowed = {method} if method else selected_methods(scope, appearance)
+    except (OSError, ValueError):
+        return
+    for target, path in files.items():
+        if target not in allowed:
+            continue
+        try:
+            # Reject non-PNG, linked and oversized files and discard PNG metadata.
+            _, _, pixels = png_pixels(path)
+            destination.mkdir(parents=True, exist_ok=True)
+            name = target.split("/", 1)[1].replace("/", ".") + ".png"
+            with (destination / name).open("xb") as image:
+                image.write(pixels)
+        except (OSError, ValueError):
+            # Optional evidence must never prevent export of the normal gallery.
+            continue
 
 
 def missing_pairs(folder: Path, device: dict, appearance: str, commit: str, expected: set[str]) -> list[str]:
@@ -275,7 +309,9 @@ def export(exports: Path, output: Path, device: dict, appearance: str, commit: s
             if any(os.path.lexists(destination / (slug + ext)) for ext in (".json", ".png")):
                 raise FileExistsError(f"Capture already exists for {slug}")
     destination.mkdir(parents=True, exist_ok=method is not None)
-    pairs = attachments(exports, expected)
+    failures = {}
+    pairs = attachments(exports, expected, failures)
+    export_failures(failures, output, device, appearance, scope, method)
     missing = []
     for slug in sorted(expected):
         pair = pairs.get(slug, {})

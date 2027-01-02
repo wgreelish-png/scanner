@@ -248,9 +248,7 @@ import XCTest
         expectLabel("Cabinet A", on: location)
         tap("showPickList.run.partial", in: app)
         XCTAssertTrue(app.navigationBars["Picked Quantity"].waitForExistence(timeout: 5))
-        enter("2", into: "showPickList.quantityField", in: app)
-        let save = app.buttons["showPickList.saveQuantity"]
-        XCTAssertTrue(save.isEnabled)
+        let save = UITestInteraction.enterPickedQuantity("2", in: app)
         reviewCapture(app, "152-picked-quantity", "Enter a partial quantity for a three-copy pick")
 
         UITestInteraction.tapToolbar(save, in: app)

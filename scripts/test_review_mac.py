@@ -40,7 +40,8 @@ class MacReviewTests(unittest.TestCase):
         self.addCleanup(recognition.stop)
         for filename in ["check_binder_photos.py", "check_simulator_coverage.py", "prepare_ui_simulator.py",
                          "process_budget.py", "ui_review_capture.py", "review_progress.py",
-                         "review_mac.py", "review_retry.py", "review_scheduler.py", "review_capacity.py", "review_steps.py",
+                         "review_mac.py", "review_retry.py", "review_diagnostics.py", "review_scheduler.py",
+                         "review_capacity.py", "review_steps.py",
                          "ui_review_gallery.py", "run_ios_tests.sh"]:
             shutil.copyfile(Path(__file__).parent / filename, self.root / "scripts" / filename)
         for suite in SUITES:
@@ -214,7 +215,7 @@ class MacReviewTests(unittest.TestCase):
         row = json.loads((folder / "gallery/standard/dark/35-print-order.json").read_text())
         self.assertEqual((row["model"], row["os"]), ("iPhone 14 Pro", "27.2"))
 
-    def test_focused_run_reuses_only_the_build_cache_and_keeps_logs_out_of_zip(self):
+    def test_focused_run_reuses_only_the_build_cache_and_keeps_raw_logs_out_of_zip(self):
         (self.root / "NativeTests.log").write_text("unrelated")
         old_cache = self.cache / "ScannerUITestBuild"
         old_cache.write_text("previous build")
@@ -237,6 +238,12 @@ class MacReviewTests(unittest.TestCase):
             self.assertIn("index.html", names)
             self.assertIn("standard/dark/35-print-order.png", names)
             self.assertFalse(any("log" in name or "xcresult" in name for name in names))
+            self.assertIn(b"diagnostics/summary.txt", archive.read("index.html"))
+            report = json.loads(archive.read("diagnostics/report.json"))
+            self.assertEqual((report["status"], report["settings"]["scope"]), ("passed", "tags"))
+            self.assertEqual(report["rows"][0]["missing"], [])
+            self.assertEqual(report["phones"]["standard"]["model"], "iPhone 16 Pro")
+            self.assertIn(b"Reviewing standard in dark mode", archive.read("diagnostics/standard.txt"))
         calls = [json.loads(s) for s in self.events.read_text().splitlines()]
         builds = [c for c in calls if c["tool"] == "xcodebuild"]
         self.assertEqual([c["args"][0] for c in builds], ["build-for-testing", "test-without-building"] * 2)
@@ -259,6 +266,17 @@ class MacReviewTests(unittest.TestCase):
         self.assertIn("0/150 screenshots", out.getvalue())
         self.assertNotIn("Missing 01-setup", out.getvalue())
         self.assertNotIn("Settings → Components", err.getvalue())
+        folder, = self.runs.iterdir()
+        self.assertFalse((folder / "complete").exists())
+        with zipfile.ZipFile(folder / "PokeDen-UI-Review.zip") as archive:
+            report = json.loads(archive.read("diagnostics/report.json"))
+            self.assertEqual((report["status"], report["captures"]), ("failed", 0))
+            self.assertEqual(report["phones"]["standard"]["exit_code"], 19)
+            self.assertEqual(report["totals"].get("failed", 0), 0)
+            summary = archive.read("diagnostics/summary.txt")
+            self.assertIn(b"DeviceMetricReports.swiftdeps", summary)
+            self.assertIn(b"Operation not permitted", summary)
+            self.assertNotIn(b"private-builder", summary)
 
     def test_single_card_recognition_is_distinct_from_a_successful_photo_replay(self):
         self.env["REVIEW_FAKE_SCREENS"] = " ".join(screens("photo"))

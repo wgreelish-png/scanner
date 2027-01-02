@@ -190,13 +190,20 @@ If your Mac only has iOS 27.0, use an explicit version to review the layouts on 
 
 This requests 900 screenshots on iOS 27.0. It cannot verify behavior specific to iOS 26.2 or 27.2.1. Replace 27.0 with another installed version as needed. The override requires an exact match and cannot be combined with `--allow-patch-fallback`. Omit `--ios` to restore the original tester versions.
 
-Each tester run checks simulator availability before compiling. If no pairs are available, the runner records the error and skips the build and gallery. If some are available, it runs those phones and keeps the partial results.
+Each tester run checks simulator availability before compiling. If no pairs are available, the runner records the error and skips the build. The dashboard still offers a diagnostic ZIP. If some are available, it runs those phones and keeps the partial results.
 
 The walkthrough uses sample data. Verify physical camera startup, lens switching and print quality on real hardware.
 
 ### Find and share a local review
 
-Each review has its own dated folder under `ReviewGallery/`. Background reviews write combined output to `logs/review.log` and detailed Xcode logs to `logs/large.log`, `logs/standard.log` and `logs/compact.log` as those phones start. The offline gallery is `gallery/index.html`. Keep **PokeDen-UI-Review.zip** for sharing. It contains the gallery and screenshots with metadata. Logs remain separate and may include personal paths.
+Each review has its own dated folder under `ReviewGallery/`. When a dashboard run finishes, choose **Download ZIP**. Extract **PokeDen-UI-Review.zip**, open **index.html** and expand **Diagnostics**. A failed build or interrupted run can produce a useful ZIP even with zero screenshots. Existing ZIPs keep their original contents.
+
+- Start with **diagnostics/summary.txt** for build errors, failed tests, source locations and missing screens. A test can fail after saving every screenshot. Missing images alone do not establish a test failure.
+- **diagnostics/report.json** records the revision, app version and build when available, simulator and Xcode versions, review settings, exit codes and test durations. Each test lists its captured and missing screens. An unreported test has no recorded outcome. A retry lists just the selected methods for each phone and appearance and identifies the original review.
+- **diagnostics/review.txt** contains selected runner messages. Each phone has an event file such as **diagnostics/compact.txt** with XCTest results, assertion details and recent actions around failures or interruptions. Build and simulator errors are included when available.
+- **diagnostics/failures/** contains separately named screenshots from failed tests when the fixture app was still in the foreground at teardown and XCTest exported its attachments. Crashes, timeouts and early build failures can leave no image. These images do not count towards screenshot coverage.
+
+The offline gallery also remains in `gallery/index.html`. The exporter filters diagnostic text for personal paths, email addresses, URLs and credentials. Check screenshots, accessibility text and diagnostic excerpts before sharing. Raw Xcode results, environment dumps and full logs are excluded from the ZIP. Background reviews keep combined output in `logs/review.log` and detailed Xcode logs in `logs/large.log`, `logs/standard.log` and `logs/compact.log` as those phones start.
 
 Pixel comparisons use the last successful local gallery with the same review settings when Python can import Pillow. You can remove old review folders after saving any ZIPs you need. The local Xcode build cache and generated signing entitlements live in `~/Library/Caches/PokeDen/<checkout-id>/SimulatorReview/`. This keeps compiler output outside Documents. The first run in this location rebuilds the tests. The old build cache is left alone. The latest run pointer, dashboard locks and optional Python environment stay in `.build/SimulatorReview/`.
 
@@ -230,7 +237,7 @@ The GitHub review is opt-in. A regular pull request, push or full regression run
 
 Open a phone job and expand **Walk through seller workflows in light and dark mode**. Setup, compilation, each appearance and screenshot export have separate timings. The step timer includes all of them. Each build has a 30-minute limit. Each appearance has a 55-minute test limit.
 
-The runner reports elapsed time, log growth and the latest recognized Xcode phase, test or screen every minute during compilation and testing. A quiet compiler can still be working. The progress messages do not extend any deadline. If a job fails, look for the first error annotation and download its separate `review-log-compact`, `review-log-standard` or `review-log-large` artifact within three days. An export error after a test failure can mean XCTest never finished its result bundle.
+The runner reports elapsed time, log growth and the latest recognized Xcode phase, test or screen every minute during compilation and testing. A quiet compiler can still be working. The progress messages do not extend any deadline. The gallery includes **Diagnostics** from the phone jobs that published captures or test records. If more detail is needed, look for the first error annotation and download the separate `review-log-compact`, `review-log-standard` or `review-log-large` artifact within three days. An export error after a test failure can mean XCTest never finished its result bundle.
 
 The GitHub review uses Apple silicon runners and skips the Xcode editor index and localization extraction for simulator builds. App archives and normal regression jobs keep their existing settings.
 

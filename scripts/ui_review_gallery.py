@@ -327,6 +327,9 @@ def main() -> None:
             from ui_review_capture import screens
             expected = screens()
         summary = build_gallery(args.input, args.output, args.baseline, expected)
+        if args.check_screens:
+            from review_diagnostics import hosted_gallery
+            hosted_gallery(args.input, args.output, summary)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(f"{summary['screens']} screens · {summary['captures']} captures · "

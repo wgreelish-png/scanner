@@ -158,7 +158,8 @@ import XCTest
         let add = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "scanReview.add.")).firstMatch
         // Save two separated copies. Skipping the middle pocket must not renumber the third.
         for slot in [1, 2, 3] {
-            expectLabel("Card \\(slot) of \\(last)", on: progress)
+            expectLabel("Card \(slot) of \(last)", on: progress,
+                        step: slot == 2 ? "Before skipping pocket 2" : "Before adding pocket \(slot)")
             if slot == 2 {
                 tapOverlay("scanReview.binderSkip", in: app)
             } else {
@@ -166,7 +167,7 @@ import XCTest
                 tapRow(add.identifier, above: app.buttons["scanReview.manualSearch"], in: app)
             }
         }
-        expectLabel("Card 4 of \\(last)", on: progress)
+        expectLabel("Card 4 of \(last)", on: progress, step: "Before ending binder review")
         UITestInteraction.tap(app.buttons["scanReview.binderEnd"], in: app)
         let end = app.buttons["scanReview.binderEndConfirm"]
         UITestInteraction.tap(end.waitForExistence(timeout: 2) ? end : app.sheets.buttons["End Binder Scan"].firstMatch, in: app)
@@ -454,11 +455,13 @@ import XCTest
         button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
-    private func expectLabel(_ label: String, on element: XCUIElement,
+    private func expectLabel(_ label: String, on element: XCUIElement, step: String = "Checking label",
                              file: StaticString = #filePath, line: UInt = #line) {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", label),
                                                object: element)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, label, file: file, line: line)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed,
+                       "\(step), expected '\(label)', observed '\(element.exists ? element.label : "<missing>")'",
+                       file: file, line: line)
     }
 
     private func expectEnabled(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {

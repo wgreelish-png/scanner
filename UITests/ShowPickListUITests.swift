@@ -60,8 +60,10 @@ import XCTest
         tap("showPickList.start", in: app)
         expectText("Cabinet A", id: "showPickList.run.location", in: app)
         tap("showPickList.run.partial", in: app)
-        setText("2", field: "showPickList.quantityField", in: app)
-        tap("showPickList.saveQuantity", in: app)
+        XCTAssertTrue(app.navigationBars["Picked Quantity"].waitForExistence(timeout: 5))
+        let save = UITestInteraction.enterPickedQuantity("2", in: app)
+        UITestInteraction.tapToolbar(save, in: app)
+        expectText("2 picked · 1 to find", id: "showPickList.run.targetCounts", in: app)
         tap("showPickList.run.skip", in: app)
         expectText("Reserve B", id: "showPickList.run.location", in: app)
         tap("showPickList.run.chooseLocation", in: app)
@@ -213,5 +215,26 @@ import XCTest
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(
             format: "exists == true AND (label CONTAINS %@ OR value CONTAINS %@)", expected, expected), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, file: file, line: line)
+    }
+}
+
+extension UITestInteraction {
+    /// The review captures the editor before tapping Save. Both flows need the
+    /// right-aligned starting zero replaced and the new quantity validated first.
+    static func enterPickedQuantity(_ value: String, in app: XCUIApplication,
+                                    file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let field = app.textFields["showPickList.quantityField"]
+        let save = app.buttons["showPickList.saveQuantity"]
+        guard tap(field, in: app, file: file, line: line) else { return save }
+        replaceTrailingNumber(value, in: field, file: file, line: line)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
+                                               object: save)
+        if XCTWaiter.wait(for: [ready], timeout: 5) != .completed {
+            let actual = field.exists ? (field.value as? String ?? "<empty>") : "<missing>"
+            let status = save.exists ? (save.isEnabled ? "enabled" : "disabled") : "missing"
+            XCTFail("Expected Save enabled for \(value) picked copies, observed '\(actual)' with Save \(status)",
+                    file: file, line: line)
+        }
+        return save
     }
 }

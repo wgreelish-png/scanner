@@ -32,6 +32,9 @@ if (tool == "xcodebuild" and args[0] == os.environ.get("SCANNER_HANG_ACTION")) o
     time.sleep(60)
 if tool == "xcodebuild":
     print("Controlled build/test output")
+    if args[0] == os.environ.get("SCANNER_FAIL_ACTION") == "build-for-testing":
+        path = "/Users/private-builder/DerivedData/DeviceMetricReports.swiftdeps"
+        print(f"<unknown>:0: error: error opening '{path}' for output: {path}: Operation not permitted")
     sys.exit(19 if args[0] == os.environ.get("SCANNER_FAIL_ACTION") else 0)
 runtime = "com.apple.CoreSimulator.SimRuntime.iOS-18-5"
 owned = "10000000-0000-0000-0000-000000000002"
@@ -72,13 +75,14 @@ elif args[:2] == ["simctl", "bootstatus"] and os.environ.get("SCANNER_FAIL_READY
 
 
 class UIRunnerFlowTests(unittest.TestCase):
-    def run_flow(self, target="CardShowScannerUITests", additional_targets=(), **settings):
+    def run_flow(self, target="CardShowScannerUITests", additional_targets=(), review_record=None, **settings):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scripts, binary = root / "scripts", root / "bin"
             scripts.mkdir(); binary.mkdir()
             if target.startswith("review-"):
-                shutil.copyfile(Path(__file__).parent / "ui_review_capture.py", scripts / "ui_review_capture.py")
+                for name in ("ui_review_capture.py", "ui_review_gallery.py", "review_diagnostics.py", "review_progress.py"):
+                    shutil.copyfile(Path(__file__).parent / name, scripts / name)
                 (root / "UITests").mkdir()
                 for suite, slug in (("Workflow", "01-setup"), ("Seller", "20-lists"),
                                     ("Explorer", "170-research-demand"), ("Show", "158-count-remaining")):
@@ -118,6 +122,9 @@ class UIRunnerFlowTests(unittest.TestCase):
                                         capture_output=True, timeout=20)
             commands = [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
             log = (root / "NativeTests.log").read_text() if (root / "NativeTests.log").exists() else ""
+            if review_record is not None:
+                size = target.removeprefix("review-")
+                review_record.update(json.loads((root / f"ReviewCaptures-{size}/{target}.json").read_text()))
             return result, commands, log
 
     def actions(self, commands):
@@ -147,9 +154,15 @@ class UIRunnerFlowTests(unittest.TestCase):
         for failure in ("", "test-without-building"):
             with self.subTest(failure=failure):
                 # An inherited local retry must never affect hosted review selection or capture totals.
+                record = {}
                 result, commands, _ = self.run_flow(target="review-standard", SCANNER_FAIL_ACTION=failure,
-                                                    SCANNER_REVIEW_RETRY="{}")
+                                                    SCANNER_REVIEW_RETRY="{}", review_record=record)
                 self.assertEqual(result.returncode, 19 if failure else 0, result.stderr)
+                self.assertEqual((record["model"], record["os"], record["exit_code"]),
+                                 ("iPhone 16 Pro", "18.5", result.returncode))
+                self.assertNotIn("Controlled build/test output", record["events"])
+                for mode in ("light", "dark"):
+                    self.assertIn(f"--- Reviewing standard in {mode} mode ---", record["events"])
                 self.assertEqual(self.actions(commands), ["build-for-testing", "test-without-building",
                                                           "test-without-building"])
                 self.assertEqual([row["args"][-1] for row in commands if row["args"][:2] == ["simctl", "ui"]],
@@ -169,6 +182,14 @@ class UIRunnerFlowTests(unittest.TestCase):
                                           "-only-testing:CardShowScannerUITests/ReviewShowUITests",
                                           "-only-testing:CardShowScannerUITests/ReviewExplorerUITests"])
                 self.assert_shutdown(commands)
+
+    def test_hosted_review_exports_build_errors_even_when_no_appearance_starts(self):
+        record = {}
+        result, _, _ = self.run_flow(target="review-standard", SCANNER_FAIL_ACTION="build-for-testing",
+                                     review_record=record)
+        self.assertEqual((result.returncode, record["exit_code"]), (19, 19))
+        self.assertIn("Operation not permitted", "\n".join(record["events"]))
+        self.assertNotIn("private-builder", json.dumps(record))
 
     def test_review_timeout_keeps_first_failure_even_if_export_also_fails(self):
         result, commands, log = self.run_flow(target="review-standard", SCANNER_FAIL_EXPORT="1",

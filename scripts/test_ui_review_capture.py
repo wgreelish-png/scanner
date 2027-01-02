@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from prepare_ui_simulator import select_device
 from ui_review_capture import (APPEARANCES, FOCUSED, REVIEW_MODELS, attachments, coverage,
@@ -197,6 +197,65 @@ class ReviewCaptureTests(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()) as err:
             code = main()
         return code, out.getvalue().strip(), err.getvalue().strip()
+
+    def test_named_failure_image_is_metadata_free_and_does_not_replace_required_captures(self):
+        args = self.prepared_scanner()
+        method = "ReviewSellerUITests.testBulkTag"
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Comment", "private metadata")
+        Image.new("RGB", (5, 4), "purple").save(self.source / "opaque", format="PNG", pnginfo=info)
+        self.manifest([("opaque", f"pokeden-failure-{method}.png_0_ABC-123.png"),
+                       ("opaque", "Screenshot_0_1.png"), ("opaque", "pokeden-failure-Unknown.testBulkTag.png"),
+                       ("opaque", "pokeden-failure-ReviewSellerUITests.testRemoved.png"),
+                       ("opaque", "pokeden-failure-ReviewSellerUITests.testBulkTag.png.txt")])
+        code, summary, missing = self.run_capture("export", str(self.source), args[0], "dark", args[2])
+        self.assertEqual((code, summary), (1, f"iPhone 13 mini · iOS 27.0 · dark · 0/{len(screens())} captures"))
+        self.assertIn("124-bulk-tag", missing)
+        path = self.captures / "failures/compact/dark" / (method + ".png")
+        self.assertEqual([p for p in self.captures.rglob("*") if p.is_file()], [path])
+        self.assertNotIn(b"private metadata", path.read_bytes())
+        with Image.open(path) as image:
+            self.assertEqual((image.size, image.getpixel((0, 0))), ((5, 4), (128, 0, 128)))
+
+    def test_failure_images_follow_each_checkpoint_and_retry_selection(self):
+        args = self.prepared_scanner()
+        photo, binder = review_methods("scanner")
+        photo_name, binder_name, other = [target.split("/", 1)[1].replace("/", ".")
+                                         for target in (photo, binder, review_methods("tags")[0])]
+        manifest = json.loads((self.source / "manifest.json").read_text())
+        manifest[0]["attachments"].extend(
+            dict(exportedFileName="11-camera.png", suggestedHumanReadableName=f"pokeden-failure-{name}.png")
+            for name in (photo_name, binder_name, other))
+        (self.source / "manifest.json").write_text(json.dumps(manifest))
+        self.assertEqual(self.run_capture("export", str(self.source), *args, "--method", photo),
+                         (0, "Checkpoint light · 3/5 captures", ""))
+        with patch.dict(os.environ, SCANNER_REVIEW_RETRY=json.dumps({"dark": [binder]})):
+            self.assertEqual(self.run_capture("export", str(self.source), args[0], "dark", *args[2:]),
+                             (0, "iPhone 13 mini · iOS 27.0 · dark · 2/2 captures", ""))
+        folder = self.captures / "failures/compact"
+        self.assertEqual({path.relative_to(folder).as_posix() for path in folder.rglob("*.png")},
+                         {f"light/{photo_name}.png", f"dark/{binder_name}.png"})
+
+    def test_optional_failure_exports_reject_unsafe_files_and_do_not_follow_output_links(self):
+        args = self.prepared_scanner()
+        photo = "pokeden-failure-ReviewWorkflowUITests.testPhotoMatchAndReturnToCamera.png"
+        original = json.loads((self.source / "manifest.json").read_text())
+        (self.source / "linked.png").symlink_to(self.source / "11-camera.png")
+        (self.source / "bad.png").write_bytes(b"\x89PNG\r\n\x1a\nsecret log")
+        (self.root / "outside.png").write_bytes((self.source / "11-camera.png").read_bytes())
+        for index, filename in enumerate(("linked.png", "../outside.png", "bad.png", "unknown.png", "11-camera.png")):
+            with self.subTest(filename=filename):
+                original[0]["attachments"].append(dict(exportedFileName=filename, suggestedHumanReadableName=photo))
+                (self.source / "manifest.json").write_text(json.dumps(original))
+                original[0]["attachments"].pop()
+                output = self.root / str(index)
+                output.mkdir()
+                if filename == "11-camera.png":
+                    (output / "failures").symlink_to(self.source)
+                result = self.run_capture("export", str(self.source), *args[:2], str(output), *args[3:])
+                self.assertEqual(result, (0, "iPhone 13 mini · iOS 27.0 · light · 5/5 captures", ""))
+                self.assertEqual(len(list(output.rglob("*.png"))), 5)
+                self.assertFalse((self.source / "compact").exists())
 
     def test_retry_exports_and_verifies_only_selected_primary_and_checkpoint_captures(self):
         light = self.prepared_scanner()

@@ -13,6 +13,7 @@ import sys
 import time
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import review_server
 import review_mac
@@ -150,6 +151,14 @@ def mac_environment():
         self.assertEqual([(r["device"], r["appearance"], r["confirmed"]) for r in status["rows"]],
                          [("compact", "light", 1), ("compact", "dark", 1), ("standard", "dark", 1)])
         self.assertEqual(json.loads((retry / "gallery/summary.json").read_text())["captures"], 3)
+        with zipfile.ZipFile(retry / "PokeDen-UI-Review.zip") as archive:
+            report = json.loads(archive.read("diagnostics/report.json"))
+            self.assertEqual(report["settings"]["retry_of"], original.name)
+            self.assertEqual([(r["device"], r["appearance"], t["name"], t["missing"])
+                              for r in report["rows"] for t in r["tests"]],
+                             [("compact", "light", "ReviewSellerUITests.testBulkTag", []),
+                              ("compact", "dark", "ReviewExplorerUITests.testDownloadSize", []),
+                              ("standard", "dark", "ReviewExplorerUITests.testUnavailableDownloadSize", [])])
         self.assertEqual({p: p.read_bytes() for p in logs.iterdir()}, before)
         self.assertNotEqual(retry, original)
         calls = [json.loads(s) for s in self.events.read_text().splitlines()]
@@ -363,3 +372,9 @@ scheduler.review_capacity.assess = simulated_load
         state = review_server.snapshot(self.root)
         self.assertEqual((state["status"], state["exit_code"]), ("interrupted", 137))
         self.assertNotIn("create", self.events.read_text())
+        folder = review_server.latest(self.root)
+        self.assertEqual(state["archive"], f"/run/{folder.name}/PokeDen-UI-Review.zip")
+        with zipfile.ZipFile(folder / "PokeDen-UI-Review.zip") as archive:
+            report = json.loads(archive.read("diagnostics/report.json"))
+            self.assertEqual((report["status"], report["exit_code"], report["captures"]), ("interrupted", 137, 0))
+            self.assertIn(b"Review killed.", archive.read("diagnostics/review.txt"))

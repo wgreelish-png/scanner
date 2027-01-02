@@ -11,6 +11,38 @@ private struct ReviewScreen: Encodable {
     let issues: [ReviewFinding]
 }
 
+// XCTest's asynchronous teardown block is Sendable. Keep the case and the
+// fixture app on the main actor, without retaining the case through its block.
+@MainActor
+private final class ReviewTeardown {
+    private weak var test: XCTestCase?
+    private let app: XCUIApplication
+
+    init(test: XCTestCase, app: XCUIApplication) {
+        self.test = test
+        self.app = app
+    }
+
+    func finish() {
+        defer { app.terminate() }
+        guard let test, let run = test.testRun, run.totalFailureCount > 0,
+              app.state == .runningForeground else { return }
+
+        // XCTest names can be "-[Module.Suite testName]" or "Suite.testName()".
+        let parts = test.name.split { !$0.isLetter && !$0.isNumber && $0 != "_" }
+        guard let suite = parts.dropLast().last, let method = parts.last, method.hasPrefix("test"),
+              ["ReviewWorkflowUITests", "ReviewSellerUITests", "ReviewExplorerUITests", "ReviewShowUITests"]
+                .contains(String(suite)) else { return }
+
+        let data = app.screenshot().pngRepresentation
+        guard app.state == .runningForeground else { return }
+        let image = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        image.name = "pokeden-failure-\(suite).\(method).png"
+        image.lifetime = .keepAlways
+        test.add(image)
+    }
+}
+
 extension XCTestCase {
     @MainActor
     func singlePhotoFixture() throws -> String {
@@ -42,7 +74,8 @@ extension XCTestCase {
         app.launchArguments = ["-autoDatabaseUpdates", "NO", "-betaAutomaticIPAllowlist", "NO",
                                "--uitest-beta-setup", "--uitest-disable-printer-auto-connect"] + arguments
         app.launch()
-        addTeardownBlock { await MainActor.run { app.terminate() } }
+        let teardown = ReviewTeardown(test: self, app: app)
+        addTeardownBlock { await teardown.finish() }
         return app
     }
 

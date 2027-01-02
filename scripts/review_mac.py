@@ -19,6 +19,7 @@ import time
 import zipfile
 
 import check_binder_photos
+import review_diagnostics
 import review_retry
 from check_simulator_coverage import missing_tests
 from prepare_ui_simulator import (TESTER_TARGETS, describe_selection, ios_version, parse_phone, parse_tester_ios,
@@ -127,6 +128,7 @@ def mac_environment():
     if version.returncode or not match or int(match[1]) < 16:
         raise RuntimeError("Open Xcode 16 or newer, complete first launch and select it under Settings → Locations → Command Line Tools.")
     print(version.stdout.splitlines()[0])
+    env["SCANNER_REVIEW_XCODE"] = " · ".join(version.stdout.splitlines()[:2])
     # On failed suites, verbose simulator diagnostics can block result export
     # for the entire idle budget. Leave older Xcodes and CI untouched.
     env.pop("SCANNER_SKIP_VERBOSE_DIAGNOSTICS", None)
@@ -181,12 +183,19 @@ def device_command(env, directory, device, args, extra):
 
 
 def save_archive(gallery, archive):
-    # Never include Xcode logs, local settings or raw xcresult attachments.
-    with zipfile.ZipFile(archive, "x") as bundle:
-        for item in sorted(gallery.rglob("*")):
-            if item.is_file() and not item.is_symlink() and item.suffix in (".html", ".json", ".png", ".md"):
-                bundle.write(item, item.relative_to(gallery),
-                             compress_type=zipfile.ZIP_STORED if item.suffix == ".png" else zipfile.ZIP_DEFLATED)
+    # Publish only the generated gallery and diagnostic evidence. A partially
+    # written ZIP must never become a dashboard download.
+    with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+        path = Path(tmp) / archive.name
+        with zipfile.ZipFile(path, "x") as bundle:
+            for item in sorted(gallery.rglob("*")):
+                name = item.relative_to(gallery).as_posix()
+                if (review_diagnostics.EXPORT.fullmatch(name) and review_diagnostics.safe_file(gallery, name)):
+                    bundle.write(item, name, compress_type=zipfile.ZIP_STORED if item.suffix == ".png"
+                                 else zipfile.ZIP_DEFLATED)
+        if os.path.lexists(archive):
+            raise FileExistsError(archive)
+        path.rename(archive)
 
 
 def review_key(args):
@@ -267,10 +276,9 @@ def review(root, args, env, expected, unavailable=(), directory=None):
         if not report["captures"] and " · Missing " in warning:
             continue  # Complete screen lists remain in the gallery and dashboard.
         print(warning)
-    if not report["captures"]:
-        if cancelled:
-            return incomplete_code
-        return 1
+    code = 0 if complete else incomplete_code
+    review_diagnostics.local_gallery(directory, args, report, code, results, env["GITHUB_SHA"],
+                                     env.get("SCANNER_REVIEW_XCODE", ""), int(time.monotonic() - start))
     archive = directory / "PokeDen-UI-Review.zip"
     save_archive(gallery, archive)
     if complete:
@@ -279,14 +287,31 @@ def review(root, args, env, expected, unavailable=(), directory=None):
         shutil.rmtree(captures)
     page = gallery / "index.html"
     print(f"Gallery  {page}\nZIP      {archive}")
-    if not args.no_open:
+    if report["captures"] and not args.no_open:
         try:
             subprocess.run(["/usr/bin/open", str(page)], check=True, timeout=15)
         except (OSError, subprocess.SubprocessError):
             print("Open the gallery path above in your browser.")
     if not complete:
         print("Partial review. Check the logs in this run's folder.", file=sys.stderr)
-    return 0 if complete else incomplete_code
+    return code
+
+
+def interrupted_archive(directory, args, state):
+    """A stopped worker or failed preflight may never reach normal packaging."""
+    if (directory / "PokeDen-UI-Review.zip").exists() or (directory / "gallery").exists():
+        return
+    captures = directory / "captures"
+    captures.mkdir(exist_ok=True)
+    gallery = directory / "gallery"
+    summary = build_gallery(captures, gallery, expected=expected_screens(args), devices=args.devices,
+                            appearances=args.appearances, audited=args.audit, local=True,
+                            expected_by_row=args.expected_by_row, failed_runs=[state["status"]])
+    review_diagnostics.local_gallery(directory, args, summary, state["exit_code"], {}, revision(ROOT), "",
+                                     int(state["finished"] - state["started"]), state["message"])
+    archive = directory / "PokeDen-UI-Review.zip"
+    save_archive(gallery, archive)
+    print(f"ZIP      {archive}")
 
 
 def check_devices(args):

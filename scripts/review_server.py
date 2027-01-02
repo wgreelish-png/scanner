@@ -18,6 +18,7 @@ import traceback
 from urllib.parse import urlsplit
 
 import review_retry
+from review_diagnostics import DIAGNOSTIC
 from review_progress import progress, runner_line
 from ui_review_capture import SCOPES, screens
 
@@ -30,8 +31,9 @@ CONTROL_TOKEN = secrets.token_urlsafe(32)
 PHONES = ("compact", "standard", "large")
 LOG_NAME = r"logs/(?:review|compact|standard|large)\.log"
 SCREEN = r"(?:compact|standard|large)/(?:light|dark)/[0-9]{2,3}-[a-z0-9-]+\.png"
-ARTIFACT = re.compile(rf"{LOG_NAME}|captures/{SCREEN}|gallery/(?:index\.html|(?:comparison/)?{SCREEN})|PokeDen-UI-Review\.zip")
+ARTIFACT = re.compile(rf"{LOG_NAME}|captures/{SCREEN}|gallery/(?:index\.html|{DIAGNOSTIC}|(?:comparison/)?{SCREEN})|PokeDen-UI-Review\.zip")
 TYPES = {".log": "text/plain; charset=utf-8", ".png": "image/png", ".html": "text/html; charset=utf-8",
+         ".txt": "text/plain; charset=utf-8", ".json": "application/json; charset=utf-8",
          ".zip": "application/zip"}
 
 
@@ -415,9 +417,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(root, port=PORT):
     cache = root / CACHE
-    # Keep the retry-capable viewer separate from older servers that do not
-    # understand /api/retry. Let them finish any active review.
-    with (cache / "dashboard-v7.lock").open("a+") as lock:
+    # Older viewers cannot serve diagnostics from a gallery. Let them finish
+    # active reviews on their own ports.
+    with (cache / "dashboard-v8.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

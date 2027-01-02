@@ -93,6 +93,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request(final["gallery"]), b"gallery")
         self.assertEqual(self.request(final["archive"]), b"archive")
 
+    def test_gallery_serves_diagnostic_links_but_rejects_unlisted_files_and_symlinks(self):
+        directory = self.run / "gallery/diagnostics"
+        prefix = f"/run/{self.run.name}/gallery/diagnostics/"
+        for name, status in (("report.json", 200), ("summary.txt", 200), ("review.txt", 200),
+                             ("standard.txt", 200), ("failures/standard/dark/ReviewSellerUITests.testBulkTag.png", 200),
+                             ("run.json", 404), ("environment.txt", 404), ("standard.log", 404),
+                             ("failures/standard/dark/other.png", 404)):
+            file = directory / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"evidence")
+            body = self.request(prefix + name, status)
+            if status == 200:
+                self.assertEqual(body, b"evidence")
+        (directory / "compact.txt").symlink_to(self.log)
+        self.request(prefix + "compact.txt", 404)
+
     def test_loopback_paths_and_disappeared_runner(self):
         result = json.loads(self.request("/api/status", headers={"Host": f"localhost:{self.viewer.server_port}"}))
         self.assertEqual(result["status"], "interrupted")

@@ -30,7 +30,7 @@ def runner_line(raw):
     return match.groups() if match else (None, line)
 
 
-def build_errors(lines):
+def build_errors(lines, *, sanitize=None):
     """Keep the first distinct diagnostics, without dumping compiler commands or source excerpts."""
     errors = []
     fallback = ""
@@ -45,7 +45,7 @@ def build_errors(lines):
         elif line.startswith("ld: ") and not line.startswith("ld: warning:"):
             detail = line
         elif line.startswith("Command ") and line.endswith(" failed with a nonzero exit code"):
-            fallback = line[:400]
+            fallback = (sanitize(line) if sanitize else line)[:400]
             continue
         else:
             continue
@@ -53,6 +53,9 @@ def build_errors(lines):
         # the OS reason even for long DerivedData paths in archived builds.
         detail = re.sub(r"error opening '(/[^']+)' for output: \1: ",
                         lambda m: "error opening '" + m[1].rsplit("/", 1)[-1] + "' for output: ", detail)
+        if sanitize:
+            # Filtering must precede abbreviation so a removed key cannot expose its value.
+            detail = sanitize(detail)
         if len(detail) > 400:
             detail = detail[:300] + " … " + detail[-97:]
         if detail not in errors:

@@ -226,6 +226,12 @@ def worker(folder, argv):
         state.update(finished=time.time(), exit_code=code,
                      status="passed" if code == 0 else "interrupted" if code in (130, 137) else "failed")
         print(state["message"] or f"Review {state['status']} (exit {code}).")
+        if code:
+            try:
+                review_mac.interrupted_archive(folder, args, state)
+            except Exception:
+                # Packaging must not hide a failed preflight or change its exit code.
+                traceback.print_exc()
         atomic_text(manifest, json.dumps(state))
     return code
 

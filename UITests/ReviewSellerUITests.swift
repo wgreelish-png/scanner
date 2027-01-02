@@ -23,7 +23,9 @@ import XCTest
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertFalse(create.isEnabled)
         let title = "Saturday inventory"
-        UITestInteraction.tap(name, in: app)
+        // This form starts below the medium sheet's navigation bar, which
+        // can be below the window midpoint on a compact phone.
+        guard tapVisibleControl(name, "savedLists.newName", in: app) else { return }
         name.typeText(title + "\n")
         XCTAssertEqual(name.value as? String, title)
         XCTAssertTrue(create.isEnabled)
@@ -54,12 +56,19 @@ import XCTest
         XCTAssertTrue(delete.isEnabled)
         reviewCapture(app, "102-list-selection", "Select multiple lists")
 
-        UITestInteraction.tap(delete, in: app)
-        XCTAssertTrue(app.navigationBars["Delete Selected Lists"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["bulkDeletion.confirm"].isHittable)
-        XCTAssertTrue(app.buttons["bulkDeletion.cancel"].isEnabled)
+        // Delete is pinned above Search. Avoid scrolling the list behind it.
+        guard tapVisibleControl(delete, "savedLists.deleteSelected", in: app) else { return }
+        let confirm = app.buttons["bulkDeletion.confirm"]
+        let cancel = app.buttons["bulkDeletion.cancel"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5),
+                      "Delete Selected (2) did not open the review. Cancel visible=\(cancel.exists), search active=\(app.keyboards.firstMatch.exists)")
+        let title = "Delete Selected Lists"
+        XCTAssertTrue(app.navigationBars[title].exists || app.navigationBars.staticTexts[title].exists,
+                      "Missing \(title) title. Navigation bars: \(app.navigationBars.allElementsBoundByIndex.map(\.identifier))")
+        XCTAssertTrue(confirm.isHittable, "The confirmation must be visible above the bottom edge")
+        XCTAssertTrue(cancel.isEnabled)
         reviewCapture(app, "103-delete-lists", "Review the selected lists before deleting")
-        UITestInteraction.tapToolbar(app.buttons["bulkDeletion.cancel"], in: app)
+        UITestInteraction.tapToolbar(cancel, in: app)
         XCTAssertTrue(app.navigationBars["My Lists"].waitForExistence(timeout: 5))
         XCTAssertEqual(delete.label, "Delete Selected (2)")
         XCTAssertEqual(app.staticTexts["savedLists.count"].label, "3")
@@ -94,21 +103,29 @@ import XCTest
         UITestInteraction.tap(app.buttons["manualAdd.open"], in: app)
         let query = app.textFields["catalog.query"]
         let filters = app.buttons["catalog.filters"]
+        let set = app.textFields.matching(NSPredicate(
+            format: "identifier == %@ OR placeholderValue == %@", "catalog.setFilter", "Set name or abbreviation")).firstMatch
+        let number = app.textFields.matching(NSPredicate(
+            format: "identifier == %@ OR placeholderValue == %@", "catalog.numberFilter", "Collector number")).firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["Search & Add"].exists)
-        XCTAssertFalse(app.textFields["catalog.setFilter"].exists)
+        XCTAssertFalse(set.exists)
+        XCTAssertFalse(number.exists)
         reviewCapture(app, "106-manual-search", "Look up a card without scanning")
 
         UITestInteraction.tap(query, in: app)
         query.typeText("Synthetic")
-        UITestInteraction.tap(filters, in: app)
-        let set = app.textFields["catalog.setFilter"]
-        let number = app.textFields["catalog.numberFilter"]
-        UITestInteraction.tap(set, in: app)
+        // Expand with the keyboard down so both new rows are inside the sheet.
+        guard UITestInteraction.submitSearch(in: app, doneIdentifier: "catalog.keyboardDone"),
+              tapVisibleControl(filters, "catalog.filters", in: app, disclosure: true) else { return }
+        XCTAssertTrue(set.waitForExistence(timeout: 5),
+                      "Set & number filters did not reveal the set field. Number visible=\(number.exists), keyboard visible=\(app.keyboards.firstMatch.exists)")
+        guard UITestInteraction.tap(set, in: app, identifier: "catalog.setFilter") else { return }
         set.typeText("test")
-        UITestInteraction.tap(number, in: app)
+        guard UITestInteraction.submitSearch(in: app, doneIdentifier: "catalog.keyboardDone"),
+              UITestInteraction.tap(number, in: app, identifier: "catalog.numberFilter") else { return }
         number.typeText("1")
-        UITestInteraction.tap(app.buttons["catalog.keyboardDone"], in: app)
+        guard UITestInteraction.submitSearch(in: app, doneIdentifier: "catalog.keyboardDone") else { return }
         let result = app.buttons["catalog.result.mock:manual-add:1"]
         waitForEnabled(result)
         XCTAssertTrue(UITestInteraction.reveal(result, in: app))
@@ -673,15 +690,26 @@ import XCTest
             XCTAssertTrue(bar.waitForExistence(timeout: 5))
             UITestInteraction.tapToolbar(bar.buttons.element(boundBy: 0), in: app, identifier: "navigation.back")
         }
+        XCTAssertTrue(app.navigationBars["Price Tags"].waitForExistence(timeout: 5))
         UITestInteraction.tap(app.buttons["priceTags.bulk"], in: app)
+        let resume = app.buttons["customLabels.reviewQueue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 5), "Bulk editor must offer the unsent $5 draft")
+        XCTAssertEqual(resume.label, "Resume Saved Batch")
+        XCTAssertTrue(app.segmentedControls["customLabels.tag"].buttons["2 for $1"].isSelected)
         waitForEnabled(prepare)
-        UITestInteraction.tap(prepare, in: app)
-        let keep = app.buttons["labels.keepDraft"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["labels.replaceDraft"].isEnabled)
+        guard tapVisibleControl(prepare, "customLabels.prepare", in: app) else { return }
+        // Native confirmation dialogs can expose the button title without
+        // carrying the SwiftUI identifier into the action sheet.
+        let keep = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "labels.keepDraft", "Keep Draft")).firstMatch
+        let replace = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "labels.replaceDraft", "Replace Draft")).firstMatch
+        XCTAssertTrue(keep.waitForExistence(timeout: 5),
+                      "Missing Keep Draft after Review Queue. Replace Draft visible=\(replace.exists), queue open=\(queue.exists), sheets=\(app.sheets.count)")
+        XCTAssertTrue(replace.isEnabled, "The same dialog must offer Replace Draft")
         reviewCapture(app, "184-replace-draft", "Choose whether to replace an unsent batch")
-        UITestInteraction.tap(keep, in: app)
-        UITestInteraction.tap(app.buttons["customLabels.reviewQueue"], in: app)
+        guard tapVisibleControl(keep, "labels.keepDraft", in: app) else { return }
+        UITestInteraction.tap(resume, in: app)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertTrue(UITestInteraction.reveal(entry, in: app))
         XCTAssertEqual(entry.identifier, original, "Keep Draft must retain the original label")
@@ -730,6 +758,31 @@ import XCTest
         XCTAssertEqual(cart.value as? String, "2 selected")
         XCTAssertFalse(app.buttons["showTransaction.record"].isEnabled)
         reviewCapture(app, "43-sale", "Confirm a sale before entering cash")
+    }
+
+    // Sheets and fixed actions are already on screen. Check the real window
+    // and wait for presentation to settle without invoking AXScrollToVisible.
+    private func tapVisibleControl(_ element: XCUIElement, _ identifier: String, in app: XCUIApplication,
+                                   disclosure: Bool = false, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        var previous: CGRect?
+        repeat {
+            if element.exists, element.isEnabled, element.isHittable {
+                let frame = element.frame
+                if previous == frame, !frame.isEmpty, app.windows.firstMatch.frame.contains(frame) {
+                    let x = disclosure ? max(0.5, 1 - 16 / frame.width) : 0.5
+                    element.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+                    return true
+                }
+                previous = frame
+            } else {
+                previous = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        let state = element.exists ? "frame=\(element.frame) enabled=\(element.isEnabled) hittable=\(element.isHittable)" : "missing"
+        XCTFail("Cannot tap \(identifier): \(state), window=\(app.windows.firstMatch.frame)", file: file, line: line)
+        return false
     }
 
     private func waitForEnabled(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {

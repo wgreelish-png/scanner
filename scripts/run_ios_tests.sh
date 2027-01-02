@@ -263,6 +263,14 @@ scanner_finish() {
     python3 scripts/prepare_ui_simulator.py shutdown "$DEVICE_ID" || true
     python3 scripts/prepare_ui_simulator.py delete "$DEVICE_ID" || true
   fi
+  if [ -n "$SCANNER_REVIEW_LOCAL" ] && [ -f "$SCANNER_WORK_DIR/selection.json" ]; then
+    cp "$SCANNER_WORK_DIR/selection.json" "$SCANNER_REVIEW_LOCAL/logs/$SCANNER_REVIEW_SIZE.selection.json" || true
+  elif [ -n "$SCANNER_REVIEW_SIZE" ] && [ -z "$SCANNER_REVIEW_LOCAL" ]; then
+    # CI uploads this phone's captures before the Linux gallery job runs.
+    # Keep the raw build log out of that artifact and preserve Xcode's exit.
+    python3 scripts/review_diagnostics.py "$SCANNER_REVIEW_SIZE" "$SCANNER_REVIEW_OUTPUT" \
+      "$SCANNER_WORK_DIR" "$SCANNER_LOG" "$SCANNER_EXIT_CODE" || echo "Review diagnostics unavailable." >&2
+  fi
   python3 scripts/process_budget.py --seconds "$SCANNER_CLEANUP_TIMEOUT_SECONDS" -- rm -rf "$SCANNER_WORK_DIR" || true
   exit "$SCANNER_EXIT_CODE"
 }
@@ -280,17 +288,29 @@ scanner_command() {
   SCANNER_CHILD=""
   return "$status"
 }
+# Preserve the setup error even when Xcode never writes a build log.
+scanner_prepare_review() {
+  local status=0
+  scanner_command python3 scripts/prepare_ui_simulator.py "$@" 2>"$SCANNER_WORK_DIR/setup.log" || status=$?
+  cat "$SCANNER_WORK_DIR/setup.log" >&2
+  if [ "$status" -ne 0 ]; then cat "$SCANNER_WORK_DIR/setup.log" >> "$SCANNER_LOG" || true; fi
+  return "$status"
+}
 if [ "$SCANNER_UI_RUN" = true ]; then
   scanner_phase "Creating dedicated UI simulator"
   if [ -n "$SCANNER_REVIEW_SIZE" ]; then
-    scanner_command python3 scripts/prepare_ui_simulator.py create --review-size "$SCANNER_REVIEW_SIZE" \
+    scanner_prepare_review create --review-size "$SCANNER_REVIEW_SIZE" \
       --selection-file "$SCANNER_WORK_DIR/selection.json" > "$SCANNER_WORK_DIR/device-id"
   else
     scanner_command python3 scripts/prepare_ui_simulator.py create > "$SCANNER_WORK_DIR/device-id"
   fi
   DEVICE_ID=$(cat "$SCANNER_WORK_DIR/device-id")
   scanner_phase "Starting dedicated UI simulator"
-  scanner_command python3 scripts/prepare_ui_simulator.py boot "$DEVICE_ID"
+  if [ -n "$SCANNER_REVIEW_SIZE" ]; then
+    scanner_prepare_review boot "$DEVICE_ID"
+  else
+    scanner_command python3 scripts/prepare_ui_simulator.py boot "$DEVICE_ID"
+  fi
   if [ -z "$SCANNER_REVIEW_LOCAL" ]; then
     SCANNER_TEST_SELECTION+=(-testLanguage en -testRegion US)
   fi
